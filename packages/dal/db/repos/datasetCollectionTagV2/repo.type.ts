@@ -33,19 +33,19 @@ export const DatasetCollectionTagV2ReadSchema = z.object({
 export type DatasetCollectionTagV2Record = z.infer<typeof DatasetCollectionTagV2ReadSchema>;
 
 /** 集合标签展示解析用的窄投影读模型（仅含标签 ID 与名称）。 */
-export const DatasetCollectionTagV2NameReadSchema = z.object({
-  _id: EntityIdSchema,
-  tag: z.string()
+export const DatasetCollectionTagV2NameReadSchema = DatasetCollectionTagV2ReadSchema.pick({
+  _id: true,
+  tag: true
 });
 export type DatasetCollectionTagV2NameRecord = z.infer<typeof DatasetCollectionTagV2NameReadSchema>;
 
 /** 检索过滤条件解析用的窄投影读模型。 */
-export const DatasetCollectionTagV2FilterReadSchema = z.object({
-  _id: EntityIdSchema,
-  datasetId: EntityIdSchema,
-  tag: z.string(),
-  tagType: nullishToDefault(DatasetCollectionTagTypeSchema, DatasetCollectionTagTypeEnum.string),
-  fromMigration: nullishToDefault(z.boolean(), false)
+export const DatasetCollectionTagV2FilterReadSchema = DatasetCollectionTagV2ReadSchema.pick({
+  _id: true,
+  datasetId: true,
+  tag: true,
+  tagType: true,
+  fromMigration: true
 });
 export type DatasetCollectionTagV2FilterRecord = z.infer<
   typeof DatasetCollectionTagV2FilterReadSchema

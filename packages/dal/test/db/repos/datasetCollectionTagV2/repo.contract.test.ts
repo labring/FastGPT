@@ -583,6 +583,41 @@ describe('DatasetCollectionTagV2Repository MongoDB legacy upgrade, bidirectional
         DatasetCollectionTagV2MongoDoc,
         Model<DatasetCollectionTagV2MongoDoc>
       >(datasetCollectionTagV2MongoCollection);
+
+      // 显式字段投影验证（禁止传 undefined 拉整行）
+      const findSpy = vi.spyOn(model, 'find');
+      const findOneSpy = vi.spyOn(model, 'findOne');
+      try {
+        await repo.findById({ id: createdByNew._id, teamId, datasetId });
+        expect(findOneSpy.mock.calls[0]?.[1]).toEqual({
+          _id: 1,
+          teamId: 1,
+          datasetId: 1,
+          tag: 1,
+          tagType: 1,
+          options: 1,
+          fromMigration: 1
+        });
+        await repo.findNamesByDatasetAndIds({ datasetId, ids: [legacyId] });
+        expect(findSpy.mock.calls[0]?.[1]).toEqual({ _id: 1, tag: 1 });
+        await repo.findForCollectionFilter({
+          teamId,
+          datasetIds: [datasetId],
+          tags: ['new-tag'],
+          includeMigrationCarrier: false
+        });
+        expect(findSpy.mock.calls[1]?.[1]).toEqual({
+          _id: 1,
+          datasetId: 1,
+          tag: 1,
+          tagType: 1,
+          fromMigration: 1
+        });
+      } finally {
+        findSpy.mockRestore();
+        findOneSpy.mockRestore();
+      }
+
       const findByIdPlan = await captureAndExplainMongoQuery({
         model,
         method: 'findOne',

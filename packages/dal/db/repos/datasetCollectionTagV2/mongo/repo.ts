@@ -36,6 +36,29 @@ import {
   type DatasetCollectionTagV2MongoDoc
 } from './schema';
 
+const DATASET_COLLECTION_TAG_V2_PROJECTION = {
+  _id: 1,
+  teamId: 1,
+  datasetId: 1,
+  tag: 1,
+  tagType: 1,
+  options: 1,
+  fromMigration: 1
+} as const;
+
+const DATASET_COLLECTION_TAG_V2_NAME_PROJECTION = {
+  _id: 1,
+  tag: 1
+} as const;
+
+const DATASET_COLLECTION_TAG_V2_FILTER_PROJECTION = {
+  _id: 1,
+  datasetId: 1,
+  tag: 1,
+  tagType: 1,
+  fromMigration: 1
+} as const;
+
 export class MongoDatasetCollectionTagV2Repository
   extends MongoRepositoryBase<
     DatasetCollectionTagV2MongoDoc,
@@ -66,7 +89,11 @@ export class MongoDatasetCollectionTagV2Repository
     if (!tagOid || !teamOid || !datasetOid) return null;
 
     const row = await this.model
-      .findOne({ _id: tagOid, teamId: teamOid, datasetId: datasetOid }, undefined, readOpts)
+      .findOne(
+        { _id: tagOid, teamId: teamOid, datasetId: datasetOid },
+        DATASET_COLLECTION_TAG_V2_PROJECTION,
+        readOpts
+      )
       .lean();
     return this.parseNullable(row);
   }
@@ -94,7 +121,7 @@ export class MongoDatasetCollectionTagV2Repository
           tag,
           ...(excludeOid ? { _id: { $ne: excludeOid } } : {})
         },
-        undefined,
+        DATASET_COLLECTION_TAG_V2_PROJECTION,
         readOpts
       )
       .lean();
@@ -114,7 +141,11 @@ export class MongoDatasetCollectionTagV2Repository
     if (!teamOid || !datasetOid) return null;
 
     const row = await this.model
-      .findOne({ teamId: teamOid, datasetId: datasetOid, fromMigration: true }, undefined, readOpts)
+      .findOne(
+        { teamId: teamOid, datasetId: datasetOid, fromMigration: true },
+        DATASET_COLLECTION_TAG_V2_PROJECTION,
+        readOpts
+      )
       .lean();
     return this.parseNullable(row);
   }
@@ -132,7 +163,11 @@ export class MongoDatasetCollectionTagV2Repository
     if (!teamOid || !datasetOid) return [];
 
     const rows = await this.model
-      .find({ teamId: teamOid, datasetId: datasetOid }, undefined, readOpts)
+      .find(
+        { teamId: teamOid, datasetId: datasetOid },
+        DATASET_COLLECTION_TAG_V2_PROJECTION,
+        readOpts
+      )
       .sort({ _id: 1 })
       .lean();
     return this.parseList(rows);
@@ -149,7 +184,7 @@ export class MongoDatasetCollectionTagV2Repository
     const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary });
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
-    const uniqueTags = [...new Set(tags.filter((tag: string) => tag.length > 0))];
+    const uniqueTags = dedupeNonEmptyStrings(tags);
     if (!teamOid || !datasetOid || uniqueTags.length === 0) return [];
 
     const rows = await this.model
@@ -159,7 +194,7 @@ export class MongoDatasetCollectionTagV2Repository
           datasetId: datasetOid,
           tag: buildEqOrInFilter(uniqueTags)
         },
-        undefined,
+        DATASET_COLLECTION_TAG_V2_PROJECTION,
         readOpts
       )
       .lean();
@@ -189,7 +224,7 @@ export class MongoDatasetCollectionTagV2Repository
           datasetId: datasetOid,
           ...(tagType ? { tagType } : {})
         },
-        undefined,
+        DATASET_COLLECTION_TAG_V2_PROJECTION,
         readOpts
       )
       .lean();
@@ -216,7 +251,7 @@ export class MongoDatasetCollectionTagV2Repository
           _id: buildEqOrInFilter(validIds),
           datasetId: datasetOid
         },
-        { _id: 1, tag: 1 },
+        DATASET_COLLECTION_TAG_V2_NAME_PROJECTION,
         readOpts
       )
       .lean();
@@ -235,7 +270,7 @@ export class MongoDatasetCollectionTagV2Repository
     const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary });
     const teamOid = this.tryOid(teamId);
     const validDatasetOids = this.validUniqueOids(datasetIds);
-    const uniqueTags = [...new Set(tags.filter((tag: string) => tag.length > 0))];
+    const uniqueTags = dedupeNonEmptyStrings(tags);
     if (
       !teamOid ||
       validDatasetOids.length === 0 ||
@@ -265,7 +300,7 @@ export class MongoDatasetCollectionTagV2Repository
             };
 
     const rows = await this.model
-      .find(filter, { _id: 1, datasetId: 1, tag: 1, tagType: 1, fromMigration: 1 }, readOpts)
+      .find(filter, DATASET_COLLECTION_TAG_V2_FILTER_PROJECTION, readOpts)
       .lean();
     return this.parseList(rows, DatasetCollectionTagV2FilterReadSchema);
   }

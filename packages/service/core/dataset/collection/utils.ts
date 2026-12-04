@@ -207,7 +207,7 @@ export async function ensureDatasetTagMigrationCarrier({
     if (!isDbUniqueConflictError(error)) throw error;
     // MongoDB 事务内发生 E11000 后事务已被中止，禁止再复用原 tx；若并发创建了承载记录则上抛可重试冲突。
     const inActiveTransaction =
-      session !== undefined && typeof session.inTransaction === 'function'
+      session !== undefined && session !== null && typeof session.inTransaction === 'function'
         ? session.inTransaction()
         : tx !== undefined;
     if (inActiveTransaction) {
