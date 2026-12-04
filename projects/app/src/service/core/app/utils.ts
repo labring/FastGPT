@@ -1,5 +1,5 @@
 import { getErrText } from '@fastgpt/global/common/error/utils';
-import { getNextTimeByCronStringAndTimezone } from '@fastgpt/global/common/string/time';
+import { parseCronNextTime } from '@fastgpt/global/common/string/time';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { batchRun, retryFn } from '@fastgpt/global/common/system/utils';
 import {
@@ -65,6 +65,27 @@ export const getScheduleTriggerApp = async () => {
     arr: apps,
     fn: async (app) => {
       if (!app.scheduledTriggerConfig) return;
+
+      // 历史或外部写入的非法 Cron/时区直接摘除下次触发时间，避免调度器死循环空转。
+      if (!parseCronNextTime(app.scheduledTriggerConfig)) {
+        logger.error('Invalid scheduled trigger config, disabling next run', {
+          appId: app._id,
+          appName: app.name,
+          teamId: app.teamId,
+          scheduledTriggerConfig: app.scheduledTriggerConfig
+        });
+        await retryFn(() =>
+          MongoApp.updateOne({ _id: app._id }, { $unset: { scheduledTriggerNextTime: '' } })
+        ).catch((err) => {
+          logger.error('Schedule trigger disable invalid next time failed', {
+            error: err,
+            appId: app._id,
+            appName: app.name
+          });
+        });
+        return;
+      }
+
       const chatId = getNanoid();
       const responseChatItemId = getNanoid(24);
       let chatRoundFinalized = false;
@@ -242,9 +263,14 @@ export const getScheduleTriggerApp = async () => {
       } finally {
         try {
           // update next time
-          const nextTime = getNextTimeByCronStringAndTimezone(app.scheduledTriggerConfig);
+          const nextTime = parseCronNextTime(app.scheduledTriggerConfig);
           await retryFn(() =>
-            MongoApp.updateOne({ _id: app._id }, { $set: { scheduledTriggerNextTime: nextTime } })
+            nextTime
+              ? MongoApp.updateOne(
+                  { _id: app._id },
+                  { $set: { scheduledTriggerNextTime: nextTime } }
+                )
+              : MongoApp.updateOne({ _id: app._id }, { $unset: { scheduledTriggerNextTime: '' } })
           ).catch((err) => {
             logger.error('Schedule trigger update next time failed', {
               error: err,

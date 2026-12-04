@@ -79,14 +79,44 @@ export const formatTimeToChatItemTime = (time: Date) => {
 };
 
 /* cron time parse */
+/** 解析 Cron 表达式字段；空串或非法表达式返回 null。 */
 export const cronParser2Fields = (cronString: string) => {
+  const trimmedCron = cronString.trim();
+  if (!trimmedCron) return null;
+
   try {
-    const cronField = cronParser.parseExpression(cronString).fields;
+    const cronField = cronParser.parseExpression(trimmedCron).fields;
     return cronField;
   } catch {
     return null;
   }
 };
+
+/** 严格按 Cron 表达式和时区计算下一次触发时间；表达式或时区非法时返回 null。 */
+export const parseCronNextTime = ({
+  cronString,
+  timezone
+}: {
+  cronString: string;
+  timezone: string;
+}): Date | null => {
+  const trimmedCron = cronString.trim();
+  const trimmedTimezone = timezone.trim();
+  if (!trimmedCron || !trimmedTimezone) return null;
+
+  try {
+    const options = {
+      currentDate: dayjs().tz(trimmedTimezone).format(),
+      tz: trimmedTimezone
+    };
+    const interval = cronParser.parseExpression(trimmedCron, options);
+    const nextDate = new Date(String(interval.next()));
+    return Number.isNaN(nextDate.getTime()) ? null : nextDate;
+  } catch {
+    return null;
+  }
+};
+
 // 根据cron表达式和时区获取下一个时间
 export const getNextTimeByCronStringAndTimezone = ({
   cronString,
@@ -95,17 +125,9 @@ export const getNextTimeByCronStringAndTimezone = ({
   cronString: string;
   timezone: string;
 }) => {
-  try {
-    const options = {
-      currentDate: dayjs().tz(timezone).format(),
-      tz: timezone
-    };
-    const interval = cronParser.parseExpression(cronString, options);
-    const date = String(interval.next());
+  const nextTime = parseCronNextTime({ cronString, timezone });
+  if (nextTime) return nextTime;
 
-    return new Date(date);
-  } catch (error) {
-    console.log(`getNextTimeByCronStringAndTimezone error: ${cronString}`, error);
-    return new Date();
-  }
+  console.log(`getNextTimeByCronStringAndTimezone error: ${cronString}`);
+  return new Date();
 };

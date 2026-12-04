@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   getWorkflowEntryNodeIds: vi.fn(),
   storeNodes2RuntimeNodes: vi.fn(),
   storeEdges2RuntimeEdges: vi.fn(),
-  getNextTimeByCronStringAndTimezone: vi.fn()
+  parseCronNextTime: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/common/logger', () => {
@@ -80,7 +80,7 @@ vi.mock('@fastgpt/global/common/workflow/runtime', () => ({
 }));
 
 vi.mock('@fastgpt/global/common/string/time', () => ({
-  getNextTimeByCronStringAndTimezone: mocks.getNextTimeByCronStringAndTimezone
+  parseCronNextTime: mocks.parseCronNextTime
 }));
 
 import { getScheduleTriggerApp } from '@/service/core/app/utils';
@@ -141,7 +141,7 @@ describe('getScheduleTriggerApp', () => {
     });
     mocks.finalizeChatRound.mockResolvedValue(undefined);
     mocks.failChatRound.mockResolvedValue(undefined);
-    mocks.getNextTimeByCronStringAndTimezone.mockReturnValue(new Date('2026-06-08T00:00:00.000Z'));
+    mocks.parseCronNextTime.mockReturnValue(new Date('2026-06-08T00:00:00.000Z'));
   });
 
   it('saves scheduled trigger AI content with the dispatch responseChatItemId', async () => {
@@ -197,5 +197,18 @@ describe('getScheduleTriggerApp', () => {
       responseChatItemId: 'prepared-response-id',
       error
     });
+  });
+
+  it('disables next scheduled run without executing workflow when cron config is invalid', async () => {
+    mocks.parseCronNextTime.mockReturnValue(null);
+
+    await getScheduleTriggerApp();
+
+    expect(mocks.preChatRound).not.toHaveBeenCalled();
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    expect(mocks.appUpdateOne).toHaveBeenCalledWith(
+      { _id: 'app-id' },
+      { $unset: { scheduledTriggerNextTime: '' } }
+    );
   });
 });

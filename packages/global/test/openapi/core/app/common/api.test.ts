@@ -88,6 +88,75 @@ describe('CreateAppBodySchema', () => {
     expect(OpenAPIAppScheduledTriggerConfigSchema.parse({})).toBeUndefined();
   });
 
+  it('validates scheduledTriggerConfig on write boundaries while keeping historical reads tolerant', () => {
+    expect(
+      AppChatConfigInputSchema.safeParse({
+        scheduledTriggerConfig: {
+          cronString: '0 */0 * * *',
+          timezone: 'Asia/Shanghai',
+          defaultPrompt: ''
+        }
+      }).success
+    ).toBe(false);
+
+    expect(
+      AppChatConfigInputSchema.safeParse({
+        scheduledTriggerConfig: {
+          cronString: '0 0 * * *',
+          timezone: 'Invalid/Zone',
+          defaultPrompt: ''
+        }
+      }).success
+    ).toBe(false);
+
+    expect(
+      PublishAppBodySchema.safeParse({
+        nodes: [currentNode],
+        edges: [],
+        chatConfig: {
+          scheduledTriggerConfig: {
+            cronString: '0 */0 * * *',
+            timezone: 'UTC',
+            defaultPrompt: ''
+          }
+        }
+      }).success
+    ).toBe(false);
+
+    const disabledByEmpty = AppChatConfigInputSchema.parse({
+      scheduledTriggerConfig: {
+        cronString: '   ',
+        timezone: 'Asia/Shanghai',
+        defaultPrompt: ''
+      }
+    });
+    expect(disabledByEmpty.scheduledTriggerConfig?.cronString).toBe('');
+
+    const validInput = AppChatConfigInputSchema.parse({
+      scheduledTriggerConfig: {
+        cronString: '0 */2 * * *',
+        timezone: 'Asia/Shanghai',
+        defaultPrompt: 'ping'
+      }
+    });
+    expect(validInput.scheduledTriggerConfig).toEqual({
+      cronString: '0 */2 * * *',
+      timezone: 'Asia/Shanghai',
+      defaultPrompt: 'ping'
+    });
+
+    // 历史已落库版本读取仍需容忍脏表达式，避免详情页与版本历史读取报错。
+    expect(
+      OpenAPIAppChatConfigSchema.safeParse({
+        scheduledTriggerConfig: {
+          cronString: '0 */0 * * *',
+          timezone: 'UTC',
+          defaultPrompt: ''
+        }
+      }).success
+    ).toBe(true);
+  });
+
   it('normalizes null optional chat config fields', () => {
     const responseConfig = OpenAPIAppChatConfigSchema.parse({
       variables: null,

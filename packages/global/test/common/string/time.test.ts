@@ -9,6 +9,7 @@ import {
   formatTimeToChatTime,
   formatTimeToChatItemTime,
   cronParser2Fields,
+  parseCronNextTime,
   getNextTimeByCronStringAndTimezone
 } from '@fastgpt/global/common/string/time';
 
@@ -204,8 +205,10 @@ describe('cronParser2Fields', () => {
   });
 
   it('should return null for invalid cron expression', () => {
-    const result = cronParser2Fields('invalid cron');
-    expect(result).toBeNull();
+    expect(cronParser2Fields('invalid cron')).toBeNull();
+    expect(cronParser2Fields('0 */0 * * *')).toBeNull();
+    expect(cronParser2Fields('')).toBeNull();
+    expect(cronParser2Fields('   ')).toBeNull();
   });
 
   it('should parse complex cron expression', () => {
@@ -215,6 +218,25 @@ describe('cronParser2Fields', () => {
       expect(result.minute).toContain(30);
       expect(result.hour).toContain(14);
     }
+  });
+});
+
+describe('parseCronNextTime', () => {
+  it('should return next execution time for valid cron and timezone', () => {
+    const result = parseCronNextTime({
+      cronString: ' 0 */2 * * * ',
+      timezone: 'Asia/Shanghai'
+    });
+    expect(result).toBeInstanceOf(Date);
+    expect(result!.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('should return null for invalid cron expression, empty cron, or invalid timezone', () => {
+    expect(parseCronNextTime({ cronString: '0 */0 * * *', timezone: 'Asia/Shanghai' })).toBeNull();
+    expect(parseCronNextTime({ cronString: '', timezone: 'Asia/Shanghai' })).toBeNull();
+    expect(parseCronNextTime({ cronString: '   ', timezone: 'UTC' })).toBeNull();
+    expect(parseCronNextTime({ cronString: '0 0 * * *', timezone: 'Invalid/Zone' })).toBeNull();
+    expect(parseCronNextTime({ cronString: '0 0 * * *', timezone: '' })).toBeNull();
   });
 });
 

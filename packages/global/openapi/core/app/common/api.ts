@@ -38,6 +38,7 @@ import {
   PaginationResponseSchema
 } from '../../../api';
 import { migrateWorkflowToCurrent } from '../../../../common/workflow/migration';
+import { cronParser2Fields, parseCronNextTime } from '../../../../common/string/time';
 import z from 'zod';
 
 const AppIdSchema = ObjectIdSchema.meta({
@@ -78,6 +79,44 @@ const preprocessListAppType = (value: unknown) => {
 
 export const OpenAPIAppScheduledTriggerConfigSchema = optionalNullToUndefined(
   z.preprocess(emptyObjectToUndefined, AppScheduledTriggerConfigTypeSchema.optional())
+).meta({
+  description: '应用定时触发配置'
+});
+
+/** 写入边界校验定时触发配置：空 cronString 表示关闭，非空时校验 Cron 表达式与时区合法性。 */
+const AppScheduledTriggerConfigInputSchema = optionalNullToUndefined(
+  z.preprocess(
+    emptyObjectToUndefined,
+    AppScheduledTriggerConfigTypeSchema.extend({
+      cronString: z.string().trim().meta({
+        description: '定时触发表达式；留空表示关闭定时触发'
+      }),
+      timezone: z.string().trim().meta({
+        description: '定时触发使用的时区'
+      })
+    })
+      .superRefine((config, ctx) => {
+        if (!config.cronString) return;
+
+        if (!cronParser2Fields(config.cronString)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['cronString'],
+            message: 'Invalid cron expression'
+          });
+          return;
+        }
+
+        if (!parseCronNextTime(config)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['timezone'],
+            message: 'Invalid timezone'
+          });
+        }
+      })
+      .optional()
+  )
 ).meta({
   description: '应用定时触发配置'
 });
@@ -186,6 +225,9 @@ export const AppChatConfigInputSchema = OpenAPIAppChatConfigSchema.extend({
   }),
   ttsConfig: optionalNullToUndefined(AppTTSConfigInputSchema).meta({
     description: '语音播报配置'
+  }),
+  scheduledTriggerConfig: AppScheduledTriggerConfigInputSchema.meta({
+    description: '定时触发配置'
   })
 });
 
