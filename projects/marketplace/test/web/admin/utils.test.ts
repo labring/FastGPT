@@ -4,7 +4,10 @@ import {
   extractChildTools,
   extractJsonSchemaFields,
   extractLocalizedText,
-  formatBytes
+  formatBytes,
+  getSafeHttpUrl,
+  hasMeaningfulSchema,
+  isSortOption
 } from '../../../src/web/admin/utils';
 
 describe('admin web helpers', () => {
@@ -26,6 +29,37 @@ describe('admin web helpers', () => {
     expect(extractLocalizedText({ value: { en: 'Search', 'zh-CN': '搜索' } })).toBe('搜索');
     expect(extractLocalizedText({ value: { en: 'Search' } })).toBe('Search');
     expect(extractLocalizedText({ value: 'Plain text' })).toBe('Plain text');
+  });
+
+  it('validates external URLs and blocks non-HTTP(S) schemes', () => {
+    expect(getSafeHttpUrl('https://github.com/labring/FastGPT')).toBe(
+      'https://github.com/labring/FastGPT'
+    );
+    expect(getSafeHttpUrl('  http://localhost:3000/docs  ')).toBe('http://localhost:3000/docs');
+    expect(getSafeHttpUrl('javascript:alert(sessionStorage.getItem("token"))')).toBeUndefined();
+    expect(getSafeHttpUrl('JAVASCRIPT:alert(1)')).toBeUndefined();
+    expect(getSafeHttpUrl('data:text/html,<script>alert(1)</script>')).toBeUndefined();
+    expect(getSafeHttpUrl('vbscript:msgbox(1)')).toBeUndefined();
+    expect(getSafeHttpUrl('/relative/path')).toBeUndefined();
+    expect(getSafeHttpUrl('')).toBeUndefined();
+    expect(getSafeHttpUrl(undefined)).toBeUndefined();
+  });
+
+  it('detects meaningful JSON schemas and ignores empty objects', () => {
+    expect(hasMeaningfulSchema(undefined)).toBe(false);
+    expect(hasMeaningfulSchema(null)).toBe(false);
+    expect(hasMeaningfulSchema({})).toBe(false);
+    expect(hasMeaningfulSchema({ type: 'object', properties: {} })).toBe(true);
+    expect(hasMeaningfulSchema({ type: 'string' })).toBe(true);
+  });
+
+  it('validates sort option values with type guard', () => {
+    expect(isSortOption('downloads')).toBe(true);
+    expect(isSortOption('downloads7d')).toBe(true);
+    expect(isSortOption('updated')).toBe(true);
+    expect(isSortOption('versions')).toBe(true);
+    expect(isSortOption('pluginId')).toBe(true);
+    expect(isSortOption('unknown')).toBe(false);
   });
 
   it('parses JSON schema properties and child tools', () => {

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Box, Flex, Text } from '@chakra-ui/react';
-import type { AdminDownloadDailyPoint } from '@/service/admin/type';
+import type { AdminDownloadDailyPoint } from '@/global/admin/type';
 import { formatNumber } from './utils';
 
 type DownloadChartProps = {

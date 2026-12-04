@@ -4,45 +4,37 @@ import {
   MarketplaceOfficialSource
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import {
-  getAdminDownloadStats,
+  AdminPluginDetailResponseSchema,
+  AdminPluginsListResponseSchema,
   getPluginDownloadStatKey,
-  getPluginDownloadStats
-} from '../downloadCount';
+  isPlainRecord,
+  parseStringArray,
+  type AdminPluginDetailResponse,
+  type AdminPluginListItem,
+  type AdminPluginManifestDetail,
+  type AdminPluginType,
+  type AdminPluginVersionSummary,
+  type AdminPluginsListResponse
+} from '@/global/admin/type';
+import { getAdminDownloadStats, getPluginDownloadStats } from '../downloadCount';
 import { getLogger, LogCategories } from '../logger';
 import type { MarketplaceToolIndexSchemaType } from '../mongo/models/tool';
 import { compareVersions, pluginRepo } from '../plugin/repo';
 import { getPkgDownloadURLByKey, getPkgObjectKey } from '../s3';
-import {
-  AdminPluginDetailResponseSchema,
-  AdminPluginsListResponseSchema,
-  type AdminPluginDetailResponse,
-  type AdminPluginListItem,
-  type AdminPluginType,
-  type AdminPluginVersionSummary,
-  type AdminPluginsListResponse
-} from './type';
 
 const logger = getLogger(LogCategories.MODULE.API);
 
 const MANIFEST_FETCH_CONCURRENCY = 8;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const parsePluginText = (value: unknown, fallback: string) => {
   const parsed = PluginTextSchema.safeParse(value);
   return parsed.success ? parsed.data : fallback;
 };
 
-const parseStringArray = (value: unknown): string[] => {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === 'string');
-};
-
 const hasSecretProperties = (secretSchema: unknown) => {
-  if (!isRecord(secretSchema)) return false;
+  if (!isPlainRecord(secretSchema)) return false;
   const properties = secretSchema.properties;
-  return isRecord(properties) && Object.keys(properties).length > 0;
+  return isPlainRecord(properties) && Object.keys(properties).length > 0;
 };
 
 const toVersionSummary = (index: MarketplaceToolIndexSchemaType): AdminPluginVersionSummary => ({
@@ -86,7 +78,7 @@ export const getAdminPluginList = async (): Promise<AdminPluginsListResponse> =>
   // 1. 按 (type, pluginId) 分组全部版本索引。
   const groupMap = new Map<string, MarketplaceToolIndexSchemaType[]>();
   for (const index of indexes) {
-    const key = `${index.type}:${index.pluginId}`;
+    const key = getPluginDownloadStatKey({ type: index.type, pluginId: index.pluginId });
     const existing = groupMap.get(key);
     if (existing) {
       existing.push(index);
@@ -129,14 +121,14 @@ export const getAdminPluginList = async (): Promise<AdminPluginsListResponse> =>
 
       try {
         const manifest = await pluginRepo.getToolManifest(latestIndex);
-        const tool = isRecord(manifest.tool) ? manifest.tool : {};
+        const tool = isPlainRecord(manifest.tool) ? manifest.tool : {};
         const children = Array.isArray(tool.children) ? tool.children : [];
         const isToolset = latestIndex.type === 'tool' && children.length > 0;
 
         return {
           pluginId: latestIndex.pluginId,
           type: latestIndex.type,
-          source: manifest.source || latestSource,
+          source: latestSource,
           sources,
           latestVersion: latestIndex.version,
           etag: latestIndex.etag,
@@ -206,17 +198,30 @@ export const getAdminPluginList = async (): Promise<AdminPluginsListResponse> =>
 
   const toolCount = list.filter((item) => item.type === 'tool').length;
   const moderationCount = list.filter((item) => item.type === 'moderation').length;
-  const officialCount = list.filter((item) => item.source === MarketplaceOfficialSource).length;
-  const communityCount = list.filter((item) => item.source === MarketplaceCommunitySource).length;
+
+  let officialVersionCount = 0;
+  let communityVersionCount = 0;
+  let otherVersionCount = 0;
+  for (const index of indexes) {
+    const source = index.source ?? MarketplaceOfficialSource;
+    if (source === MarketplaceOfficialSource) {
+      officialVersionCount += 1;
+    } else if (source === MarketplaceCommunitySource) {
+      communityVersionCount += 1;
+    } else {
+      otherVersionCount += 1;
+    }
+  }
 
   return AdminPluginsListResponseSchema.parse({
     summary: {
       totalPlugins: list.length,
       toolCount,
       moderationCount,
-      officialCount,
-      communityCount,
       totalVersions: indexes.length,
+      officialVersionCount,
+      communityVersionCount,
+      otherVersionCount,
       totalDownloads: downloadStats.totalDownloads,
       downloads7d: downloadStats.downloads7d,
       downloads30d: downloadStats.downloads30d,
@@ -229,6 +234,8 @@ export const getAdminPluginList = async (): Promise<AdminPluginsListResponse> =>
 
 /**
  * 读取管理台单个插件的详细内容：全部版本元信息、指定版本完整 manifest 及按日下载趋势。
+ * 当目标版本的 S3 manifest 损坏或缺失时，返回降级结构（manifest=null + manifestLoadError），
+ * 确保管理员仍可查看版本列表与下载量并安全删除损坏版本。
  */
 export const getAdminPluginDetail = async ({
   pluginId,
@@ -254,26 +261,38 @@ export const getAdminPluginDetail = async ({
     return null;
   }
 
-  const [manifest, downloads] = await Promise.all([
-    pluginRepo.getToolManifest(targetIndex),
+  const [manifestResult, downloads] = await Promise.all([
+    pluginRepo
+      .getToolManifest(targetIndex)
+      .then((manifest) => ({ manifest, error: undefined }))
+      .catch((error: unknown) => {
+        logger.warning('Admin detail failed to load plugin manifest', {
+          pluginId: targetIndex.pluginId,
+          version: targetIndex.version,
+          type: targetIndex.type,
+          error
+        });
+        return {
+          manifest: null,
+          error: error instanceof Error ? error.message : 'Failed to load manifest'
+        };
+      }),
     getPluginDownloadStats({ pluginId, type, days: 30 })
   ]);
 
-  const normalizedReadmeUrls = manifest.readmeUrls
-    ? Object.fromEntries(
-        Object.entries(manifest.readmeUrls).filter(
-          (entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0
+  let normalizedManifest: AdminPluginManifestDetail | null = null;
+  if (manifestResult.manifest) {
+    const manifest = manifestResult.manifest;
+    const normalizedReadmeUrls = manifest.readmeUrls
+      ? Object.fromEntries(
+          Object.entries(manifest.readmeUrls).filter(
+            (entry): entry is [string, string] =>
+              typeof entry[1] === 'string' && entry[1].length > 0
+          )
         )
-      )
-    : undefined;
+      : undefined;
 
-  return AdminPluginDetailResponseSchema.parse({
-    pluginId,
-    type,
-    latestVersion: latestIndex.version,
-    selectedVersion: targetIndex.version,
-    versions: sortedIndexes.map(toVersionSummary),
-    manifest: {
+    normalizedManifest = {
       type: manifest.type,
       pluginId: manifest.pluginId,
       version: manifest.version,
@@ -291,7 +310,17 @@ export const getAdminPluginDetail = async ({
       createTime: manifest.createTime.toISOString(),
       updateTime: manifest.updateTime.toISOString(),
       tool: manifest.tool
-    },
+    };
+  }
+
+  return AdminPluginDetailResponseSchema.parse({
+    pluginId,
+    type,
+    latestVersion: latestIndex.version,
+    selectedVersion: targetIndex.version,
+    versions: sortedIndexes.map(toVersionSummary),
+    manifest: normalizedManifest,
+    ...(manifestResult.error ? { manifestLoadError: manifestResult.error } : {}),
     downloads
   });
 };

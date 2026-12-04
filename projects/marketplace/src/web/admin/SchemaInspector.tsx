@@ -15,7 +15,7 @@ import {
 } from '@chakra-ui/react';
 import MyTag from '@fastgpt/web/components/common/Tag';
 import MyIcon from '@fastgpt/web/components/common/Icon';
-import { extractJsonSchemaFields } from './utils';
+import { extractJsonSchemaFields, hasMeaningfulSchema } from './utils';
 
 type SchemaInspectorProps = {
   label: string;
@@ -35,10 +35,12 @@ const SchemaInspector = ({
   accentTagColor = 'blue',
   onCopy
 }: SchemaInspectorProps) => {
-  const [showRaw, setShowRaw] = useState(false);
+  // 绑定当前展开原始视图的 schema 引用，切换插件或版本导致 schema 变更时自动回到字段视图。
+  const [rawViewSchema, setRawViewSchema] = useState<unknown>(null);
+  const showRaw = rawViewSchema !== null && rawViewSchema === schema;
 
   const fields = useMemo(() => extractJsonSchemaFields(schema), [schema]);
-  const hasSchema = schema !== undefined && schema !== null;
+  const hasSchema = hasMeaningfulSchema(schema);
   const rawJson = useMemo(
     () => (hasSchema ? JSON.stringify(schema, null, 2) : ''),
     [hasSchema, schema]
@@ -80,7 +82,11 @@ const SchemaInspector = ({
         {hasSchema && (
           <Flex alignItems={'center'} gap={1.5}>
             {fields.length > 0 && (
-              <Button size={'xs'} variant={'whiteBase'} onClick={() => setShowRaw((prev) => !prev)}>
+              <Button
+                size={'xs'}
+                variant={'whiteBase'}
+                onClick={() => setRawViewSchema(showRaw ? null : schema)}
+              >
                 {showRaw ? '字段视图' : '原始 JSON'}
               </Button>
             )}

@@ -7,9 +7,7 @@ const repoMocks = vi.hoisted(() => ({
 
 const downloadMocks = vi.hoisted(() => ({
   getAdminDownloadStats: vi.fn(),
-  getPluginDownloadStats: vi.fn(),
-  getPluginDownloadStatKey: ({ type, pluginId }: { type: string; pluginId: string }) =>
-    `${type}:${pluginId}`
+  getPluginDownloadStats: vi.fn()
 }));
 
 const s3Mocks = vi.hoisted(() => ({
@@ -21,40 +19,29 @@ const s3Mocks = vi.hoisted(() => ({
 }));
 
 const loggerMocks = vi.hoisted(() => ({
+  debug: vi.fn(),
+  info: vi.fn(),
   warning: vi.fn(),
   error: vi.fn()
 }));
 
-const compareVersions = (a: string, b: string) => {
-  const aParts = a.split(/[.-]/).map((item) => Number(item));
-  const bParts = b.split(/[.-]/).map((item) => Number(item));
-  const maxLength = Math.max(aParts.length, bParts.length);
-
-  for (let index = 0; index < maxLength; index++) {
-    const aPart = aParts[index] ?? 0;
-    const bPart = bParts[index] ?? 0;
-    if (Number.isNaN(aPart) || Number.isNaN(bPart)) return a.localeCompare(b);
-    if (aPart !== bPart) return aPart - bPart;
-  }
-
-  return 0;
-};
-
-vi.mock('../../../src/service/plugin/repo', () => ({
-  compareVersions,
-  pluginRepo: repoMocks
-}));
+vi.mock('../../../src/service/plugin/repo', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/service/plugin/repo')>();
+  return {
+    ...actual,
+    pluginRepo: repoMocks
+  };
+});
 
 vi.mock('../../../src/service/downloadCount', () => downloadMocks);
 vi.mock('../../../src/service/s3', () => s3Mocks);
-vi.mock('../../../src/service/logger', () => ({
-  LogCategories: {
-    MODULE: {
-      API: 'api'
-    }
-  },
-  getLogger: () => loggerMocks
-}));
+vi.mock('../../../src/service/logger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/service/logger')>();
+  return {
+    ...actual,
+    getLogger: () => loggerMocks
+  };
+});
 
 const createIndex = ({
   type = 'tool',
@@ -93,11 +80,12 @@ describe('admin plugin data service', () => {
     loggerMocks.error.mockReset();
   });
 
-  it('aggregates tool and moderation plugins, sorts versions descending, and tolerates manifest errors', async () => {
+  it('aggregates tool and moderation plugins, counts versions by source, sorts versions descending, and tolerates manifest errors', async () => {
     const toolV1 = createIndex({
       type: 'tool',
       pluginId: 'search-suite',
       version: '1.0.0',
+      source: 'community',
       createTime: new Date('2026-01-01T00:00:00.000Z'),
       updateTime: new Date('2026-01-02T00:00:00.000Z')
     });
@@ -105,6 +93,7 @@ describe('admin plugin data service', () => {
       type: 'tool',
       pluginId: 'search-suite',
       version: '2.1.0',
+      source: 'official',
       createTime: new Date('2026-02-01T00:00:00.000Z'),
       updateTime: new Date('2026-02-05T00:00:00.000Z')
     });
@@ -120,7 +109,7 @@ describe('admin plugin data service', () => {
       type: 'tool',
       pluginId: 'broken-tool',
       version: '1.0.0',
-      source: 'official'
+      source: 'partner'
     });
 
     repoMocks.listAllToolIndexes.mockResolvedValue([toolV1, toolV2, moderationV1, brokenPlugin]);
@@ -132,6 +121,8 @@ describe('admin plugin data service', () => {
         if (index.pluginId === 'search-suite') {
           return {
             ...toolV2,
+            // 故意让 manifest.source 与索引 source 不一致，验证列表项以权威索引为准
+            source: 'community',
             downloadObjectKey: 'pkgs/official/search-suite@2.1.0@etag-2.1.0.pkg',
             downloadUrl: 'https://cdn.example.com/search-suite-2.1.0.pkg',
             size: 4096,
@@ -190,9 +181,10 @@ describe('admin plugin data service', () => {
       totalPlugins: 3,
       toolCount: 2,
       moderationCount: 1,
-      officialCount: 2,
-      communityCount: 1,
       totalVersions: 4,
+      officialVersionCount: 1,
+      communityVersionCount: 2,
+      otherVersionCount: 1,
       totalDownloads: 165,
       downloads7d: 23,
       downloads30d: 80
@@ -207,6 +199,8 @@ describe('admin plugin data service', () => {
     expect(result.list[0]).toMatchObject({
       pluginId: 'search-suite',
       type: 'tool',
+      source: 'official',
+      sources: ['official', 'community'],
       latestVersion: '2.1.0',
       versionCount: 2,
       isToolset: true,
@@ -222,6 +216,7 @@ describe('admin plugin data service', () => {
 
     expect(result.list[2]).toMatchObject({
       pluginId: 'broken-tool',
+      source: 'partner',
       manifestLoadError: 'S3 object missing',
       downloadUrl: 'https://cdn.example.com/pkgs/broken-tool/1.0.0.pkg'
     });
@@ -262,11 +257,48 @@ describe('admin plugin data service', () => {
     expect(detail?.latestVersion).toBe('2.0.0');
     expect(detail?.selectedVersion).toBe('1.0.0');
     expect(detail?.versions.map((v) => v.version)).toEqual(['2.0.0', '1.0.0']);
-    expect(detail?.manifest.readmeUrls).toEqual({
+    expect(detail?.manifest?.readmeUrls).toEqual({
       en: 'https://cdn.example.com/README.en.md'
     });
+    expect(detail?.manifestLoadError).toBeUndefined();
     expect(detail?.downloads.total).toBe(33);
     expect(repoMocks.getToolManifest).toHaveBeenCalledWith(v1);
+  });
+
+  it('degrades gracefully with manifest=null when S3 manifest is corrupted or missing', async () => {
+    const v1 = createIndex({ pluginId: 'broken-tool', version: '1.0.0' });
+    const v2 = createIndex({ pluginId: 'broken-tool', version: '2.0.0' });
+    repoMocks.listAllToolIndexes.mockResolvedValue([v1, v2]);
+    repoMocks.getToolManifest.mockRejectedValue(new Error('NoSuchKey: manifest.json'));
+    downloadMocks.getPluginDownloadStats.mockResolvedValue({
+      total: 10,
+      last7d: 1,
+      last30d: 4,
+      daily: [{ date: '2026-02-05', count: 1 }]
+    });
+
+    const { getAdminPluginDetail } = await import('../../../src/service/admin/data');
+    const detail = await getAdminPluginDetail({
+      pluginId: 'broken-tool',
+      type: 'tool',
+      version: '2.0.0'
+    });
+
+    expect(detail).toMatchObject({
+      pluginId: 'broken-tool',
+      type: 'tool',
+      latestVersion: '2.0.0',
+      selectedVersion: '2.0.0',
+      manifest: null,
+      manifestLoadError: 'NoSuchKey: manifest.json',
+      downloads: {
+        total: 10,
+        last7d: 1,
+        last30d: 4
+      }
+    });
+    expect(detail?.versions.map((v) => v.version)).toEqual(['2.0.0', '1.0.0']);
+    expect(loggerMocks.warning).toHaveBeenCalledTimes(1);
   });
 
   it('returns null when plugin or requested version does not exist', async () => {

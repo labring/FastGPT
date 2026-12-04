@@ -1,5 +1,73 @@
-export const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+import { isPlainRecord, parseStringArray } from '@/global/admin/type';
+
+export { isPlainRecord, parseStringArray };
+
+export type SortOption = 'downloads' | 'downloads7d' | 'updated' | 'versions' | 'pluginId';
+
+const SORT_OPTION_SET: ReadonlySet<string> = new Set<SortOption>([
+  'downloads',
+  'downloads7d',
+  'updated',
+  'versions',
+  'pluginId'
+]);
+
+export const isSortOption = (value: string): value is SortOption => SORT_OPTION_SET.has(value);
+
+/**
+ * 校验外部链接协议，仅放行 http: 与 https:，阻断 javascript:/data:/vbscript: 等危险协议。
+ */
+export const getSafeHttpUrl = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * 判断 JSON Schema 是否存在实质定义：排除 null/undefined 与空对象 {}（如 moderation 常见的 secretSchema: {}）。
+ */
+export const hasMeaningfulSchema = (schema: unknown): boolean => {
+  if (schema === undefined || schema === null) return false;
+  if (isPlainRecord(schema) && Object.keys(schema).length === 0) return false;
+  return true;
+};
+
+export const readSessionStorage = (key: string): string | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+
+export const writeSessionStorage = (key: string, value: string): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(key, value);
+  } catch {
+    // 存储受限的隐私模式或沙箱 iframe 下静默降级为仅内存态保存。
+  }
+};
+
+export const removeSessionStorage = (key: string): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(key);
+  } catch {
+    // 忽略存储受限异常
+  }
+};
 
 export const formatBytes = (bytes: number): string => {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -85,7 +153,7 @@ const formatSchemaType = (schema: Record<string, unknown>): string => {
     return schema.type;
   }
   if (Array.isArray(schema.type)) {
-    return schema.type.filter((item): item is string => typeof item === 'string').join(' | ');
+    return parseStringArray(schema.type).join(' | ');
   }
   if (Array.isArray(schema.anyOf)) return 'anyOf';
   if (Array.isArray(schema.oneOf)) return 'oneOf';
@@ -95,11 +163,7 @@ const formatSchemaType = (schema: Record<string, unknown>): string => {
 export const extractJsonSchemaFields = (schema: unknown): JsonSchemaFieldSummary[] => {
   if (!isPlainRecord(schema) || !isPlainRecord(schema.properties)) return [];
 
-  const requiredSet = new Set(
-    Array.isArray(schema.required)
-      ? schema.required.filter((item): item is string => typeof item === 'string')
-      : []
-  );
+  const requiredSet = new Set(parseStringArray(schema.required));
 
   return Object.entries(schema.properties).map(([key, rawProp]) => {
     if (!isPlainRecord(rawProp)) {
@@ -159,8 +223,5 @@ export const extractChildTools = (tool: Record<string, unknown>): ParsedChildToo
 export const getSearchableText = (value: unknown): string => {
   if (typeof value === 'string') return value.toLowerCase();
   if (!isPlainRecord(value)) return '';
-  return Object.values(value)
-    .filter((item): item is string => typeof item === 'string')
-    .join(' ')
-    .toLowerCase();
+  return parseStringArray(Object.values(value)).join(' ').toLowerCase();
 };

@@ -34,13 +34,12 @@ import {
   MarketplaceOfficialSource
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import type { SystemPluginToolTagType } from '@fastgpt/global/core/plugin/type';
-import { serviceSideProps } from '@/web/common/i18n/utils';
 import type {
   AdminPluginDetailResponse,
   AdminPluginListItem,
   AdminPluginType,
   AdminPluginsListResponse
-} from '@/service/admin/type';
+} from '@/global/admin/type';
 import {
   AdminApiError,
   buildAdminApiUrl,
@@ -58,14 +57,18 @@ import {
   formatBytes,
   formatDateTime,
   formatNumber,
-  getSearchableText
+  getSearchableText,
+  isSortOption,
+  readSessionStorage,
+  removeSessionStorage,
+  writeSessionStorage,
+  type SortOption
 } from '@/web/admin/utils';
 
 const ADMIN_TOKEN_STORAGE_KEY = 'fastgpt_marketplace_admin_token';
 
 type TypeFilter = 'all' | AdminPluginType;
-type SourceFilter = 'all' | 'official' | 'community';
-type SortOption = 'downloads' | 'downloads7d' | 'updated' | 'versions' | 'pluginId';
+type SourceFilter = 'all' | string;
 
 type SelectedPluginState = {
   pluginId: string;
@@ -148,30 +151,46 @@ const MarketplaceAdminPage = () => {
 
   const listAbortRef = useRef<AbortController | null>(null);
   const detailAbortRef = useRef<AbortController | null>(null);
+  const selectedPluginRef = useRef<SelectedPluginState | null>(null);
 
-  const clearSession = useCallback((message?: string) => {
-    listAbortRef.current?.abort();
-    detailAbortRef.current?.abort();
-    if (typeof window !== 'undefined') {
-      window.sessionStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
-    }
-    setToken('');
-    setPluginsData(null);
-    setSelectedPlugin(null);
-    setPluginDetail(null);
-    setDeleteTarget(null);
-    setAuthError(message ?? null);
+  const updateSelectedPlugin = useCallback((next: SelectedPluginState | null) => {
+    selectedPluginRef.current = next;
+    setSelectedPlugin(next);
   }, []);
 
+  const clearSession = useCallback(
+    (message?: string) => {
+      listAbortRef.current?.abort();
+      detailAbortRef.current?.abort();
+      removeSessionStorage(ADMIN_TOKEN_STORAGE_KEY);
+      setToken('');
+      setPluginsData(null);
+      updateSelectedPlugin(null);
+      setPluginDetail(null);
+      setDetailError(null);
+      setDeleteTarget(null);
+      setAuthError(message ?? null);
+    },
+    [updateSelectedPlugin]
+  );
+
+  const handleUnauthorizedError = useCallback(
+    (error: unknown, message = 'Token 已失效，请重新登录。') => {
+      if (error instanceof AdminApiError && error.status === 401) {
+        clearSession(message);
+        return true;
+      }
+      return false;
+    },
+    [clearSession]
+  );
+
   const loadPlugins = useCallback(
-    async (activeToken: string, options?: { silent?: boolean }) => {
+    async (activeToken: string) => {
       listAbortRef.current?.abort();
       const controller = new AbortController();
       listAbortRef.current = controller;
-
-      if (!options?.silent) {
-        setIsLoadingList(true);
-      }
+      setIsLoadingList(true);
 
       try {
         const result = await fetchAdminPlugins({
@@ -185,8 +204,7 @@ const MarketplaceAdminPage = () => {
         return result;
       } catch (error) {
         if (controller.signal.aborted) return null;
-        if (error instanceof AdminApiError && error.status === 401) {
-          clearSession('Token 无效或已失效，请重新输入服务端 AUTH_TOKEN。');
+        if (handleUnauthorizedError(error, 'Token 无效或已失效，请重新输入服务端 AUTH_TOKEN。')) {
           return null;
         }
         toast({
@@ -200,7 +218,7 @@ const MarketplaceAdminPage = () => {
         }
       }
     },
-    [basePath, clearSession, toast]
+    [basePath, handleUnauthorizedError, toast]
   );
 
   // 页面初始化：尝试从 sessionStorage 恢复 token，并拉取标签字典
@@ -214,17 +232,10 @@ const MarketplaceAdminPage = () => {
       .catch(() => {});
 
     void (async () => {
-      const storedToken =
-        typeof window !== 'undefined'
-          ? window.sessionStorage.getItem(ADMIN_TOKEN_STORAGE_KEY)
-          : null;
-
-      if (!storedToken) {
-        if (active) setIsCheckingSession(false);
-        return;
-      }
-
       try {
+        const storedToken = readSessionStorage(ADMIN_TOKEN_STORAGE_KEY);
+        if (!storedToken) return;
+
         const result = await loadPlugins(storedToken);
         if (active && result) {
           setToken(storedToken);
@@ -254,9 +265,7 @@ const MarketplaceAdminPage = () => {
 
     try {
       const result = await fetchAdminPlugins({ token: trimmed, basePath });
-      if (typeof window !== 'undefined') {
-        window.sessionStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, trimmed);
-      }
+      writeSessionStorage(ADMIN_TOKEN_STORAGE_KEY, trimmed);
       setToken(trimmed);
       setPluginsData(result);
       setTokenInput('');
@@ -307,10 +316,7 @@ const MarketplaceAdminPage = () => {
         setPluginDetail(detail);
       } catch (error) {
         if (controller.signal.aborted) return;
-        if (error instanceof AdminApiError && error.status === 401) {
-          clearSession('Token 已失效，请重新登录。');
-          return;
-        }
+        if (handleUnauthorizedError(error)) return;
         setDetailError(error instanceof Error ? error.message : '加载插件详情失败');
       } finally {
         if (detailAbortRef.current === controller) {
@@ -318,18 +324,19 @@ const MarketplaceAdminPage = () => {
         }
       }
     },
-    [basePath, clearSession]
+    [basePath, handleUnauthorizedError]
   );
 
   const handleOpenDetail = useCallback(
     (item: AdminPluginListItem, version?: string) => {
       const targetVersion = version ?? item.latestVersion;
-      setSelectedPlugin({
+      updateSelectedPlugin({
         pluginId: item.pluginId,
         type: item.type,
         version: targetVersion
       });
       setPluginDetail(null);
+      setDetailError(null);
       if (token) {
         void loadPluginDetail({
           activeToken: token,
@@ -339,45 +346,48 @@ const MarketplaceAdminPage = () => {
         });
       }
     },
-    [loadPluginDetail, token]
+    [loadPluginDetail, token, updateSelectedPlugin]
   );
 
   const handleSelectDetailVersion = useCallback(
     (version: string) => {
-      if (!selectedPlugin || !token) return;
-      setSelectedPlugin((prev) => (prev ? { ...prev, version } : prev));
+      const current = selectedPluginRef.current;
+      if (!current || !token) return;
+      updateSelectedPlugin({ ...current, version });
+      // 切换版本时立即清空旧版本详情，防止请求进行中或失败时仍展示旧版本内容与删除按钮。
+      setPluginDetail(null);
+      setDetailError(null);
       void loadPluginDetail({
         activeToken: token,
-        pluginId: selectedPlugin.pluginId,
-        type: selectedPlugin.type,
+        pluginId: current.pluginId,
+        type: current.type,
         version
       });
     },
-    [loadPluginDetail, selectedPlugin, token]
+    [loadPluginDetail, token, updateSelectedPlugin]
   );
 
   const handleCloseDetail = useCallback(() => {
     detailAbortRef.current?.abort();
-    setSelectedPlugin(null);
+    updateSelectedPlugin(null);
     setPluginDetail(null);
     setDetailError(null);
-  }, []);
+  }, [updateSelectedPlugin]);
 
   const handleRefreshCache = async () => {
     if (!token) return;
     setIsRefreshingCache(true);
     try {
       await refreshAdminCache({ token, basePath });
-      await loadPlugins(token);
-      toast({
-        status: 'success',
-        title: '已刷新市场缓存并同步最新数据'
-      });
-    } catch (error) {
-      if (error instanceof AdminApiError && error.status === 401) {
-        clearSession('Token 已失效，请重新登录。');
-        return;
+      const refreshed = await loadPlugins(token);
+      if (refreshed) {
+        toast({
+          status: 'success',
+          title: '已刷新市场缓存并同步最新数据'
+        });
       }
+    } catch (error) {
+      if (handleUnauthorizedError(error)) return;
       toast({
         status: 'error',
         title: error instanceof Error ? error.message : '刷新缓存失败'
@@ -408,28 +418,31 @@ const MarketplaceAdminPage = () => {
       setDeleteTarget(null);
 
       const refreshed = await loadPlugins(token);
+      if (!refreshed) return;
 
-      // 若详情抽屉正展示被删插件，则同步刷新到剩余最新版本或在无剩余版本时关闭。
+      // 从 ref 读取最新选中的插件，避免异步刷新期间用户关闭或切换抽屉导致状态竞态。
+      const currentSelected = selectedPluginRef.current;
       if (
-        selectedPlugin &&
-        selectedPlugin.pluginId === target.pluginId &&
-        selectedPlugin.type === target.type
+        currentSelected &&
+        currentSelected.pluginId === target.pluginId &&
+        currentSelected.type === target.type
       ) {
-        const remaining = refreshed?.list.find(
+        const remaining = refreshed.list.find(
           (item) => item.pluginId === target.pluginId && item.type === target.type
         );
         if (!remaining) {
           handleCloseDetail();
         } else {
-          const nextVersion =
-            selectedPlugin.version === target.version
-              ? remaining.latestVersion
-              : selectedPlugin.version;
-          setSelectedPlugin({
+          const hasCurrentVersion = remaining.versions.some(
+            (ver) => ver.version === currentSelected.version
+          );
+          const nextVersion = hasCurrentVersion ? currentSelected.version : remaining.latestVersion;
+          updateSelectedPlugin({
             pluginId: remaining.pluginId,
             type: remaining.type,
             version: nextVersion
           });
+          setPluginDetail(null);
           void loadPluginDetail({
             activeToken: token,
             pluginId: remaining.pluginId,
@@ -439,10 +452,7 @@ const MarketplaceAdminPage = () => {
         }
       }
     } catch (error) {
-      if (error instanceof AdminApiError && error.status === 401) {
-        clearSession('Token 已失效，请重新登录。');
-        return;
-      }
+      if (handleUnauthorizedError(error)) return;
       toast({
         status: 'error',
         title: error instanceof Error ? error.message : '删除插件版本失败'
@@ -470,18 +480,45 @@ const MarketplaceAdminPage = () => {
     [toast]
   );
 
+  const sourceFilterOptions = useMemo(() => {
+    const baseOptions: Array<{ value: SourceFilter; label: string }> = [
+      { value: 'all', label: '全部来源' },
+      { value: MarketplaceOfficialSource, label: '官方' },
+      { value: MarketplaceCommunitySource, label: '社区' }
+    ];
+    const known = new Set(baseOptions.map((opt) => opt.value));
+    const extras = new Set<string>();
+
+    for (const item of pluginsData?.list ?? []) {
+      for (const source of item.sources) {
+        if (!known.has(source)) {
+          extras.add(source);
+        }
+      }
+    }
+
+    return [
+      ...baseOptions,
+      ...Array.from(extras)
+        .sort()
+        .map((source) => ({ value: source, label: source }))
+    ];
+  }, [pluginsData?.list]);
+
+  const effectiveSourceFilter = useMemo(
+    () =>
+      sourceFilterOptions.some((option) => option.value === sourceFilter) ? sourceFilter : 'all',
+    [sourceFilter, sourceFilterOptions]
+  );
+
   const filteredPlugins = useMemo(() => {
     const rawList = pluginsData?.list ?? [];
     const normalizedSearch = searchText.trim().toLowerCase();
 
     const filtered = rawList.filter((item) => {
       if (typeFilter !== 'all' && item.type !== typeFilter) return false;
-      if (sourceFilter !== 'all') {
-        if (sourceFilter === MarketplaceOfficialSource) {
-          if (item.source !== MarketplaceOfficialSource) return false;
-        } else if (item.source !== sourceFilter) {
-          return false;
-        }
+      if (effectiveSourceFilter !== 'all' && !item.sources.includes(effectiveSourceFilter)) {
+        return false;
       }
       if (normalizedSearch) {
         const haystack = [
@@ -518,7 +555,7 @@ const MarketplaceAdminPage = () => {
     });
 
     return sorted;
-  }, [pluginsData?.list, searchText, sortBy, sourceFilter, typeFilter]);
+  }, [effectiveSourceFilter, pluginsData?.list, searchText, sortBy, typeFilter]);
 
   const selectedSummaryItem = useMemo(() => {
     if (!selectedPlugin || !pluginsData) return null;
@@ -661,6 +698,15 @@ const MarketplaceAdminPage = () => {
   }
 
   const summary = pluginsData?.summary;
+  const versionSourceSubText = summary
+    ? [
+        `官方 ${summary.officialVersionCount}`,
+        `社区 ${summary.communityVersionCount}`,
+        summary.otherVersionCount > 0 ? `其他 ${summary.otherVersionCount}` : null
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '官方 0 · 社区 0';
 
   return (
     <>
@@ -761,12 +807,12 @@ const MarketplaceAdminPage = () => {
               <KpiCard
                 label={'已发布版本数'}
                 value={formatNumber(summary?.totalVersions ?? 0)}
-                subText={`官方 ${summary?.officialCount ?? 0} · 社区 ${summary?.communityCount ?? 0}`}
+                subText={versionSourceSubText}
               />
               <KpiCard
                 label={'累计总下载量'}
                 value={formatNumber(summary?.totalDownloads ?? 0)}
-                subText={`近 30 天 ${formatNumber(summary?.downloads30d ?? 0)} 次`}
+                subText={`近 30 天 ${formatNumber(summary?.downloads30d ?? 0)} 次（含已下架插件历史）`}
                 accent={'primary.600'}
               />
               <KpiCard
@@ -881,24 +927,19 @@ const MarketplaceAdminPage = () => {
                   borderRadius={'md'}
                   border={'1px solid'}
                   borderColor={'myGray.200'}
+                  flexWrap={'wrap'}
                 >
-                  {(
-                    [
-                      { value: 'all', label: '全部来源' },
-                      { value: MarketplaceOfficialSource, label: '官方' },
-                      { value: MarketplaceCommunitySource, label: '社区' }
-                    ] as const
-                  ).map((option) => (
+                  {sourceFilterOptions.map((option) => (
                     <Button
                       key={option.value}
                       size={'xs'}
                       h={'26px'}
                       px={2.5}
                       borderRadius={'4px'}
-                      bg={sourceFilter === option.value ? 'white' : 'transparent'}
-                      color={sourceFilter === option.value ? 'myGray.900' : 'myGray.600'}
-                      boxShadow={sourceFilter === option.value ? 'xs' : 'none'}
-                      fontWeight={sourceFilter === option.value ? 'semibold' : 'normal'}
+                      bg={effectiveSourceFilter === option.value ? 'white' : 'transparent'}
+                      color={effectiveSourceFilter === option.value ? 'myGray.900' : 'myGray.600'}
+                      boxShadow={effectiveSourceFilter === option.value ? 'xs' : 'none'}
+                      fontWeight={effectiveSourceFilter === option.value ? 'semibold' : 'normal'}
                       _hover={{ color: 'myGray.900' }}
                       onClick={() => setSourceFilter(option.value)}
                     >
@@ -923,7 +964,11 @@ const MarketplaceAdminPage = () => {
                   fontSize={'xs'}
                   aria-label={'排序方式'}
                   value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as SortOption)}
+                  onChange={(e) => {
+                    if (isSortOption(e.target.value)) {
+                      setSortBy(e.target.value);
+                    }
+                  }}
                 >
                   <option value={'downloads'}>按总下载量排序</option>
                   <option value={'downloads7d'}>按近 7 天热度排序</option>
@@ -1046,9 +1091,11 @@ const MarketplaceAdminPage = () => {
                                     {item.pluginId}
                                   </Code>
                                   {item.author && (
-                                    <Text fontSize={'11px'} color={'myGray.500'} isTruncated>
-                                      by {item.author}
-                                    </Text>
+                                    <MyTooltip label={`by ${item.author}`} showOnlyWhenOverflow>
+                                      <Text fontSize={'11px'} color={'myGray.500'} isTruncated>
+                                        by {item.author}
+                                      </Text>
+                                    </MyTooltip>
                                   )}
                                 </Flex>
 
@@ -1184,6 +1231,7 @@ const MarketplaceAdminPage = () => {
       {/* 插件详情与版本管理抽屉 */}
       <PluginDetailDrawer
         isOpen={Boolean(selectedPlugin)}
+        selectedVersion={selectedPlugin?.version}
         summaryItem={selectedSummaryItem}
         detail={pluginDetail}
         isLoading={isLoadingDetail}
@@ -1205,13 +1253,5 @@ const MarketplaceAdminPage = () => {
     </>
   );
 };
-
-export async function getServerSideProps(content: any) {
-  return {
-    props: {
-      ...(await serviceSideProps(content, ['app', 'marketplace']))
-    }
-  };
-}
 
 export default MarketplaceAdminPage;

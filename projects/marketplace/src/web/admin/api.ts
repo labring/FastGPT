@@ -7,10 +7,12 @@ import {
 import {
   AdminPluginDetailResponseSchema,
   AdminPluginsListResponseSchema,
+  AdminRefreshResponseSchema,
   type AdminPluginDetailResponse,
   type AdminPluginType,
-  type AdminPluginsListResponse
-} from '@/service/admin/type';
+  type AdminPluginsListResponse,
+  type AdminRefreshResponse
+} from '@/global/admin/type';
 import z from 'zod';
 
 const ApiEnvelopeSchema = z.object({
@@ -152,22 +154,18 @@ export const deleteAdminPluginVersion = async ({
     schema: DeleteMarketplacePkgResponseSchema
   });
 
-const RefreshResponseSchema = z.object({
-  message: z.string().optional()
-});
-
 export const refreshAdminCache = async ({
   token,
   basePath
 }: {
   token: string;
   basePath?: string;
-}) =>
+}): Promise<AdminRefreshResponse> =>
   requestAdminJson({
     url: buildAdminApiUrl({ basePath, path: '/api/admin/refresh' }),
     token,
     method: 'POST',
-    schema: RefreshResponseSchema
+    schema: AdminRefreshResponseSchema
   });
 
 export const fetchAdminToolTags = async ({

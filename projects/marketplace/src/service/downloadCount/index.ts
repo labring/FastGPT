@@ -1,6 +1,12 @@
 import { MongoDownloadCount } from '../mongo/models/download';
 import type { pluginTypeEnum } from '../mongo/models/download';
 import type z from 'zod';
+import {
+  getPluginDownloadStatKey,
+  type AdminDownloadDailyPoint,
+  type AdminPluginDownloadsDetail,
+  type AdminPluginType
+} from '@/global/admin/type';
 import { getLogger, LogCategories } from '../logger';
 
 const logger = getLogger(LogCategories.MODULE.DOWNLOAD);
@@ -139,15 +145,77 @@ export const getDownloadCounts = async () => {
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const SUPPORTED_PLUGIN_TYPES: readonly AdminPluginType[] = ['tool', 'moderation'];
 
 const getUtcDayStart = (date: Date) =>
   new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
 
 const formatUtcDateKey = (date: Date) => date.toISOString().slice(0, 10);
 
-export type DownloadDailyPoint = {
-  date: string;
-  count: number;
+const buildDownloadWindows = ({ days = 30, now = new Date() }: { days?: number; now?: Date }) => {
+  const safeDays = Math.max(1, Math.floor(days));
+  const todayUtc = getUtcDayStart(now);
+  return {
+    safeDays,
+    since7d: new Date(todayUtc.getTime() - 6 * DAY_MS),
+    // 近 30 天口径固定为 30 个 UTC 自然日，不随趋势图 days 参数漂移。
+    since30d: new Date(todayUtc.getTime() - 29 * DAY_MS),
+    sinceDaily: new Date(todayUtc.getTime() - (safeDays - 1) * DAY_MS)
+  };
+};
+
+// 兼容历史缺失 type 字段的记录（在仅支持 tool 时期写入），同时避免全站汇总与日趋势过滤口径不一致。
+const buildAdminValidRecordMatch = () => ({
+  toolId: { $type: 'string', $ne: '' },
+  $or: [
+    { type: { $in: [...SUPPORTED_PLUGIN_TYPES] } },
+    { type: { $exists: false } },
+    { type: null }
+  ]
+});
+
+const buildPluginRecordMatch = ({ pluginId, type }: { pluginId: string; type: AdminPluginType }) =>
+  type === 'tool'
+    ? {
+        toolId: pluginId,
+        $or: [{ type: 'tool' }, { type: { $exists: false } }, { type: null }]
+      }
+    : {
+        type,
+        toolId: pluginId
+      };
+
+const aggregateDailyCounts = async ({
+  match,
+  sinceDaily
+}: {
+  match: Record<string, unknown>;
+  sinceDaily: Date;
+}): Promise<Map<string, number>> => {
+  const dailyRows = await MongoDownloadCount.aggregate<{
+    _id: string;
+    count: number;
+  }>([
+    {
+      $match: {
+        ...match,
+        time: { $gte: sinceDaily }
+      }
+    },
+    {
+      $group: {
+        _id: { $dateToString: { format: '%Y-%m-%d', date: '$time' } },
+        count: { $sum: '$downloadCount' }
+      }
+    }
+  ]);
+
+  const dailyCountMap = new Map<string, number>();
+  for (const row of dailyRows) {
+    if (!row._id) continue;
+    dailyCountMap.set(row._id, Number(row.count) || 0);
+  }
+  return dailyCountMap;
 };
 
 export type PluginDownloadStat = {
@@ -161,16 +229,10 @@ export type AdminDownloadStatsResult = {
   totalDownloads: number;
   downloads7d: number;
   downloads30d: number;
-  dailyDownloads: DownloadDailyPoint[];
+  dailyDownloads: AdminDownloadDailyPoint[];
 };
 
-export const getPluginDownloadStatKey = ({
-  type,
-  pluginId
-}: {
-  type: z.infer<typeof pluginTypeEnum>;
-  pluginId: string;
-}) => `${type}:${pluginId}`;
+export { getPluginDownloadStatKey };
 
 /**
  * 将按日聚合的稀疏下载计数补齐为连续 N 天的 UTC 日期序列（缺省补 0）。
@@ -183,10 +245,10 @@ export const buildDailyDownloadSeries = ({
   countByDate: Map<string, number>;
   days?: number;
   now?: Date;
-}): DownloadDailyPoint[] => {
-  const safeDays = Math.max(1, days);
+}): AdminDownloadDailyPoint[] => {
+  const safeDays = Math.max(1, Math.floor(days));
   const todayUtc = getUtcDayStart(now);
-  const points: DownloadDailyPoint[] = [];
+  const points: AdminDownloadDailyPoint[] = [];
 
   for (let offset = safeDays - 1; offset >= 0; offset--) {
     const day = new Date(todayUtc.getTime() - offset * DAY_MS);
@@ -210,21 +272,22 @@ export const getAdminDownloadStats = async ({
   days?: number;
   now?: Date;
 } = {}): Promise<AdminDownloadStatsResult> => {
-  const safeDays = Math.max(1, days);
-  const todayUtc = getUtcDayStart(now);
-  const since7d = new Date(todayUtc.getTime() - 6 * DAY_MS);
-  const since30d = new Date(todayUtc.getTime() - (safeDays - 1) * DAY_MS);
+  const { safeDays, since7d, since30d, sinceDaily } = buildDownloadWindows({ days, now });
+  const baseMatch = buildAdminValidRecordMatch();
 
-  const [perPluginRows, dailyRows] = await Promise.all([
+  const [perPluginRows, dailyCountMap] = await Promise.all([
     MongoDownloadCount.aggregate<{
-      _id: { type: z.infer<typeof pluginTypeEnum>; toolId: string };
+      _id: { type: AdminPluginType; toolId: string };
       total: number;
       last7d: number;
       last30d: number;
     }>([
       {
+        $match: baseMatch
+      },
+      {
         $group: {
-          _id: { type: '$type', toolId: '$toolId' },
+          _id: { type: { $ifNull: ['$type', 'tool'] }, toolId: '$toolId' },
           total: { $sum: '$downloadCount' },
           last7d: {
             $sum: {
@@ -239,22 +302,7 @@ export const getAdminDownloadStats = async ({
         }
       }
     ]),
-    MongoDownloadCount.aggregate<{
-      _id: string;
-      count: number;
-    }>([
-      {
-        $match: {
-          time: { $gte: since30d }
-        }
-      },
-      {
-        $group: {
-          _id: { $dateToString: { format: '%Y-%m-%d', date: '$time' } },
-          count: { $sum: '$downloadCount' }
-        }
-      }
-    ])
+    aggregateDailyCounts({ match: baseMatch, sinceDaily })
   ]);
 
   const byPlugin = new Map<string, PluginDownloadStat>();
@@ -276,12 +324,6 @@ export const getAdminDownloadStats = async ({
     totalDownloads += total;
     downloads7d += last7d;
     downloads30d += last30d;
-  }
-
-  const dailyCountMap = new Map<string, number>();
-  for (const row of dailyRows) {
-    if (!row._id) continue;
-    dailyCountMap.set(row._id, Number(row.count) || 0);
   }
 
   return {
@@ -307,16 +349,14 @@ export const getPluginDownloadStats = async ({
   now = new Date()
 }: {
   pluginId: string;
-  type: z.infer<typeof pluginTypeEnum>;
+  type: AdminPluginType;
   days?: number;
   now?: Date;
-}): Promise<PluginDownloadStat & { daily: DownloadDailyPoint[] }> => {
-  const safeDays = Math.max(1, days);
-  const todayUtc = getUtcDayStart(now);
-  const since7d = new Date(todayUtc.getTime() - 6 * DAY_MS);
-  const since30d = new Date(todayUtc.getTime() - (safeDays - 1) * DAY_MS);
+}): Promise<AdminPluginDownloadsDetail> => {
+  const { safeDays, since7d, since30d, sinceDaily } = buildDownloadWindows({ days, now });
+  const pluginMatch = buildPluginRecordMatch({ pluginId, type });
 
-  const [summaryRows, dailyRows] = await Promise.all([
+  const [summaryRows, dailyCountMap] = await Promise.all([
     MongoDownloadCount.aggregate<{
       _id: null;
       total: number;
@@ -324,10 +364,7 @@ export const getPluginDownloadStats = async ({
       last30d: number;
     }>([
       {
-        $match: {
-          type,
-          toolId: pluginId
-        }
+        $match: pluginMatch
       },
       {
         $group: {
@@ -346,32 +383,10 @@ export const getPluginDownloadStats = async ({
         }
       }
     ]),
-    MongoDownloadCount.aggregate<{
-      _id: string;
-      count: number;
-    }>([
-      {
-        $match: {
-          type,
-          toolId: pluginId,
-          time: { $gte: since30d }
-        }
-      },
-      {
-        $group: {
-          _id: { $dateToString: { format: '%Y-%m-%d', date: '$time' } },
-          count: { $sum: '$downloadCount' }
-        }
-      }
-    ])
+    aggregateDailyCounts({ match: pluginMatch, sinceDaily })
   ]);
 
   const summary = summaryRows[0];
-  const dailyCountMap = new Map<string, number>();
-  for (const row of dailyRows) {
-    if (!row._id) continue;
-    dailyCountMap.set(row._id, Number(row.count) || 0);
-  }
 
   return {
     total: Number(summary?.total) || 0,

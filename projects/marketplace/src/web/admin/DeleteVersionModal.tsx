@@ -2,7 +2,9 @@ import React from 'react';
 import { Box, Button, Code, Flex, ModalBody, ModalFooter, Text, VStack } from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import MyTag from '@fastgpt/web/components/common/Tag';
-import type { AdminPluginType } from '@/service/admin/type';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
+import { MarketplaceCommunitySource } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
+import type { AdminPluginType } from '@/global/admin/type';
 
 export type DeleteVersionTarget = {
   pluginId: string;
@@ -102,7 +104,7 @@ const DeleteVersionModal = ({
                     {target.type === 'moderation' ? '内容审核 (moderation)' : '系统工具 (tool)'}
                   </MyTag>
                   <MyTag
-                    colorSchema={target.source === 'community' ? 'green' : 'gray'}
+                    colorSchema={target.source === MarketplaceCommunitySource ? 'green' : 'gray'}
                     type={'borderFill'}
                   >
                     {target.source}
@@ -114,9 +116,11 @@ const DeleteVersionModal = ({
                   <Text color={'myGray.500'} flexShrink={0}>
                     ETag
                   </Text>
-                  <Text fontFamily={'mono'} color={'myGray.600'} isTruncated maxW={'260px'}>
-                    {target.etag}
-                  </Text>
+                  <MyTooltip label={target.etag} showOnlyWhenOverflow>
+                    <Text fontFamily={'mono'} color={'myGray.600'} isTruncated maxW={'260px'}>
+                      {target.etag}
+                    </Text>
+                  </MyTooltip>
                 </Flex>
               )}
             </VStack>
