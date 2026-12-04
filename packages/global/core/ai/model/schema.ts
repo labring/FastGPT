@@ -88,22 +88,12 @@ export type TTSModelPricingType = z.infer<typeof TTSModelPricingSchema>;
 export const TTSModelPricingInputSchema = z.union([
   TTSModelPricingSchema,
   z
-    .looseObject({
-      unitPrice: UnitModelPricingSchema.shape.unitPrice
-    })
-    .superRefine((val, ctx) => {
-      if (
-        val.type !== undefined ||
-        val.inputPrice !== undefined ||
-        val.outputPrice !== undefined ||
-        val.tiers !== undefined
-      ) {
-        ctx.addIssue({
-          code: 'custom',
-          message:
-            'Legacy TTS pricing only accepts unitPrice without type/inputPrice/outputPrice/tiers'
-        });
-      }
+    .object({
+      unitPrice: UnitModelPricingSchema.shape.unitPrice,
+      type: z.never().optional(),
+      inputPrice: z.never().optional(),
+      outputPrice: z.never().optional(),
+      tiers: z.never().optional()
     })
     .transform(({ unitPrice }) => ({
       type: 'characters' as const,

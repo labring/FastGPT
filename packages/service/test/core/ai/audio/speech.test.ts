@@ -141,6 +141,22 @@ describe('text2Speech', () => {
       expectedMessage: 'before speech.audio.done'
     },
     {
+      name: 'unterminated speech.audio.done at EOF without trailing newline',
+      ssePayload: [
+        `data: {"type":"speech.audio.delta","audio":"${Buffer.from('partial').toString('base64')}"}\n\n`,
+        `data: {"type":"speech.audio.done","usage":{"input_tokens":14,"output_tokens":35}}`
+      ].join(''),
+      expectedMessage: 'before speech.audio.done'
+    },
+    {
+      name: 'unterminated speech.audio.done at EOF with single newline and no blank-line delimiter',
+      ssePayload: [
+        `data: {"type":"speech.audio.delta","audio":"${Buffer.from('partial').toString('base64')}"}\n\n`,
+        `data: {"type":"speech.audio.done","usage":{"input_tokens":14,"output_tokens":35}}\n`
+      ].join(''),
+      expectedMessage: 'before speech.audio.done'
+    },
+    {
       name: 'speech.audio.done with empty audio',
       ssePayload: `data: {"type":"speech.audio.done","usage":{"input_tokens":21,"output_tokens":272}}\n\n`,
       expectedMessage: 'empty audio'

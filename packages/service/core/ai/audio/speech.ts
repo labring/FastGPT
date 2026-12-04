@@ -5,6 +5,7 @@ import type { TTSModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
 import { resolveTTSPricing } from '@fastgpt/global/core/ai/model/pricing';
 import type { TTSUpstreamUsageType } from '@fastgpt/global/core/ai/audio/type';
+import { createParser, type EventSourceMessage } from 'eventsource-parser';
 import z from 'zod';
 
 const TTSSSEEventSchema = z.object({
@@ -14,94 +15,6 @@ const TTSSSEEventSchema = z.object({
   message: z.string().optional(),
   error: z.union([z.string(), z.object({ message: z.string().optional() }).loose()]).optional()
 });
-
-/** 按 WHATWG EventSource 规范从字节流组帧，兼容 \r\n / \r / \n、多行 data: 与注释行。 */
-async function* iterateSseFrames(
-  readableStream: Readable
-): AsyncGenerator<{ event: string; data: string }> {
-  const decoder = new TextDecoder('utf-8');
-  let buffer = '';
-  let currentEvent = '';
-  let dataLines: string[] = [];
-
-  const flushFrame = () => {
-    if (dataLines.length === 0 && !currentEvent) return null;
-    const frame = {
-      event: currentEvent,
-      data: dataLines.join('\n')
-    };
-    currentEvent = '';
-    dataLines = [];
-    return frame;
-  };
-
-  const processLine = (line: string) => {
-    if (line === '') return flushFrame();
-    if (line.startsWith(':')) return null;
-
-    const colonIndex = line.indexOf(':');
-    const field = colonIndex === -1 ? line : line.slice(0, colonIndex);
-    let value = colonIndex === -1 ? '' : line.slice(colonIndex + 1);
-    if (value.startsWith(' ')) {
-      value = value.slice(1);
-    }
-
-    if (field === 'event') {
-      currentEvent = value;
-    } else if (field === 'data') {
-      dataLines.push(value);
-    }
-    return null;
-  };
-
-  const drainLines = (text: string, isFinal: boolean) => {
-    const lines: string[] = [];
-    let start = 0;
-    for (let i = 0; i < text.length; i++) {
-      const ch = text[i];
-      if (ch === '\n') {
-        lines.push(text.slice(start, i));
-        start = i + 1;
-      } else if (ch === '\r') {
-        if (i + 1 < text.length) {
-          lines.push(text.slice(start, i));
-          if (text[i + 1] === '\n') i++;
-          start = i + 1;
-        } else if (isFinal) {
-          lines.push(text.slice(start, i));
-          start = i + 1;
-        }
-      }
-    }
-    const rest = text.slice(start);
-    if (isFinal && rest.length > 0) {
-      lines.push(rest);
-      return { lines, rest: '' };
-    }
-    return { lines, rest };
-  };
-
-  for await (const chunk of readableStream) {
-    buffer += decoder.decode(chunk instanceof Uint8Array ? chunk : Buffer.from(String(chunk)), {
-      stream: true
-    });
-    const { lines, rest } = drainLines(buffer, false);
-    buffer = rest;
-    for (const line of lines) {
-      const frame = processLine(line);
-      if (frame) yield frame;
-    }
-  }
-
-  buffer += decoder.decode();
-  const { lines } = drainLines(buffer, true);
-  for (const line of lines) {
-    const frame = processLine(line);
-    if (frame) yield frame;
-  }
-  const trailing = flushFrame();
-  if (trailing) yield trailing;
-}
 
 /** 生产播报与模型探测共用的 TTS 请求入口，统一路由、超时、取消和无可用渠道错误。 */
 export const requestSpeech = async ({
@@ -214,7 +127,7 @@ export async function text2Speech({
     let upstreamUsage: TTSUpstreamUsageType | undefined;
     let receivedDone = false;
 
-    const processFrame = async (frame: { event: string; data: string }) => {
+    const processFrame = async (frame: EventSourceMessage) => {
       const payload = frame.data.trim();
       if (!payload) {
         if (frame.event === 'error') {
@@ -236,7 +149,7 @@ export async function text2Speech({
         throw new Error(frame.event === 'error' ? payload : 'Invalid TTS SSE event schema');
       }
       const event = parsed.data;
-      const eventType = event.type ?? (frame.event || undefined);
+      const eventType = event.type ?? frame.event;
 
       if (frame.event === 'error' || eventType === 'error' || event.error !== undefined) {
         const message =
@@ -267,9 +180,33 @@ export async function text2Speech({
       }
     };
 
+    // 复用标准 WHATWG EventSource 解析器：仅在空行边界派发事件，EOF 时丢弃未终止的残缺帧。
+    const pendingFrames: EventSourceMessage[] = [];
+    const parser = createParser({
+      onEvent: (event) => {
+        pendingFrames.push(event);
+      }
+    });
+    const decoder = new TextDecoder('utf-8');
+    const drainPendingFrames = async () => {
+      while (pendingFrames.length > 0) {
+        await processFrame(pendingFrames.shift()!);
+      }
+    };
+
     try {
-      for await (const frame of iterateSseFrames(readableStream)) {
-        await processFrame(frame);
+      for await (const chunk of readableStream) {
+        parser.feed(
+          decoder.decode(chunk instanceof Uint8Array ? chunk : Buffer.from(String(chunk)), {
+            stream: true
+          })
+        );
+        await drainPendingFrames();
+      }
+      const trailingText = decoder.decode();
+      if (trailingText) {
+        parser.feed(trailingText);
+        await drainPendingFrames();
       }
 
       const audioBuffer = Buffer.concat(chunks);

@@ -9,12 +9,17 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import type { ChannelDashboardSummary } from '@fastgpt/global/openapi/core/ai/model/channel/api';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
-import { calculateModelPrice } from '@fastgpt/global/core/ai/model/pricing';
 import type { ModelPricingType } from '@fastgpt/global/core/ai/model/schema';
 import { FixedTableLayout } from '@fastgpt/web/components/common/FixedTable';
 import type { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { HUGGING_FACE_ICON } from '@fastgpt/global/common/system/constants';
-import { calcAvgTps, getNextSortState, type SortDirection, type SortState } from './utils';
+import {
+  calcAvgTps,
+  calcDashboardSummaryPoints,
+  getNextSortState,
+  type SortDirection,
+  type SortState
+} from './utils';
 
 type DashboardDataEntry = {
   timestamp: number;
@@ -200,17 +205,7 @@ const DataTableComponent = ({
         }
 
         const modelPricing = modelPriceMap.get(item.model);
-        if (modelPricing) {
-          const { totalPoints } = calculateModelPrice({
-            config: modelPricing,
-            inputTokens: item.input_tokens,
-            outputTokens: item.output_tokens,
-            cacheReadTokens: item.cached_tokens,
-            cacheCreationTokens: item.cache_creation_tokens
-          });
-
-          existing.totalCost += totalPoints;
-        }
+        existing.totalCost += calcDashboardSummaryPoints({ modelPricing, summary: item });
 
         groupMap.set(groupKey, existing);
       });

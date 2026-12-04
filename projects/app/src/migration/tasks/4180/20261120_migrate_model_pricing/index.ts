@@ -47,6 +47,9 @@ export const migrateModelPricing = async (context: SystemMigrationContext) => {
   const initialFailures = await context.getFailedRecords();
   const sttFailures = new Map<string, SystemMigrationFailedRecord>();
   const ttsFailures = new Map<string, SystemMigrationFailedRecord>();
+  // 保留尚未在本轮重试中重新核验的阶段失败记录（如 llmTiers 或 LLM validation 失败），
+  // 避免前置音频阶段上报快照或提前中止时将其静默覆盖。
+  let deferredFailures: SystemMigrationFailedRecord[] = [];
   for (const failure of initialFailures) {
     if (
       failure.stageKey === 'stt' ||
@@ -58,8 +61,15 @@ export const migrateModelPricing = async (context: SystemMigrationContext) => {
       (failure.stageKey === 'validation' && failure.data.modelType === ModelTypeEnum.tts)
     ) {
       ttsFailures.set(String(failure.data.id), failure);
+    } else {
+      deferredFailures.push(failure);
     }
   }
+  const getUnresolvedFailures = () => [
+    ...sttFailures.values(),
+    ...ttsFailures.values(),
+    ...deferredFailures
+  ];
 
   /** 分批断点回填 STT / TTS 计价类型，维持跨阶段完整的未解决错误快照。 */
   const runAudioStage = async ({
@@ -67,18 +77,15 @@ export const migrateModelPricing = async (context: SystemMigrationContext) => {
     completedKey,
     modelType,
     failures,
-    otherFailures,
     backfillRecord
   }: {
     stageKey: 'stt' | 'tts';
     completedKey: 'sttCompleted' | 'ttsCompleted';
     modelType: ModelTypeEnum.stt | ModelTypeEnum.tts;
     failures: Map<string, SystemMigrationFailedRecord>;
-    otherFailures: Map<string, SystemMigrationFailedRecord>;
     backfillRecord: (id: string) => Promise<void>;
   }) => {
     const label = modelType.toUpperCase();
-    const allFailures = () => [...failures.values(), ...otherFailures.values()];
 
     await context.reportProgress({ key: stageKey, status: SystemMigrationStatusEnum.running });
 
@@ -113,7 +120,7 @@ export const migrateModelPricing = async (context: SystemMigrationContext) => {
     };
 
     for (const id of [...failures.keys()]) await processRecord(id);
-    await context.reportFailedRecords(allFailures());
+    await context.reportFailedRecords(getUnresolvedFailures());
 
     if (!checkpoint[completedKey]) {
       let cursor = checkpoint[stageKey]!;
@@ -140,11 +147,11 @@ export const migrateModelPricing = async (context: SystemMigrationContext) => {
           if (failures.size >= systemMigrationBatchSize * 10) {
             await context.fail({
               message: `Too many invalid ${label} pricing records`,
-              failedRecords: allFailures()
+              failedRecords: getUnresolvedFailures()
             });
           }
         }
-        await context.reportFailedRecords(allFailures());
+        await context.reportFailedRecords(getUnresolvedFailures());
         cursor = {
           ...cursor,
           lastId: String(records.at(-1)!._id),
@@ -162,7 +169,7 @@ export const migrateModelPricing = async (context: SystemMigrationContext) => {
       if (failures.size) {
         await context.fail({
           message: `Some ${label} pricing records require repair`,
-          failedRecords: allFailures()
+          failedRecords: getUnresolvedFailures()
         });
       }
 
@@ -171,7 +178,7 @@ export const migrateModelPricing = async (context: SystemMigrationContext) => {
     } else if (failures.size) {
       await context.fail({
         message: `Some ${label} pricing records require repair`,
-        failedRecords: allFailures()
+        failedRecords: getUnresolvedFailures()
       });
     }
 
@@ -188,7 +195,6 @@ export const migrateModelPricing = async (context: SystemMigrationContext) => {
     completedKey: 'sttCompleted',
     modelType: ModelTypeEnum.stt,
     failures: sttFailures,
-    otherFailures: ttsFailures,
     backfillRecord: backfillSTTPricingTypeRecord
   });
 
@@ -198,7 +204,6 @@ export const migrateModelPricing = async (context: SystemMigrationContext) => {
     completedKey: 'ttsCompleted',
     modelType: ModelTypeEnum.tts,
     failures: ttsFailures,
-    otherFailures: sttFailures,
     backfillRecord: backfillTTSPricingTypeRecord
   });
 
@@ -216,6 +221,10 @@ export const migrateModelPricing = async (context: SystemMigrationContext) => {
       message: 'Some LLM pricing tiers require repair',
       failedRecords: llmResult.failures
     });
+  }
+  if (deferredFailures.length > 0) {
+    deferredFailures = [];
+    await context.reportFailedRecords([]);
   }
   checkpoint = {
     ...checkpoint,

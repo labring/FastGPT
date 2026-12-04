@@ -229,6 +229,102 @@ describe('model dashboard cache pricing', () => {
       }
     }
   );
+
+  it.each([
+    {
+      name: 'character-priced system TTS',
+      scope: ModelScopeEnum.system,
+      pricing: { pricing: { type: 'characters', unitPrice: 15000 } } satisfies PriceType,
+      usage: { input_tokens: 1000, output_tokens: 0 },
+      expected: 15,
+      displayedTotal: 30
+    },
+    {
+      name: 'legacy character-priced system TTS without explicit type',
+      scope: ModelScopeEnum.system,
+      pricing: { pricing: { unitPrice: 15000 } } satisfies PriceType,
+      usage: { input_tokens: 1000, output_tokens: 0 },
+      expected: 15,
+      displayedTotal: 30
+    },
+    {
+      name: 'token-priced system TTS with split input/output rates',
+      scope: ModelScopeEnum.system,
+      pricing: {
+        pricing: { type: 'tokens', inputPrice: 600, outputPrice: 12000 }
+      } satisfies PriceType,
+      usage: { input_tokens: 1000, output_tokens: 2000 },
+      expected: 24.6,
+      displayedTotal: 49.2
+    },
+    {
+      name: 'team TTS remains free',
+      scope: ModelScopeEnum.team,
+      pricing: {
+        pricing: { type: 'tokens', inputPrice: 600, outputPrice: 12000 }
+      } satisfies PriceType,
+      usage: { input_tokens: 1000, output_tokens: 2000 },
+      expected: 0,
+      displayedTotal: 0
+    }
+  ])(
+    'keeps chart, model and channel totals consistent for $name',
+    ({ scope, pricing, usage, expected, displayedTotal }) => {
+      mocks.models = [
+        {
+          ...pricing,
+          model: 'tts-model',
+          provider: 'openai',
+          scope,
+          type: ModelTypeEnum.tts
+        }
+      ];
+      mocks.data = GetChannelDashboardResponseSchema.parse(
+        [1000, 4600].map((timestamp) => ({
+          timestamp,
+          summary: [
+            {
+              model: 'tts-model',
+              channel_id: 12,
+              request_count: 1,
+              ...usage
+            }
+          ]
+        }))
+      );
+
+      const render = (element: React.ReactElement) =>
+        new JSDOM(renderToStaticMarkup(React.createElement(ChakraProvider, { theme }, element)));
+      const chart = render(
+        React.createElement(ModelDashboard, { Tab: null, channelType: 'system' })
+      );
+      const costChart = chart.window.document.querySelector(
+        '[data-chart="config_model:aipoint_usage"]'
+      )!;
+      const points = z
+        .array(z.object({ totalCost: z.number() }))
+        .parse(JSON.parse(costChart.textContent!) as unknown);
+      expect(points.map(({ totalCost }) => totalCost)).toEqual([expected, expected]);
+      expect(Number(costChart.getAttribute('data-displayed-total'))).toBe(displayedTotal);
+      chart.window.close();
+
+      for (const byChannel of [false, true]) {
+        const table = render(
+          React.createElement(DataTableComponent, {
+            data: mocks.data,
+            filterProps: byChannel ? { model: 'tts-model' } : {},
+            channelList: [{ label: 'Channel', value: '12' }],
+            modelPriceMap: new Map(mocks.models.map((model) => [model.model, model])),
+            isLLMModel: () => false,
+            onViewDetail: vi.fn()
+          })
+        );
+        const cells = table.window.document.querySelectorAll('tbody tr td');
+        expect(Number(cells[byChannel ? 4 : 3].textContent)).toBe(displayedTotal);
+        table.window.close();
+      }
+    }
+  );
 });
 
 describe('model dashboard LLM TPS', () => {

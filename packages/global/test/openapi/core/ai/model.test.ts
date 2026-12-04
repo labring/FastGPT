@@ -14,7 +14,13 @@ import {
   ImportedSystemModelSchema,
   MyLLMModelItemSchema,
   PreviewImportFromChannelQuerySchema,
-  PreviewImportFromChannelResponseSchema
+  PreviewImportFromChannelResponseSchema,
+  type CreateModelBody,
+  type ImportFromChannelBody,
+  type ParsedCreateModelBody,
+  type ParsedImportFromChannelBody,
+  type ParsedUpdateModelBody,
+  type UpdateModelBody
 } from '../../../../openapi/core/ai/model/api';
 import { AIModelPath } from '../../../../openapi/core/ai/model';
 import { GetModelSummariesResponseSchema } from '../../../../openapi/core/ai/model/summary';
@@ -113,6 +119,30 @@ describe('admin system model API schemas', () => {
       name: 'TTS-1',
       config: { voices: [{ label: 'Alloy', value: 'alloy' }] }
     };
+
+    // 编译期校验：客户端请求体类型（z.input）接受旧版无 type 的字符计费入参，解析结果（z.output）归一化为 characters。
+    const legacyCreateBody = {
+      channelType: 'system',
+      modelData: { ...baseModel, pricing: { unitPrice: 15 } }
+    } satisfies CreateModelBody;
+    const legacyUpdateBody = {
+      modelId,
+      channelType: 'system',
+      modelData: { ...baseModel, pricing: { unitPrice: 15 } }
+    } satisfies UpdateModelBody;
+    const legacyImportBody = {
+      channelId: 1,
+      channelType: 'system',
+      models: [{ ...baseModel, pricing: { unitPrice: 15 } }]
+    } satisfies ImportFromChannelBody;
+
+    const parsedCreate: ParsedCreateModelBody = CreateModelBodySchema.parse(legacyCreateBody);
+    const parsedUpdate: ParsedUpdateModelBody = UpdateModelBodySchema.parse(legacyUpdateBody);
+    const parsedImport: ParsedImportFromChannelBody =
+      ImportFromChannelBodySchema.parse(legacyImportBody);
+    expect(parsedCreate.modelData.pricing).toEqual({ type: 'characters', unitPrice: 15 });
+    expect(parsedUpdate.modelData.pricing).toEqual({ type: 'characters', unitPrice: 15 });
+    expect(parsedImport.models[0]?.pricing).toEqual({ type: 'characters', unitPrice: 15 });
 
     for (const legacyPricing of [{ unitPrice: 15 }, { unitPrice: 15, extraLegacyField: 'drop' }]) {
       expect(
