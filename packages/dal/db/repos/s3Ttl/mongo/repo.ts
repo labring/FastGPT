@@ -13,7 +13,6 @@ import {
   ExtendS3TtlExpirationInputSchema,
   FindExpiredS3TtlInputSchema,
   FindPendingS3TtlKeysInputSchema,
-  MarkS3TtlMultipartInputSchema,
   S3_TTL_BATCH_KEYS_CHUNK_SIZE,
   S3MultipartUploadKeyInputSchema,
   S3TtlDomainSchema,
@@ -25,7 +24,6 @@ import {
   type ExtendS3TtlExpirationInput,
   type FindExpiredS3TtlInput,
   type FindPendingS3TtlKeysInput,
-  type MarkS3TtlMultipartInput,
   type S3MultipartFinalizeStatus,
   type S3MultipartUploadKeyInput,
   type S3TtlDomainDTO,
@@ -135,10 +133,12 @@ export class MongoS3TtlRepository
   }: ExtendS3TtlExpirationInput & { tx?: DbSession }): Promise<void> {
     const txOpts = this.txOpts(tx);
     const parsed = ExtendS3TtlExpirationInputSchema.parse(input);
+    // 仅作用于非分片对象 TTL，避免与同 key 残留的分片 Abort TTL 互相干扰。
     await this.model.updateOne(
       {
         bucketName: parsed.bucketName,
-        minioKey: parsed.minioKey
+        minioKey: parsed.minioKey,
+        multipart: { $exists: false }
       },
       {
         $max: { expiredTime: parsed.expiredTime }
@@ -175,34 +175,6 @@ export class MongoS3TtlRepository
       )
       .lean();
     return this.parseRow(updated);
-  }
-
-  async markMultipartUploadById({
-    tx,
-    ...input
-  }: MarkS3TtlMultipartInput & { tx?: DbSession }): Promise<boolean> {
-    const txOpts = this.txOpts(tx);
-    const parsed = MarkS3TtlMultipartInputSchema.parse(input);
-    const oid = this.tryOid(parsed.id);
-    if (!oid) {
-      return false;
-    }
-    const result = await this.model.updateOne(
-      { _id: oid },
-      { $set: { multipart: { uploadId: parsed.uploadId } } },
-      txOpts
-    );
-    return result.matchedCount > 0;
-  }
-
-  async clearMultipartMarkerById({ id, tx }: S3TtlIdParams): Promise<boolean> {
-    const txOpts = this.txOpts(tx);
-    const oid = this.tryOid(id);
-    if (!oid) {
-      return false;
-    }
-    const result = await this.model.updateOne({ _id: oid }, { $unset: { multipart: 1 } }, txOpts);
-    return result.matchedCount > 0;
   }
 
   async finalizeMultipartUpload({
@@ -339,10 +311,12 @@ export class MongoS3TtlRepository
   async deleteByKey({ tx, ...input }: S3TtlKeyInput & { tx?: DbSession }): Promise<number> {
     const txOpts = this.txOpts(tx);
     const parsed = S3TtlKeyInputSchema.parse(input);
+    // 严格限定非分片对象 TTL，防止残留的分片 Abort TTL 在业务转正时被误选，导致对象 TTL 遗留误删已转正归档。
     return this.deleteOneCount(
       {
         bucketName: parsed.bucketName,
-        minioKey: parsed.minioKey
+        minioKey: parsed.minioKey,
+        multipart: { $exists: false }
       },
       txOpts
     );
@@ -363,7 +337,8 @@ export class MongoS3TtlRepository
       txOpts,
       buildFilter: (minioKeyFilter) => ({
         bucketName: parsed.bucketName,
-        minioKey: minioKeyFilter
+        minioKey: minioKeyFilter,
+        multipart: { $exists: false }
       })
     });
   }

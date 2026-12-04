@@ -415,31 +415,56 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
     expect(inserted.expiredTime).toEqual(now);
   });
 
-  it('handles markMultipartUploadById, clearMultipartMarkerById, and all 4 finalizeMultipartUpload states', async () => {
-    const doc = await repo.create({
+  it('isolates object TTL deleteByKey, deleteByKeys, and extendExpirationUpsert from coexisting multipart abort rows', async () => {
+    const bucketName = 'fastgpt-private';
+    const key = 'sandbox/archive-v2/sb-1/gen-1.tar.zst';
+    const t1 = new Date('2026-06-01T01:00:00.000Z');
+    const t2 = new Date('2026-06-01T03:00:00.000Z');
+
+    // 先插入 multipart abort 记录，再插入对象 TTL，确保即使 Mongo 按插入顺序扫描也不会误删 multipart 记录。
+    const multipartDoc = await repo.create({
+      bucketName,
+      minioKey: key,
+      expiredTime: t1,
+      multipart: { uploadId: 'u-lingering' }
+    });
+    const objectDoc = await repo.create({
+      bucketName,
+      minioKey: key,
+      expiredTime: t1
+    });
+
+    await repo.extendExpirationUpsert({ bucketName, minioKey: key, expiredTime: t2 });
+    const afterExtend = await findS3TtlRowsByKey({ bucketName, minioKey: key });
+    expect(afterExtend).toHaveLength(2);
+    expect(afterExtend.find((row) => String(row._id) === objectDoc._id)?.expiredTime).toEqual(t2);
+    expect(afterExtend.find((row) => String(row._id) === multipartDoc._id)?.expiredTime).toEqual(
+      t1
+    );
+
+    // deleteByKey 必须只删对象 TTL，保留残留的 multipart abort 记录。
+    expect(await repo.deleteByKey({ bucketName, minioKey: key })).toBe(1);
+    const afterDeleteKey = await findS3TtlRowsByKey({ bucketName, minioKey: key });
+    expect(afterDeleteKey).toHaveLength(1);
+    expect(String(afterDeleteKey[0]._id)).toBe(multipartDoc._id);
+    expect(afterDeleteKey[0].multipart).toEqual({ uploadId: 'u-lingering' });
+
+    // deleteByKeys 同样只删对象 TTL，不触碰 multipart abort 记录。
+    await repo.create({ bucketName, minioKey: key, expiredTime: t2 });
+    expect(await repo.deleteByKeys({ bucketName, minioKeys: [key] })).toBe(1);
+    const afterDeleteKeys = await findS3TtlRowsByKey({ bucketName, minioKey: key });
+    expect(afterDeleteKeys).toHaveLength(1);
+    expect(String(afterDeleteKeys[0]._id)).toBe(multipartDoc._id);
+  });
+
+  it('handles all 4 finalizeMultipartUpload states and deleteMultipartUpload using create({ multipart })', async () => {
+    await repo.create({
       bucketName: 'fastgpt-private',
       minioKey: 'stream/obj',
-      expiredTime: new Date('2026-02-01T00:00:00.000Z')
+      expiredTime: new Date('2026-02-01T00:00:00.000Z'),
+      multipart: { uploadId: 'u-final' }
     });
 
-    expect(await repo.markMultipartUploadById({ id: 'bad-id', uploadId: 'u1' })).toBe(false);
-    expect(await repo.markMultipartUploadById({ id: doc._id, uploadId: 'u-stream' })).toBe(true);
-    expect(
-      (await findS3TtlRowsByKey({ bucketName: 'fastgpt-private', minioKey: 'stream/obj' }))[0]
-        ?.multipart
-    ).toEqual({
-      uploadId: 'u-stream'
-    });
-
-    expect(await repo.clearMultipartMarkerById({ id: 'bad-id' })).toBe(false);
-    expect(await repo.clearMultipartMarkerById({ id: doc._id })).toBe(true);
-    expect(
-      (await findS3TtlRowsByKey({ bucketName: 'fastgpt-private', minioKey: 'stream/obj' }))[0]
-        ?.multipart
-    ).toBeUndefined();
-
-    // Re-attach multipart and test finalizeMultipartUpload transitions
-    await repo.markMultipartUploadById({ id: doc._id, uploadId: 'u-final' });
     expect(
       await repo.finalizeMultipartUpload({
         bucketName: 'fastgpt-private',
@@ -475,7 +500,12 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
     ).toBe('not_found');
 
     // pending_multipart when updateOne fails to unset multipart while record still holds uploadId
-    await repo.markMultipartUploadById({ id: doc._id, uploadId: 'u-stuck' });
+    await repo.create({
+      bucketName: 'fastgpt-private',
+      minioKey: 'stream/stuck',
+      expiredTime: new Date('2026-02-01T00:00:00.000Z'),
+      multipart: { uploadId: 'u-stuck' }
+    });
     const spy = vi.spyOn(getMongoModel(), 'updateOne').mockResolvedValueOnce({
       acknowledged: true,
       matchedCount: 0,
@@ -487,13 +517,24 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
       expect(
         await repo.finalizeMultipartUpload({
           bucketName: 'fastgpt-private',
-          minioKey: 'stream/obj',
+          minioKey: 'stream/stuck',
           uploadId: 'u-stuck'
         })
       ).toBe('pending_multipart');
     } finally {
       spy.mockRestore();
     }
+
+    expect(
+      await repo.deleteMultipartUpload({
+        bucketName: 'fastgpt-private',
+        minioKey: 'stream/stuck',
+        uploadId: 'u-stuck'
+      })
+    ).toBe(1);
+    expect(
+      await findS3TtlRowsByKey({ bucketName: 'fastgpt-private', minioKey: 'stream/stuck' })
+    ).toEqual([]);
   });
 
   it('paginates expired rows using keyset cursor and authoritative serverTime snapshot, tolerating corrupted multipart rows', async () => {
@@ -607,12 +648,6 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
           DbConfigurationError
         );
         await expect(
-          repo.clearMultipartMarkerById({ id: 'invalid-id', tx: badTx })
-        ).rejects.toThrow(DbConfigurationError);
-        await expect(
-          repo.markMultipartUploadById({ id: 'invalid-id', uploadId: 'u1', tx: badTx })
-        ).rejects.toThrow(DbConfigurationError);
-        await expect(
           repo.create({ bucketName: 'b', minioKey: 'k', expiredTime: new Date(), tx: badTx })
         ).rejects.toThrow(DbConfigurationError);
         await expect(
@@ -681,14 +716,19 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
           expiredTime: new Date('2026-03-01T00:00:00.000Z'),
           tx
         });
-        await repo.markMultipartUploadById({ id: created._id, uploadId: 'u-tx', tx });
+        await repo.extendExpirationUpsert({
+          bucketName: 'b',
+          minioKey: 'tx-commit',
+          expiredTime: new Date('2026-03-01T01:00:00.000Z'),
+          tx
+        });
         return created;
       },
       { datasource: 'main', repos: [S3TtlRepoToken] }
     );
     expect(
-      (await findS3TtlRowsByKey({ bucketName: 'b', minioKey: 'tx-commit' }))[0]?.multipart
-    ).toEqual({ uploadId: 'u-tx' });
+      (await findS3TtlRowsByKey({ bucketName: 'b', minioKey: 'tx-commit' }))[0]?.expiredTime
+    ).toEqual(new Date('2026-03-01T01:00:00.000Z'));
 
     await expect(
       runInTransaction(
