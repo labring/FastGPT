@@ -20,7 +20,6 @@ import { axios } from '../../../common/api/axios';
 
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import { getImageBase64 } from '../../../common/file/image/utils';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import {
   parseFileExtensionFromUrl,
@@ -28,7 +27,20 @@ import {
 } from '@fastgpt/global/common/string/tools';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
-import { getMultipleDataToBase64 } from '../../../common/system/constants';
+import {
+  getServiceAxiosMaxContentLength,
+  getMultipleDataToBase64
+} from '../../../common/system/constants';
+import {
+  isSelfIssuedDownloadUrl,
+  readSelfIssuedMedia
+} from '../../../common/s3/accessLink/downloadAlias/selfRead';
+import {
+  DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE,
+  DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS,
+  getImageBase64,
+  toImageDataUri
+} from '../../../common/file/image/utils';
 import {
   classifyUrlMediaType,
   createFileClassificationContext,
@@ -41,6 +53,9 @@ import {
   CONTEXT_CHECKPOINT_END_TAG,
   CONTEXT_CHECKPOINT_START_TAG
 } from './compress/constants';
+
+/** 对齐原 loadUrlAsBase64Data 的音视频 10s 时限。 */
+const SELF_MEDIA_READ_TIMEOUT_MS = 10 * 1000;
 
 const logger = getLogger(LogCategories.MODULE.AI.LLM);
 
@@ -359,12 +374,15 @@ export const loadRequestMessages = async ({
   /**
    * 判断媒体是否需要在服务端转 base64。
    * 本地路径只有服务端能读取；multipleDataToBase64 用于兼容不支持远程 URL 的模型。
+   * 本实例签发的文件短链同样只有服务端能稳定读取：模型供应商可能无法访问
+   * FastGPT 的公开域名或私有短链（如内网部署的 Ollama），这类内部 URL 必须始终
+   * 由服务端内联，不能依赖管理员打开全局强制开关，否则聊天上传的图片无法被识别。
    * 开关在本次请求入口只取一次：若逐条媒体求值，管理员中途保存配置会触发快照
    * 重载，导致同一次请求部分图片转 base64、部分保留远程 URL 的混合形态。
    */
   const multipleDataToBase64 = getMultipleDataToBase64();
   const shouldLoadMediaAsBase64 = (url: string) => {
-    return url.startsWith('/') || multipleDataToBase64;
+    return url.startsWith('/') || isSelfIssuedDownloadUrl(url) || multipleDataToBase64;
   };
 
   /**
@@ -524,6 +542,31 @@ export const loadRequestMessages = async ({
 
     const imgUrl = imageItem.image_url.url;
     if (shouldLoadMediaAsBase64(imgUrl)) {
+      // 本实例签发的短链：验签后直读存储，内联不依赖部署的公网回路（生产 SSRF 恒拒本机自取）。
+      if (isSelfIssuedDownloadUrl(imgUrl)) {
+        try {
+          const result = await readSelfIssuedMedia({
+            url: imgUrl,
+            maxBytes: DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE,
+            timeoutMs: DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS,
+            forceBase64: multipleDataToBase64
+          });
+          if (result.action === 'passthrough') {
+            return imageItem;
+          }
+
+          return {
+            ...imageItem,
+            image_url: {
+              ...imageItem.image_url,
+              url: toImageDataUri(result.buffer, result.contentType)
+            }
+          };
+        } catch (error) {
+          return Promise.reject(`Cannot load image ${imgUrl}, because ${getErrText(error)}`);
+        }
+      }
+
       try {
         const { completeBase64: base64 } = await loadImageBase64(imgUrl);
 
@@ -554,6 +597,27 @@ export const loadRequestMessages = async ({
       return audioItem;
     }
 
+    // 本实例签发的短链：验签直读存储；音频 data URI 沿用既有无 mime 形态。
+    if (isSelfIssuedDownloadUrl(audioData)) {
+      const result = await readSelfIssuedMedia({
+        url: audioData,
+        maxBytes: getServiceAxiosMaxContentLength(),
+        timeoutMs: SELF_MEDIA_READ_TIMEOUT_MS,
+        forceBase64: multipleDataToBase64
+      });
+      if (result.action === 'passthrough') {
+        return audioItem;
+      }
+
+      return {
+        ...audioItem,
+        input_audio: {
+          ...audioItem.input_audio,
+          data: `data:;base64,${result.buffer.toString('base64')}`
+        }
+      };
+    }
+
     if (!shouldLoadMediaAsBase64(audioData)) {
       return audioItem;
     }
@@ -579,6 +643,26 @@ export const loadRequestMessages = async ({
     const videoUrl = videoItem.video_url.url;
     if (videoUrl.startsWith('data:')) {
       return videoItem;
+    }
+
+    // 本实例签发的短链：验签直读存储，规则与音频一致。
+    if (isSelfIssuedDownloadUrl(videoUrl)) {
+      const result = await readSelfIssuedMedia({
+        url: videoUrl,
+        maxBytes: getServiceAxiosMaxContentLength(),
+        timeoutMs: SELF_MEDIA_READ_TIMEOUT_MS,
+        forceBase64: multipleDataToBase64
+      });
+      if (result.action === 'passthrough') {
+        return videoItem;
+      }
+
+      return {
+        ...videoItem,
+        video_url: {
+          url: `data:;base64,${result.buffer.toString('base64')}`
+        }
+      };
     }
 
     if (!shouldLoadMediaAsBase64(videoUrl)) {

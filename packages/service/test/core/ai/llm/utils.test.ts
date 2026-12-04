@@ -32,9 +32,26 @@ vi.mock('@fastgpt/service/common/string/tiktoken/index', () => {
   };
 });
 
-vi.mock('@fastgpt/service/common/file/image/utils', () => ({
-  getImageBase64: vi.fn()
-}));
+const mockReadSelfIssuedMedia = vi.hoisted(() => vi.fn());
+
+vi.mock('@fastgpt/service/common/file/image/utils', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/file/image/utils')>();
+  return {
+    ...actual,
+    getImageBase64: vi.fn()
+  };
+});
+
+vi.mock('@fastgpt/service/common/s3/accessLink/downloadAlias/selfRead', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@fastgpt/service/common/s3/accessLink/downloadAlias/selfRead')
+    >();
+  return {
+    ...actual,
+    readSelfIssuedMedia: mockReadSelfIssuedMedia
+  };
+});
 
 vi.mock('@fastgpt/service/common/system/log', () => ({
   addLog: {
@@ -43,15 +60,23 @@ vi.mock('@fastgpt/service/common/system/log', () => ({
   }
 }));
 
-vi.mock('@fastgpt/service/common/api/axios', () => ({
-  axios: {
-    head: vi.fn(),
-    get: vi.fn()
-  }
-}));
+vi.mock('@fastgpt/service/common/api/axios', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/api/axios')>();
+  return {
+    ...actual,
+    axios: {
+      head: vi.fn(),
+      get: vi.fn()
+    }
+  };
+});
 
 import { countGptMessagesTokens } from '@fastgpt/service/common/string/tiktoken/index';
-import { getImageBase64 } from '@fastgpt/service/common/file/image/utils';
+import {
+  DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE,
+  DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS,
+  getImageBase64
+} from '@fastgpt/service/common/file/image/utils';
 import { axios } from '@fastgpt/service/common/api/axios';
 import { createFileClassificationContext } from '@fastgpt/service/common/file/classification';
 
@@ -61,12 +86,14 @@ const mockAxiosHead = vi.mocked(axios.head);
 const mockAxiosGet = vi.mocked(axios.get);
 const originalMultipleDataToBase64 = getTestInstanceConfig().feature.multipleDataToBase64;
 const originalPreviewProxyUrl = getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl;
+const originalSitePublicUrl = getTestInstanceConfig().site.publicUrl;
 
 describe('filterGPTMessageByMaxContext function tests', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getTestInstanceConfig().feature.multipleDataToBase64 = originalMultipleDataToBase64;
     getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl = originalPreviewProxyUrl;
+    getTestInstanceConfig().site.publicUrl = originalSitePublicUrl;
     mockCountGptMessagesTokens.mockResolvedValue(10);
   });
 
@@ -447,6 +474,8 @@ describe('loadRequestMessages function tests', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getTestInstanceConfig().feature.multipleDataToBase64 = originalMultipleDataToBase64;
+    // 本实例公开域名也被本组用例改动，逐例复位，避免后续用例继承配置。
+    getTestInstanceConfig().site.publicUrl = originalSitePublicUrl;
     // 预览代理地址也被本组用例改动，逐例复位，避免后续用例继承配置。
     getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl = originalPreviewProxyUrl;
     mockGetImageBase64.mockResolvedValue({
@@ -786,6 +815,39 @@ describe('loadRequestMessages function tests', () => {
         { type: 'input_audio', input_audio: { data: `data:;base64,${buffer.toString('base64')}` } }
       ]);
       expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+    });
+
+    it('本实例签名音频短链在开关关闭时也由服务端内联', async () => {
+      getTestInstanceConfig().feature.multipleDataToBase64 = false;
+      getTestInstanceConfig().site.publicUrl = 'https://testdev.fastgpt.cn';
+      const internalAudioUrl =
+        'https://testdev.fastgpt.cn/api/system/file/d/a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B';
+      const buffer = Buffer.from('audio bytes');
+      mockReadSelfIssuedMedia.mockResolvedValue({
+        action: 'inlined',
+        buffer,
+        contentType: 'audio/wav'
+      });
+
+      const result = await loadRequestMessages({
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: [{ type: 'file_url', fileType: ChatFileTypeEnum.audio, url: internalAudioUrl }]
+          }
+        ],
+        useAudio: true
+      });
+
+      expect(result[0].content).toEqual([
+        { type: 'input_audio', input_audio: { data: `data:;base64,${buffer.toString('base64')}` } }
+      ]);
+      expect(mockReadSelfIssuedMedia).toHaveBeenCalledWith({
+        url: internalAudioUrl,
+        maxBytes: expect.any(Number),
+        timeoutMs: expect.any(Number),
+        forceBase64: false
+      });
     });
 
     it.each(
@@ -1339,6 +1401,101 @@ describe('loadRequestMessages function tests', () => {
       expect(result).toHaveLength(1);
       expect(result[0].content).toEqual([
         { type: 'image_url', image_url: { url: 'https://mysite.com/images/test.png' } }
+      ]);
+    });
+
+    it('should inline this-instance signed image urls without the global base64 switch', async () => {
+      getTestInstanceConfig().feature.multipleDataToBase64 = false;
+      getTestInstanceConfig().site.publicUrl = 'https://testdev.fastgpt.cn';
+      const internalImageUrl =
+        'https://testdev.fastgpt.cn/api/system/file/d/q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A';
+      const messages: ChatCompletionMessageParam[] = [
+        {
+          role: ChatCompletionRequestMessageRoleEnum.User,
+          content: [{ type: 'image_url', image_url: { url: internalImageUrl } }]
+        }
+      ];
+
+      mockReadSelfIssuedMedia.mockResolvedValue({
+        action: 'inlined',
+        buffer: Buffer.from('localimage'),
+        contentType: 'image/png'
+      });
+
+      const result = await loadRequestMessages({ messages, useVision: true });
+
+      expect(mockReadSelfIssuedMedia).toHaveBeenCalledWith({
+        url: internalImageUrl,
+        maxBytes: DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE,
+        timeoutMs: DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS,
+        forceBase64: false
+      });
+      expect(result).toHaveLength(1);
+      expect(result[0].content).toEqual([
+        {
+          type: 'image_url',
+          image_url: {
+            url: `data:image/png;base64,${Buffer.from('localimage').toString('base64')}`
+          }
+        }
+      ]);
+    });
+
+    it('should inline relative self-issued image urls without any public endpoint config', async () => {
+      getTestInstanceConfig().feature.multipleDataToBase64 = false;
+      getTestInstanceConfig().site.publicUrl = '';
+      const relativeImageUrl = '/api/system/file/d/q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A';
+      const messages: ChatCompletionMessageParam[] = [
+        {
+          role: ChatCompletionRequestMessageRoleEnum.User,
+          content: [{ type: 'image_url', image_url: { url: relativeImageUrl } }]
+        }
+      ];
+
+      mockReadSelfIssuedMedia.mockResolvedValue({
+        action: 'inlined',
+        buffer: Buffer.from('localimage'),
+        contentType: 'image/png'
+      });
+
+      const result = await loadRequestMessages({ messages, useVision: true });
+
+      expect(mockReadSelfIssuedMedia).toHaveBeenCalledWith({
+        url: relativeImageUrl,
+        maxBytes: DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE,
+        timeoutMs: DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS,
+        forceBase64: false
+      });
+      expect(result).toHaveLength(1);
+      expect(result[0].content).toEqual([
+        {
+          type: 'image_url',
+          image_url: {
+            url: `data:image/png;base64,${Buffer.from('localimage').toString('base64')}`
+          }
+        }
+      ]);
+    });
+
+    it('should fall back to passthrough when an absolute alias exceeds the inline budget and the switch is off', async () => {
+      getTestInstanceConfig().feature.multipleDataToBase64 = false;
+      getTestInstanceConfig().site.publicUrl = 'https://testdev.fastgpt.cn';
+      const internalImageUrl =
+        'https://testdev.fastgpt.cn/api/system/file/d/q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A';
+      const messages: ChatCompletionMessageParam[] = [
+        {
+          role: ChatCompletionRequestMessageRoleEnum.User,
+          content: [{ type: 'image_url', image_url: { url: internalImageUrl } }]
+        }
+      ];
+
+      mockReadSelfIssuedMedia.mockResolvedValue({ action: 'passthrough' });
+
+      const result = await loadRequestMessages({ messages, useVision: true });
+
+      expect(result).toHaveLength(1);
+      expect(result[0].content).toEqual([
+        { type: 'image_url', image_url: { url: internalImageUrl } }
       ]);
     });
   });

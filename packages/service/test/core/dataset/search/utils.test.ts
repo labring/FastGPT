@@ -20,9 +20,26 @@ vi.mock('@fastgpt/service/core/ai/functions/queryExtension', () => ({
   queryExtension: mockQueryExtension
 }));
 
-vi.mock('@fastgpt/service/common/file/image/utils', () => ({
-  getImageBase64: mockGetImageBase64
-}));
+const mockReadSelfIssuedMedia = vi.hoisted(() => vi.fn());
+
+vi.mock('@fastgpt/service/common/file/image/utils', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/file/image/utils')>();
+  return {
+    ...actual,
+    getImageBase64: mockGetImageBase64
+  };
+});
+
+vi.mock('@fastgpt/service/common/s3/accessLink/downloadAlias/selfRead', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@fastgpt/service/common/s3/accessLink/downloadAlias/selfRead')
+    >();
+  return {
+    ...actual,
+    readSelfIssuedMedia: mockReadSelfIssuedMedia
+  };
+});
 
 vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
   getS3DatasetSource: () => ({
@@ -41,6 +58,7 @@ import {
 } from '../../../../core/dataset/search/utils';
 
 const originalMultipleDataToBase64 = getTestInstanceConfig().feature.multipleDataToBase64;
+const originalSitePublicUrl = getTestInstanceConfig().site.publicUrl;
 const originalDatasetSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
 
 beforeEach(() => {
@@ -50,6 +68,7 @@ beforeEach(() => {
 afterEach(() => {
   serviceEnv.DATASET_SYNONYM_ENABLED = originalDatasetSynonymEnabled;
   getTestInstanceConfig().feature.multipleDataToBase64 = originalMultipleDataToBase64;
+  getTestInstanceConfig().site.publicUrl = originalSitePublicUrl;
 });
 
 describe('mergeDatasetSynonymQueryMatches', () => {
@@ -212,6 +231,40 @@ describe('normalizeImageToBase64', () => {
 
     expect(result).toBe('data:image/png;base64,input');
     expect(mockGetImageBase64).not.toHaveBeenCalled();
+  });
+
+  it('should inline relative self-issued image urls via direct storage read without public endpoint config', async () => {
+    getTestInstanceConfig().feature.multipleDataToBase64 = false;
+    getTestInstanceConfig().site.publicUrl = '';
+    const relativeImageUrl = '/api/system/file/d/q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A';
+    mockReadSelfIssuedMedia.mockResolvedValue({
+      action: 'inlined',
+      buffer: Buffer.from('converted'),
+      contentType: 'image/png'
+    });
+
+    const result = await normalizeImageToBase64(relativeImageUrl);
+
+    expect(result).toBe(`data:image/png;base64,${Buffer.from('converted').toString('base64')}`);
+    expect(mockReadSelfIssuedMedia).toHaveBeenCalledWith({
+      url: relativeImageUrl,
+      maxBytes: expect.any(Number),
+      timeoutMs: expect.any(Number),
+      forceBase64: false
+    });
+    expect(mockGetImageBase64).not.toHaveBeenCalled();
+  });
+
+  it('should fall back to passthrough when an absolute alias exceeds the inline budget and the switch is off', async () => {
+    getTestInstanceConfig().feature.multipleDataToBase64 = false;
+    getTestInstanceConfig().site.publicUrl = 'https://testdev.fastgpt.cn';
+    const internalImageUrl =
+      'https://testdev.fastgpt.cn/api/system/file/d/q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A';
+    mockReadSelfIssuedMedia.mockResolvedValue({ action: 'passthrough' });
+
+    const result = await normalizeImageToBase64(internalImageUrl);
+
+    expect(result).toBe(internalImageUrl);
   });
 });
 
