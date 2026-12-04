@@ -18,7 +18,11 @@ async function handler(
 
   const user = await injectRepo(UserRepoToken).findPasswordCheckById({ id: userId });
 
-  if (!user || !(await getUserPasswordAvailability(user.username)) || !user.hasPassword) {
+  if (
+    !user ||
+    !(await getUserPasswordAvailability(user.username, { userId })) ||
+    !user.hasPassword
+  ) {
     return false;
   }
 

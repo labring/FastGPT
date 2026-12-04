@@ -98,5 +98,10 @@
   "migrations.20261209_cleanup_mongo_indexes.errors.validationFailed": "MongoDB 인덱스 정리 결과를 검증할 수 없습니다.",
   "migrations.20261209_cleanup_mongo_indexes.cleanup": "사용 중단된 인덱스 정리",
   "migrations.20261209_cleanup_mongo_indexes.validation": "정리 결과 검증",
-  "migrations.20261209_cleanup_mongo_indexes.result": "총 {{totalCount}}개의 사용 중단된 인덱스를 검사했습니다: {{droppedCount}}개 삭제, {{missingCount}}개 미존재, {{skippedCount}}개 안전하게 건너뜀."
+  "migrations.20261209_cleanup_mongo_indexes.result": "총 {{totalCount}}개의 사용 중단된 인덱스를 검사했습니다: {{droppedCount}}개 삭제, {{missingCount}}개 미존재, {{skippedCount}}개 안전하게 건너뜀.",
+  "migrations.20261203_backfill_user_external_accounts.name": "외부 계정 ID 바인딩 테이블 백필",
+  "migrations.20261203_backfill_user_external_accounts.description": "시작 후 백그라운드에서 독립적으로 기존 외부 인증 사용자(WeChat, GitHub, Google, Microsoft, WeCom, SSO)를 배치 스캔하여 기존 username 접두사와 현재 인스턴스 설정에 따라 user_external_accounts 바인딩을 보충합니다. 기존 username은 변경하지 않으며, 모호한 wecom- 접두사 계정은 다음 로그인 시 자동 보충되도록 건너뛴 뒤 전체 바인딩 무결성을 검증합니다.",
+  "migrations.20261203_backfill_user_external_accounts.users": "외부 ID 바인딩 백필",
+  "migrations.20261203_backfill_user_external_accounts.validation": "외부 ID 바인딩 무결성 검증",
+  "migrations.20261203_backfill_user_external_accounts.result": "사용자 {{scannedCount}}명을 스캔하여 외부 ID 바인딩 {{backfilledCount}}건을 백필했고, 로그인 시 자동 판별할 모호한 wecom- 계정 {{skippedAmbiguousWecomCount}}건을 건너뛰었습니다."
 }

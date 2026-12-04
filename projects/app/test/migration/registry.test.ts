@@ -64,6 +64,19 @@ describe('validateSystemMigrationRegistry', () => {
     expect(() => validateSystemMigrationRegistry(systemMigrations)).not.toThrow();
   });
 
+  it('appends user external account backfill as an independent v4.18.0 task', () => {
+    const task = systemMigrations.at(-1);
+    expect(task).toMatchObject({
+      id: '20261203_backfill_user_external_accounts',
+      version: '4.18.0',
+      independent: true,
+      progressSteps: [{ key: 'users' }, { key: 'validation' }]
+    });
+    expect(task).not.toHaveProperty('dependsOn');
+    expect(task).not.toHaveProperty('blockStartup');
+    expect(task).not.toHaveProperty('manual');
+    expect(task).not.toHaveProperty('delay');
+  });
   it('rejects delayed manual execution', () => {
     expect(() =>
       validateSystemMigrationRegistry([
