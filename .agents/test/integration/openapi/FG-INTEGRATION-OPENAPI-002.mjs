@@ -278,7 +278,7 @@ async function execute(context) {
       assert.ok(!personal.some((key) => key._id === String(pb._id)));
       await forbidden(undefined, Ka.value);
       assert.deepEqual(await w.keySnapshot([Ka.id, Kb.id, w.Kx.id]), before);
-      assert.equal(await w.db.collection('openapis').countDocuments({ appId: W }), 2);
+      assert.equal(await w.db.collection('openapis').countDocuments({ appId: w.oid(W) }), 2);
       return '使用/编辑/日志/无权限及撤权创建人均不能管理；仅 Key 和伪造类型不扩大范围，他人个人密钥不泄露';
     }
     case 'M4': {
@@ -319,43 +319,26 @@ async function execute(context) {
       assert.deepEqual(await w.keySnapshot([Ka.id]), before);
       const upper = await w.createKey('A', W.toUpperCase());
       assert.equal(upper.appId, W);
-      success(
-        await c.request({
-          role: 'A',
-          kind: 'state',
-          method: 'DELETE',
-          route: '/api/support/openapi/delete?id=' + upper.id
-        })
-      );
-      // 私有历史夹具覆盖旧 String 大写存储，不通过新 API 非法修改绑定。
-      const legacy = {
-        ...Ka,
-        _id: new (w.oid(Ka.id).constructor)(),
-        apiKey: 'fg-legacy-' + w.label('key'),
-        appId: W.toUpperCase()
-      };
-      delete legacy.type;
-      delete legacy.id;
-      delete legacy.value;
-      context.secrets.add(legacy.apiKey);
-      await w.db.collection('openapis').insertOne(legacy);
-      assert.equal((await list('A')).filter((row) => row._id === String(legacy._id)).length, 1);
-      const appMax = 100;
-      while (
-        (await w.db
+      // 直接按 _id 与 BSON ObjectId 联合确认落库，并保留该 Key 参与后续单应用 100 额度共享校验。
+      assert.ok(
+        await w.db
           .collection('openapis')
-          .countDocuments({ appId: { $in: [W, W.toUpperCase()] } })) < appMax
-      )
+          .findOne({ _id: w.oid(upper.id), appId: w.oid(W) }, { projection: { _id: 1 } })
+      );
+      // 应用 Key 存储和查询已统一规范为 BSON ObjectId，不再兼容未迁移的字符串 ID。
+      const appMax = 100;
+      while ((await w.db.collection('openapis').countDocuments({ appId: w.oid(W) })) < appMax)
         await w.createKey('A', W);
       const refused = await c.request({
         role: 'A',
         kind: 'state',
         route: '/api/support/openapi/create',
-        body: { type: 'app', appId: W, name: w.keyName('quota') }
+        body: { type: 'app', appId: W.toUpperCase(), name: w.keyName('quota') }
       });
       assert.equal(refused.error, true);
       assert.equal(refused.json?.statusText, 'openapiExceedLimit');
-      return '非法创建/不可变字段均拒绝，大小写新绑定规范化；历史大写绑定出现在同一列表并计入同一额度';
+      assert.equal(await w.db.collection('openapis').countDocuments({ appId: w.oid(W) }), appMax);
+      return '非法创建/不可变字段均拒绝，大小写新绑定规范化为 ObjectId 并共享单应用 100 额度上限';
     }
     case 'M5': {
       await w.acl('A', null, roles.createKey, 'team');

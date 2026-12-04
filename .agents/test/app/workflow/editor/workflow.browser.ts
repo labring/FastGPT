@@ -85,7 +85,7 @@ export async function withWorkflowApp({
   }
 }
 
-/** 经实际提示按钮关闭可能初次展示的公告和引导，等画布入口可用。 */
+/** 经实际提示按钮关闭可能初次展示的公告和两步引导，等画布入口可用。 */
 export async function openWorkflowApp(page: Page, appId: string) {
   page.setDefaultTimeout(15_000);
   await page.addLocatorHandler(
@@ -100,13 +100,18 @@ export async function openWorkflowApp(page: Page, appId: string) {
       await dialog.getByRole('button', { name: '已读', exact: true }).click();
     }
   );
-  await page.addLocatorHandler(
-    page.getByRole('dialog').filter({ hasText: '系统配置移到这里啦~' }),
-    async (dialog) => {
-      await dialog.getByRole('button', { name: '知道了', exact: true }).click();
-    }
-  );
-  await page.goto(`/app/detail?appId=${appId}`);
+  // 引导气泡位于弹窗层级之下，将“无可见模态框”放入触发条件，避免与高层弹窗互等或与显式点击竞争。
+  const visibleModal = page.locator('.chakra-modal__content-container').filter({ visible: true });
+  const unblockedPage = page.locator('body').filter({ hasNot: visibleModal });
+  for (const guideText of ['系统配置移到这里啦~', 'AI 辅助生成']) {
+    await page.addLocatorHandler(
+      unblockedPage.getByRole('dialog').filter({ hasText: guideText }),
+      async (dialog) => {
+        await dialog.getByRole('button', { name: '知道了', exact: true }).click();
+      }
+    );
+  }
+  await page.goto(`/app/detail?appId=${appId}`, { timeout: 45_000 });
   await expect(page.getByRole('button', { name: 'Expand', exact: true })).toBeVisible({
     timeout: 30_000
   });
@@ -155,7 +160,18 @@ export function workflowEditor(page: Page, testInfo: TestInfo) {
     const [download] = await Promise.all([page.waitForEvent('download'), downloadOption.click()]);
     const file = await download.path();
     if (!file) throw new Error('导出 JSON 未产生文件');
-    return JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')) as Graph;
+    const parsed: unknown = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      !('nodes' in parsed) ||
+      !Array.isArray(parsed.nodes) ||
+      !('edges' in parsed) ||
+      !Array.isArray(parsed.edges)
+    ) {
+      throw new Error('导出 JSON 缺少有效的 nodes/edges 结构');
+    }
+    return parsed as Graph;
   }
 
   /** 每个独立变体恢复指定图；以节点/视口实际稳定为准，不复用旧端口坐标。 */
