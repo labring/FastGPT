@@ -37,6 +37,48 @@ type APIFileListResponse = {
   hasChild?: boolean;
 };
 
+/** 自定义接口文件列表分页大小；服务端未实现分页时一次返回完整数组，等价于旧协议。 */
+const API_FILE_LIST_PAGE_SIZE = 1000;
+/** 分页页数上限，防止服务端 total 或分页实现异常导致无限请求。 */
+const API_FILE_LIST_MAX_PAGES = 1000;
+
+type APIFileListPage = {
+  list: APIFileListResponse[];
+  total?: unknown;
+};
+
+const isApiFileListPage = (data: unknown): data is APIFileListPage =>
+  typeof data === 'object' &&
+  data !== null &&
+  !Array.isArray(data) &&
+  Array.isArray((data as APIFileListPage).list);
+
+/**
+ * 解析声明了 total 的页：只接受非负安全整数。
+ * 字段存在但非法（负数/小数/错误类型）返回 'invalid'，调用方必须中止本轮，
+ * 不能降级成"未声明 total"——否则异常响应可能被当成完整列表，缺项会被同步侧当作删除。
+ */
+const readPageTotal = (total: unknown): number | undefined | 'invalid' => {
+  if (total === undefined) return undefined;
+  return typeof total === 'number' && Number.isSafeInteger(total) && total >= 0 ? total : 'invalid';
+};
+
+/** 严格校验入参白名单的老服务端会用 400/422 拒绝未知分页字段。 */
+const isPaginationParamRejected = (error: unknown) => {
+  const status = (error as { response?: { status?: number } } | undefined)?.response?.status;
+  return status === 400 || status === 422;
+};
+
+/**
+ * 自定义接口的时间字段运行时可能是字符串/数字或缺失；存在的值统一转 Date，缺失/非法保留 Invalid Date 交给调用方判断。
+ * 空值（null/''）必须视为缺失：`new Date(null)` 会得到合法的 epoch 0，
+ * 一旦写入 apiFileUpdateTime，远端继续返回空值时严格相等成立，正文变化也会被永久跳过。
+ */
+const toApiFileDate = (value: unknown): Date => {
+  if (value === null || value === '' || value === false) return new Date(NaN);
+  return new Date(value as string | number);
+};
+
 export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerType }) => {
   const logger = getLogger(LogCategories.MODULE.DATASET.API_DATASET);
   const instance = createProxyAxios({
@@ -142,18 +184,89 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
     searchKey?: string;
     parentId?: ParentIdType;
   }) => {
-    const files = await request<APIFileListResponse>(
-      `/v1/file/list`,
-      {
-        searchKey,
-        parentId: parentId || apiServer.basePath
-      },
-      'POST'
-    );
+    const requestPage = (pageNum?: number) =>
+      request<APIFileListResponse[] | APIFileListPage>(
+        `/v1/file/list`,
+        {
+          searchKey,
+          parentId: parentId || apiServer.basePath,
+          pageNum,
+          pageSize: pageNum === undefined ? undefined : API_FILE_LIST_PAGE_SIZE
+        },
+        'POST'
+      );
 
-    if (!Array.isArray(files)) {
+    /**
+     * 分页结果必须是完整子列表：远端缺项会在同步侧被当成删除。
+     * 因此短页未收满 total、空页、重复 id、超过页数上限或中途协议变化一律 reject，
+     * 让本轮同步在写库前中止，绝不静默截断。
+     */
+    const collectPagedFiles = async (firstPage: APIFileListPage) => {
+      const files: APIFileListResponse[] = [];
+      const seenIds = new Set<string>();
+      let page = firstPage;
+
+      for (let pageNum = 1; ; pageNum += 1) {
+        const pageTotal = readPageTotal(page.total);
+        // 声明了 total 却非法：无法判断列表是否完整，中止本轮而不是当作完整列表
+        if (pageTotal === 'invalid') {
+          return Promise.reject('Invalid paginated file list: invalid total');
+        }
+
+        for (const file of page.list) {
+          if (typeof file?.id !== 'string' || !file.id) {
+            return Promise.reject('Invalid file data format');
+          }
+          if (seenIds.has(file.id)) {
+            return Promise.reject('Invalid paginated file list: repeated file id');
+          }
+          seenIds.add(file.id);
+          files.push(file);
+        }
+
+        if (pageTotal !== undefined && files.length >= pageTotal) return files;
+        if (page.list.length === 0) {
+          // 声明了 total 却提前空页：服务端数据不完整，缺项会被同步侧当作删除
+          if (pageTotal !== undefined) {
+            return Promise.reject('Invalid paginated file list: total not reached');
+          }
+          return files;
+        }
+        // total 缺失时短页即末页；total 已声明时短页可能是服务端自有页大小上限，继续拉取
+        if (pageTotal === undefined && page.list.length < API_FILE_LIST_PAGE_SIZE) {
+          return files;
+        }
+        if (pageNum >= API_FILE_LIST_MAX_PAGES) {
+          return Promise.reject('Invalid paginated file list: too many pages');
+        }
+
+        const next = await requestPage(pageNum + 1);
+        if (!isApiFileListPage(next)) {
+          return Promise.reject('Invalid paginated file list: page format changed');
+        }
+        page = next;
+      }
+    };
+
+    let firstPage: APIFileListResponse[] | APIFileListPage;
+    try {
+      firstPage = await requestPage(1);
+    } catch (error) {
+      // 老服务端不认识分页字段且严格校验入参时可直接拒绝首页；回退一次无分页请求，按完整数组处理。
+      if (!isPaginationParamRejected(error)) return Promise.reject(error);
+      firstPage = await requestPage();
+    }
+
+    let files: APIFileListResponse[];
+    if (Array.isArray(firstPage)) {
+      // 老服务端忽略未知字段仍返回完整数组：语义与旧协议一致
+      files = firstPage;
+    } else if (isApiFileListPage(firstPage)) {
+      files = await collectPagedFiles(firstPage);
+    } else {
       return Promise.reject('Invalid file list format');
     }
+
     if (files.some((file) => !file.id || !file.name || typeof file.type === 'undefined')) {
       return Promise.reject('Invalid file data format');
     }
@@ -163,7 +276,10 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       rawId: file.id,
       // 自定义接口特殊：folder 可以没有子级、file 也可以挂子级（语雀一类），
       // 因此只在对方没给 hasChild 时才回退到 type，不能反过来由 type 覆盖
-      hasChild: file.hasChild ?? file.type === 'folder'
+      hasChild: file.hasChild ?? file.type === 'folder',
+      // 存在的值归一化为 Date（运行时可能是字符串）；远端未返回时保持缺失，由下游按不可信处理
+      ...(file.updateTime !== undefined ? { updateTime: toApiFileDate(file.updateTime) } : {}),
+      ...(file.createTime !== undefined ? { createTime: toApiFileDate(file.createTime) } : {})
     }));
 
     return formattedFiles;
@@ -288,8 +404,8 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
           // 与 listFiles 同一口径。同步拿它当根种子：漏了 hasChild 会退化为 false，
           // 子树不再被遍历 → 后代全部落入删除集，整棵删掉
           hasChild: fileData.hasChild ?? fileData.type === 'folder',
-          updateTime: fileData.updateTime,
-          createTime: fileData.createTime,
+          updateTime: toApiFileDate(fileData.updateTime),
+          createTime: toApiFileDate(fileData.createTime),
           // 原样透出，由权限同步层做逐项校验；缺失即外部未提供权限
           ...(Array.isArray(fileData.permissions) ? { permissions: fileData.permissions } : {})
         });

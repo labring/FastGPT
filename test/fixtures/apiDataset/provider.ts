@@ -22,12 +22,15 @@ export const createProviderFixture = ({
   provider,
   nodes: initialNodes,
   rootKey = 'root',
-  pageSize = 2
+  pageSize = 2,
+  strictPagination = false
 }: {
   provider: ProviderName;
   nodes: readonly RemoteNode[];
   rootKey?: string;
   pageSize?: number;
+  /** 自定义 API 模拟严格校验入参白名单的老服务端：携带分页参数时返回 400。 */
+  strictPagination?: boolean;
 }) => {
   if (!Number.isSafeInteger(pageSize) || pageSize <= 0)
     throw new Error('Provider page size must be a positive safe integer');
@@ -83,6 +86,14 @@ export const createProviderFixture = ({
     | undefined;
   let onContent: ((key: string) => Promise<void>) | undefined;
   const date = new Date('2026-01-01T00:00:00Z');
+  /** 由正文派生远端修改时间：改正文必然改时间，未改正文保持稳定（与增量同步契约一致）。 */
+  const contentUpdateTime = (content: string) => {
+    let hash = 5381;
+    for (let index = 0; index < content.length; index++) {
+      hash = (hash * 33 + content.charCodeAt(index)) >>> 0;
+    }
+    return new Date(date.getTime() + (hash % (365 * 24 * 60 * 60 * 1000)));
+  };
   const byId = (apiFileId: string) => tree.byId.get(apiFileId);
   const children = (key: string) => tree.children.get(key) ?? [];
   const hasChild = (key: string) => children(key).length > 0;
@@ -93,7 +104,7 @@ export const createProviderFixture = ({
     type: item.type,
     hasChild: item.type === 'folder' || hasChild(item.key),
     createTime: date,
-    updateTime: date
+    updateTime: item.updateTime ?? contentUpdateTime(item.content)
   });
   const dingNode = (item: RemoteNode) => ({
     nodeId: id(item.key),
@@ -182,8 +193,22 @@ export const createProviderFixture = ({
     if (provider === 'custom') {
       if (path === '/v1/file/list') {
         const parent = requireNode(body.parentId ?? id(rootKey));
-        await mark({ kind: 'list', key: parent.key });
-        return reply({ success: true, data: children(parent.key).map(normalized) });
+        const items = children(parent.key);
+        // 未携带分页参数时返回完整数组：兼容 FastGPT 首页 400/422 回退与旧客户端
+        if (body.pageNum === undefined) {
+          await mark({ kind: 'list', key: parent.key });
+          return reply({ success: true, data: items.map(normalized) });
+        }
+        await mark({ kind: 'list', key: parent.key, page: String(body.pageNum) });
+        if (strictPagination) throw failure('Pagination parameters are not supported', 400);
+        const offset = (Number(body.pageNum) - 1) * pageSize;
+        return reply({
+          success: true,
+          data: {
+            list: items.slice(offset, offset + pageSize).map(normalized),
+            total: items.length
+          }
+        });
       }
       const apiFileId = String(params.id);
       const found = byId(apiFileId);

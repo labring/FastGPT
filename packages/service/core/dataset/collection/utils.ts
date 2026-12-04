@@ -21,6 +21,13 @@ import {
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { readDatasetSourceRawText } from '../read';
+import { getApiDatasetRequest } from '../apiDataset';
+import {
+  API_FILE_UPDATE_TIME_METADATA_KEY,
+  canSkipApiFileContentSync,
+  canSyncApiFileByUpdateTime,
+  resolveApiFileUpdateTimeMetadata
+} from '../apiDataset/utils';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
 import { createCollectionAndInsertData, delCollection } from './controller';
@@ -330,12 +337,65 @@ export const collectionTagsToTagLabel = async ({
     .filter((item): item is CollectionTagLabelType => item !== null);
 };
 
-export const syncCollection = async (collection: CollectionWithDatasetType) => {
+/**
+ * 手动同步没有远端列表数据时，best-effort 查一次详情取 updateTime。
+ * 仅自定义 API 启用；详情失败/不可信返回 undefined，退回正文 + MD5 校验。
+ */
+const resolveApiFileRemoteUpdateTime = async (collection: CollectionWithDatasetType) => {
+  const dataset = collection.dataset;
+  if (!canSyncApiFileByUpdateTime(dataset.apiDatasetServer) || !collection.apiFileId) {
+    return undefined;
+  }
+  try {
+    const detail = await (
+      await getApiDatasetRequest(dataset.apiDatasetServer)
+    ).getFileDetail({
+      apiFileId: collection.apiFileId
+    });
+    return detail.success ? detail.data.updateTime : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * 同步单个集合：拉取远端正文并比 hash，变化则以新 _id 重建。
+ * options.apiFileUpdateTime 为每日同步已从远端树取得的修改时间；缺省时（手动同步）自定义 API
+ * 会 best-effort 查详情。远端时间未变且正文已成功索引时直接跳过正文拉取（下载/解密/解析）。
+ */
+export const syncCollection = async (
+  collection: CollectionWithDatasetType,
+  options: { apiFileUpdateTime?: Date } = {}
+) => {
   const dataset = collection.dataset;
 
   if (!collectionCanSync(collection.type)) {
     return Promise.reject(DatasetErrEnum.notSupportSync);
   }
+
+  const remoteUpdateTime =
+    options.apiFileUpdateTime ?? (await resolveApiFileRemoteUpdateTime(collection));
+  if (
+    canSkipApiFileContentSync({
+      collection,
+      apiDatasetServer: dataset.apiDatasetServer,
+      remoteUpdateTime
+    })
+  ) {
+    return DatasetCollectionSyncResultEnum.sameRaw;
+  }
+
+  // 仅正文校验成功后才回填远端时间；失败不落库，下一轮自动重试。
+  const nextApiFileUpdateTime = resolveApiFileUpdateTimeMetadata(
+    dataset.apiDatasetServer,
+    remoteUpdateTime
+  );
+  const shouldPersistApiFileUpdateTime =
+    nextApiFileUpdateTime !== undefined &&
+    collection.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY] !== nextApiFileUpdateTime;
+  const apiFileUpdateTimeSet = shouldPersistApiFileUpdateTime
+    ? { [`metadata.${API_FILE_UPDATE_TIME_METADATA_KEY}`]: nextApiFileUpdateTime }
+    : {};
 
   // Get new text
   const sourceReadType = await (async () => {
@@ -405,6 +465,15 @@ export const syncCollection = async (collection: CollectionWithDatasetType) => {
           chunkImagePrefixId,
           name: title || collection.name,
           updateTime: new Date(),
+          // 重建时沿用旧 metadata 并回填远端时间，避免下一轮重复拉正文
+          ...(shouldPersistApiFileUpdateTime
+            ? {
+                metadata: {
+                  ...collection.metadata,
+                  [API_FILE_UPDATE_TIME_METADATA_KEY]: nextApiFileUpdateTime
+                }
+              }
+            : {}),
           tags: await collectionTagsToTagLabel({
             datasetId: collection.datasetId,
             tags: collection.tags
@@ -422,8 +491,14 @@ export const syncCollection = async (collection: CollectionWithDatasetType) => {
 
     return DatasetCollectionSyncResultEnum.success;
   } else if (title && collection.name !== title) {
-    await MongoDatasetCollection.updateOne({ _id: collection._id }, { $set: { name: title } });
+    await MongoDatasetCollection.updateOne(
+      { _id: collection._id },
+      { $set: { name: title, ...apiFileUpdateTimeSet } }
+    );
     return DatasetCollectionSyncResultEnum.success;
+  }
+  if (shouldPersistApiFileUpdateTime) {
+    await MongoDatasetCollection.updateOne({ _id: collection._id }, { $set: apiFileUpdateTimeSet });
   }
   return DatasetCollectionSyncResultEnum.sameRaw;
 };

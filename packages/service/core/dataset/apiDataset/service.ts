@@ -32,10 +32,12 @@ import {
   type ApiFileTreeSeed
 } from './tree';
 import {
+  API_FILE_UPDATE_TIME_METADATA_KEY,
   buildApiFileParentUpdates,
   LEGACY_SYSTEM_ROOT_API_FILE_ID,
   resolveApiDatasetProvider,
   resolveApiFileRecordParent,
+  resolveApiFileUpdateTimeMetadata,
   planLegacyApiFileFolders,
   usesDingtalkDataset,
   type LegacyApiFileFolderMigration
@@ -778,16 +780,29 @@ export const createApiDatasetCollection = async ({
         async (session) => {
           await createApiFileCollectionsBatch({
             dataset,
-            files: writable.map(({ record, parentId }) => ({
-              name: record.name,
-              apiFileId: record.apiFileId,
-              // 归一：无 server 父级时不写该字段，与单条路径 createOneCollection 的落库形态一致
-              apiFileParentId: record.apiFileParentId ?? undefined,
-              parentId: parentId ? String(parentId) : undefined,
-              inheritPermission: inheritPermissionOf(record),
-              permissionSourceCollectionId: legacyPlan.permissionSources.get(record.apiFileId),
-              metadata: { relatedImgId: record.apiFileId }
-            })),
+            files: writable.map(({ record, parentId }) => {
+              // 导入即记录远端修改时间：解析完成写入 hashRawText 后，下一轮同步即可跳过正文拉取。
+              // 若解析期间远端时间再次变化，严格相等判断会自然失效，不会漏同步。
+              const updateTimeMs = resolveApiFileUpdateTimeMetadata(
+                dataset.apiDatasetServer,
+                record.updateTime
+              );
+              return {
+                name: record.name,
+                apiFileId: record.apiFileId,
+                // 归一：无 server 父级时不写该字段，与单条路径 createOneCollection 的落库形态一致
+                apiFileParentId: record.apiFileParentId ?? undefined,
+                parentId: parentId ? String(parentId) : undefined,
+                inheritPermission: inheritPermissionOf(record),
+                permissionSourceCollectionId: legacyPlan.permissionSources.get(record.apiFileId),
+                metadata: {
+                  relatedImgId: record.apiFileId,
+                  ...(updateTimeMs !== undefined
+                    ? { [API_FILE_UPDATE_TIME_METADATA_KEY]: updateTimeMs }
+                    : {})
+                }
+              };
+            }),
             createCollectionParams: {
               ...body,
               teamId,

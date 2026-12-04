@@ -1,5 +1,5 @@
 import type { APIFileItemType } from '@fastgpt/global/core/dataset/apiDataset/type';
-import type { getApiDatasetRequest } from './index';
+import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 
 export type ApiFileTreeNode = {
   /** server 节点 id，即 `listFiles` 返回的 `item.id`；与正文记录的 `apiFileId` 同一 id 空间 */
@@ -23,6 +23,8 @@ export type ApiFileTreeNode = {
   isAutoAncestor?: boolean;
   /** 即使远端已无子文档，也保留该文档的派生目录（用于维持 docA#dir.syncChildren=false 的暂停状态） */
   preserveDir?: boolean;
+  /** 远端修改时间（仅列表返回可信时间的 provider 才有），用于 updateTime 增量预筛 */
+  updateTime?: Date;
 };
 
 export type ApiFileTreeSeed = Pick<APIFileItemType, 'id' | 'name' | 'type' | 'hasChild'> & {
@@ -36,6 +38,8 @@ export type ApiFileTreeSeed = Pick<APIFileItemType, 'id' | 'name' | 'type' | 'ha
   expandChildren?: boolean;
   /** 标记该种子是否为自动补建祖先占位节点 */
   isAutoAncestor?: boolean;
+  /** 远端修改时间；种子均来自 listFiles 结果时透传，配置根种子合成时缺失 */
+  updateTime?: Date;
 };
 
 /**
@@ -56,9 +60,17 @@ export type ApiFileRecord = {
   depth: number;
   /** 目录级同步范围标记；自动补建祖先为 false，显式或自动展开目录为 true */
   syncChildren?: boolean;
+  /** 远端修改时间，仅正文记录的增量预筛使用 */
+  updateTime?: Date;
 };
 
-type ApiDatasetRequest = Awaited<ReturnType<typeof getApiDatasetRequest>>;
+/**
+ * 建树只依赖 listFiles：用最小结构类型，避免 provider 联合类型在对象展开时丢失属性相关性。
+ * 调用方可以基于 `getApiDatasetRequest` 的结果做缓存包装，不必构造完整 provider 请求对象。
+ */
+export type ApiFileTreeRequest = {
+  listFiles: (params: { parentId?: ParentIdType }) => Promise<APIFileItemType[]>;
+};
 
 /** 带子文档的 file 的派生目录 id 后缀，只用于区分同一 server 节点的目录记录与正文记录 */
 const API_FILE_DIR_ID_SUFFIX = '#dir';
@@ -78,7 +90,7 @@ export const buildApiFileTree = async ({
   seeds,
   filterChildren
 }: {
-  request: ApiDatasetRequest;
+  request: ApiFileTreeRequest;
   seeds: ApiFileTreeSeed[];
   /** 可选：对某父节点 listFiles 返回的直属子节点进行过滤（如 syncChildren=false 仅保留本地已存在子项）。 */
   filterChildren?: (parent: ApiFileTreeNode, children: APIFileItemType[]) => APIFileItemType[];
@@ -135,6 +147,8 @@ export const buildApiFileTree = async ({
       if (existing && !isAutoAncestor && existing.isAutoAncestor) {
         existing.isAutoAncestor = false;
         existing.syncChildren = seed.syncChildren ?? true;
+        // 占位节点只有 id，升级时补齐远端修改时间，供正文增量预筛使用
+        existing.updateTime ??= seed.updateTime;
       }
       if (existing && wantExpand && seed.hasChild && !expanded.has(seed.id)) {
         expanded.add(seed.id);
@@ -159,7 +173,8 @@ export const buildApiFileTree = async ({
       depth,
       hasChild: Boolean(seed.hasChild),
       ...(seed.syncChildren !== undefined ? { syncChildren: seed.syncChildren } : {}),
-      ...(isAutoAncestor ? { isAutoAncestor: true } : {})
+      ...(isAutoAncestor ? { isAutoAncestor: true } : {}),
+      ...(seed.updateTime !== undefined ? { updateTime: seed.updateTime } : {})
     };
     nodes.push(node);
     nodeById.set(seed.id, node);
@@ -243,7 +258,8 @@ export const buildApiFileRecords = (nodes: ApiFileTreeNode[]): ApiFileRecord[] =
         parentDirId: node.hasChild || node.preserveDir ? node.dirId : parentDirId,
         type: 'file',
         name: node.name,
-        depth: node.depth
+        depth: node.depth,
+        ...(node.updateTime !== undefined ? { updateTime: node.updateTime } : {})
       });
     }
   }

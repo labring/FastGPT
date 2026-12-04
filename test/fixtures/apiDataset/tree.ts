@@ -4,6 +4,8 @@ export type RemoteNode = {
   type: 'folder' | 'file' | 'ignored';
   name: string;
   content: string;
+  /** 显式远端修改时间；缺省由 provider 模拟按正文派生（改正文即改时间）。 */
+  updateTime?: Date;
 };
 
 /** 创建与平台 ID、HTTP 协议无关的远端节点；正文和名称可由测试修改。 */
@@ -13,10 +15,18 @@ export const createRemoteNode = (
     parent,
     type = 'file',
     name = key,
-    content = `Original body for ${key}.`
-  }: Omit<RemoteNode, 'key' | 'name' | 'content' | 'type'> &
-    Partial<Pick<RemoteNode, 'name' | 'content' | 'type'>>
-): RemoteNode => ({ key, parent, type, name, content });
+    content = `Original body for ${key}.`,
+    updateTime
+  }: Omit<RemoteNode, 'key' | 'name' | 'content' | 'type' | 'updateTime'> &
+    Partial<Pick<RemoteNode, 'name' | 'content' | 'type' | 'updateTime'>>
+): RemoteNode => ({
+  key,
+  parent,
+  type,
+  name,
+  content,
+  ...(updateTime !== undefined ? { updateTime } : {})
+});
 
 /**
  * 为远端快照建立节点和直接子级索引，供纯树测试和 Provider 协议模拟复用。

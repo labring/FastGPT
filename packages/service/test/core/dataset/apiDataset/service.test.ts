@@ -379,6 +379,25 @@ describe('createApiDatasetCollection', () => {
     expect(result).toEqual({ successCount: 550, failedCount: 0 });
   });
 
+  it('导入创建文件时仅自定义 API 写入远端 updateTime，其它 provider 保持原 metadata', async () => {
+    const updateTime = new Date('2026-03-04T05:06:07.000Z');
+    await call({
+      apiFiles: [{ ...apiFile('doc', 'file'), updateTime }],
+      dataset: createDataset({ apiServer: { baseUrl: 'https://api.example.com' } })
+    });
+    expect(createdBatchFiles()[0].metadata).toEqual({
+      relatedImgId: 'doc',
+      apiFileUpdateTime: updateTime.getTime()
+    });
+
+    mockCreateApiFileCollectionsBatch.mockClear();
+    await call({
+      apiFiles: [apiFile('doc', 'file')],
+      dataset: createDataset({ yuqueServer: { userId: 'u', token: 't', basePath: '1' } })
+    });
+    expect(createdBatchFiles()[0].metadata).toEqual({ relatedImgId: 'doc' });
+  });
+
   it('1200 个同层 folder 一次 bulkInsertFolderCollections 交付', async () => {
     const folders = Array.from({ length: 1200 }, (_, i) => apiFile(`d${i}`, 'folder'));
 

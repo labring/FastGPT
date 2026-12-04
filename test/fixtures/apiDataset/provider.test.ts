@@ -152,4 +152,76 @@ describe('createProviderFixture', () => {
       'positive safe integer'
     );
   });
+
+  it('custom 携带 pageNum 时按页返回 list/total，缺省时返回完整数组', async () => {
+    const fixture = createProviderFixture({
+      provider: 'custom',
+      pageSize: 2,
+      nodes: generateRemoteTree({ folderCounts: [], filesPerLeaf: 5 })
+    });
+    const list = (data: Record<string, unknown>) =>
+      fixture.respond(
+        request({
+          url: '/v1/file/list',
+          data: JSON.stringify({ parentId: fixture.id('root'), ...data })
+        })
+      );
+    const first = (await list({ pageNum: 1, pageSize: 1000 })).data.data;
+    const third = (await list({ pageNum: 3, pageSize: 1000 })).data.data;
+    expect(first).toMatchObject({ total: 5 });
+    expect(first.list).toHaveLength(2);
+    expect(third.list).toHaveLength(1);
+    expect(fixture.calls.map(({ page }) => page)).toEqual(['1', '3']);
+    const legacy = (await list({})).data.data;
+    expect(Array.isArray(legacy)).toBe(true);
+    expect(legacy).toHaveLength(5);
+  });
+
+  it('严格分页模式拒绝分页参数，模拟老服务端 400', async () => {
+    const fixture = createProviderFixture({
+      provider: 'custom',
+      strictPagination: true,
+      nodes: generateRemoteTree({ folderCounts: [], filesPerLeaf: 1 })
+    });
+    await expect(
+      fixture.respond(
+        request({
+          url: '/v1/file/list',
+          data: JSON.stringify({ parentId: fixture.id('root'), pageNum: 1, pageSize: 1000 })
+        })
+      )
+    ).rejects.toMatchObject({ response: { status: 400 } });
+  });
+
+  it('custom updateTime 缺省由正文派生，改正文即改时间，显式值优先', async () => {
+    const fixture = custom();
+    const explicit = new Date('2025-06-01T00:00:00Z');
+    const list = async () => {
+      const reply = await fixture.respond(
+        request({ url: '/v1/file/list', data: { parentId: fixture.id('root') } })
+      );
+      return new Map(
+        (reply.data.data as { id: string; updateTime: string }[]).map((item) => [
+          item.id,
+          new Date(item.updateTime).getTime()
+        ])
+      );
+    };
+    const before = await list();
+    fixture.nodes = [
+      createRemoteNode('root', { parent: null, type: 'folder' }),
+      createRemoteNode('root/file-0', { parent: 'root', content: 'changed body' })
+    ];
+    const after = await list();
+    expect(after.get(fixture.id('root/file-0'))).not.toBe(before.get(fixture.id('root/file-0')));
+    fixture.nodes = [
+      createRemoteNode('root', { parent: null, type: 'folder' }),
+      createRemoteNode('root/file-0', {
+        parent: 'root',
+        content: 'changed body',
+        updateTime: explicit
+      })
+    ];
+    expect((await list()).get(fixture.id('root/file-0'))).toBe(explicit.getTime());
+  });
 });

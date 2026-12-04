@@ -19,11 +19,11 @@ import { Alert } from '@/components/docs/Alert';
 
 弹窗界面字段与接口参数的对应关系如下：
 
-| 界面字段名 | 接口配置字段 | 说明 |
-| --- | --- | --- |
-| **接口地址** | `baseURL` | 外部文件服务接口的根地址（如 `https://files.example.com/api`） |
+| 界面字段名        | 接口配置字段    | 说明                                                                                        |
+| ----------------- | --------------- | ------------------------------------------------------------------------------------------- |
+| **接口地址**      | `baseURL`       | 外部文件服务接口的根地址（如 `https://files.example.com/api`）                              |
 | **Authorization** | `authorization` | 身份验证凭证，系统请求时会自动补充 `Bearer ` 前缀（即发送 `Authorization: Bearer <token>`） |
-| **Base URL** | `basePath` | 可选，文件树起始根目录；填写完前两项后点击右侧 **选择** 从远端目录树中选取 |
+| **Base URL**      | `basePath`      | 可选，文件树起始根目录；填写完前两项后点击右侧 **选择** 从远端目录树中选取                  |
 
 ## 接口规范
 
@@ -34,7 +34,7 @@ type ResponseType = {
   success: boolean;
   message: string;
   data: any;
-}
+};
 ```
 
 数据类型：
@@ -49,19 +49,28 @@ type FileListItem = {
   updateTime: Date;
   createTime: Date;
   hasChild?: boolean; // 可选，是否有子节点，默认 folder 类型为 true
-}
+};
 ```
 
+<Alert icon=" " context="success">
+
+**增量同步约定（updateTime）：**
+
+- `updateTime` 必须是**稳定、可比较**的文件修改时间，文件内容变化时必须同步更新。
+- FastGPT 同步第三方文件时，会先比较 `updateTime`，未变化则跳过正文拉取；对变化的文件再拉取正文并做 MD5 复核。
+- 若 `updateTime` 每次请求都变化或未返回，同步会退化为逐文件全量校验：结果仍然正确，但无法获得增量同步的性能收益。
+
+</Alert>
 
 ### 1. 获取文件树
 
 <Tabs items={['请求示例','响应示例']}>
   <Tab value="请求示例" >
 
-
 <Alert icon=" " context="success">
-- parentId - 父级 id，可选。如果不传或传 null，则使用配置的 basePath 作为根目录
-- searchKey - 检索词，可选
+  - parentId - 父级 id，可选。如果不传或传 null，则使用配置的 basePath 作为根目录 - searchKey -
+  检索词，可选 - pageNum - 页码，从 1 开始，可选。FastGPT 会逐页拉取同一目录下的全部文件 - pageSize
+  - 每页数量，可选。FastGPT 固定使用 1000
 </Alert>
 
 ```bash
@@ -70,34 +79,66 @@ curl --location --request POST '{{baseURL}}/v1/file/list' \
 --header 'Content-Type: application/json' \
 --data-raw '{
     "parentId": null,
-    "searchKey": ""
+    "searchKey": "",
+    "pageNum": 1,
+    "pageSize": 1000
 }'
 ```
-
 
   </Tab>
 
   <Tab value="响应示例" >
 
-
 ```json
 {
-    "success": true,
-    "message": "",
-    "data": [
-        {
-            "id": "xxxx",
-            "parentId": "xxxx",
-            "type": "file",
-            "name":"test.json",
-            "updateTime":"2024-11-26T03:05:24.759Z",
-            "createTime":"2024-11-26T03:05:24.759Z",
-            "hasChild": false
-        }
-   ]
+  "success": true,
+  "message": "",
+  "data": [
+    {
+      "id": "xxxx",
+      "parentId": "xxxx",
+      "type": "file",
+      "name": "test.json",
+      "updateTime": "2024-11-26T03:05:24.759Z",
+      "createTime": "2024-11-26T03:05:24.759Z",
+      "hasChild": false
+    }
+  ]
 }
 ```
 
+分页模式下 `data` 返回单页：
+
+```json
+{
+  "success": true,
+  "message": "",
+  "data": {
+    "list": [
+      {
+        "id": "xxxx",
+        "parentId": "xxxx",
+        "type": "file",
+        "name": "test.json",
+        "updateTime": "2024-11-26T03:05:24.759Z",
+        "createTime": "2024-11-26T03:05:24.759Z",
+        "hasChild": false
+      }
+    ],
+    "total": 1
+  }
+}
+```
+
+<Alert icon=" " context="success">
+
+- `data` 支持两种返回形态：
+  - **数组**：返回该目录的完整列表。兼容未实现分页的服务端，FastGPT 请求一次即结束。
+  - **`{ list: FileListItem[], total: number }`**：返回单页，`total` 为该目录文件总数。FastGPT 会持续翻页直到收满 `total`。
+- 未实现分页的服务端可以忽略 `pageNum` / `pageSize` 并返回完整数组，**不得因未知字段拒绝请求**。若服务端仍做严格入参校验并返回 `400` / `422`，FastGPT 会自动回退为一次不带分页参数的请求：功能仍可用，但没有分页收益。
+- 分页结果必须是完整列表：若 `total` 尚未收满却返回空页、出现重复 ID 等异常，FastGPT 会中止本轮同步，避免把缺失文件误判为已删除。声明了 `total` 时，单页数量可少于请求的 `pageSize`（例如服务端有自有页大小上限），FastGPT 会继续拉取直到收满 `total`。
+
+</Alert>
 
   </Tab>
 </Tabs>
@@ -107,26 +148,23 @@ curl --location --request POST '{{baseURL}}/v1/file/list' \
 <Tabs items={['请求示例','响应示例']}>
   <Tab value="请求示例" >
 
-
 ```bash
 curl --location --request GET '{{baseURL}}/v1/file/content?id=xx' \
 --header 'Authorization: Bearer {{authorization}}'
 ```
 
-
   </Tab>
 
   <Tab value="响应示例" >
 
-
 ```json
 {
-    "success": true,
-    "message": "",
-    "data": {
-        "title": "文档标题",
-        "content": "FastGPT 是一个基于 LLM 大语言模型的知识库问答系统，提供开箱即用的数据处理、模型调用等能力。同时可以通过 Flow 可视化进行工作流编排，从而实现复杂的问答场景！\n"
-    }
+  "success": true,
+  "message": "",
+  "data": {
+    "title": "文档标题",
+    "content": "FastGPT 是一个基于 LLM 大语言模型的知识库问答系统，提供开箱即用的数据处理、模型调用等能力。同时可以通过 Flow 可视化进行工作流编排，从而实现复杂的问答场景！\n"
+  }
 }
 ```
 
@@ -137,98 +175,85 @@ curl --location --request GET '{{baseURL}}/v1/file/content?id=xx' \
 - **previewUrl** - 文件的访问链接，可选。提供一个可访问的文件 URL，系统会自动请求该地址下载文件并提取内容。支持各种文件格式（如 PDF、Word、Markdown 等）。
 
 **重要说明：**
+
 - `content` 和 `previewUrl` 二选一返回，**必须至少返回其中一个**，否则会报错。
 - 如果同时返回 `content` 和 `previewUrl`，则 `content` 优先级更高，系统会直接使用 `content` 的内容。
 - 返回 `previewUrl` 时，系统会访问该链接进行文档内容读取和解析，并会缓存解析结果以提高性能。
 
 </Alert>
 
-
   </Tab>
 </Tabs>
-
 
 ### 3. 获取文件阅读链接（用于查看原文）
 
 <Tabs items={['请求示例','响应示例']}>
   <Tab value="请求示例" >
 
-
-id 为文件的 id。
+ID 为文件的 id。
 
 ```bash
 curl --location --request GET '{{baseURL}}/v1/file/read?id=xx' \
 --header 'Authorization: Bearer {{authorization}}'
 ```
 
-
   </Tab>
 
   <Tab value="响应示例" >
 
-
 ```json
 {
-    "success": true,
-    "message": "",
-    "data": {
-        "url": "xxxx"
-    }
+  "success": true,
+  "message": "",
+  "data": {
+    "url": "xxxx"
+  }
 }
 ```
 
 <Alert icon=" " context="success">
-- url - 文件访问链接，拿到后会自动打开。
+  - URL - 文件访问链接，拿到后会自动打开。
 </Alert>
-
 
   </Tab>
 </Tabs>
-
 
 ### 4. 获取文件详情
 
 <Tabs items={['请求示例','响应示例']}>
   <Tab value="请求示例" >
 
-
-id 为文件的 id。
+ID 为文件的 id。
 
 ```bash
 curl --location --request GET '{{baseURL}}/v1/file/detail?id=xx' \
 --header 'Authorization: Bearer {{authorization}}'
 ```
 
-
   </Tab>
 
   <Tab value="响应示例" >
 
-
 ```json
 {
-    "success": true,
-    "message": "",
-    "data": {
-        "id": "xxxx",
-        "name": "test.json",
-        "parentId": "xxxx",
-        "type": "file",
-        "updateTime": "2024-11-26T03:05:24.759Z",
-        "createTime": "2024-11-26T03:05:24.759Z"
-    }
+  "success": true,
+  "message": "",
+  "data": {
+    "id": "xxxx",
+    "name": "test.json",
+    "parentId": "xxxx",
+    "type": "file",
+    "updateTime": "2024-11-26T03:05:24.759Z",
+    "createTime": "2024-11-26T03:05:24.759Z"
+  }
 }
 ```
 
 <Alert icon=" " context="success">
-- id - 文件 id
-- name - 文件名称
-- parentId - 父级 id，null 表示根目录
-- type - 文件类型，file 或 folder
-- updateTime - 更新时间
-- createTime - 创建时间
+  - ID - 文件 ID - name - 文件名称 - parentId - 父级 id，null 表示根目录 - type - 文件类型，file 或
+  folder - updateTime - 更新时间。同样会用于手动「同步」时的增量预筛，未变化时不拉取正文 -
+  createTime - 创建时间
 </Alert>
-
 
   </Tab>
 </Tabs>

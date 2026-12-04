@@ -18,6 +18,7 @@ export type ApiFileLocalCollection = {
   type: DatasetCollectionTypeEnum;
   inheritPermission?: boolean;
   syncChildren?: boolean;
+  hashRawText?: string;
   metadata?: Record<string, unknown>;
 };
 
@@ -92,6 +93,52 @@ export const resolveApiDatasetProvider = (
 /** 沿用请求 factory 的配置优先级，旧目录正文兼容只适用于实际启用的钉钉 Provider。 */
 export const usesDingtalkDataset = (apiDatasetServer?: ApiDatasetServerType) =>
   resolveApiDatasetProvider(apiDatasetServer)?.type === 'dingtalk';
+
+/**
+ * 仅自定义 API 的列表/详情返回稳定、可比较的远端修改时间，可用于 updateTime 预筛。
+ * 语雀目录列表用 `new Date()` 伪造时间，飞书/钉钉暂未验证，均不启用。
+ */
+export const canSyncApiFileByUpdateTime = (apiDatasetServer?: ApiDatasetServerType) =>
+  resolveApiDatasetProvider(apiDatasetServer)?.type === 'api';
+
+/** 已确认正文内容对应的远端 updateTime（epoch ms）在 collection.metadata 中的落点。 */
+export const API_FILE_UPDATE_TIME_METADATA_KEY = 'apiFileUpdateTime';
+
+const readStoredApiFileUpdateTime = (metadata?: Record<string, unknown>) => {
+  const value = metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY];
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+};
+
+/** 读取需要回填到 collection.metadata 的远端时间；仅在启用预筛且远端时间合法时返回。 */
+export const resolveApiFileUpdateTimeMetadata = (
+  apiDatasetServer: ApiDatasetServerType | undefined,
+  remoteUpdateTime: Date | undefined
+) => {
+  if (!canSyncApiFileByUpdateTime(apiDatasetServer) || !remoteUpdateTime) return undefined;
+  const remoteMs = remoteUpdateTime.getTime();
+  return Number.isFinite(remoteMs) ? remoteMs : undefined;
+};
+
+/**
+ * updateTime 预筛：仅当自定义 API、正文已成功索引过且远端时间与落库时间严格相等时跳过正文拉取。
+ * 任一条件不满足（含远端时间缺失/非法）都返回 false，退回正文 + MD5 校验。
+ */
+export const canSkipApiFileContentSync = ({
+  collection,
+  apiDatasetServer,
+  remoteUpdateTime
+}: {
+  collection: Pick<ApiFileLocalCollection, 'type' | 'hashRawText' | 'metadata'>;
+  apiDatasetServer?: ApiDatasetServerType;
+  remoteUpdateTime?: Date;
+}) => {
+  if (collection.type !== DatasetCollectionTypeEnum.apiFile) return false;
+  if (!canSyncApiFileByUpdateTime(apiDatasetServer)) return false;
+  // 没有 hashRawText 说明正文尚未成功索引（如解析失败），必须重新拉取正文
+  if (!collection.hashRawText) return false;
+  const remoteMs = resolveApiFileUpdateTimeMetadata(apiDatasetServer, remoteUpdateTime);
+  return remoteMs !== undefined && readStoredApiFileUpdateTime(collection.metadata) === remoteMs;
+};
 
 /**
  * 兼容旧钉钉把带子文档的正文存成目录的记录；只有远端已确认正文、且本地无新格式来源标记时转换。

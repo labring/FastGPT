@@ -19,11 +19,11 @@ Go to **Knowledge Bases → New → Third-Party Dataset → API File Library** a
 
 The creation modal fields map to the configuration parameters as follows:
 
-| UI Field | Config Parameter | Description |
-| --- | --- | --- |
-| **API URL** | `baseURL` | Root URL of your external file service (e.g., `https://files.example.com/api`) |
-| **Authorization** | `authorization` | Authentication token; FastGPT automatically prepends `Bearer ` (`Authorization: Bearer <token>`) |
-| **Base URL** | `basePath` | Optional root directory (`parentId`) for the file tree; click **Select** after filling in the URL and token |
+| UI Field          | Config Parameter | Description                                                                                                 |
+| ----------------- | ---------------- | ----------------------------------------------------------------------------------------------------------- |
+| **API URL**       | `baseURL`        | Root URL of your external file service (e.g., `https://files.example.com/api`)                              |
+| **Authorization** | `authorization`  | Authentication token; FastGPT automatically prepends `Bearer ` (`Authorization: Bearer <token>`)            |
+| **Base URL**      | `basePath`       | Optional root directory (`parentId`) for the file tree; click **Select** after filling in the URL and token |
 
 ## API Specification
 
@@ -52,6 +52,16 @@ type FileListItem = {
 };
 ```
 
+<Alert icon=" " context="success">
+
+**Incremental sync contract (`updateTime`):**
+
+- `updateTime` must be a **stable, comparable** file modification time and must change whenever the file content changes.
+- When syncing third-party files, FastGPT first compares `updateTime`: unchanged files skip fetching the content, while changed files are fetched and verified with an MD5 check.
+- If `updateTime` changes on every request or is not returned, sync degrades to a full per-file check. Results stay correct, but incremental sync yields no performance benefit.
+
+</Alert>
+
 ### 1. Get File Tree
 
 <Tabs items={['Request Example','Response Example']}>
@@ -61,6 +71,8 @@ type FileListItem = {
 
 - `parentId`: Optional parent ID. When omitted or `null`, the configured `basePath` is used as the root directory.
 - `searchKey`: Optional search keyword.
+- `pageNum`: Optional 1-based page number. FastGPT fetches every page of a directory.
+- `pageSize`: Optional page size. FastGPT always requests `1000`.
 
 </Alert>
 
@@ -70,7 +82,9 @@ curl --location --request POST '{{baseURL}}/v1/file/list' \
 --header 'Content-Type: application/json' \
 --data-raw '{
     "parentId": null,
-    "searchKey": ""
+    "searchKey": "",
+    "pageNum": 1,
+    "pageSize": 1000
 }'
 ```
 
@@ -95,6 +109,39 @@ curl --location --request POST '{{baseURL}}/v1/file/list' \
   ]
 }
 ```
+
+When paginating, `data` returns a single page:
+
+```json
+{
+  "success": true,
+  "message": "",
+  "data": {
+    "list": [
+      {
+        "id": "xxxx",
+        "parentId": "xxxx",
+        "type": "file",
+        "name": "test.json",
+        "updateTime": "2024-11-26T03:05:24.759Z",
+        "createTime": "2024-11-26T03:05:24.759Z",
+        "hasChild": false
+      }
+    ],
+    "total": 1
+  }
+}
+```
+
+<Alert icon=" " context="success">
+
+- `data` supports two response shapes:
+  - **Array**: the complete list of the directory. This is compatible with services that do not implement pagination; FastGPT stops after one request.
+  - **`{ list: FileListItem[], total: number }`**: a single page, where `total` is the number of files in the directory. FastGPT keeps paging until it has collected `total` items.
+- Services without pagination may ignore `pageNum`/`pageSize` and return the complete array, but **must not reject unknown fields**. If a service strictly validates input and returns `400`/`422`, FastGPT retries once without pagination parameters: it still works, but loses the pagination benefit.
+- A paginated result must be complete: if a page is empty before `total` is reached, or IDs repeat, FastGPT aborts the current sync instead of treating the missing files as deleted. When `total` is provided, a page may contain fewer than the requested `pageSize` (for example, when the server caps its own page size); FastGPT keeps paging until it has collected `total` items.
+
+</Alert>
 
   </Tab>
 </Tabs>
@@ -211,7 +258,7 @@ curl --location --request GET '{{baseURL}}/v1/file/detail?id=xx' \
 - `name`: File name.
 - `parentId`: Parent ID; `null` indicates the root directory.
 - `type`: `file` or `folder`.
-- `updateTime`: Last update time.
+- `updateTime`: Last update time. Also used to pre-filter manual "Sync": unchanged files are not fetched.
 - `createTime`: Creation time.
 
 </Alert>
