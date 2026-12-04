@@ -97,7 +97,7 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
   });
   const preparedAvatar = await prepareS3AvatarCopy({
     teamId,
-    imageUrl: skill.avatar ?? ''
+    imageUrl: skill.avatar
   });
 
   // 4. Transaction: create skill record → create version → write owner record → remove temporary TTLs

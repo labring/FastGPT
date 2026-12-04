@@ -15,9 +15,8 @@ import {
   mongoSessionRun
 } from '@fastgpt/service/common/mongo/sessionRun';
 import { type ClientSession } from '@fastgpt/service/common/mongo';
-import { addSeconds } from 'date-fns';
 import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
-import { isS3ObjectKey, registerS3TTL, removeS3TTL } from '@fastgpt/service/common/s3/utils';
+import { isS3ObjectKey, removeS3TTL, scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
 import { isAuthorizedDatasetFileS3Key } from '@fastgpt/service/common/s3/sources/dataset/key';
 import {
   isDatasetDataDocumentWorkStatus,
@@ -985,7 +984,7 @@ export class DatasetDataOperation {
         await MongoDatasetData.deleteOne({ _id: data.id }, { session });
         await getFullTextStore().deleteByDataId(data.id, session);
 
-        // 主数据删除同事务内登记 60 秒 S3 延迟删除 TTL，由清理任务异步回收；
+        // 主数据删除同事务内预约 S3 延迟删除，由清理任务异步回收；
         // 避免事务未提交前直接投递 S3 删除导致回滚后图片 404，且仅处理归属于当前 dataset 的 key。
         if (
           data.imageId &&
@@ -993,10 +992,9 @@ export class DatasetDataOperation {
           isS3ObjectKey(data.imageId, 'dataset') &&
           isAuthorizedDatasetFileS3Key({ key: data.imageId, datasetId: data.datasetId })
         ) {
-          await registerS3TTL({
+          await scheduleS3Deletion({
             key: data.imageId,
             bucketName: 'private',
-            expiredTime: addSeconds(new Date(), 60),
             tx
           });
         }

@@ -67,6 +67,11 @@ export { MAX_MULTIPART_PART_COUNT } from '@fastgpt/global/common/file/constants'
 export const S3_MULTIPART_SESSION_EXPIRE_HOURS = 3;
 /** provider complete 发生网络超时后，保留完成权的短租约，过期后允许同一 uploadId 重试。 */
 export const S3_MULTIPART_COMPLETING_LEASE_MS = 5 * 60 * 1000;
+/**
+ * 业务对象失去引用后的回收宽限期：删除标记随业务事务写入 s3_ttls，提交后由清理任务异步删除，
+ * 事务回滚则标记一并回滚，不会提前删除仍被引用的对象。
+ */
+export const S3_OBJECT_DELETE_DELAY_MS = 60 * 1000;
 
 type BucketStorageOptions = {
   publicBucket: string;

@@ -16,6 +16,31 @@ const getMockStorage = (bucketName: string) => {
   return storage;
 };
 
+const MOCK_COPY_TTL_MS = 24 * 60 * 60 * 1000;
+
+type MockCopyParams = { from: string; to: string; options?: { temporary?: boolean } };
+
+/** 对齐 `S3BaseBucket.copy`：默认先为目标对象登记 24h 临时 TTL，再执行同桶拷贝。 */
+const copyWithMockTtl = async ({
+  client,
+  bucketName,
+  from,
+  to,
+  options
+}: MockCopyParams & {
+  client: ReturnType<typeof getMockStorage>;
+  bucketName: string;
+}) => {
+  if (options?.temporary ?? true) {
+    await injectRepo(S3TtlRepoToken).create({
+      minioKey: to,
+      bucketName,
+      expiredTime: new Date(Date.now() + MOCK_COPY_TTL_MS)
+    });
+  }
+  await client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
+};
+
 // Create mock S3 bucket object for global use
 const createMockS3Bucket = (bucketName = 'mock-bucket') => {
   const client = getMockStorage(bucketName);
@@ -41,26 +66,7 @@ const createMockS3Bucket = (bucketName = 'mock-bucket') => {
         etag: meta.etag ?? 'mock-etag'
       };
     }),
-    copy: vi.fn(
-      async ({
-        from,
-        to,
-        options
-      }: {
-        from: string;
-        to: string;
-        options?: { temporary?: boolean };
-      }) => {
-        if (options?.temporary ?? true) {
-          await injectRepo(S3TtlRepoToken).create({
-            minioKey: to,
-            bucketName,
-            expiredTime: new Date(Date.now() + 24 * 60 * 60 * 1000)
-          });
-        }
-        await client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
-      }
-    ),
+    copy: vi.fn((params: MockCopyParams) => copyWithMockTtl({ client, bucketName, ...params })),
     addDeleteJob: vi.fn().mockResolvedValue(undefined),
     createPostPresignedUrl: vi.fn().mockResolvedValue({
       url: 'http://localhost:9000/mock-bucket',
@@ -204,23 +210,8 @@ const createMockBucketClass = (defaultName: string) => {
     async statObject() {
       return { size: 0, etag: 'mock-etag' };
     }
-    async copy({
-      from,
-      to,
-      options
-    }: {
-      from: string;
-      to: string;
-      options?: { temporary?: boolean };
-    }) {
-      if (options?.temporary ?? true) {
-        await injectRepo(S3TtlRepoToken).create({
-          minioKey: to,
-          bucketName: this.bucketName,
-          expiredTime: new Date(Date.now() + 24 * 60 * 60 * 1000)
-        });
-      }
-      await this.client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
+    async copy(params: MockCopyParams) {
+      await copyWithMockTtl({ client: this.client, bucketName: this.bucketName, ...params });
     }
     async addDeleteJob() {}
     async createPostPresignedUrl(params: any, options?: any) {

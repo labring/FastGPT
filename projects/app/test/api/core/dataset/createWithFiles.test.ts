@@ -46,6 +46,22 @@ const isMockStorageClient = (value: unknown): value is MockStorageClient =>
   'checkObjectExists' in value &&
   typeof Reflect.get(value, 'checkObjectExists') === 'function';
 
+/** 在调用方团队 temp/ 下写入 mock 源文件，返回 fileId、bucket 与 mock 存储。 */
+const seedTeamTempFile = (teamId: string, filename: string) => {
+  const fileId = `temp/${teamId}/${filename}`;
+  const bucket = new S3PrivateBucket();
+  const storage: unknown = Reflect.get(bucket, 'client');
+  if (!isMockStorageClient(storage)) {
+    throw new Error('Expected mock S3 client with __putObject');
+  }
+  storage.__putObject(fileId, {
+    body: Buffer.from(filename),
+    metadata: { originFilename: encodeURIComponent(filename) },
+    contentType: 'application/pdf'
+  });
+  return { fileId, bucket, storage };
+};
+
 describe('create dataset with files VLM selection', () => {
   it.each([undefined, null, ''])(
     'preserves explicit opt-out instead of restoring the default (%s)',
@@ -116,17 +132,7 @@ describe('create dataset with files temp key ownership', () => {
     const owner = users.members[0];
     await grantDatasetCreatePermission(owner);
 
-    const fileId = `temp/${owner.teamId}/allowed.pdf`;
-    const bucket = new S3PrivateBucket();
-    const storage: unknown = Reflect.get(bucket, 'client');
-    if (!isMockStorageClient(storage)) {
-      throw new Error('Expected mock S3 client with __putObject');
-    }
-    storage.__putObject(fileId, {
-      body: Buffer.from('hello'),
-      metadata: { originFilename: encodeURIComponent('allowed.pdf') },
-      contentType: 'application/pdf'
-    });
+    const { fileId, storage } = seedTeamTempFile(owner.teamId, 'allowed.pdf');
 
     const events: string[] = [];
     const originalCopy = S3PrivateBucket.prototype.copy;
@@ -173,16 +179,7 @@ describe('create dataset with files temp key ownership', () => {
     const owner = users.members[0];
     await grantDatasetCreatePermission(owner);
 
-    const fileId = `temp/${owner.teamId}/retryable.pdf`;
-    const storage: unknown = Reflect.get(new S3PrivateBucket(), 'client');
-    if (!isMockStorageClient(storage)) {
-      throw new Error('Expected mock S3 client with __putObject');
-    }
-    storage.__putObject(fileId, {
-      body: Buffer.from('retry'),
-      metadata: { originFilename: encodeURIComponent('retryable.pdf') },
-      contentType: 'application/pdf'
-    });
+    const { fileId, storage } = seedTeamTempFile(owner.teamId, 'retryable.pdf');
 
     const limitSpy = vi
       .spyOn(teamLimit, 'checkTeamDatasetLimit')
@@ -216,17 +213,7 @@ describe('create dataset with files temp key ownership', () => {
     const owner = users.members[0];
     await grantDatasetCreatePermission(owner);
 
-    const fileId = `temp/${owner.teamId}/tx-retry.pdf`;
-    const bucket = new S3PrivateBucket();
-    const storage: unknown = Reflect.get(bucket, 'client');
-    if (!isMockStorageClient(storage)) {
-      throw new Error('Expected mock S3 client with __putObject');
-    }
-    storage.__putObject(fileId, {
-      body: Buffer.from('hello'),
-      metadata: { originFilename: encodeURIComponent('tx-retry.pdf') },
-      contentType: 'application/pdf'
-    });
+    const { fileId, bucket, storage } = seedTeamTempFile(owner.teamId, 'tx-retry.pdf');
 
     const copiedKeys: string[] = [];
     const origCopy = S3PrivateBucket.prototype.copy;

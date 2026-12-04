@@ -5,6 +5,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { getFileS3Key, isS3ObjectKey } from '../../utils';
 import { S3PublicBucket } from '../../buckets/public';
+import { S3_OBJECT_DELETE_DELAY_MS } from '../../config/constants';
 import { avatarAllowedExtensions, createUploadConstraints } from '../../utils/uploadConstraints';
 
 /** 站点图片源对象已不存在，调用方应提示重新上传。 */
@@ -17,9 +18,6 @@ export class SiteAvatarReferenceUnavailableError extends Error {
 
 /** 站点图片失去引用后的回收宽限期：留出撤销/改回以及旧异步清理完成的时间。 */
 export const SITE_AVATAR_DELETE_DELAY_MS = 24 * 60 * 60 * 1000;
-
-/** 业务头像失去引用后的回收宽限期：随业务事务写入 TTL，提交后由清理任务异步删除，避免回滚断链。 */
-const AVATAR_DELETE_DELAY_MS = 60 * 1000;
 
 export class S3AvatarSource extends S3PublicBucket {
   constructor() {
@@ -140,13 +138,13 @@ export class S3AvatarSource extends S3PublicBucket {
   async deleteAvatar(avatar: string, session?: ClientSession): Promise<void> {
     await this.scheduleAvatarDeletion({
       avatar,
-      delayMs: AVATAR_DELETE_DELAY_MS,
+      delayMs: S3_OBJECT_DELETE_DELAY_MS,
       session
     });
   }
 
   /**
-   * 更新头像的文件生命周期：新图取消临时 TTL，旧图在替换后登记 60 秒延迟删除 TTL。
+   * 更新头像的文件生命周期：新图取消临时 TTL，旧图在替换后预约延迟删除（`deleteAvatar`）。
    * undefined/空字符串沿用原调用约定，表示本次不更新；null 明确表示清空头像。
    * 两步均为纯数据库 TTL 写入，不执行 S3 网络 I/O，随同一 session 原子提交或回滚。
    */

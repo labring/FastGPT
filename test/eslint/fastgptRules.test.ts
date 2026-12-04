@@ -1353,7 +1353,7 @@ describe('FastGPT root ESLint governance rules', () => {
           '    await getS3AvatarSource().refreshAvatar(avatar, undefined, session);',
           '    await getS3AvatarSource().deleteAvatar(avatar ?? "", session);',
           '    await removeS3TTL({ key: "dataset/1/b.txt", bucketName: "private", session });',
-          '    await registerS3TTL({ key: "dataset/1/c.txt", bucketName: "private", expiredTime: new Date(), session });',
+          '    await scheduleS3Deletion({ key: "dataset/1/c.txt", bucketName: "private" });',
           '  });',
           '  await getS3DatasetSource().deleteDatasetFilesByPrefix({ datasetId: "1" });',
           '};',

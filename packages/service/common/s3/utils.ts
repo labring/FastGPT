@@ -11,7 +11,7 @@ import { buffer as consumeStreamToBuffer } from 'node:stream/consumers';
 import type { Readable } from 'node:stream';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
-import { S3Buckets } from './config/constants';
+import { S3Buckets, S3_OBJECT_DELETE_DELAY_MS } from './config/constants';
 import { S3PrivateBucket } from './buckets/private';
 import {
   S3Sources,
@@ -166,6 +166,29 @@ export async function registerS3TTL({
     minioKey: key,
     bucketName: S3Buckets[bucketName],
     expiredTime,
+    tx
+  });
+}
+
+/**
+ * 预约在宽限期后异步删除单个已失去引用的 S3 对象，不执行 S3 网络 I/O。
+ * 以 upsert 写入并只延长不缩短过期时间，可幂等重复调用；传入业务事务 `tx` 时随事务提交或回滚。
+ */
+export async function scheduleS3Deletion({
+  key,
+  bucketName,
+  delayMs = S3_OBJECT_DELETE_DELAY_MS,
+  tx
+}: {
+  key: string;
+  bucketName: keyof typeof S3Buckets;
+  delayMs?: number;
+  tx?: DbSession;
+}): Promise<void> {
+  await injectRepo(S3TtlRepoToken).extendExpirationUpsert({
+    minioKey: key,
+    bucketName: S3Buckets[bucketName],
+    expiredTime: new Date(Date.now() + delayMs),
     tx
   });
 }
