@@ -5,7 +5,7 @@ import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const { s3TtlRepoOverrides } = vi.hoisted(
   (): {
-    s3TtlRepoOverrides: Partial<Pick<S3TtlRepository, 'create' | 'deleteById'>>;
+    s3TtlRepoOverrides: Partial<Pick<S3TtlRepository, 'expireNowUpsert' | 'deleteById'>>;
   } => ({ s3TtlRepoOverrides: {} })
 );
 
@@ -96,16 +96,18 @@ describe('S3TempFileSource', () => {
       bucketName: 'fastgpt-private',
       expiredTime: new Date()
     };
-    const createTtl = vi.fn<S3TtlRepository['create']>().mockResolvedValue(createdDoc);
+    const expireNowUpsert = vi
+      .fn<S3TtlRepository['expireNowUpsert']>()
+      .mockResolvedValue(createdDoc);
     const deleteById = vi.fn<S3TtlRepository['deleteById']>().mockResolvedValue(1);
     const addJobSpy = vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
-    s3TtlRepoOverrides.create = createTtl;
+    s3TtlRepoOverrides.expireNowUpsert = expireNowUpsert;
     s3TtlRepoOverrides.deleteById = deleteById;
 
     await bucket.cleanup('temp/team-1/file.csv');
 
     expect(removeObject).not.toHaveBeenCalled();
-    expect(createTtl).toHaveBeenCalledWith(
+    expect(expireNowUpsert).toHaveBeenCalledWith(
       expect.objectContaining({
         minioKey: 'temp/team-1/file.csv',
         bucketName: 'fastgpt-private'
@@ -130,7 +132,9 @@ describe('S3TempFileSource', () => {
       bucketName: 'fastgpt-private',
       expiredTime: new Date()
     };
-    s3TtlRepoOverrides.create = vi.fn<S3TtlRepository['create']>().mockResolvedValue(createdDoc);
+    s3TtlRepoOverrides.expireNowUpsert = vi
+      .fn<S3TtlRepository['expireNowUpsert']>()
+      .mockResolvedValue(createdDoc);
     const deleteById = vi.fn<S3TtlRepository['deleteById']>().mockResolvedValue(1);
     s3TtlRepoOverrides.deleteById = deleteById;
     vi.spyOn(s3FileDeleteMQService, 'addJob').mockRejectedValueOnce(new Error('queue offline'));

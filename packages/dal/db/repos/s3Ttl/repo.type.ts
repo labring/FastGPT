@@ -162,6 +162,7 @@ export type S3TtlRepository = {
   createBatchKeys: (params: WithTx<CreateS3TtlBatchKeysInput>) => Promise<S3TtlDomainDTO[]>;
   createPrefix: (params: WithTx<CreateS3TtlPrefixInput>) => Promise<S3TtlDomainDTO>;
   extendExpirationUpsert: (params: WithTx<ExtendS3TtlExpirationInput>) => Promise<void>;
+  expireNowUpsert: (params: WithTx<ExtendS3TtlExpirationInput>) => Promise<S3TtlDomainDTO>;
   markMultipartUploadById: (params: WithTx<MarkS3TtlMultipartInput>) => Promise<boolean>;
   clearMultipartMarkerById: (params: S3TtlIdParams) => Promise<boolean>;
   finalizeMultipartUpload: (

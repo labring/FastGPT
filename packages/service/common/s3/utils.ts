@@ -13,7 +13,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import type { S3TtlDomainDTO } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import { S3Buckets, S3_OBJECT_DELETE_DELAY_MS } from './config/constants';
-import { flushS3TtlRecords } from './lifecycle/cleanup';
+import { flushS3TtlRecords } from './lifecycle/dispatcher';
 import { S3PrivateBucket } from './buckets/private';
 import {
   S3Sources,
@@ -214,7 +214,7 @@ export async function scheduleS3Deletion({
       return;
     }
     immediateRecords = [
-      await repo.create({
+      await repo.expireNowUpsert({
         minioKey: target.key,
         bucketName: targetBucket,
         expiredTime,

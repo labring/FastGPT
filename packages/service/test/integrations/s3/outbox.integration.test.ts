@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVitestStorageMock } from '@fastgpt-sdk/storage';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -7,6 +8,7 @@ import { S3_TTL_BATCH_KEYS_CHUNK_SIZE } from '@fastgpt/dal/db/repos/s3Ttl/repo.t
 import { s3FileDeleteMQService, type S3MQJobData } from '@fastgpt/dal/redis/bullmq';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { S3Buckets, S3_OBJECT_DELETE_DELAY_MS } from '@fastgpt/service/common/s3/config/constants';
+import { buildSandboxArchiveObjectKey } from '@fastgpt/service/common/s3/sources/sandbox';
 import { removeS3TTL, scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
 
 const { S3BaseBucket } = await vi.importActual<
@@ -175,7 +177,8 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     expect(await storage.checkObjectExists({ key: prefixObj1 })).toMatchObject({ exists: true });
     expect(await storage.checkObjectExists({ key: batchObj })).toMatchObject({ exists: true });
 
-    // 2. 模拟 Redis 恢复，Cron 扫出残留 Outbox 并派发给 worker 完成物理清理。
+    // 2. 模拟 Redis 恢复，推进至到期时间之后，Cron 扫出残留 Outbox 并派发给 worker 完成物理清理。
+    await s3TtlCollection().updateMany({}, { $set: { expiredTime: new Date(Date.now() - 1000) } });
     const recoveredJobs: S3MQJobData[] = [];
     addJobSpy.mockReset().mockImplementation(async (data) => {
       recoveredJobs.push(data);
@@ -298,5 +301,140 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
       expect(await storage.checkObjectExists({ key })).toMatchObject({ exists: false });
     }
     expect(await s3TtlCollection().countDocuments({})).toBe(0);
+  });
+
+  it('preserves a recreated sandbox archive when a delayed deletion job from the previous sandbox runs later', async () => {
+    const sandboxId = 'sb-recreate-race';
+    const oldArchiveKey = buildSandboxArchiveObjectKey(sandboxId, 'gen-old-001');
+    const newArchiveKey = buildSandboxArchiveObjectKey(sandboxId, 'gen-new-002');
+    await storage.uploadObject({ key: oldArchiveKey, body: Buffer.from('old-archive-data') });
+
+    // 1. 删除旧沙盒时队列暂停：按唯一代次 objectKey 写入 0s Outbox 记录，暂不执行 worker。
+    const queuedOldJobs: S3MQJobData[] = [];
+    vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(async (data) => {
+      queuedOldJobs.push(data);
+    });
+    await runInTransaction(
+      async (tx) => {
+        await scheduleS3Deletion({
+          bucketName: 'private',
+          key: oldArchiveKey,
+          delayMs: 0,
+          tx
+        });
+      },
+      { dialect: 'mongo' }
+    );
+    expect(queuedOldJobs).toEqual([{ bucketName: privateBucketName, key: oldArchiveKey }]);
+
+    // 2. 同一来源和用户以相同 sandboxId 重建沙盒并完成新代次归档。
+    await storage.uploadObject({ key: newArchiveKey, body: Buffer.from('new-archive-data') });
+
+    // 3. 延迟的旧删除任务恢复执行：只删旧代次，绝不误删新归档。
+    for (const job of queuedOldJobs) {
+      await executeS3DeleteJob(job);
+    }
+
+    expect(await storage.checkObjectExists({ key: oldArchiveKey })).toMatchObject({
+      exists: false
+    });
+    expect(await storage.checkObjectExists({ key: newArchiveKey })).toMatchObject({
+      exists: true
+    });
+    const downloaded = await storage.downloadObject({ key: newArchiveKey });
+    const chunks: Buffer[] = [];
+    for await (const chunk of downloaded.body) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    expect(Buffer.concat(chunks).toString()).toBe('new-archive-data');
+  });
+
+  it('recovers completed >5 MiB streaming multipart archive even if process crashes before clearing multipart TTL, and commits cleanly on removeS3TTL', async () => {
+    const sixMiB = Buffer.alloc(6 * 1024 * 1024, 0x42);
+    const orphanKey = buildSandboxArchiveObjectKey('sb-mp-orphan', 'gen-mp-1');
+    const committedKey = buildSandboxArchiveObjectKey('sb-mp-commit', 'gen-mp-2');
+
+    // 1. 模拟 >5 MiB 分片完成合并后、删除 multipart TTL 前发生故障（Mongo deleteOne 抛错被捕获）。
+    const s3TtlModel = connectionMongo.models.s3_ttls;
+    const deleteOneSpy = vi
+      .spyOn(s3TtlModel, 'deleteOne')
+      .mockRejectedValueOnce(new Error('mongo transient failure after completeMultipartUpload'));
+
+    try {
+      await bucket.uploadStreamWithMultipart({
+        key: orphanKey,
+        body: Readable.from([sixMiB]),
+        contentType: 'application/zstd',
+        filename: 'gen-mp-1.tar.zst',
+        expiredTime: new Date(Date.now() - 1000)
+      });
+    } finally {
+      deleteOneSpy.mockRestore();
+    }
+
+    // S3 合并对象已存在，且库中同时保留独立的 Write-Ahead 对象 TTL 与未清理的 multipart TTL。
+    expect(await storage.checkObjectExists({ key: orphanKey })).toMatchObject({ exists: true });
+    const docsAfterCrash = await s3TtlCollection().find({ minioKey: orphanKey }).toArray();
+    expect(docsAfterCrash).toHaveLength(2);
+
+    // 把 multipart TTL 也推进到过期，运行 Cron + worker：
+    // multipart TTL 遇 NoSuchUpload 幂等清除，独立的 Write-Ahead 对象 TTL 随后投递删除并物理清除 6 MiB 孤儿对象。
+    await s3TtlCollection().updateMany(
+      { minioKey: orphanKey },
+      { $set: { expiredTime: new Date(Date.now() - 1000) } }
+    );
+    const dispatched: S3MQJobData[] = [];
+    vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(async (data) => {
+      dispatched.push(data);
+    });
+
+    await clearExpiredMinioFiles();
+    expect(dispatched).toEqual([{ bucketName: privateBucketName, key: orphanKey }]);
+    for (const job of dispatched) {
+      await executeS3DeleteJob(job);
+    }
+    expect(await storage.checkObjectExists({ key: orphanKey })).toMatchObject({ exists: false });
+    expect(await s3TtlCollection().countDocuments({ minioKey: orphanKey })).toBe(0);
+
+    // 2. 正常成功转正路径：完成 >5 MiB 分片上传后在事务内 removeS3TTL，所有 TTL 清空且对象持久保留。
+    await bucket.uploadStreamWithMultipart({
+      key: committedKey,
+      body: Readable.from([sixMiB]),
+      contentType: 'application/zstd',
+      filename: 'gen-mp-2.tar.zst',
+      expiredTime: new Date(Date.now() + 3600_000)
+    });
+    expect(await s3TtlCollection().countDocuments({ minioKey: committedKey })).toBe(1);
+
+    await runInTransaction(
+      async (tx) => {
+        await removeS3TTL({ key: committedKey, bucketName: 'private', tx });
+      },
+      { dialect: 'mongo' }
+    );
+    expect(await s3TtlCollection().countDocuments({ minioKey: committedKey })).toBe(0);
+    expect(await storage.checkObjectExists({ key: committedKey })).toMatchObject({ exists: true });
+  });
+
+  it('reuses existing upload TTL in-place when scheduling 0s single-key deletion without duplicating Temp cleanup jobs', async () => {
+    const tempKey = 'temp/team-1/once.csv';
+    await bucket.uploadFileByBody({
+      key: tempKey,
+      body: Buffer.from('a,b\n1,2'),
+      filename: 'once.csv',
+      expiredTime: new Date(Date.now() + 3600_000)
+    });
+    expect(await s3TtlCollection().countDocuments({ minioKey: tempKey })).toBe(1);
+
+    const dispatched: S3MQJobData[] = [];
+    vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(async (data) => {
+      dispatched.push(data);
+    });
+
+    await scheduleS3Deletion({ bucketName: 'private', key: tempKey, delayMs: 0 });
+
+    // 复用既有 TTL 原地到期并冲刷，绝不残留第二条 1h TTL 导致重复派发。
+    expect(dispatched).toEqual([{ bucketName: privateBucketName, key: tempKey }]);
+    expect(await s3TtlCollection().countDocuments({ minioKey: tempKey })).toBe(0);
   });
 });

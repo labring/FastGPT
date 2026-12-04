@@ -8,7 +8,6 @@ import { RedisLeaseUnavailableError, type RedisLeaseContext } from '@fastgpt/dal
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { batchRun, batchRunSettled } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
-import { getSandboxArchivePrefix } from '../../../../common/s3/sources/sandbox';
 import { scheduleS3Deletion } from '../../../../common/s3/utils';
 import { isAgentSandboxOpenSandboxConfigured } from '../config';
 import {
@@ -269,12 +268,17 @@ export async function deleteSandboxResourceWithinLease({
       finish: {
         type: 'delete',
         onDeleteTx: async ({ resource, tx }) => {
-          await scheduleS3Deletion({
-            bucketName: 'private',
-            prefix: getSandboxArchivePrefix(resource.sandboxId),
-            delayMs: 0,
-            tx
-          });
+          const archive = resource.storage?.archive;
+          // 仅登记当前被删实例已提交的唯一代次 objectKey，严禁按可复用的 sandboxId 前缀删除，
+          // 避免旧删除任务延后执行时误删重建沙盒的新归档；未提交代次由上传期 Write-Ahead TTL 兜底。
+          if (archive?.objectKey && archive.sizeBytes > 0) {
+            await scheduleS3Deletion({
+              bucketName: 'private',
+              key: archive.objectKey,
+              delayMs: 0,
+              tx
+            });
+          }
         }
       }
     }

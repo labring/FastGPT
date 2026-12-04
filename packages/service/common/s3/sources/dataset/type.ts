@@ -21,13 +21,6 @@ export const CreateGetDatasetFileURLParamsSchema = z.object({
 });
 export type CreateGetDatasetFileURLParams = z.infer<typeof CreateGetDatasetFileURLParamsSchema>;
 
-export const DeleteDatasetFilesByPrefixParamsSchema = z.object({
-  datasetId: ObjectIdSchema.optional()
-});
-export type DeleteDatasetFilesByPrefixParams = z.infer<
-  typeof DeleteDatasetFilesByPrefixParamsSchema
->;
-
 export const GetDatasetFileContentParamsSchema = z.object({
   teamId: ObjectIdSchema,
   tmbId: ObjectIdSchema,

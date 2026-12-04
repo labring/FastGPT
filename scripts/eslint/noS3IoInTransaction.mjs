@@ -157,6 +157,10 @@ export const noS3IoInTransactionRule = {
     const functionKindStack = [];
     /** @type {Array<Map<string, boolean>>} */
     const s3BindingScopes = [new Map()];
+    /** @type {Set<string>} */
+    const storageFactoryNames = new Set();
+    /** @type {Set<string>} */
+    const storageNamespaceNames = new Set();
 
     const pushScope = () => {
       s3BindingScopes.push(new Map());
@@ -201,7 +205,20 @@ export const noS3IoInTransactionRule = {
 
       if (expr.type === 'CallExpression') {
         const callee = unwrapExpr(expr.callee);
-        if (callee?.type === 'Identifier' && S3_SOURCE_FACTORY_RE.test(callee.name)) {
+        if (
+          callee?.type === 'Identifier' &&
+          (S3_SOURCE_FACTORY_RE.test(callee.name) || storageFactoryNames.has(callee.name))
+        ) {
+          return true;
+        }
+        if (
+          callee?.type === 'MemberExpression' &&
+          !callee.computed &&
+          callee.property?.type === 'Identifier' &&
+          callee.property.name === 'createStorage' &&
+          callee.object?.type === 'Identifier' &&
+          storageNamespaceNames.has(callee.object.name)
+        ) {
           return true;
         }
       }
@@ -273,6 +290,21 @@ export const noS3IoInTransactionRule = {
     };
 
     return {
+      ImportDeclaration: (node) => {
+        if (node.source?.value !== '@fastgpt-sdk/storage') return;
+        for (const spec of node.specifiers ?? []) {
+          if (
+            spec.type === 'ImportSpecifier' &&
+            spec.imported?.type === 'Identifier' &&
+            spec.imported.name === 'createStorage' &&
+            spec.local?.type === 'Identifier'
+          ) {
+            storageFactoryNames.add(spec.local.name);
+          } else if (spec.type === 'ImportNamespaceSpecifier' && spec.local?.type === 'Identifier') {
+            storageNamespaceNames.add(spec.local.name);
+          }
+        }
+      },
       BlockStatement: pushScope,
       'BlockStatement:exit': popScope,
       FunctionDeclaration: enterFunction,

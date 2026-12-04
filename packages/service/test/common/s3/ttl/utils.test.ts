@@ -12,6 +12,7 @@ const { s3TtlRepoOverrides, flushS3TtlRecordsMock } = vi.hoisted(
         | 'createBatchKeys'
         | 'createPrefix'
         | 'extendExpirationUpsert'
+        | 'expireNowUpsert'
         | 'findPendingKeys'
         | 'deleteByKey'
         | 'deleteByKeys'
@@ -21,7 +22,7 @@ const { s3TtlRepoOverrides, flushS3TtlRecordsMock } = vi.hoisted(
   } => ({ s3TtlRepoOverrides: {}, flushS3TtlRecordsMock: vi.fn().mockResolvedValue(undefined) })
 );
 
-vi.mock('../../../../common/s3/lifecycle/cleanup', () => ({
+vi.mock('../../../../common/s3/lifecycle/dispatcher', () => ({
   flushS3TtlRecords: flushS3TtlRecordsMock
 }));
 
@@ -127,7 +128,7 @@ describe('s3 TTL utils wrappers', () => {
   it('supports orthogonal key/keys/prefix x delayed/immediate deletion and flushes via afterCommit only on delayMs=0', async () => {
     const expiredTime = new Date('2026-01-01T00:00:00.000Z');
     const extendSpy = vi.fn<S3TtlRepository['extendExpirationUpsert']>().mockResolvedValue();
-    const createSpy = vi.fn<S3TtlRepository['create']>().mockResolvedValue({
+    const expireNowSpy = vi.fn<S3TtlRepository['expireNowUpsert']>().mockResolvedValue({
       _id: '65f000000000000000000010',
       bucketName: S3Buckets.private,
       minioKey: 'dataset/d1/single.txt',
@@ -148,7 +149,7 @@ describe('s3 TTL utils wrappers', () => {
       expiredTime
     });
     s3TtlRepoOverrides.extendExpirationUpsert = extendSpy;
-    s3TtlRepoOverrides.create = createSpy;
+    s3TtlRepoOverrides.expireNowUpsert = expireNowSpy;
     s3TtlRepoOverrides.createBatchKeys = batchSpy;
     s3TtlRepoOverrides.createPrefix = prefixSpy;
 

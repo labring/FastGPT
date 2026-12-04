@@ -139,6 +139,33 @@ export class MongoS3TtlRepository
     );
   }
 
+  async expireNowUpsert({
+    tx,
+    ...input
+  }: ExtendS3TtlExpirationInput & { tx?: DbSession }): Promise<S3TtlDomainDTO> {
+    const txOpts = this.txOpts(tx);
+    const parsed = ExtendS3TtlExpirationInputSchema.parse(input);
+    const updated = await this.model
+      .findOneAndUpdate(
+        {
+          bucketName: parsed.bucketName,
+          minioKey: parsed.minioKey,
+          multipart: { $exists: false }
+        },
+        {
+          $min: { expiredTime: parsed.expiredTime }
+        },
+        {
+          ...txOpts,
+          upsert: true,
+          returnDocument: 'after',
+          projection: S3_TTL_PROJECTION
+        }
+      )
+      .lean();
+    return this.parseRow(updated);
+  }
+
   async markMultipartUploadById({
     tx,
     ...input
