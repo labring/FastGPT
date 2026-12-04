@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DatasetTypeEnum, TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
@@ -13,9 +15,9 @@ import {
 import { markDatasetsForDeletion } from '@fastgpt/service/core/dataset/delete/mongo/mark';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { datasetCollectionTagService } from '@fastgpt/service/core/dataset/tag/service';
-import { MongoDatasetCollectionTagsV2 } from '@fastgpt/service/core/dataset/tag/schemaV2';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { getUser } from '@test/datas/users';
+import { getDatasetCollectionTagV2Collection } from '@test/utils/datasetCollectionTagV2Fixture';
 import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { DatasetSynonymSchemaVersion } from '@fastgpt/global/core/dataset/synonym';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
@@ -144,9 +146,11 @@ describe('datasetDeleteProcessor', () => {
       type: DatasetTypeEnum.dataset,
       deleteTime: new Date()
     });
-    await MongoDatasetCollectionTagsV2.create({
+    const tagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
+    const rawTagV2Collection = getDatasetCollectionTagV2Collection();
+    await tagV2Repo.create({
       teamId: user.teamId,
-      datasetId: child._id,
+      datasetId: String(child._id),
       tag: 'keep-until-index-removed',
       tagType: 'string'
     });
@@ -154,7 +158,7 @@ describe('datasetDeleteProcessor', () => {
     mocks.removeIndexes.mockRejectedValueOnce(new Error('DROP connection lost'));
     await expect(datasetDeleteProcessor(job)).rejects.toThrow('DROP connection lost');
     expect(await MongoDataset.countDocuments({ _id: { $in: [root._id, child._id] } })).toBe(2);
-    expect(await MongoDatasetCollectionTagsV2.countDocuments({ datasetId: child._id })).toBe(1);
+    expect(await rawTagV2Collection.countDocuments({ datasetId: child._id })).toBe(1);
     expect(mockVectorDelete).not.toHaveBeenCalled();
     await datasetDeleteProcessor(job);
     expect(await MongoDataset.countDocuments({ _id: { $in: [root._id, child._id] } })).toBe(0);
@@ -299,44 +303,47 @@ describe('datasetDeleteProcessor', () => {
         tag: 'legacy-other-team-same-dataset'
       }
     ]);
-    await MongoDatasetCollectionTagsV2.insertMany([
-      {
-        teamId: user.teamId,
-        datasetId: rootDataset._id,
-        tag: 'root-v2-tag',
-        tagType: 'string'
-      },
-      {
-        teamId: user.teamId,
-        datasetId: childDataset._id,
-        tag: 'child-v2-tag',
-        tagType: 'string'
-      },
-      {
-        teamId: user.teamId,
-        datasetId: retainedDataset._id,
-        tag: 'retained-v2-tag-1',
-        tagType: 'string'
-      },
-      {
-        teamId: user.teamId,
-        datasetId: retainedDataset._id,
-        tag: 'retained-v2-tag-2',
-        tagType: 'string'
-      },
-      {
-        teamId: otherTeamUser.teamId,
-        datasetId: rootDataset._id,
-        tag: 'other-team-same-dataset-id',
-        tagType: 'string'
-      },
-      {
-        teamId: otherTeamUser.teamId,
-        datasetId: otherTeamDataset._id,
-        tag: 'other-team-dataset-tag',
-        tagType: 'string'
-      }
-    ]);
+    const tagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
+    await tagV2Repo.createMany({
+      items: [
+        {
+          teamId: user.teamId,
+          datasetId: String(rootDataset._id),
+          tag: 'root-v2-tag',
+          tagType: 'string'
+        },
+        {
+          teamId: user.teamId,
+          datasetId: String(childDataset._id),
+          tag: 'child-v2-tag',
+          tagType: 'string'
+        },
+        {
+          teamId: user.teamId,
+          datasetId: String(retainedDataset._id),
+          tag: 'retained-v2-tag-1',
+          tagType: 'string'
+        },
+        {
+          teamId: user.teamId,
+          datasetId: String(retainedDataset._id),
+          tag: 'retained-v2-tag-2',
+          tagType: 'string'
+        },
+        {
+          teamId: otherTeamUser.teamId,
+          datasetId: String(rootDataset._id),
+          tag: 'other-team-same-dataset-id',
+          tagType: 'string'
+        },
+        {
+          teamId: otherTeamUser.teamId,
+          datasetId: String(otherTeamDataset._id),
+          tag: 'other-team-dataset-tag',
+          tagType: 'string'
+        }
+      ]
+    });
 
     await MongoResourcePermission.insertMany([
       {
@@ -440,27 +447,28 @@ describe('datasetDeleteProcessor', () => {
         datasetId: rootDataset._id
       })
     ).toBe(1);
+    const rawTagV2Collection = getDatasetCollectionTagV2Collection();
     expect(
-      await MongoDatasetCollectionTagsV2.countDocuments({
-        teamId: user.teamId,
+      await rawTagV2Collection.countDocuments({
+        teamId: new Types.ObjectId(user.teamId),
         datasetId: { $in: [rootDataset._id, childDataset._id] }
       })
     ).toBe(0);
     expect(
-      await MongoDatasetCollectionTagsV2.countDocuments({
-        teamId: user.teamId,
+      await rawTagV2Collection.countDocuments({
+        teamId: new Types.ObjectId(user.teamId),
         datasetId: retainedDataset._id
       })
     ).toBe(2);
     expect(
-      await MongoDatasetCollectionTagsV2.countDocuments({
-        teamId: otherTeamUser.teamId,
+      await rawTagV2Collection.countDocuments({
+        teamId: new Types.ObjectId(otherTeamUser.teamId),
         datasetId: rootDataset._id
       })
     ).toBe(1);
     expect(
-      await MongoDatasetCollectionTagsV2.countDocuments({
-        teamId: otherTeamUser.teamId,
+      await rawTagV2Collection.countDocuments({
+        teamId: new Types.ObjectId(otherTeamUser.teamId),
         datasetId: otherTeamDataset._id
       })
     ).toBe(1);

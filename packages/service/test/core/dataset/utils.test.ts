@@ -17,6 +17,7 @@ import {
 } from '@fastgpt/service/core/dataset/collection/utils';
 import {
   DatasetCollectionDataProcessModeEnum,
+  DatasetCollectionTagTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -24,13 +25,18 @@ import type {
   EmbeddingModelDataType,
   LLMModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
+import type { DatasetCollectionTagV2Repository } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo.type';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 
-const mockMongoDatasetCollectionTagsFind = vi.hoisted(() => vi.fn());
-const mockMongoDatasetCollectionTagsFindOne = vi.hoisted(() => vi.fn());
-const mockMongoDatasetCollectionTagsCreate = vi.hoisted(() => vi.fn());
-const mockMongoDatasetCollectionTagsUpdateOne = vi.hoisted(() => vi.fn());
-const mockListLegacyDatasetTagNames = vi.hoisted(() => vi.fn());
+const mockFindTagByNames = vi.hoisted(() =>
+  vi.fn<DatasetCollectionTagV2Repository['findByNames']>()
+);
+const mockFindTagMigrationCarrier = vi.hoisted(() =>
+  vi.fn<DatasetCollectionTagV2Repository['findMigrationCarrier']>()
+);
+const mockCreateTag = vi.hoisted(() => vi.fn<DatasetCollectionTagV2Repository['create']>());
+const mockAddTagOptions = vi.hoisted(() => vi.fn<DatasetCollectionTagV2Repository['addOptions']>());
+const mockListLegacyDatasetTagNames = vi.hoisted(() => vi.fn<() => Promise<string[]>>());
 
 vi.mock('@fastgpt/service/core/dataset/tag/service', () => ({
   datasetCollectionTagService: {
@@ -38,16 +44,19 @@ vi.mock('@fastgpt/service/core/dataset/tag/service', () => ({
   }
 }));
 
-vi.mock('@fastgpt/service/core/dataset/tag/schemaV2', () => ({
-  MongoDatasetCollectionTagsV2: {
-    find: mockMongoDatasetCollectionTagsFind,
-    findOne: (...args: unknown[]) => ({
-      lean: vi.fn().mockImplementation(() => mockMongoDatasetCollectionTagsFindOne(...args))
-    }),
-    create: mockMongoDatasetCollectionTagsCreate,
-    updateOne: mockMongoDatasetCollectionTagsUpdateOne
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const { createDatasetCollectionTagV2ContainerMock } =
+    await import('@test/utils/datasetCollectionTagV2Fixture');
+  return createDatasetCollectionTagV2ContainerMock(
+    await importOriginal<typeof import('@fastgpt/dal/db/container')>(),
+    {
+      findByNames: mockFindTagByNames,
+      findMigrationCarrier: mockFindTagMigrationCarrier,
+      create: mockCreateTag,
+      addOptions: mockAddTagOptions
+    }
+  );
+});
 
 describe('matchDatasetDataMarkdownImageUrls', () => {
   it('应提取统一的 markdown 图片节点结构', async () => {
@@ -299,13 +308,10 @@ describe('validateDatasetTagValue', () => {
 describe('createOrGetCollectionTags', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockMongoDatasetCollectionTagsFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([])
-    });
-    mockMongoDatasetCollectionTagsFindOne.mockResolvedValue(null);
-    mockMongoDatasetCollectionTagsCreate.mockResolvedValue([]);
+    mockFindTagByNames.mockResolvedValue([]);
+    mockFindTagMigrationCarrier.mockResolvedValue(null);
     mockListLegacyDatasetTagNames.mockResolvedValue([]);
-    mockMongoDatasetCollectionTagsUpdateOne.mockResolvedValue({ acknowledged: true });
+    mockAddTagOptions.mockResolvedValue(true);
   });
 
   it('returns without database work when tags are absent or empty', async () => {
@@ -315,17 +321,20 @@ describe('createOrGetCollectionTags', () => {
     await expect(
       createOrGetCollectionTags({ tags: [], datasetId: 'ds-1', teamId: 'team-1' })
     ).resolves.toEqual([]);
-    expect(mockMongoDatasetCollectionTagsFind).not.toHaveBeenCalled();
+    expect(mockFindTagByNames).not.toHaveBeenCalled();
   });
 
   it('creates the migration carrier on demand for legacy string names', async () => {
     mockListLegacyDatasetTagNames.mockResolvedValue(['preset-option']);
-    mockMongoDatasetCollectionTagsCreate.mockResolvedValue([
-      {
-        _id: 'default-tag-id',
-        toObject: () => ({ _id: 'default-tag-id' })
-      }
-    ]);
+    mockCreateTag.mockResolvedValue({
+      _id: 'default-tag-id',
+      teamId: 'team-1',
+      datasetId: 'ds-1',
+      tag: 'default_tag',
+      tagType: DatasetCollectionTagTypeEnum.array,
+      options: ['preset-option'],
+      fromMigration: true
+    });
 
     const result = await createOrGetCollectionTags({
       tags: ['safety'],
@@ -334,28 +343,44 @@ describe('createOrGetCollectionTags', () => {
     });
 
     expect(result).toEqual([{ tagId: 'default-tag-id', value: ['safety'] }]);
-    expect(mockMongoDatasetCollectionTagsCreate).toHaveBeenCalledWith(
-      [
-        expect.objectContaining({
-          tag: 'default_tag',
-          options: ['preset-option'],
-          fromMigration: true
-        })
-      ],
-      expect.any(Object)
+    expect(mockCreateTag).toHaveBeenCalledWith(
+      expect.objectContaining({
+        teamId: 'team-1',
+        datasetId: 'ds-1',
+        tag: 'default_tag',
+        tagType: DatasetCollectionTagTypeEnum.array,
+        options: ['preset-option'],
+        fromMigration: true
+      })
     );
-    expect(mockMongoDatasetCollectionTagsUpdateOne).toHaveBeenCalledWith(
-      { _id: 'default-tag-id', teamId: 'team-1', datasetId: 'ds-1' },
-      { $addToSet: { options: { $each: ['safety'] } } },
-      expect.any(Object)
-    );
+    expect(mockAddTagOptions).toHaveBeenCalledWith({
+      id: 'default-tag-id',
+      teamId: 'team-1',
+      datasetId: 'ds-1',
+      options: ['safety'],
+      tx: undefined
+    });
   });
 
   it('handles mixed legacy and typed inputs with normalization and deduplication', async () => {
-    mockMongoDatasetCollectionTagsFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([{ _id: 'tag-id', tag: 'score', tagType: 'number' }])
+    mockFindTagByNames.mockResolvedValue([
+      {
+        _id: 'tag-id',
+        teamId: 'team-1',
+        datasetId: 'ds-1',
+        tag: 'score',
+        tagType: DatasetCollectionTagTypeEnum.number,
+        fromMigration: false
+      }
+    ]);
+    mockFindTagMigrationCarrier.mockResolvedValue({
+      _id: 'default-tag-id',
+      teamId: 'team-1',
+      datasetId: 'ds-1',
+      tag: 'default_tag',
+      tagType: DatasetCollectionTagTypeEnum.array,
+      fromMigration: true
     });
-    mockMongoDatasetCollectionTagsFindOne.mockResolvedValue({ _id: 'default-tag-id' });
 
     const result = await createOrGetCollectionTags({
       tags: [' legacy ', 'legacy', { tag: ' score ', value: '2' }],
@@ -367,21 +392,26 @@ describe('createOrGetCollectionTags', () => {
       { tagId: 'default-tag-id', value: ['legacy'] },
       { tagId: 'tag-id', value: 2 }
     ]);
-    expect(mockMongoDatasetCollectionTagsUpdateOne).toHaveBeenCalledWith(
-      { _id: 'default-tag-id', teamId: 'team-1', datasetId: 'ds-1' },
-      { $addToSet: { options: { $each: ['legacy'] } } },
-      expect.any(Object)
-    );
+    expect(mockAddTagOptions).toHaveBeenCalledWith({
+      id: 'default-tag-id',
+      teamId: 'team-1',
+      datasetId: 'ds-1',
+      options: ['legacy'],
+      tx: undefined
+    });
   });
 
   it('handles an object input named default_tag as a normal typed tag', async () => {
-    mockMongoDatasetCollectionTagsFind.mockReturnValue({
-      lean: vi
-        .fn()
-        .mockResolvedValue([
-          { _id: 'ordinary-default-tag-id', tag: 'default_tag', tagType: 'string' }
-        ])
-    });
+    mockFindTagByNames.mockResolvedValue([
+      {
+        _id: 'ordinary-default-tag-id',
+        teamId: 'team-1',
+        datasetId: 'ds-1',
+        tag: 'default_tag',
+        tagType: DatasetCollectionTagTypeEnum.string,
+        fromMigration: false
+      }
+    ]);
 
     await expect(
       createOrGetCollectionTags({
@@ -390,14 +420,12 @@ describe('createOrGetCollectionTags', () => {
         teamId: 'team-1'
       })
     ).resolves.toEqual([{ tagId: 'ordinary-default-tag-id', value: 'ordinary value' }]);
-    expect(mockMongoDatasetCollectionTagsFindOne).not.toHaveBeenCalled();
-    expect(mockMongoDatasetCollectionTagsCreate).not.toHaveBeenCalled();
+    expect(mockFindTagMigrationCarrier).not.toHaveBeenCalled();
+    expect(mockCreateTag).not.toHaveBeenCalled();
   });
 
   it('rejects missing tags and conflicting duplicate values', async () => {
-    mockMongoDatasetCollectionTagsFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([])
-    });
+    mockFindTagByNames.mockResolvedValue([]);
     await expect(
       createOrGetCollectionTags({
         tags: [{ tag: 'missing', value: 'A' }],
@@ -406,9 +434,16 @@ describe('createOrGetCollectionTags', () => {
       })
     ).rejects.toBe(DatasetErrEnum.tagNotExist);
 
-    mockMongoDatasetCollectionTagsFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([{ _id: 'tag-id', tag: 'tag', tagType: 'string' }])
-    });
+    mockFindTagByNames.mockResolvedValue([
+      {
+        _id: 'tag-id',
+        teamId: 'team-1',
+        datasetId: 'ds-1',
+        tag: 'tag',
+        tagType: DatasetCollectionTagTypeEnum.string,
+        fromMigration: false
+      }
+    ]);
     await expect(
       createOrGetCollectionTags({
         tags: [

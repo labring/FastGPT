@@ -1,11 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { ensureDatasetTagMigrationCarrier } from '@fastgpt/service/core/dataset/collection/utils';
-import { MongoDatasetCollectionTagsV2 } from '@fastgpt/service/core/dataset/tag/schemaV2';
 import { datasetCollectionTagService } from '@fastgpt/service/core/dataset/tag/service';
+import {
+  getDatasetCollectionTagV2Collection,
+  withDatasetCollectionTagV2RepoOverride
+} from '@test/utils/datasetCollectionTagV2Fixture';
 
 // 验证真实 MongoDB 副本集事务内通过 bridgeClientSessionToDbSession 桥接后的搬迁载体初始化与删除清理
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const { createDatasetCollectionTagV2ContainerMock } =
+    await import('@test/utils/datasetCollectionTagV2Fixture');
+  return createDatasetCollectionTagV2ContainerMock(
+    await importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  );
+});
 const { mongoSessionRun } = await import('@fastgpt/service/common/mongo/sessionRun');
 
 describe('DatasetCollectionTagService & ensureDatasetTagMigrationCarrier (MongoDB replica set integration)', () => {
@@ -62,6 +74,8 @@ describe('DatasetCollectionTagService & ensureDatasetTagMigrationCarrier (MongoD
       }
     ]);
 
+    const tagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
+
     // 1. 直接读取验证去重/去空/隔离效果（原始 '  security  ' 因首字符空格按字典序排在 'compliance' 之前）
     expect(await datasetCollectionTagService.listLegacyTagNames({ teamId, datasetId })).toEqual([
       'security',
@@ -82,9 +96,7 @@ describe('DatasetCollectionTagService & ensureDatasetTagMigrationCarrier (MongoD
       })
     ).rejects.toThrow('rollback-carrier');
 
-    expect(
-      await MongoDatasetCollectionTagsV2.findOne({ teamId, datasetId, fromMigration: true }).lean()
-    ).toBeNull();
+    expect(await tagV2Repo.findMigrationCarrier({ teamId, datasetId })).toBeNull();
 
     // 3. 事务提交后 v2 承载记录落库且包含去重/去空后的历史标签选项
     const committed = await mongoSessionRun((session) =>
@@ -96,11 +108,7 @@ describe('DatasetCollectionTagService & ensureDatasetTagMigrationCarrier (MongoD
     );
     expect(committed.options).toEqual(['security', 'compliance']);
 
-    const persisted = await MongoDatasetCollectionTagsV2.findOne({
-      teamId,
-      datasetId,
-      fromMigration: true
-    }).lean();
+    const persisted = await tagV2Repo.findMigrationCarrier({ teamId, datasetId });
     expect(persisted?.options).toEqual(['security', 'compliance']);
 
     // 4. 清理验证仅删除指定团队指定知识库记录
@@ -119,5 +127,46 @@ describe('DatasetCollectionTagService & ensureDatasetTagMigrationCarrier (MongoD
         datasetId: otherDatasetId
       })
     ).toEqual(['other-dataset-secret']);
+  });
+
+  it('recovers from concurrent E11000 inside mongoSessionRun via DbTransactionConflictError without reusing aborted tx', async () => {
+    const teamId = new Types.ObjectId().toHexString();
+    const datasetId = new Types.ObjectId().toHexString();
+    const rawV2 = getDatasetCollectionTagV2Collection();
+    const tagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
+
+    let attempts = 0;
+    const carrier = await withDatasetCollectionTagV2RepoOverride({
+      method: 'create',
+      override: async (params, original) => {
+        attempts += 1;
+        if (attempts === 1) {
+          // 模拟另一并发事务抢先提交迁移承载记录，触发本事务内 E11000
+          await rawV2.insertOne({
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(params.teamId),
+            datasetId: new Types.ObjectId(params.datasetId),
+            tag: params.tag,
+            tagType: 'array',
+            options: ['raced-legacy'],
+            fromMigration: true
+          });
+        }
+        return original(params);
+      },
+      run: () =>
+        mongoSessionRun((session) =>
+          ensureDatasetTagMigrationCarrier({
+            teamId,
+            datasetId,
+            session
+          })
+        )
+    });
+
+    expect(attempts).toBe(1);
+    expect(carrier.options).toEqual(['raced-legacy']);
+    expect(carrier.fromMigration).toBe(true);
+    expect((await tagV2Repo.findMigrationCarrier({ teamId, datasetId }))?._id).toBe(carrier._id);
   });
 });

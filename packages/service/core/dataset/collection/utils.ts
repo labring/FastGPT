@@ -2,9 +2,10 @@ import { isProVersion } from '../../../common/system/constants';
 import { MongoDatasetCollection } from './schema';
 import { readChunkImagePrefixIdForRebuild } from './entity';
 import type { ClientSession } from '../../../common/mongo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbTransactionConflictError, isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { datasetCollectionTagService } from '../tag/service';
-import { MongoDatasetCollectionTagsV2 } from '../tag/schemaV2';
-import { readFromSecondary } from '../../../common/mongo/utils';
 import {
   type CollectionTagLabelType,
   type CollectionTagValueType,
@@ -16,6 +17,7 @@ import {
   DEFAULT_TAG,
   DatasetCollectionDataProcessModeEnum,
   DatasetCollectionSyncResultEnum,
+  DatasetCollectionTagTypeEnum,
   DatasetCollectionTypeEnum,
   DatasetSourceReadTypeEnum,
   TrainingModeEnum
@@ -173,10 +175,14 @@ export async function ensureDatasetTagMigrationCarrier({
   teamId: string;
   session?: ClientSession;
 }) {
+  const datasetCollectionTagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
+  const tx = bridgeClientSessionToDbSession(session);
   const findDefaultTag = () =>
-    MongoDatasetCollectionTagsV2.findOne({ teamId, datasetId, fromMigration: true }, undefined, {
-      session
-    }).lean();
+    datasetCollectionTagV2Repo.findMigrationCarrier({
+      teamId,
+      datasetId,
+      tx
+    });
 
   const existing = await findDefaultTag();
   if (existing) return existing;
@@ -184,26 +190,36 @@ export async function ensureDatasetTagMigrationCarrier({
   const initialOptions = await datasetCollectionTagService.listLegacyTagNames({
     teamId,
     datasetId,
-    tx: bridgeClientSessionToDbSession(session)
+    tx
   });
 
   try {
-    const [created] = await MongoDatasetCollectionTagsV2.create(
-      [
-        {
-          teamId,
-          datasetId,
-          tag: DEFAULT_TAG,
-          tagType: 'array',
-          options: initialOptions,
-          fromMigration: true
-        }
-      ],
-      { session }
-    );
-    return created.toObject ? created.toObject() : created;
-  } catch (error: any) {
-    if (error?.code !== 11000) throw error;
+    return await datasetCollectionTagV2Repo.create({
+      teamId,
+      datasetId,
+      tag: DEFAULT_TAG,
+      tagType: DatasetCollectionTagTypeEnum.array,
+      options: initialOptions,
+      fromMigration: true,
+      tx
+    });
+  } catch (error) {
+    if (!isDbUniqueConflictError(error)) throw error;
+    // MongoDB 事务内发生 E11000 后事务已被中止，禁止再复用原 tx；若并发创建了承载记录则上抛可重试冲突。
+    const inActiveTransaction =
+      session !== undefined && typeof session.inTransaction === 'function'
+        ? session.inTransaction()
+        : tx !== undefined;
+    if (inActiveTransaction) {
+      const racedCarrier = await datasetCollectionTagV2Repo.findMigrationCarrier({
+        teamId,
+        datasetId
+      });
+      if (racedCarrier) {
+        throw new DbTransactionConflictError(error);
+      }
+      throw error;
+    }
     const raced = await findDefaultTag();
     if (raced) return raced;
     throw error;
@@ -243,12 +259,15 @@ export const createOrGetCollectionTags = async ({
   const tagNames = objectInputs.map((item) => item.tag.trim());
   if (tagNames.some((name) => !name)) throw DatasetErrEnum.tagNameEmpty;
 
+  const tx = bridgeClientSessionToDbSession(session);
+  const datasetCollectionTagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
   const tagDefinitions = tagNames.length
-    ? await MongoDatasetCollectionTagsV2.find(
-        { teamId, datasetId, tag: { $in: tagNames } },
-        undefined,
-        { session }
-      ).lean()
+    ? await datasetCollectionTagV2Repo.findByNames({
+        teamId,
+        datasetId,
+        tags: tagNames,
+        tx
+      })
     : [];
   const tagDefinitionMap = new Map(tagDefinitions.map((tag) => [tag.tag, tag]));
 
@@ -276,12 +295,15 @@ export const createOrGetCollectionTags = async ({
 
   if (defaultValues.length > 0) {
     const defaultTag = await ensureDatasetTagMigrationCarrier({ datasetId, teamId, session });
-    result.push({ tagId: String(defaultTag._id), value: [...new Set(defaultValues)] });
-    await MongoDatasetCollectionTagsV2.updateOne(
-      { _id: defaultTag._id, teamId, datasetId },
-      { $addToSet: { options: { $each: defaultValues } } },
-      { session }
-    );
+    const uniqueDefaultValues = [...new Set(defaultValues)];
+    result.push({ tagId: String(defaultTag._id), value: uniqueDefaultValues });
+    await datasetCollectionTagV2Repo.addOptions({
+      id: String(defaultTag._id),
+      teamId,
+      datasetId,
+      options: uniqueDefaultValues,
+      tx
+    });
   }
 
   result.push(...normalizedObjectInputs.map(({ tagId, value }) => ({ tagId: tagId!, value })));
@@ -306,9 +328,13 @@ export const collectionTagsToTagLabel = async ({
   if (!tags) return undefined;
   if (tags.length === 0) return [];
 
-  const collectionTags = await MongoDatasetCollectionTagsV2.find({ datasetId }, undefined, {
-    ...readFromSecondary
-  }).lean();
+  const tagIds = tags.map((tag) => (typeof tag === 'string' ? tag : tag.tagId));
+  const datasetCollectionTagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
+  const collectionTags = await datasetCollectionTagV2Repo.findNamesByDatasetAndIds({
+    datasetId,
+    ids: tagIds,
+    useReadReplica: true
+  });
   const tagsMap = new Map<string, string>();
   collectionTags.forEach((tag) => {
     tagsMap.set(String(tag._id), tag.tag);
