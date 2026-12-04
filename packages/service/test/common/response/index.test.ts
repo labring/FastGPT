@@ -646,7 +646,7 @@ describe('getSseErrorResponse logging', () => {
     const initPayload = JSON.parse(getSseErrorResponse(initError).data);
 
     expect(initPayload).toEqual({
-      code: 510001,
+      code: 511001,
       statusText: SandboxErrEnum.agentSandboxInitializing,
       message: ERROR_RESPONSE[SandboxErrEnum.agentSandboxInitializing].message,
       data: null,
