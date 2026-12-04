@@ -66,6 +66,10 @@ export const registerManagedMongoSession = (session: ClientSession): void => {
   managedMongoSessions.add(session);
 };
 
+/** 判断 `ClientSession` 是否由 `mongoSessionRun` 托管生命周期。 */
+export const isManagedMongoSession = (session: ClientSession): boolean =>
+  managedMongoSessions.has(session);
+
 /**
  * 将经 `bridgeDbSessionToClientSession` 解包出的 `ClientSession` 关联回外层 `runInTransaction`
  * 持有的 `DbSession`，使存量调用 `afterMongoCommit(session, cb)` 时统一汇入 `tx.afterCommit`。

@@ -1,4 +1,5 @@
 import { injectRepo, type RepoToken } from '@fastgpt/dal/db/container';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import type {
   AppTemplateRepository,
@@ -20,6 +21,10 @@ import type {
 import { SystemCacheKeyEnum } from '../../../common/cache/type';
 import { VersionedDataCache } from '../../../common/cache/versionedDataCache';
 import { getLogger, LogCategories } from '../../../common/logger';
+import {
+  isBridgedWrapperSession,
+  isManagedMongoSession
+} from '../../../common/mongo/sessionCommitHook';
 import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
 import { getS3AvatarSource } from '../../../common/s3/sources/avatar';
 import { pluginClient } from '../../../thirdProvider/fastgptPlugin';
@@ -125,7 +130,8 @@ export type AppTemplateDataDeps = {
 
 /**
  * 应用模板统一读写入口。Mongo 内容和 Plugin 模板按运营字段合并，缓存按共享版本刷新。
- * 无论自建事务或外部事务，均通过 `tx.afterCommit(...)` 在事务提交后通知刷新版本，防止脏读污染缓存。
+ * 多步写入必须运行在活跃托管事务中（自建 `runInTransaction`、外层 `runInTransaction` 或活跃 `mongoSessionRun` 桥接会话），
+ * 禁止非事务普通会话写入导致部分落库；缓存刷新统一通过 `tx.afterCommit(...)` 在提交后触发。
  */
 export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]> {
   private readonly appTemplateRepo: AppTemplateRepository;
@@ -213,9 +219,19 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
       }
     };
 
-    // 先完成写入操作再登记 afterCommit，确保非事务普通 ClientSession 在写入完成后才同步发布缓存且失败不误触发；
-    // 托管事务内则仍在提交后触发，避免阻塞写后直接发布的时序与提交语义一致。
+    // 公共写入口要求多步写入处于活跃托管事务中；对桥接自 ClientSession 的外部 tx，
+    // 在首次写入前验证其来自正在事务中的 mongoSessionRun 会话，防止普通会话写一半失败残留模板。
     if (tx !== undefined) {
+      if (isBridgedWrapperSession(tx)) {
+        const session = bridgeDbSessionToClientSession(tx, 'main');
+        const inTransaction =
+          typeof session?.inTransaction === 'function' && session.inTransaction();
+        if (!session || !isManagedMongoSession(session) || !inTransaction) {
+          throw new DbConfigurationError(
+            'AppTemplateData external DbSession must come from runInTransaction or an active mongoSessionRun transaction'
+          );
+        }
+      }
       await operation(tx);
       tx.afterCommit(scheduleRefresh);
       return;
