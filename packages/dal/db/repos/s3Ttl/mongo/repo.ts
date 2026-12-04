@@ -58,6 +58,11 @@ const S3_TTL_EXPIRED_CURSOR_FROM_DOC_SCHEMA = z
     id: doc._id
   }));
 
+/** 普通对象 TTL 条件：同时匹配字段缺失与历史显式 `multipart: null`，并排除带分片标记的 Abort TTL。 */
+const buildNonMultipartTtlFilter = () => ({
+  $or: [{ multipart: { $exists: false } }, { multipart: null }]
+});
+
 export class MongoS3TtlRepository
   extends MongoRepositoryBase<S3TtlMongoDoc, typeof S3TtlDomainSchema>
   implements S3TtlRepository
@@ -133,12 +138,12 @@ export class MongoS3TtlRepository
   }: ExtendS3TtlExpirationInput & { tx?: DbSession }): Promise<void> {
     const txOpts = this.txOpts(tx);
     const parsed = ExtendS3TtlExpirationInputSchema.parse(input);
-    // 仅作用于非分片对象 TTL，避免与同 key 残留的分片 Abort TTL 互相干扰。
+    // 仅作用于非分片对象 TTL（兼容字段缺失与历史显式 null），避免与同 key 残留的分片 Abort TTL 互相干扰。
     await this.model.updateOne(
       {
         bucketName: parsed.bucketName,
         minioKey: parsed.minioKey,
-        multipart: { $exists: false }
+        ...buildNonMultipartTtlFilter()
       },
       {
         $max: { expiredTime: parsed.expiredTime }
@@ -161,7 +166,7 @@ export class MongoS3TtlRepository
         {
           bucketName: parsed.bucketName,
           minioKey: parsed.minioKey,
-          multipart: { $exists: false }
+          ...buildNonMultipartTtlFilter()
         },
         {
           $min: { expiredTime: parsed.expiredTime }
@@ -220,7 +225,7 @@ export class MongoS3TtlRepository
         {
           bucketName: parsed.bucketName,
           minioKey: parsed.minioKey,
-          $or: [{ multipart: { $exists: false } }, { multipart: null }]
+          ...buildNonMultipartTtlFilter()
         },
         { _id: 1 },
         txOpts
@@ -311,12 +316,12 @@ export class MongoS3TtlRepository
   async deleteByKey({ tx, ...input }: S3TtlKeyInput & { tx?: DbSession }): Promise<number> {
     const txOpts = this.txOpts(tx);
     const parsed = S3TtlKeyInputSchema.parse(input);
-    // 严格限定非分片对象 TTL，防止残留的分片 Abort TTL 在业务转正时被误选，导致对象 TTL 遗留误删已转正归档。
+    // 严格限定非分片对象 TTL（兼容缺失与显式 null），防止残留的分片 Abort TTL 在业务转正时被误选。
     return this.deleteOneCount(
       {
         bucketName: parsed.bucketName,
         minioKey: parsed.minioKey,
-        multipart: { $exists: false }
+        ...buildNonMultipartTtlFilter()
       },
       txOpts
     );
@@ -338,7 +343,7 @@ export class MongoS3TtlRepository
       buildFilter: (minioKeyFilter) => ({
         bucketName: parsed.bucketName,
         minioKey: minioKeyFilter,
-        multipart: { $exists: false }
+        ...buildNonMultipartTtlFilter()
       })
     });
   }

@@ -455,6 +455,76 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
     const afterDeleteKeys = await findS3TtlRowsByKey({ bucketName, minioKey: key });
     expect(afterDeleteKeys).toHaveLength(1);
     expect(String(afterDeleteKeys[0]._id)).toBe(multipartDoc._id);
+
+    // 显式 multipart: null 的历史普通对象记录同样被续期、立即到期、单 key/批量转正覆盖，且不影响同 key 分片记录。
+    const nullSingleKey = 'dataset/ds-null/single.pdf';
+    const nullBatchKey = 'chat/app/app-1/u1/c1/batch.png';
+    const futureT1 = new Date('2026-06-01T10:00:00.000Z');
+    const futureT2 = new Date('2026-06-01T12:00:00.000Z');
+    const expireNow = new Date('2026-06-01T08:00:00.000Z');
+    await ctx.insertRawRow({
+      table: S3TtlCollectionName,
+      row: {
+        _id: new Types.ObjectId(),
+        bucketName,
+        minioKey: nullSingleKey,
+        expiredTime: futureT1,
+        multipart: null
+      }
+    });
+    await ctx.insertRawRow({
+      table: S3TtlCollectionName,
+      row: {
+        _id: new Types.ObjectId(),
+        bucketName,
+        minioKey: nullBatchKey,
+        expiredTime: futureT1,
+        multipart: null
+      }
+    });
+    const nullCoexistingMp = await repo.create({
+      bucketName,
+      minioKey: nullSingleKey,
+      expiredTime: futureT1,
+      multipart: { uploadId: 'u-null-sibling' }
+    });
+
+    await repo.extendExpirationUpsert({
+      bucketName,
+      minioKey: nullSingleKey,
+      expiredTime: futureT2
+    });
+    const nullRowsAfterExtend = await findS3TtlRowsByKey({ bucketName, minioKey: nullSingleKey });
+    expect(nullRowsAfterExtend).toHaveLength(2);
+    expect(nullRowsAfterExtend.find((row) => row.multipart === null)?.expiredTime).toEqual(
+      futureT2
+    );
+
+    const expiredNullRow = await repo.expireNowUpsert({
+      bucketName,
+      minioKey: nullSingleKey,
+      expiredTime: expireNow
+    });
+    expect(expiredNullRow.expiredTime).toEqual(expireNow);
+    expect(expiredNullRow.multipart).toBeUndefined();
+
+    expect(await repo.deleteByKey({ bucketName, minioKey: nullSingleKey })).toBe(1);
+    expect(await repo.deleteByKeys({ bucketName, minioKeys: [nullBatchKey] })).toBe(1);
+
+    const expiredAfterPromotion = await repo.findExpired({
+      before: new Date('2026-06-02T00:00:00.000Z')
+    });
+    const expiredNormalKeys = expiredAfterPromotion.items
+      .filter((item) => item.multipart === undefined)
+      .map((item) => item.minioKey);
+    expect(expiredNormalKeys).not.toContain(nullSingleKey);
+    expect(expiredNormalKeys).not.toContain(nullBatchKey);
+    expect(await findS3TtlRowsByKey({ bucketName, minioKey: nullSingleKey })).toEqual([
+      expect.objectContaining({
+        _id: new Types.ObjectId(nullCoexistingMp._id),
+        multipart: { uploadId: 'u-null-sibling' }
+      })
+    ]);
   });
 
   it('handles all 4 finalizeMultipartUpload states and deleteMultipartUpload using create({ multipart })', async () => {
