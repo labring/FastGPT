@@ -1,17 +1,9 @@
-import { accountCancellationActiveStatuses } from '@fastgpt/global/support/user/account/cancellation/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import { accountCancellationCache } from '@fastgpt/dal/redis/caches';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { Types } from 'mongoose';
 import { MongoTeam } from '../../team/teamSchema';
-import { MongoAccountCancellation } from './schema';
-
-export const accountCancellationActiveStatusFilter = {
-  $in: accountCancellationActiveStatuses
-} as const;
-
-export const getAccountCancellationByUserId = (userId?: string) => {
-  if (!userId) return null;
-  return MongoAccountCancellation.findOne({ userId }).lean();
-};
 
 /** 读取用户 active 注销记录；inactive Cache 命中时直接返回，active 命中仍需回源获取完整记录。 */
 export const getActiveAccountCancellationByUserId = async (userId?: string) => {
@@ -20,10 +12,9 @@ export const getActiveAccountCancellationByUserId = async (userId?: string) => {
   const cachedCancellation = await accountCancellationCache.get('user', userId);
   if (cachedCancellation === false) return null;
 
-  const cancellation = await MongoAccountCancellation.findOne({
-    userId,
-    status: accountCancellationActiveStatusFilter
-  }).lean();
+  const cancellation = await injectRepo(AccountCancellationRepoToken).findActiveByUserId({
+    userId
+  });
 
   if (cachedCancellation === undefined) {
     await accountCancellationCache.setIfAbsent('user', userId, !!cancellation);
@@ -50,10 +41,9 @@ export const getActiveAccountCancellationByTeamId = async (teamId?: string) => {
     return null;
   }
 
-  const cancellation = await MongoAccountCancellation.findOne({
-    userId: team.ownerId,
-    status: accountCancellationActiveStatusFilter
-  }).lean();
+  const cancellation = await injectRepo(AccountCancellationRepoToken).findActiveByUserId({
+    userId: String(team.ownerId)
+  });
 
   if (cachedCancellation === undefined) {
     await accountCancellationCache.setIfAbsent('team', teamId, !!cancellation);
@@ -67,21 +57,22 @@ export const getActiveAccountCancellationsByTeams = async (
   teams: { _id: unknown; ownerId?: unknown }[]
 ) => {
   const teamsWithOwners = teams.filter((team) => team.ownerId);
-  const ownerIds = Array.from(new Set(teamsWithOwners.map((team) => String(team.ownerId))));
+  const ownerIds = Array.from(
+    new Set(teamsWithOwners.map((team) => normalizeEntityId(String(team.ownerId))))
+  );
 
   const records =
     ownerIds.length > 0
-      ? await MongoAccountCancellation.find({
-          userId: { $in: ownerIds },
-          status: accountCancellationActiveStatusFilter
-        }).lean()
+      ? await injectRepo(AccountCancellationRepoToken).findActiveByUserIds({
+          userIds: ownerIds
+        })
       : [];
   const recordsByOwnerId = new Map(
-    records.map((record) => [String(record.userId), record] as const)
+    records.map((record) => [normalizeEntityId(record.userId), record] as const)
   );
 
   return teamsWithOwners.flatMap((team) => {
-    const record = recordsByOwnerId.get(String(team.ownerId));
+    const record = recordsByOwnerId.get(normalizeEntityId(String(team.ownerId)));
     return record ? [{ teamId: String(team._id), record }] : [];
   });
 };

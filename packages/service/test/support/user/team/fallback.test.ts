@@ -1,17 +1,49 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AccountCancellationRepository } from '@fastgpt/dal/db/repos/accountCancellation/repo.type';
+import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/constants';
-import { MongoAccountCancellation } from '@fastgpt/service/support/user/account/cancellation/schema';
-import { Types } from '@fastgpt/service/common/mongo';
-import { getUserFallbackTeam } from '@fastgpt/service/support/user/team/fallback';
-import { getActiveAccountCancellationsByTeams } from '@fastgpt/service/support/user/account/cancellation/read';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+
+const { accountCancellationRepoOverrides } = vi.hoisted(
+  (): {
+    accountCancellationRepoOverrides: Partial<
+      Pick<AccountCancellationRepository, 'findActiveByUserIds'>
+    >;
+  } => ({ accountCancellationRepoOverrides: {} })
+);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AccountCancellationRepository',
+    overrides: accountCancellationRepoOverrides
+  });
+});
+
+vi.resetModules();
+
+const [actualDalContainer, { getUserFallbackTeam }, { getActiveAccountCancellationsByTeams }] =
+  await Promise.all([
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container'),
+    import('@fastgpt/service/support/user/team/fallback'),
+    import('@fastgpt/service/support/user/account/cancellation/read')
+  ]);
+
+const realAccountCancellationRepo = actualDalContainer.injectRepo(AccountCancellationRepoToken);
 
 describe('getUserFallbackTeam', () => {
   beforeEach(async () => {
+    resetDalRepoOverrides(accountCancellationRepoOverrides);
     vi.restoreAllMocks();
     await Promise.all([
-      MongoAccountCancellation.deleteMany({}),
+      connectionMongo.connection.collection('account_cancellation').deleteMany({}),
       MongoTeamMember.deleteMany({}),
       MongoTeam.deleteMany({})
     ]);
@@ -91,9 +123,10 @@ describe('getUserFallbackTeam', () => {
 
 describe('getActiveAccountCancellationsByTeams', () => {
   beforeEach(async () => {
+    resetDalRepoOverrides(accountCancellationRepoOverrides);
     vi.restoreAllMocks();
     await Promise.all([
-      MongoAccountCancellation.deleteMany({}),
+      connectionMongo.connection.collection('account_cancellation').deleteMany({}),
       MongoTeamMember.deleteMany({}),
       MongoTeam.deleteMany({})
     ]);
@@ -106,47 +139,53 @@ describe('getActiveAccountCancellationsByTeams', () => {
       { name: 'First owner team', ownerId: firstOwnerId },
       { name: 'Second owner team', ownerId: secondOwnerId }
     ]);
-    const [firstRecord, secondRecord] = await MongoAccountCancellation.create([
-      {
-        userId: firstOwnerId,
-        status: AccountCancellationStatus.finalizing,
-        requestedAt: new Date()
-      },
-      {
-        userId: secondOwnerId,
-        status: AccountCancellationStatus.pending,
-        requestedAt: new Date()
-      }
+    const [firstRecord, secondRecord] = await Promise.all([
+      realAccountCancellationRepo.create({
+        data: {
+          userId: String(firstOwnerId),
+          status: AccountCancellationStatus.finalizing,
+          requestedAt: new Date()
+        }
+      }),
+      realAccountCancellationRepo.create({
+        data: {
+          userId: String(secondOwnerId),
+          status: AccountCancellationStatus.pending,
+          requestedAt: new Date()
+        }
+      })
     ]);
-    const findSpy = vi.spyOn(MongoAccountCancellation, 'find');
+    const findActiveByUserIdsSpy = vi.fn<AccountCancellationRepository['findActiveByUserIds']>(
+      (params) => realAccountCancellationRepo.findActiveByUserIds(params)
+    );
+    accountCancellationRepoOverrides.findActiveByUserIds = findActiveByUserIdsSpy;
 
     const result = await getActiveAccountCancellationsByTeams([firstTeam, secondTeam]);
 
-    expect(findSpy).toHaveBeenCalledTimes(1);
-    expect(findSpy.mock.calls[0][0]).toMatchObject({
-      userId: { $in: [String(firstOwnerId), String(secondOwnerId)] },
-      status: { $in: ['pending', 'finalizing'] }
+    expect(findActiveByUserIdsSpy).toHaveBeenCalledTimes(1);
+    expect(findActiveByUserIdsSpy).toHaveBeenCalledWith({
+      userIds: [String(firstOwnerId), String(secondOwnerId)]
     });
     expect(result).toHaveLength(2);
     expect(result.map(({ teamId }) => teamId)).toEqual([
       String(firstTeam._id),
       String(secondTeam._id)
     ]);
-    expect(result.map(({ record }) => String(record._id))).toEqual([
-      String(firstRecord._id),
-      String(secondRecord._id)
-    ]);
+    expect(result.map(({ record }) => record._id)).toEqual([firstRecord._id, secondRecord._id]);
   });
 
   it('returns without querying when teams are empty or have no owners', async () => {
-    const findSpy = vi.spyOn(MongoAccountCancellation, 'find');
+    const findActiveByUserIdsSpy = vi.fn<AccountCancellationRepository['findActiveByUserIds']>(
+      (params) => realAccountCancellationRepo.findActiveByUserIds(params)
+    );
+    accountCancellationRepoOverrides.findActiveByUserIds = findActiveByUserIdsSpy;
 
     await expect(getActiveAccountCancellationsByTeams([])).resolves.toEqual([]);
     await expect(
       getActiveAccountCancellationsByTeams([{ _id: 'team-1' }, { _id: 'team-2', ownerId: null }])
     ).resolves.toEqual([]);
 
-    expect(findSpy).not.toHaveBeenCalled();
+    expect(findActiveByUserIdsSpy).not.toHaveBeenCalled();
   });
 
   it('queries each owner once when multiple teams share an owner', async () => {
@@ -155,44 +194,62 @@ describe('getActiveAccountCancellationsByTeams', () => {
       { _id: 'team-1', ownerId },
       { _id: 'team-2', ownerId: String(ownerId) }
     ];
-    const findSpy = vi.spyOn(MongoAccountCancellation, 'find').mockReturnValue({
-      lean: vi
-        .fn()
-        .mockResolvedValue([
-          { userId: ownerId, status: AccountCancellationStatus.pending, requestedAt: new Date() }
-        ])
-    } as any);
+    const findActiveByUserIdsSpy = vi.fn<AccountCancellationRepository['findActiveByUserIds']>(
+      async () => [
+        {
+          _id: String(new Types.ObjectId()),
+          userId: String(ownerId),
+          status: AccountCancellationStatus.pending,
+          requestedAt: new Date(),
+          notificationStatus: 0
+        }
+      ]
+    );
+    accountCancellationRepoOverrides.findActiveByUserIds = findActiveByUserIdsSpy;
 
     await expect(getActiveAccountCancellationsByTeams(teams)).resolves.toHaveLength(2);
 
-    expect(findSpy).toHaveBeenCalledTimes(1);
-    expect(findSpy.mock.calls[0][0]).toMatchObject({ userId: { $in: [String(ownerId)] } });
+    expect(findActiveByUserIdsSpy).toHaveBeenCalledTimes(1);
+    expect(findActiveByUserIdsSpy).toHaveBeenCalledWith({ userIds: [String(ownerId)] });
   });
 
   it.each([AccountCancellationStatus.pending, AccountCancellationStatus.finalizing])(
     'returns matching %s cancellation',
     async (status) => {
       const ownerId = new Types.ObjectId();
-      const findSpy = vi.spyOn(MongoAccountCancellation, 'find').mockReturnValue({
-        lean: vi.fn().mockResolvedValue([{ userId: ownerId, status, requestedAt: new Date() }])
-      } as any);
+      const findActiveByUserIdsSpy = vi.fn<AccountCancellationRepository['findActiveByUserIds']>(
+        async () => [
+          {
+            _id: String(new Types.ObjectId()),
+            userId: String(ownerId),
+            status,
+            requestedAt: new Date(),
+            notificationStatus: 0
+          }
+        ]
+      );
+      accountCancellationRepoOverrides.findActiveByUserIds = findActiveByUserIdsSpy;
 
       const result = await getActiveAccountCancellationsByTeams([{ _id: 'team-1', ownerId }]);
 
-      expect(findSpy).toHaveBeenCalledTimes(1);
+      expect(findActiveByUserIdsSpy).toHaveBeenCalledTimes(1);
       expect(result).toHaveLength(1);
-      expect(result[0]).toMatchObject({ teamId: 'team-1', record: { userId: ownerId, status } });
+      expect(result[0]).toMatchObject({
+        teamId: 'team-1',
+        record: { userId: String(ownerId), status }
+      });
     }
   );
 
   it('returns an empty array when queried owners have no active cancellation', async () => {
-    const findSpy = vi.spyOn(MongoAccountCancellation, 'find').mockReturnValue({
-      lean: vi.fn().mockResolvedValue([])
-    } as any);
+    const findActiveByUserIdsSpy = vi.fn<AccountCancellationRepository['findActiveByUserIds']>(
+      async () => []
+    );
+    accountCancellationRepoOverrides.findActiveByUserIds = findActiveByUserIdsSpy;
 
     await expect(
       getActiveAccountCancellationsByTeams([{ _id: 'team-1', ownerId: new Types.ObjectId() }])
     ).resolves.toEqual([]);
-    expect(findSpy).toHaveBeenCalledTimes(1);
+    expect(findActiveByUserIdsSpy).toHaveBeenCalledTimes(1);
   });
 });

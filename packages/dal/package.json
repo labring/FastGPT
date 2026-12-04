@@ -38,6 +38,8 @@
     "./db/oceanbase/runtime": "./db/oceanbase/runtime.ts",
     "./db/testing": "./db/testing.ts",
     "./db/repos/registry": "./db/repos/registry.ts",
+    "./db/repos/accountCancellation/repo": "./db/repos/accountCancellation/repo.ts",
+    "./db/repos/accountCancellation/repo.type": "./db/repos/accountCancellation/repo.type.ts",
     "./db/repos/agentSkillsVersion/repo": "./db/repos/agentSkillsVersion/repo.ts",
     "./db/repos/agentSkillsVersion/repo.type": "./db/repos/agentSkillsVersion/repo.type.ts",
     "./db/repos/appLogKeys/repo": "./db/repos/appLogKeys/repo.ts",
