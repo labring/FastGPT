@@ -153,21 +153,21 @@ describe('sandbox ops application service', () => {
       errorCount: 0,
       totalArchiveSizeBytes: 0,
       warmVolumeCount: 1,
-      pendingSuspendCount: 0,
-      pendingArchiveCount: 0,
       outdatedImageCount: 0,
       teamsAtLimitCount: 0,
       topTeams: []
     });
-    await getAgentSandboxOpsOverviewData(now);
-    expect(mocks.getSandboxOpsOverviewStats).toHaveBeenCalledWith(
-      expect.objectContaining({
-        currentImageForms: expect.arrayContaining([
-          'registry.local/fastgpt-agent-sandbox:v0.5.0',
-          { repository: 'registry.local/fastgpt-agent-sandbox', tag: 'v0.5.0' }
-        ])
-      })
-    );
+    const overview = await getAgentSandboxOpsOverviewData(now);
+    expect('backlog' in overview).toBe(false);
+    expect(mocks.getSandboxOpsOverviewStats).toHaveBeenCalledWith({
+      now,
+      currentImageForms: expect.arrayContaining([
+        'registry.local/fastgpt-agent-sandbox:v0.5.0',
+        { repository: 'registry.local/fastgpt-agent-sandbox', tag: 'v0.5.0' }
+      ]),
+      maxPerTeam: 10,
+      topTeamsLimit: 10
+    });
 
     const oldImgDoc = makeDoc({
       sandboxId: 'app-old-img',

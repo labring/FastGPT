@@ -65,7 +65,7 @@ infrastructure（instance repository / opensandbox SDK & runtimeProfile / volume
 | 配置组 | 字段与默认值 | 职责说明 |
 | --- | --- | --- |
 | 开关与代理 | `enabled`、`proxy: { wsUrl, previewUrl, secret }` | 全局启停；WS / 预览网关地址与 HS256 代理共享密钥（≥ 32 字节） |
-| `common` | `cpuCount=1`、`memoryMiB=2048`、`storageSizeGi=1`、`devStorageSizeGi=1`、`suspendMinutes=60`、`archiveInactiveDays=7`、`maxEditDebug=100`、`maxPerTeam=null`、`npmRegistry`、`pypiIndexUrl`、`aptMirror`、`httpProxy`、`httpsProxy`、`noProxy` | 计算与分来源整数 GiB 存储配额（应用对话 / 开发调试）、无操作暂停阈值、冷归档阈值、全局/单团队并发配额、包管理器默认镜像源、K8s 容器出网代理 |
+| `common` | `cpuCount=1`、`memoryMiB=2048`、`storageSizeGi=1`、`devStorageSizeGi=1`、`suspendMinutes=60`、`archiveInactiveDays=7`、`maxEditDebug=100`、`maxPerTeam=null`、`lifecycleConcurrency=10`、`npmRegistry`、`pypiIndexUrl`、`aptMirror`、`httpProxy`、`httpsProxy`、`noProxy` | 计算与分来源整数 GiB 存储配额（应用对话 / 开发调试）、无操作暂停阈值、冷归档阈值、全局/单团队并发配额、后台生命周期任务并发上限（1–100，热生效）、包管理器默认镜像源、K8s 容器出网代理 |
 | `opensandbox` | `baseUrl`、`apiKey`、`runtime='docker'\|'kubernetes'`、`cpuOvercommitFactor=1`、`memoryOvercommitFactor=1`、`enableDynamicPvcResize=false`、`image`、`useServerProxy=true`、`enableUpstreamProxy=false`、`volumeManagerUrl`、`volumeManagerToken`、`volumeNamePrefix='fastgpt-session'` | 控制面地址与凭据、底层运行时、K8s 超售系数、K8s 动态 PVC 在线扩容开关、默认容器镜像（需含完整 tag）、Server Proxy 端点转发开关、Docker 上游代理开关、`volume-manager` 地址/Token 与 PVC 前缀 |
 
 资源限制与超售规则：
@@ -145,7 +145,7 @@ sessionWorkDirectory = /home/sandbox/workspace/sessions/<segment>
 
 ### 4.2 Quota 与团队归属不变量
 
-- **共用活跃池与状态口径（`application/quota.ts`）**：`app`、`workflowBuilder`、`skillEdit` 共用系统总上限（`common.maxEditDebug`，默认 `100`）与团队配额（`common.maxPerTeam`，默认不限）。**只统计 `sandboxActiveStatusList`：`['provisioning', 'running', 'stopping', 'restoring']`**；`stopped`、`archiving`（短暂后台打包容器受 `SANDBOX_ARCHIVE_CONCURRENCY = 2` 反压控制，防止满额阻塞 PVC 回收）、`archived`、`deleting` 不计入，释放路径（`stop` / `archive` / `delete` / `keepalive` / `checkExist`）不经过配额检查。
+- **共用活跃池与状态口径（`application/quota.ts`）**：`app`、`workflowBuilder`、`skillEdit` 共用系统总上限（`common.maxEditDebug`，默认 `100`）与团队配额（`common.maxPerTeam`，默认不限）。**只统计 `sandboxActiveStatusList`：`['provisioning', 'running', 'stopping', 'restoring']`**；`stopped`、`archiving`（短暂后台打包容器受 `common.lifecycleConcurrency` 反压控制，默认 `10`，防止满额阻塞 PVC 回收）、`archived`、`deleting` 不计入，释放路径（`stop` / `archive` / `delete` / `keepalive` / `checkExist`）不经过配额检查。
 - **准入点与并发语义**：在新建、停止重启、`restoring` 前检查（运行态快路径与过渡态接管不重复占额），超限直接拒绝并返回 409（`510004` / `510005`），不排队；检查与写入之间允许极短并发窗口（高并发下可短暂略超，不为此加全局分布式队列）。
 - **团队归属强制约束（`application/ownership.ts`）**：所有新实例和缺乏 `teamId` 的存量实例统一通过 source（App / Skill）解析并回填 `teamId`，若 source 缺失团队、归属冲突或回填失败立即拒绝运行，**不降级为仅检查系统配额**。
 
@@ -263,7 +263,7 @@ sessionWorkDirectory = /home/sandbox/workspace/sessions/<segment>
 - **四大定时调度任务（[`application/cron.ts`](../../../../../packages/service/core/ai/sandbox/application/cron.ts)）**：
   - **`*/10 * * * *`（`stopInactiveSandboxes`，`TimerIdEnum` 锁）**：停用超 `suspendMinutes` 的活跃 `running` 实例。
   - **`*/10 * * * *`（`recoverStaleSandboxOperations`，`TimerIdEnum` 锁）**：并发恢复或回滚超期/失败的 `archiving`、`stopping`、`deleting`、`provisioning`、`restoring`。
-  - **`0 */1 * * *`（`archiveInactiveSandboxes`，`TimerIdEnum` 锁）**：配合 `55 分钟` 整点去重定时锁与可自动续租的全局扫盘租约（`agent-sandbox:archive-sweep`，单轮未结束时跳过跨整点重入、失租即停止派发后续批次），以 `SANDBOX_ARCHIVE_CONCURRENCY = 2`（无状态 keyset 批大小 `20`）对超 `archiveInactiveDays` 的 `stopped` 实例执行冷归档。
+  - **`0 */1 * * *`（`archiveInactiveSandboxes`，`TimerIdEnum` 锁）**：配合 `55 分钟` 整点去重定时锁与可自动续租的全局扫盘租约（`agent-sandbox:archive-sweep`，单轮未结束时跳过跨整点重入、失租即停止派发后续批次），按 `common.lifecycleConcurrency`（默认 `10`，无状态 keyset 批大小 `max(20, concurrency)`）对超 `archiveInactiveDays` 的 `stopped` 实例执行冷归档。
   - **`*/30 * * * *`（`reconcileOrphanSandboxResources`，`TimerIdEnum` 锁）**：双向孤儿 GC——① **孤儿容器**：无对应 `v3`/`v2` Mongo 记录的容器满 `10 分钟` 宽限（或容器 `metadata.operationId` 已落后于当前文档）立即销毁（`v3` 未命中时只读回查 `v2`，防止误杀未迁移运行中的 4.17.x 容器）；② **孤儿存储卷**：仅凭当前 `listSessionVolumes` 写入 Redis 观察标记（TTL **`2 小时`**，`ORPHAN_VOLUME_OBSERVATION_TTL_SECONDS`），观测间隔满 **`30 分钟`**（`ORPHAN_VOLUME_GRACE_PERIOD_MS`）且再次对账确认仍无 `v3` 与 `v2` 并集 `storage.volumes.claimName` 引用时执行销毁（防止并发新建尚未落库及未迁移 `v2` 卷被误删）。
 
 ### 6.4 双运行时统一异步磁盘容量治理与写满处理
@@ -347,7 +347,7 @@ Agent Sandbox 对 Kubernetes 与 Docker 两种运行时实现**热路径统一 0
 - **删除清理边界（[`interface/resource/sourceCleanup.ts`](../../../../../packages/service/core/ai/sandbox/interface/resource/sourceCleanup.ts)）**：
   - **Chat 删除（App Chat 或 Skill Edit Chat）**：仅删除聊天记录与 chat S3 文件，**不删除共享 Sandbox 实例，也不单独清理沙盒内的 `sessions/<chatSegment>` 目录**。
   - **App 删除（`deleteAppSandboxes`）**：确认 App 软删除后，按 `app` 与 `workflowBuilder` 两个 `sourceType` 销毁全部用户级 Sandbox 容器、PVC、S3 归档与 Mongo 记录。
-  - **Skill 删除（`deleteSkillEditSandboxes`）**：确认 Skill 软删除后，并发（`SOURCE_DELETE_CONCURRENCY = 10`）销毁所属 Skill Edit Sandbox。
+  - **Skill 删除（`deleteSkillEditSandboxes`）**：确认 Skill 软删除后，按 `common.lifecycleConcurrency` 并发销毁所属 Skill Edit Sandbox。
 
 ---
 

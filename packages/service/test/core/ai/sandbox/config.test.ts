@@ -2,12 +2,13 @@ import {
   getTestInstanceConfig,
   createDefaultInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   getAgentSandboxCommonConfig,
   getAgentSandboxDiskBytes,
+  getAgentSandboxLifecycleConcurrency,
   getAgentSandboxOpenSandboxConfig,
   getAgentSandboxProxyConfig,
   getAgentSandboxStorageSizeGi,
@@ -17,42 +18,12 @@ import {
   isAgentSandboxOpenSandboxConfigured
 } from '@fastgpt/service/core/ai/sandbox/config';
 
-// 需要验证实例配置优先的用例在用例内直接覆写快照叶子。
-(global as any).systemInstanceConfig = createDefaultInstanceConfig();
-
 describe('agent sandbox config', () => {
-  const originalAgentSandboxStorageSize =
-    getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi;
-  const originalAgentSandboxDevStorageSize =
-    getTestInstanceConfig().subservice.agentSandbox.common.devStorageSizeGi;
-  const originalAgentSandboxSuspendMinutes =
-    getTestInstanceConfig().subservice.agentSandbox.common.suspendMinutes;
-  const originalAgentSandboxArchiveInactiveDays =
-    getTestInstanceConfig().subservice.agentSandbox.common.archiveInactiveDays;
-  const originalAgentSandboxMax =
-    getTestInstanceConfig().subservice.agentSandbox.common.maxEditDebug;
-  const originalAgentSandboxMaxPerTeam =
-    getTestInstanceConfig().subservice.agentSandbox.common.maxPerTeam;
-  const originalProxy = { ...getAgentSandboxProxyConfig() };
+  beforeEach(() => {
+    global.systemInstanceConfig = createDefaultInstanceConfig();
+  });
 
   afterEach(() => {
-    getTestInstanceConfig().subservice.agentSandbox.enabled = false;
-    getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi =
-      originalAgentSandboxStorageSize;
-    getTestInstanceConfig().subservice.agentSandbox.common.devStorageSizeGi =
-      originalAgentSandboxDevStorageSize;
-    getTestInstanceConfig().subservice.agentSandbox.common.suspendMinutes =
-      originalAgentSandboxSuspendMinutes;
-    getTestInstanceConfig().subservice.agentSandbox.common.archiveInactiveDays =
-      originalAgentSandboxArchiveInactiveDays;
-    getTestInstanceConfig().subservice.agentSandbox.common.maxEditDebug = originalAgentSandboxMax;
-    getTestInstanceConfig().subservice.agentSandbox.common.maxPerTeam =
-      originalAgentSandboxMaxPerTeam;
-    getTestInstanceConfig().subservice.agentSandbox.opensandbox.baseUrl = '';
-    getTestInstanceConfig().subservice.agentSandbox.opensandbox.apiKey = '';
-    getTestInstanceConfig().subservice.agentSandbox.opensandbox.runtime = 'docker';
-    getTestInstanceConfig().subservice.agentSandbox.opensandbox.enableDynamicPvcResize = false;
-    getTestInstanceConfig().subservice.agentSandbox.proxy = { ...originalProxy };
     vi.unstubAllEnvs();
   });
 
@@ -113,17 +84,38 @@ describe('agent sandbox config', () => {
 
     common.maxPerTeam = null;
     expect(getAgentSandboxCommonConfig().maxPerTeam).toBeNull();
+
+    // 后台生命周期任务并发默认 10，支持热更新并对越界/非法快照值归一化至 [1, 100]。
+    expect(getAgentSandboxLifecycleConcurrency()).toBe(10);
+    for (const [input, expected] of [
+      [24, 24],
+      [0, 1],
+      [250, 100],
+      [6.8, 6],
+      [Number.NaN, 10]
+    ] as const) {
+      common.lifecycleConcurrency = input;
+      expect(getAgentSandboxLifecycleConcurrency()).toBe(expected);
+    }
   });
 
-  it('reads the enabled switch and OpenSandbox readiness from instance config', () => {
+  it('reads runtime readiness and proxy fields strictly from the live snapshot without legacy ENV', () => {
+    vi.stubEnv('AGENT_SANDBOX_PROXY_URL', 'wss://legacy.test');
+    vi.stubEnv('AGENT_SANDBOX_PREVIEW_PROXY_URL', 'https://legacy.test');
+    vi.stubEnv('AGENT_SANDBOX_PROXY_SECRET', 'legacy_secret_32_characters_minimum');
     expect(isAgentSandboxEnabled()).toBe(false);
     expect(isAgentSandboxOpenSandboxConfigured()).toBe(false);
+    expect(getAgentSandboxProxyConfig()).toEqual({ wsUrl: '', previewUrl: '', secret: '' });
 
-    const snapshot = createDefaultInstanceConfig() as any;
-    snapshot.subservice.agentSandbox.enabled = true;
-    snapshot.subservice.agentSandbox.opensandbox.baseUrl = 'https://opensandbox.example.com';
-    snapshot.subservice.agentSandbox.opensandbox.apiKey = 'test-key';
-    (global as any).systemInstanceConfig = snapshot;
+    const sandbox = getTestInstanceConfig().subservice.agentSandbox;
+    sandbox.enabled = true;
+    sandbox.opensandbox.baseUrl = 'https://opensandbox.example.com';
+    sandbox.opensandbox.apiKey = 'test-key';
+    Object.assign(sandbox.proxy, {
+      wsUrl: 'wss://current.test',
+      previewUrl: 'https://preview.test',
+      secret: 'current_secret_32_characters_minimum'
+    });
 
     expect(isAgentSandboxEnabled()).toBe(true);
     expect(isAgentSandboxOpenSandboxConfigured()).toBe(true);
@@ -131,32 +123,8 @@ describe('agent sandbox config', () => {
       baseUrl: 'https://opensandbox.example.com',
       apiKey: 'test-key'
     });
-  });
-});
-
-describe('Agent Sandbox proxy configuration', () => {
-  afterEach(() => {
-    getTestInstanceConfig().subservice.agentSandbox.proxy = {
-      wsUrl: '',
-      previewUrl: '',
-      secret: ''
-    };
-    vi.unstubAllEnvs();
-  });
-
-  it('reads proxy fields only from the live instance snapshot and ignores legacy ENV', () => {
-    vi.stubEnv('AGENT_SANDBOX_PROXY_URL', 'wss://legacy.test');
-    vi.stubEnv('AGENT_SANDBOX_PREVIEW_PROXY_URL', 'https://legacy.test');
-    vi.stubEnv('AGENT_SANDBOX_PROXY_SECRET', 'legacy_secret_32_characters_minimum');
-    expect(getAgentSandboxProxyConfig()).toEqual({ wsUrl: '', previewUrl: '', secret: '' });
-
-    Object.assign(getTestInstanceConfig().subservice.agentSandbox.proxy, {
-      wsUrl: 'wss://current.test',
-      previewUrl: 'https://preview.test',
-      secret: 'current_secret_32_characters_minimum'
-    });
     expect(getAgentSandboxProxyConfig().wsUrl).toBe('wss://current.test');
-    getTestInstanceConfig().subservice.agentSandbox.proxy.wsUrl = 'wss://updated.test';
+    sandbox.proxy.wsUrl = 'wss://updated.test';
     expect(getAgentSandboxProxyConfig().wsUrl).toBe('wss://updated.test');
   });
 });

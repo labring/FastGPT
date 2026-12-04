@@ -7,6 +7,11 @@
  * 所有字段以实例配置快照为唯一运行时来源；ENV 只在启动迁移时一次性 seed 进 DB。
  */
 import { storageSizeGiToBytes } from '@fastgpt/global/core/ai/sandbox/constants';
+import {
+  DEFAULT_SANDBOX_LIFECYCLE_CONCURRENCY,
+  SANDBOX_LIFECYCLE_CONCURRENCY_MAX,
+  SANDBOX_LIFECYCLE_CONCURRENCY_MIN
+} from '@fastgpt/global/common/system/config/schemas/subservice';
 import { isDevSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
@@ -28,6 +33,16 @@ export const getAgentSandboxProxyConfig = () => getInstanceAgentSandboxConfig().
 
 /** 实例配置的公共资源与生命周期参数。 */
 export const getAgentSandboxCommonConfig = () => getInstanceAgentSandboxConfig().common;
+
+/** 获取 Agent Sandbox 后台生命周期与回收任务并发上限（非法值归一化至合法闭区间）。 */
+export const getAgentSandboxLifecycleConcurrency = (): number => {
+  const raw = getAgentSandboxCommonConfig().lifecycleConcurrency;
+  if (!Number.isFinite(raw)) return DEFAULT_SANDBOX_LIFECYCLE_CONCURRENCY;
+  return Math.min(
+    SANDBOX_LIFECYCLE_CONCURRENCY_MAX,
+    Math.max(SANDBOX_LIFECYCLE_CONCURRENCY_MIN, Math.trunc(raw))
+  );
+};
 
 /** OpenSandbox 连接配置。 */
 export const getAgentSandboxOpenSandboxConfig = () => getInstanceAgentSandboxConfig().opensandbox;

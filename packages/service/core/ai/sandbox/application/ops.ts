@@ -196,8 +196,6 @@ export async function getAgentSandboxOpsOverviewData(
 
   const stats = await getSandboxOpsOverviewStats({
     now,
-    suspendMinutes: common.suspendMinutes,
-    archiveInactiveDays: common.archiveInactiveDays,
     currentImageForms,
     maxPerTeam,
     topTeamsLimit: 10
@@ -226,10 +224,6 @@ export async function getAgentSandboxOpsOverviewData(
     storage: {
       totalArchiveSizeBytes: stats.totalArchiveSizeBytes,
       warmVolumeCount: stats.warmVolumeCount
-    },
-    backlog: {
-      pendingSuspendCount: stats.pendingSuspendCount,
-      pendingArchiveCount: stats.pendingArchiveCount
     },
     outdatedImageCount: stats.outdatedImageCount,
     topTeams: stats.topTeams

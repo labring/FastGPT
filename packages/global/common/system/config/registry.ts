@@ -435,6 +435,7 @@ export const systemInstanceConfigRegistry: readonly SystemInstanceConfigRegistry
   ...createEntries({
     section: 'subservice',
     keys: [
+      'agentSandbox.common.lifecycleConcurrency',
       'agentSandbox.opensandbox.cpuOvercommitFactor',
       'agentSandbox.opensandbox.memoryOvercommitFactor',
       'agentSandbox.opensandbox.enableDynamicPvcResize'

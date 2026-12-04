@@ -29,7 +29,10 @@ import { isValidHttpUrl, isValidServiceBaseUrl } from '@fastgpt/global/common/st
 import {
   AgentSandboxProxyConfigSchema,
   AgentSandboxVolumeNamePrefixSchema,
-  DEFAULT_SANDBOX_VOLUME_NAME_PREFIX
+  DEFAULT_SANDBOX_LIFECYCLE_CONCURRENCY,
+  DEFAULT_SANDBOX_VOLUME_NAME_PREFIX,
+  SANDBOX_LIFECYCLE_CONCURRENCY_MAX,
+  SANDBOX_LIFECYCLE_CONCURRENCY_MIN
 } from '@fastgpt/global/common/system/config/schemas/subservice';
 import type { SystemInstanceConfigDomainMap } from '@fastgpt/global/common/system/config/schema';
 import type { DeepPartial } from '@fastgpt/global/common/system/config/type';
@@ -816,6 +819,29 @@ url = "http://proxy.corp.local:3128"
                     <NumberDecrementStepper />
                   </NumberInputStepper>
                 </NumberInput>
+              )}
+            />
+          </AdminFormItem>
+
+          <AdminFormItem
+            label={t('admin:sandbox_lifecycle_concurrency')}
+            tooltip={t('admin:sandbox_lifecycle_concurrency_tip')}
+            isRequired
+          >
+            <Controller
+              name="agentSandbox.common.lifecycleConcurrency"
+              control={control}
+              render={({ field }) => (
+                <AdminNumberInput
+                  isInvalid={Boolean(form.getFieldState(field.name, form.formState).error)}
+                  min={SANDBOX_LIFECYCLE_CONCURRENCY_MIN}
+                  max={SANDBOX_LIFECYCLE_CONCURRENCY_MAX}
+                  step={1}
+                  precision={0}
+                  value={field.value}
+                  fallbackValue={DEFAULT_SANDBOX_LIFECYCLE_CONCURRENCY}
+                  onChange={field.onChange}
+                />
               )}
             />
           </AdminFormItem>

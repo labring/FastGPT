@@ -154,7 +154,6 @@ describe('Admin Agent Sandbox Ops API routes', () => {
         errorCount: 0
       },
       storage: { totalArchiveSizeBytes: 4096, warmVolumeCount: 15 },
-      backlog: { pendingSuspendCount: 1, pendingArchiveCount: 2 },
       outdatedImageCount: 3,
       topTeams: [
         { teamId: '68AD85A7463006C963799A01', activeCount: 10, totalCount: 12 },
