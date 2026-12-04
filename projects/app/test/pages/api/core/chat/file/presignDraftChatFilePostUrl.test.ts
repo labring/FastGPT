@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   handler: undefined as ((req: ApiRequestProps) => Promise<unknown>) | undefined,
   authChatTargetCrud: vi.fn(),
-  getTeamPlanStatus: vi.fn(),
+  getTeamFileUploadLimits: vi.fn(),
   assertUploadRateLimit: vi.fn(),
   createUploadChatFileURL: vi.fn()
 }));
@@ -29,8 +29,8 @@ vi.mock('@fastgpt/service/core/chat/auth', () => ({
   authChatTargetCrud: mocks.authChatTargetCrud
 }));
 
-vi.mock('@fastgpt/service/support/wallet/sub/utils', () => ({
-  getTeamPlanStatus: mocks.getTeamPlanStatus
+vi.mock('@fastgpt/service/support/wallet/sub/service', () => ({
+  getTeamFileUploadLimits: mocks.getTeamFileUploadLimits
 }));
 
 vi.mock('@fastgpt/service/common/rateLimit/interface/upload', () => ({
@@ -65,11 +65,9 @@ describe('presignDraftChatFilePostUrl', () => {
       teamId: 'team-id',
       uid: 'user-id'
     });
-    mocks.getTeamPlanStatus.mockResolvedValue({
-      standard: {
-        maxUploadFileCount: 20,
-        maxUploadFileSize: 15
-      }
+    mocks.getTeamFileUploadLimits.mockResolvedValue({
+      maxUploadFileCount: 20,
+      maxUploadFileSize: 15
     });
     mocks.createUploadChatFileURL.mockResolvedValue({
       url: 'https://example.com/upload-token',

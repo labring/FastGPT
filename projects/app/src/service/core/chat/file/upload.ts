@@ -1,6 +1,4 @@
 import { isUnrestrictedChatFileUploadSourceType } from '@fastgpt/global/common/chat/source';
-import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { getFileUploadLimits } from '@fastgpt/global/common/file/limit';
 import type { CreatePostPresignedUrlResponseType } from '@fastgpt/global/common/file/s3/type';
 import { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
 import type { AppFileSelectConfigType } from '@fastgpt/global/core/app/type/config.schema';
@@ -11,7 +9,7 @@ import {
   getUploadExtensionRulesFromFileSelectConfig
 } from '@fastgpt/service/common/s3/utils/uploadConstraints';
 import { assertUploadRateLimit } from '@fastgpt/service/common/rateLimit/interface/upload';
-import { getTeamPlanStatus } from '@fastgpt/service/support/wallet/sub/utils';
+import { getTeamFileUploadLimits } from '@fastgpt/service/support/wallet/sub/service';
 
 /**
  * 根据已经完成授权的聊天目标和可信文件选择配置签发上传 URL。
@@ -50,11 +48,7 @@ export const createAuthorizedChatFileUploadUrl = async ({
     return Promise.reject(S3ErrEnum.fileUploadDisabled);
   }
 
-  const planStatus = await getTeamPlanStatus({ teamId });
-  const uploadLimits = getFileUploadLimits({
-    teamPlan: planStatus.standard,
-    systemLimit: getSystemInstanceConfig().resource
-  });
+  const uploadLimits = await getTeamFileUploadLimits(teamId);
   await assertUploadRateLimit({
     identity: uid,
     limit: uploadLimits.maxUploadFileCount

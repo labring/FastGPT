@@ -165,7 +165,29 @@ describe('getTeamFileUploadLimits', () => {
       maxUploadFileCount: 10
     });
 
+    // 已有订阅对应的套餐等级配置被移除时，不得误回退免费套餐：保留团队覆盖值，其余回退系统上限
+    delete getTestInstanceConfig().commercial.subPlans!.standard!.basic;
+    expect(await getTeamFileUploadLimits(teamId)).toEqual({
+      maxUploadFileSize: 30,
+      maxUploadFileCount: 20
+    });
+
+    // 已有订阅无覆盖值且等级配置被移除时，完全回退系统资源上限，不误用免费套餐
+    await MongoTeamSub.updateOne({ teamId }, { $unset: { maxUploadFileSize: 1 } });
+    expect(await getTeamFileUploadLimits(teamId)).toEqual({
+      maxUploadFileSize: 200,
+      maxUploadFileCount: 20
+    });
+
+    // 小数 MB 覆盖值原样返回
+    await MongoTeamSub.updateOne({ teamId }, { $set: { maxUploadFileSize: 1.5 } });
+    expect(await getTeamFileUploadLimits(teamId)).toEqual({
+      maxUploadFileSize: 1.5,
+      maxUploadFileCount: 20
+    });
+
     // 开源/无套餐配置时回退系统资源上限
+    await MongoTeamSub.deleteMany({ teamId });
     getTestInstanceConfig().commercial.subPlans = undefined;
     expect(await getTeamFileUploadLimits(teamId)).toEqual({
       maxUploadFileSize: 200,
