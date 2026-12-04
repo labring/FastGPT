@@ -406,7 +406,7 @@ const getFullTextFillConcurrency = () =>
 
 /**
  * 只给同归属的已有行补 NULL 的 fulltext_tsv 与 fulltext_len，不创建向量、不覆盖非空冲突行。
- * 按主键升序重排后再分块并使用 UNNEST 固定参数形态，提升堆页局部性并避免并发更新死锁；
+ * 按主键升序分块并使用 UNNEST 固定参数形态，提升同块堆页局部性并避免不同并发块穿插重叠主键区间；
  * 写后通过 UPDATE RETURNING 确认已回填行，仅对未更新行（或验收模式/批内重复 ID）走主键精确校验。
  */
 export const fillPgFullText = async (
@@ -416,7 +416,7 @@ export const fillPgFullText = async (
   if (!rows.length) return [];
   const tokenized = await tokenizeSqlFullTextRows(rows);
   tokenized.forEach(({ vectorId }) => assertSqlFullTextVectorId(vectorId));
-  // 按 BIGSERIAL 主键升序排列，确保并发块按一致锁序更新并集中命中相邻数据页。
+  // 按 BIGSERIAL 主键升序分块，让同块记录集中落在相邻堆页与索引页，并避免不同并发块穿插重叠主键区间（块内具体扫描顺序仍由 PG 执行计划决定）。
   const sorted =
     tokenized.length > 1
       ? [...tokenized].sort((a, b) => {

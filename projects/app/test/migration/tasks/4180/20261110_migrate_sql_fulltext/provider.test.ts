@@ -6,6 +6,10 @@ import type { SqlFullTextProvider } from '@fastgpt/global/core/dataset/fullText/
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
+import {
+  datasetSynonymService,
+  invalidateDatasetSynonymMatcherCache
+} from '@fastgpt/service/core/dataset/synonym/service';
 import { migrateSqlFullTextMigration } from '@/migration/tasks/4180/20261110_migrate_sql_fulltext';
 import { migrateSqlFullTextBatch } from '@/migration/tasks/4180/20261110_migrate_sql_fulltext/service';
 import { SqlFullTextDataError } from '@fastgpt/service/common/vectorDB/fullText/utils';
@@ -756,5 +760,59 @@ describe('SQL full-text batch edge cases', () => {
     // resolvedId 抵消了 badDoc 的新增失败，净增为 0 < 1，同批尾部健康记录不得被提前跳过。
     expect(result.completedIds).toEqual(new Set([resolvedId, String(tailHealthy._id)]));
     expect([...result.errors.keys()]).toEqual([String(badDoc._id)]);
+  });
+
+  it('rejects a subsequent batch missing synonymVersion after synonyms are enabled mid-migration', async () => {
+    const teamId = new Types.ObjectId();
+    const datasetId = new Types.ObjectId();
+    const collectionId = new Types.ObjectId();
+    const first = await MongoDatasetData.create({
+      teamId,
+      datasetId,
+      collectionId,
+      tmbId: new Types.ObjectId(),
+      indexes: [{ dataId: '31', text: '启用前历史分块', type: 'custom' }]
+    });
+    const second = await MongoDatasetData.create({
+      teamId,
+      datasetId,
+      collectionId,
+      tmbId: new Types.ObjectId(),
+      indexes: [{ dataId: '32', text: '启用后下批历史分块', type: 'custom' }]
+    });
+
+    const getConfigSpy = vi.spyOn(datasetSynonymService, 'getConfig');
+    try {
+      getConfigSpy.mockResolvedValueOnce(null);
+      const batch1 = await migrateSqlFullTextBatch({ ids: [String(first._id)] });
+      expect(batch1.errors.size).toBe(0);
+      expect(batch1.completedIds).toEqual(new Set([String(first._id)]));
+
+      // 模拟迁移期间该知识库首次启用词表并失效领域缓存，下批缺失 synonymVersion 的分块必须被新鲜读拦下。
+      invalidateDatasetSynonymMatcherCache({
+        teamId: String(teamId),
+        datasetId: String(datasetId)
+      });
+      getConfigSpy.mockResolvedValueOnce({
+        id: new Types.ObjectId().toString(),
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        version: 1,
+        enabled: true,
+        emptyVersions: [],
+        createTime: new Date(),
+        updateTime: new Date()
+      });
+      const batch2 = await migrateSqlFullTextBatch({ ids: [String(second._id)] });
+      expect(batch2.errors.get(String(second._id))?.message).toContain(
+        'Historical synonym version is missing'
+      );
+    } finally {
+      getConfigSpy.mockRestore();
+      invalidateDatasetSynonymMatcherCache({
+        teamId: String(teamId),
+        datasetId: String(datasetId)
+      });
+    }
   });
 });

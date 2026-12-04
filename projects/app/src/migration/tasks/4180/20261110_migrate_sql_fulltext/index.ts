@@ -15,7 +15,6 @@ import { getVectorType } from '@fastgpt/service/common/vectorDB/constants';
 import { getFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/controller';
 import {
   SqlFullTextMigrationRecordError,
-  createSynonymBatchCache,
   getLatestDatasetDataId,
   listDatasetDataBatchSnapshots,
   migrateSqlFullTextBatch,
@@ -133,8 +132,6 @@ export const migrateSqlFullTextMigration = async (
     }
   };
 
-  const synonymCache = createSynonymBatchCache();
-
   /**
    * 整批并发处理（按 systemMigrationBatchSize，默认 100 条/批）：
    * scan 阶段批量回填与核对；validation 阶段先整批只读校验，仅对缺失/可修复行回退单条补齐后重验。
@@ -162,7 +159,6 @@ export const migrateSqlFullTextMigration = async (
       ({ errors: batchErrors, completedIds } = await migrateSqlFullTextBatch({
         ids,
         snapshots,
-        synonymCache,
         validateOnly: stage === 'validation',
         assertActive,
         existingFailureIds,

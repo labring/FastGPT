@@ -2,6 +2,7 @@ import { assertMongoFullTextVectorId } from '@fastgpt/service/common/vectorDB/mo
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import {
   datasetSynonymService,
+  getCachedDatasetSynonymConfig,
   getDatasetSynonymMatcher
 } from '@fastgpt/service/core/dataset/synonym/service';
 import { getFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/controller';
@@ -26,23 +27,16 @@ import {
   type SqlFullTextSource
 } from './mongo/datasetData';
 
-const SYNONYM_CACHE_TTL_MS = 30_000;
-const SYNONYM_CACHE_MAX_SIZE = 2000;
-
-export type SynonymBatchCache = {
-  configs: Map<
-    string,
-    { expiresAt: number; promise: ReturnType<typeof datasetSynonymService.getConfig> }
-  >;
-  matchers: Map<
-    string,
-    { expiresAt: number; promise: ReturnType<typeof getDatasetSynonymMatcher> }
-  >;
+type SynonymBatchCache = {
+  freshConfigs: Map<string, ReturnType<typeof datasetSynonymService.getConfig>>;
+  cachedConfigs: Map<string, ReturnType<typeof getCachedDatasetSynonymConfig>>;
+  matchers: Map<string, ReturnType<typeof getDatasetSynonymMatcher>>;
 };
 
-/** 创建有界 TTL 同义词缓存，允许跨批次复用配置与历史词表快照，避免大库每批重复查表。 */
-export const createSynonymBatchCache = (): SynonymBatchCache => ({
-  configs: new Map(),
+/** 仅在单批内合并同知识库/同版本的并发加载，跨批缓存与淘汰统一复用同义词领域层。 */
+const createSynonymBatchCache = (): SynonymBatchCache => ({
+  freshConfigs: new Map(),
+  cachedConfigs: new Map(),
   matchers: new Map()
 });
 
@@ -108,44 +102,40 @@ export const buildSqlFullTextRows = async ({
     const needsHistory =
       data.indexes.some((index) => index.type !== DatasetDataIndexTypeEnum.imageEmbedding) &&
       (data.synonymVersion === undefined || version > 0);
+    // 缺失 synonymVersion 的分块是否可放行必须以当批新鲜配置为准，避免命中过期缓存漏检新启用的词表；
+    // 已有明确历史版本号的分块复用受 invalidateDatasetSynonymMatcherCache 管理的领域层短时配置缓存。
     const readConfig = () => {
       const key = `${teamId}:${datasetId}`;
-      if (!synonymCache) return datasetSynonymService.getConfig({ teamId, datasetId });
-      const now = Date.now();
-      const cached = synonymCache.configs.get(key);
-      if (cached && cached.expiresAt > now) return cached.promise;
-      if (synonymCache.configs.size >= SYNONYM_CACHE_MAX_SIZE) {
-        synonymCache.configs.clear();
+      if (data.synonymVersion === undefined) {
+        if (!synonymCache) return datasetSynonymService.getConfig({ teamId, datasetId });
+        let pending = synonymCache.freshConfigs.get(key);
+        if (!pending) {
+          pending = datasetSynonymService.getConfig({ teamId, datasetId });
+          synonymCache.freshConfigs.set(key, pending);
+        }
+        return pending;
       }
-      const promise = datasetSynonymService.getConfig({ teamId, datasetId }).catch((error) => {
-        synonymCache.configs.delete(key);
-        throw error;
-      });
-      synonymCache.configs.set(key, { expiresAt: now + SYNONYM_CACHE_TTL_MS, promise });
-      return promise;
+      if (!synonymCache) return getCachedDatasetSynonymConfig({ teamId, datasetId });
+      let pending = synonymCache.cachedConfigs.get(key);
+      if (!pending) {
+        pending = getCachedDatasetSynonymConfig({ teamId, datasetId });
+        synonymCache.cachedConfigs.set(key, pending);
+      }
+      return pending;
     };
     const readMatcher = () => {
       const key = `${teamId}:${datasetId}:${version}`;
       if (!synonymCache)
         return getDatasetSynonymMatcher({ teamId, datasetId, fileVersion: version });
-      const now = Date.now();
-      const cached = synonymCache.matchers.get(key);
-      if (cached && cached.expiresAt > now) return cached.promise;
-      if (synonymCache.matchers.size >= SYNONYM_CACHE_MAX_SIZE) {
-        synonymCache.matchers.clear();
+      let pending = synonymCache.matchers.get(key);
+      if (!pending) {
+        pending = getDatasetSynonymMatcher({ teamId, datasetId, fileVersion: version });
+        synonymCache.matchers.set(key, pending);
       }
-      const promise = getDatasetSynonymMatcher({ teamId, datasetId, fileVersion: version }).catch(
-        (error) => {
-          synonymCache.matchers.delete(key);
-          throw error;
-        }
-      );
-      synonymCache.matchers.set(key, { expiresAt: now + SYNONYM_CACHE_TTL_MS, promise });
-      return promise;
+      return pending;
     };
     const config = needsHistory ? await readConfig() : null;
     if (data.synonymVersion === undefined && config && config.version > 0) {
-      synonymCache?.configs.delete(`${teamId}:${datasetId}`);
       throw new SqlFullTextMigrationRecordError(
         'Historical synonym version is missing; rebuild this data before migrating'
       );
@@ -158,7 +148,6 @@ export const buildSqlFullTextRows = async ({
         ? await readMatcher()
         : undefined;
     if (matcher && !matcher.hasMappings) {
-      synonymCache?.matchers.delete(`${teamId}:${datasetId}:${version}`);
       throw new SqlFullTextMigrationRecordError('Historical synonym snapshot is unavailable');
     }
     return data.indexes.map((index) => {
@@ -348,7 +337,6 @@ const resolveActiveInvalidVectorIds = async ({
 export const migrateSqlFullTextBatch = async ({
   ids,
   snapshots,
-  synonymCache: sharedSynonymCache,
   validateOnly = false,
   assertActive = async () => {},
   existingFailureIds,
@@ -356,7 +344,6 @@ export const migrateSqlFullTextBatch = async ({
 }: {
   ids: string[];
   snapshots?: SqlFullTextSnapshot[];
-  synonymCache?: SynonymBatchCache;
   validateOnly?: boolean;
   assertActive?: () => Promise<void>;
   existingFailureIds?: ReadonlySet<string>;
@@ -390,7 +377,7 @@ export const migrateSqlFullTextBatch = async ({
   const adapter = getFullTextAdapter();
   const assertVectorId =
     adapter.provider === 'mongo' ? assertMongoFullTextVectorId : assertSqlFullTextVectorId;
-  const synonymCache = sharedSynonymCache ?? createSynonymBatchCache();
+  const synonymCache = createSynonymBatchCache();
 
   // 1. 优先复用范围扫描直接带回的窄投影快照，未提供时再按 $in 读 Mongo 主库。
   const docs = snapshots ?? (await findDatasetDataSnapshotsByIds(ids));
