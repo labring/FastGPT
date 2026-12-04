@@ -71,6 +71,7 @@ const SecondaryNavigationContainer = <ValueType extends string>({
             flexDirection={'column'}
             h={'100%'}
             flex={'0 0 220px'}
+            borderLeft={'1px solid'}
             borderRight={'1px solid'}
             borderColor={'myGray.200'}
             bg={'white'}
