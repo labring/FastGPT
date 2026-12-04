@@ -5,7 +5,7 @@ import {
 } from '@fastgpt/dal/redis/caches/lease';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
-import type { ParsedCreateModelData } from '@fastgpt/global/openapi/core/ai/model/api';
+import type { CreateModelData } from '@fastgpt/global/openapi/core/ai/model/api';
 import { AxiosError } from 'axios';
 import type { AiproxyChannel } from '@fastgpt/service/thirdProvider/aiproxy/type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -66,7 +66,7 @@ import {
   previewImportFromChannel
 } from '@fastgpt/service/core/ai/model/importFromChannel';
 
-const createModelData = (model: string, isActive?: boolean): ParsedCreateModelData => ({
+const createModelData = (model: string, isActive?: boolean): CreateModelData => ({
   type: ModelTypeEnum.llm,
   provider: 'openai',
   model,

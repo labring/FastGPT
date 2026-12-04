@@ -127,7 +127,9 @@ const render = async ({
       ? { tiers: [] }
       : type === ModelTypeEnum.stt
         ? { type: 'duration', unitPrice }
-        : { unitPrice };
+        : type === ModelTypeEnum.tts
+          ? { type: 'characters', unitPrice }
+          : { unitPrice };
   await act(async () =>
     root.render(
       React.createElement(

@@ -240,14 +240,6 @@ describe('model dashboard cache pricing', () => {
       displayedTotal: 30
     },
     {
-      name: 'legacy character-priced system TTS without explicit type',
-      scope: ModelScopeEnum.system,
-      pricing: { pricing: { unitPrice: 15000 } } satisfies PriceType,
-      usage: { input_tokens: 1000, output_tokens: 0 },
-      expected: 15,
-      displayedTotal: 30
-    },
-    {
       name: 'token-priced system TTS with split input/output rates',
       scope: ModelScopeEnum.system,
       pricing: {

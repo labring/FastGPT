@@ -5,9 +5,9 @@ import { normalizeModelPricingForSave } from '@fastgpt/global/core/ai/model/pric
 import { normalizeModelReasoningEffortForSave } from '@fastgpt/global/core/ai/model/utils';
 import { NEW_MODEL_SORT_ORDER, sortModelOrderItems } from '@fastgpt/global/core/ai/model/order';
 import type {
+  CreateModelBody,
   CreateModelsFromTemplatesBody,
-  ParsedCreateModelBody,
-  ParsedUpdateModelBody,
+  UpdateModelBody,
   UpdateModelOrderBody
 } from '@fastgpt/global/openapi/core/ai/model/api';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -76,7 +76,7 @@ export const updateModel = async ({
   modelId,
   modelData,
   ...owner
-}: Omit<ParsedUpdateModelBody, 'channelType'> & ModelMutationOwner) => {
+}: Omit<UpdateModelBody, 'channelType'> & ModelMutationOwner) => {
   const { context, filter } = getMutationScope(owner);
   if (context.scope === ModelScopeEnum.team) {
     await assertTeamModelRequestUrlSafe(modelData);
@@ -224,7 +224,7 @@ export const createModel = async ({
   modelData,
   channelIds,
   ...owner
-}: Pick<ParsedCreateModelBody, 'modelData' | 'channelIds'> & ModelMutationOwner) => {
+}: Pick<CreateModelBody, 'modelData' | 'channelIds'> & ModelMutationOwner) => {
   const { context, filter } = getMutationScope(owner);
   if (context.scope === ModelScopeEnum.team) {
     await assertTeamModelRequestUrlSafe(modelData);

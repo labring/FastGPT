@@ -35,7 +35,11 @@ vi.mock('@fastgpt/web/hooks/useRequest', () => ({
         name: type,
         provider: 'openai',
         pricing:
-          type === ModelTypeEnum.stt ? { type: 'duration', unitPrice: 0.125 } : { unitPrice: 125 }
+          type === ModelTypeEnum.stt
+            ? { type: 'duration', unitPrice: 0.125 }
+            : type === ModelTypeEnum.tts
+              ? { type: 'characters', unitPrice: 125 }
+              : { unitPrice: 125 }
       }))
     ]
   })

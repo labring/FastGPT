@@ -516,15 +516,17 @@ describe('TTS pricing', () => {
     config: { voices: [{ label: 'Default', value: 'default' }] }
   };
 
-  it('defaults absent or legacy unit-only pricing to characters and rejects invalid shapes', () => {
+  it('defaults absent pricing to characters and rejects missing-type or invalid shapes', () => {
     expect(resolveTTSPricing()).toEqual({ type: 'characters' });
-    expect(resolveTTSPricing({ unitPrice: 3500 })).toEqual({
+    expect(resolveTTSPricing({ type: 'characters', unitPrice: 3500 })).toEqual({
       type: 'characters',
       unitPrice: 3500
     });
+    expect(() => resolveTTSPricing({ unitPrice: 3500 })).toThrow();
     expect(() => resolveTTSPricing({ inputPrice: 1.5, outputPrice: 12 })).toThrow();
     expect(() => resolveTTSPricing({ type: 'duration', unitPrice: 0.2 })).toThrow();
     for (const pricing of [
+      { unitPrice: 1 },
       { type: 'unknown' },
       { type: 'duration', unitPrice: 1 },
       { type: 'characters', unitPrice: -1 },

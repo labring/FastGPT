@@ -80,7 +80,7 @@ describe('getSTTBillableUsage', () => {
 });
 
 describe('getTTSBillableUsage', () => {
-  it.each([undefined, { unitPrice: 3500 }, { type: 'characters' as const, unitPrice: 3500 }])(
+  it.each([undefined, { type: 'characters' as const, unitPrice: 3500 }])(
     'uses input charsLength for character pricing %j',
     (pricing) => {
       expect(

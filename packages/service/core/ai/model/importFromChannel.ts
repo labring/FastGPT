@@ -1,8 +1,8 @@
 import { channelTypeToScope } from '@fastgpt/global/core/ai/model/utils';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import type {
+  ImportFromChannelBody,
   ImportFromChannelResponse,
-  ParsedImportFromChannelBody,
   PreviewImportFromChannelQuery,
   PreviewImportFromChannelResponse
 } from '@fastgpt/global/openapi/core/ai/model/api';
@@ -64,7 +64,7 @@ export const importFromChannel = async ({
   tmbId,
   teamId
 }: ChannelImportScope &
-  Pick<ParsedImportFromChannelBody, 'models'>): Promise<ImportFromChannelResponse> => {
+  Pick<ImportFromChannelBody, 'models'>): Promise<ImportFromChannelResponse> => {
   const scope = { channelType, tmbId };
   const channel = await resolveChannelForOperation({ id: channelId, ...scope });
   const results: ImportFromChannelResponse['results'] = [];

@@ -5,7 +5,7 @@ import {
   AIModelDocumentDataSchema,
   ModelPricingSchema,
   STTModelPricingSchema,
-  TTSModelPricingInputSchema,
+  TTSModelPricingSchema,
   type AIModelDataType,
   type AIModelDocumentDataType
 } from '@fastgpt/global/core/ai/model/schema';
@@ -104,7 +104,8 @@ export const formatDbModelToDocumentData = (
       return result.success ? result.data : undefined;
     }
     if (dbModel.type === ModelTypeEnum.tts) {
-      const result = TTSModelPricingInputSchema.safeParse(pricing);
+      // 未迁移的旧 TTS 价格缺少 type，读取阶段按未配置（免费）放行，等待后台迁移回填。
+      const result = TTSModelPricingSchema.safeParse(pricing);
       return result.success ? result.data : undefined;
     }
     // 旧阶梯上限由迁移读取。这里仅保留新上限及价格，尚未回填时首档按无限上限计费。
@@ -123,12 +124,6 @@ export const flatModelToDocumentData = (input: Record<string, any>): AIModelDocu
   const normalized = { ...input };
   if (normalized.type === ModelTypeEnum.llm) {
     normalized.maxResponse = normalized.maxResponse ?? normalized.maxTokens ?? 16000;
-  }
-  if (normalized.type === ModelTypeEnum.tts && normalized.pricing !== undefined) {
-    const parsedPricing = TTSModelPricingInputSchema.safeParse(normalized.pricing);
-    if (parsedPricing.success) {
-      normalized.pricing = parsedPricing.data;
-    }
   }
 
   const configKeys = configKeysMap[normalized.type as ModelTypeEnum] ?? [];

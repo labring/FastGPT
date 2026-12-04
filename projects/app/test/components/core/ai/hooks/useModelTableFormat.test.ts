@@ -71,7 +71,7 @@ describe('model table projection', () => {
     },
     {
       type: ModelTypeEnum.tts,
-      pricing: { unitPrice: 0.125 },
+      pricing: { type: 'characters' as const, unitPrice: 0.125 },
       price: 0.13,
       unit: '1M common:unit.character'
     },

@@ -17,7 +17,7 @@ import {
   AIModelDocumentDataSchema,
   TTSModelConfigSchema,
   TTSModelDocumentSchema,
-  TTSModelPricingInputSchema
+  TTSModelPricingSchema
 } from '../../../../core/ai/model/schema';
 import z from 'zod';
 import { BoolSchema, IntSchema } from '../../../../common/zod';
@@ -511,14 +511,11 @@ export type UpdateModelChannelsBody = z.infer<typeof UpdateModelChannelsBodySche
 export const CreateModelDataSchema = z.discriminatedUnion('type', [
   LLMModelDocumentSchema.omit({ sortOrder: true }),
   EmbeddingModelDocumentSchema.omit({ sortOrder: true }),
-  TTSModelDocumentSchema.omit({ sortOrder: true }).extend({
-    pricing: TTSModelPricingInputSchema.optional()
-  }),
+  TTSModelDocumentSchema.omit({ sortOrder: true }),
   STTModelDocumentSchema.omit({ sortOrder: true }),
   RerankModelDocumentSchema.omit({ sortOrder: true })
 ]);
-export type CreateModelData = z.input<typeof CreateModelDataSchema>;
-export type ParsedCreateModelData = z.output<typeof CreateModelDataSchema>;
+export type CreateModelData = z.infer<typeof CreateModelDataSchema>;
 
 export const CreateModelBodySchema = z.object({
   modelData: CreateModelDataSchema.meta({
@@ -529,8 +526,7 @@ export const CreateModelBodySchema = z.object({
     description: '可选：创建模型后同时关联追加的已有渠道 ID 列表'
   })
 });
-export type CreateModelBody = z.input<typeof CreateModelBodySchema>;
-export type ParsedCreateModelBody = z.output<typeof CreateModelBodySchema>;
+export type CreateModelBody = z.infer<typeof CreateModelBodySchema>;
 
 export const CreateModelResponseSchema = z.object({
   modelId: ModelIdSchema
@@ -568,8 +564,7 @@ export const ImportFromChannelBodySchema = z.object({
       description: `按请求顺序创建的模型配置，单次最多 ${MAX_CHANNEL_IMPORT_MODELS} 条。model 使用原始上游 ID，isActive 缺省时启用`
     })
 });
-export type ImportFromChannelBody = z.input<typeof ImportFromChannelBodySchema>;
-export type ParsedImportFromChannelBody = z.output<typeof ImportFromChannelBodySchema>;
+export type ImportFromChannelBody = z.infer<typeof ImportFromChannelBodySchema>;
 
 const ImportFromChannelResultSchema = z.discriminatedUnion('status', [
   z.object({
@@ -674,10 +669,9 @@ export const UpdateModelDataSchema = z
     EmbeddingModelDocumentSchema.omit({ tmbId: true, teamId: true, sortOrder: true }).extend(
       UpdateModelField
     ),
-    TTSModelDocumentSchema.omit({ tmbId: true, teamId: true, sortOrder: true }).extend({
-      ...UpdateModelField,
-      pricing: TTSModelPricingInputSchema.optional()
-    }),
+    TTSModelDocumentSchema.omit({ tmbId: true, teamId: true, sortOrder: true }).extend(
+      UpdateModelField
+    ),
     STTModelDocumentSchema.omit({ tmbId: true, teamId: true, sortOrder: true }).extend(
       UpdateModelField
     ),
@@ -688,16 +682,14 @@ export const UpdateModelDataSchema = z
   .meta({
     description: '模型可编辑参数；model 为可选更新，type 仅用于分支校验不参与类型变更'
   });
-export type UpdateModelData = z.input<typeof UpdateModelDataSchema>;
-export type ParsedUpdateModelData = z.output<typeof UpdateModelDataSchema>;
+export type UpdateModelData = z.infer<typeof UpdateModelDataSchema>;
 
 export const UpdateModelBodySchema = z.object({
   modelId: ModelIdSchema,
   modelData: UpdateModelDataSchema,
   channelType: ModelChannelTypeSchema
 });
-export type UpdateModelBody = z.input<typeof UpdateModelBodySchema>;
-export type ParsedUpdateModelBody = z.output<typeof UpdateModelBodySchema>;
+export type UpdateModelBody = z.infer<typeof UpdateModelBodySchema>;
 
 /* PUT /api/core/ai/model/updateStatus */
 export const UpdateModelStatusBodySchema = z.object({
@@ -770,6 +762,19 @@ const ImportedLLMPricingSchema = z
   })
   .optional();
 
+/** 4.17.6 导出的 TTS 单价固定按字符计费；显式指定计价类型时按当前合约校验。 */
+const ImportedTTSPricingSchema = z
+  .union([
+    TTSModelPricingSchema,
+    z
+      .strictObject({ unitPrice: ModelPricingSchema.shape.unitPrice })
+      .transform(({ unitPrice }) => ({
+        type: 'characters' as const,
+        ...(unitPrice !== undefined ? { unitPrice } : {})
+      }))
+  ])
+  .optional();
+
 /** 4.17.5 导出的 STT 单价固定按时长计费；显式指定计价类型时按当前合约校验。 */
 const ImportedSTTPricingSchema = z
   .union([
@@ -794,7 +799,7 @@ export const ImportedSystemModelSchema = z.discriminatedUnion('type', [
   TTSModelDocumentSchema.omit({ sortOrder: true }).extend({
     ...ImportedModelIdField,
     config: TTSModelConfigSchema,
-    pricing: TTSModelPricingInputSchema.optional()
+    pricing: ImportedTTSPricingSchema
   }),
   STTModelDocumentSchema.omit({ sortOrder: true }).extend({
     ...ImportedModelIdField,

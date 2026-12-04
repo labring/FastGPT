@@ -79,27 +79,6 @@ export const TTSModelPricingSchema = z.discriminatedUnion('type', [
   TTSTokenPricingSchema
 ]);
 export type TTSModelPricingType = z.infer<typeof TTSModelPricingSchema>;
-
-/**
- * 兼容旧版未带 `type` 的字符计费输入（如 v4.17.6 旧页面创建/更新、历史 JSON 导入、旧库与模板）。
- * 显式携带 `type` 时复用标准契约并剥离无关字段；缺失 `type` 时拒绝冲突计价字段（inputPrice/outputPrice/tiers），
- * 剥离无关扩展字段并统一输出带 `type: 'characters'` 的规范结构。
- */
-export const TTSModelPricingInputSchema = z.union([
-  TTSModelPricingSchema,
-  z
-    .object({
-      unitPrice: UnitModelPricingSchema.shape.unitPrice,
-      type: z.never().optional(),
-      inputPrice: z.never().optional(),
-      outputPrice: z.never().optional(),
-      tiers: z.never().optional()
-    })
-    .transform(({ unitPrice }) => ({
-      type: 'characters' as const,
-      ...(unitPrice !== undefined ? { unitPrice } : {})
-    }))
-]);
 /** STT 价格必须明确声明口径；旧数据由后台迁移补齐。 */
 export const STTModelPricingSchema = z.union([
   z.object({

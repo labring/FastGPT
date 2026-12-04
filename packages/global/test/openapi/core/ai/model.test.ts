@@ -14,13 +14,7 @@ import {
   ImportedSystemModelSchema,
   MyLLMModelItemSchema,
   PreviewImportFromChannelQuerySchema,
-  PreviewImportFromChannelResponseSchema,
-  type CreateModelBody,
-  type ImportFromChannelBody,
-  type ParsedCreateModelBody,
-  type ParsedImportFromChannelBody,
-  type ParsedUpdateModelBody,
-  type UpdateModelBody
+  PreviewImportFromChannelResponseSchema
 } from '../../../../openapi/core/ai/model/api';
 import { AIModelPath } from '../../../../openapi/core/ai/model';
 import { GetModelSummariesResponseSchema } from '../../../../openapi/core/ai/model/summary';
@@ -109,7 +103,7 @@ describe('admin system model API schemas', () => {
     expect(pricing).toContain('outputPrice');
   });
 
-  it('accepts legacy character-priced TTS input across create, update, and import schemas while stripping unknown fields', () => {
+  it('requires explicit TTS pricing type on create/update/import APIs while accepting legacy unitPrice on historical JSON import', () => {
     const modelId = '68ad85a7463006c963799a05';
     const baseModel = {
       scope: 'system' as const,
@@ -120,55 +114,50 @@ describe('admin system model API schemas', () => {
       config: { voices: [{ label: 'Alloy', value: 'alloy' }] }
     };
 
-    // 编译期校验：客户端请求体类型（z.input）接受旧版无 type 的字符计费入参，解析结果（z.output）归一化为 characters。
-    const legacyCreateBody = {
-      channelType: 'system',
-      modelData: { ...baseModel, pricing: { unitPrice: 15 } }
-    } satisfies CreateModelBody;
-    const legacyUpdateBody = {
-      modelId,
-      channelType: 'system',
-      modelData: { ...baseModel, pricing: { unitPrice: 15 } }
-    } satisfies UpdateModelBody;
-    const legacyImportBody = {
-      channelId: 1,
-      channelType: 'system',
-      models: [{ ...baseModel, pricing: { unitPrice: 15 } }]
-    } satisfies ImportFromChannelBody;
+    // 常规创建/更新/渠道导入接口与 STT 一致，要求显式声明计价类型。
+    expect(() =>
+      CreateModelBodySchema.parse({
+        channelType: 'system',
+        modelData: { ...baseModel, pricing: { unitPrice: 15 } }
+      })
+    ).toThrow();
+    expect(() =>
+      UpdateModelBodySchema.parse({
+        modelId,
+        channelType: 'system',
+        modelData: { ...baseModel, pricing: { unitPrice: 15 } }
+      })
+    ).toThrow();
+    expect(() =>
+      ImportFromChannelBodySchema.parse({
+        channelId: 1,
+        channelType: 'system',
+        models: [{ ...baseModel, pricing: { unitPrice: 15 } }]
+      })
+    ).toThrow();
 
-    const parsedCreate: ParsedCreateModelBody = CreateModelBodySchema.parse(legacyCreateBody);
-    const parsedUpdate: ParsedUpdateModelBody = UpdateModelBodySchema.parse(legacyUpdateBody);
-    const parsedImport: ParsedImportFromChannelBody =
-      ImportFromChannelBodySchema.parse(legacyImportBody);
-    expect(parsedCreate.modelData.pricing).toEqual({ type: 'characters', unitPrice: 15 });
-    expect(parsedUpdate.modelData.pricing).toEqual({ type: 'characters', unitPrice: 15 });
-    expect(parsedImport.models[0]?.pricing).toEqual({ type: 'characters', unitPrice: 15 });
+    expect(
+      CreateModelBodySchema.parse({
+        channelType: 'system',
+        modelData: { ...baseModel, pricing: { type: 'characters', unitPrice: 15 } }
+      }).modelData.pricing
+    ).toEqual({ type: 'characters', unitPrice: 15 });
 
-    for (const legacyPricing of [{ unitPrice: 15 }, { unitPrice: 15, extraLegacyField: 'drop' }]) {
-      expect(
-        CreateModelBodySchema.parse({
-          channelType: 'system',
-          modelData: { ...baseModel, pricing: legacyPricing }
-        }).modelData.pricing
-      ).toEqual({ type: 'characters', unitPrice: 15 });
-
-      expect(
-        UpdateModelBodySchema.parse({
-          modelId,
-          channelType: 'system',
-          modelData: { ...baseModel, pricing: legacyPricing }
-        }).modelData.pricing
-      ).toEqual({ type: 'characters', unitPrice: 15 });
-
-      expect(
-        ImportedSystemModelSchema.parse({
-          ...baseModel,
-          modelId,
-          pricing: legacyPricing
-        }).pricing
-      ).toEqual({ type: 'characters', unitPrice: 15 });
-    }
-
+    // 历史系统模型 JSON 导入兼容 4.17.6 未带 type 的纯 unitPrice 配置，并归一化为 characters。
+    expect(
+      ImportedSystemModelSchema.parse({
+        ...baseModel,
+        modelId,
+        pricing: { unitPrice: 15 }
+      }).pricing
+    ).toEqual({ type: 'characters', unitPrice: 15 });
+    expect(
+      ImportedSystemModelSchema.parse({
+        ...baseModel,
+        modelId,
+        pricing: {}
+      }).pricing
+    ).toEqual({ type: 'characters' });
     expect(
       ImportedSystemModelSchema.parse({
         ...baseModel,
@@ -181,22 +170,10 @@ describe('admin system model API schemas', () => {
       { inputPrice: 10 },
       { outputPrice: 20 },
       { unitPrice: 15, inputPrice: 10 },
+      { unitPrice: 15, extraLegacyField: 'drop' },
       { tiers: [{ inputPrice: 1, outputPrice: 2 }] },
       { type: 'duration', unitPrice: 15 }
     ]) {
-      expect(() =>
-        CreateModelBodySchema.parse({
-          channelType: 'system',
-          modelData: { ...baseModel, pricing: invalidPricing }
-        })
-      ).toThrow();
-      expect(() =>
-        UpdateModelBodySchema.parse({
-          modelId,
-          channelType: 'system',
-          modelData: { ...baseModel, pricing: invalidPricing }
-        })
-      ).toThrow();
       expect(() =>
         ImportedSystemModelSchema.parse({
           ...baseModel,

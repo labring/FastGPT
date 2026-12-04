@@ -71,7 +71,7 @@ describe('formatDbModelToDocumentData', () => {
     ).toEqual({ unitPrice: 2 });
   });
 
-  it('normalizes legacy TTS prices to characters and preserves explicit TTS token pricing', () => {
+  it('preserves explicit TTS pricing and reads unmigrated missing-type TTS prices as free without blocking', () => {
     const ttsDoc = {
       ...document,
       type: ModelTypeEnum.tts,
@@ -81,7 +81,10 @@ describe('formatDbModelToDocumentData', () => {
     };
 
     expect(
-      formatDbModelToDocumentData({ ...ttsDoc, pricing: { unitPrice: 3500 } }).pricing
+      formatDbModelToDocumentData({
+        ...ttsDoc,
+        pricing: { type: 'characters', unitPrice: 3500 }
+      }).pricing
     ).toEqual({ type: 'characters', unitPrice: 3500 });
     expect(
       formatDbModelToDocumentData({
@@ -89,6 +92,9 @@ describe('formatDbModelToDocumentData', () => {
         pricing: { type: 'tokens', inputPrice: 1.5, outputPrice: 12 }
       }).pricing
     ).toEqual({ type: 'tokens', inputPrice: 1.5, outputPrice: 12 });
+    expect(
+      formatDbModelToDocumentData({ ...ttsDoc, pricing: { unitPrice: 3500 } }).pricing
+    ).toBeUndefined();
     expect(
       formatDbModelToDocumentData({ ...ttsDoc, pricing: { type: 'duration', unitPrice: 1 } })
         .pricing

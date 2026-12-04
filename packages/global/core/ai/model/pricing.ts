@@ -4,7 +4,7 @@ import {
   LLMModelPricingSchema,
   UnitModelPricingSchema,
   STTModelPricingSchema,
-  TTSModelPricingInputSchema,
+  TTSModelPricingSchema,
   type ModelPriceTierType,
   type ModelPricingType,
   type PriceType,
@@ -17,12 +17,9 @@ import { STT_PRICE_UNITS, TTS_PRICE_UNITS } from '../audio/constants';
 export const resolveSTTPricing = (pricing?: ModelPricingType) =>
   STTModelPricingSchema.parse(pricing ?? { type: 'duration' });
 
-/**
- * 解析 TTS 价格类型；未配置或历史缺少 `type` 的纯单价配置按字符模式兼容，
- * 避免存量模型阻断读取与计费；若混入冲突计价字段则拒绝。
- */
+/** 解析明确的 TTS 价格类型；未配置价格按免费字符模式展示，不兼容缺少类型的旧价格。 */
 export const resolveTTSPricing = (pricing?: ModelPricingType) =>
-  TTSModelPricingInputSchema.parse(pricing ?? { type: 'characters' });
+  TTSModelPricingSchema.parse(pricing ?? { type: 'characters' });
 
 /** 阶梯输入区间上限以 K Tokens（1000）配置和匹配，单价仍以 M Tokens（1000000）计费。 */
 export const MODEL_PRICE_TIER_TOKEN_UNIT = 1000;
