@@ -193,7 +193,8 @@ const FileSelector = ({
   isDisabled?: boolean;
   isInvalid?: boolean;
 }) => {
-  const { maxUploadFileCount, maxUploadFileSize } = useFileUploadLimits();
+  const fileUploadLimits = useContextSelector(WorkflowRuntimeContext, (v) => v.fileUploadLimits);
+  const { maxUploadFileCount, maxUploadFileSize } = useFileUploadLimits(fileUploadLimits);
   const { toast } = useToast();
   const { t } = useSafeTranslation();
 
@@ -823,6 +824,12 @@ const FileSelector = ({
                   {isDragging
                     ? t('file:release_the_mouse_to_upload_the_file')
                     : t('file:select_and_drag_file_tip')}
+                </Box>
+                <Box color={'myGray.500'} fontSize={'xs'} mt={1}>
+                  {t('file:upload_file_limit_tip', {
+                    maxCount: maxSelectFiles,
+                    maxSize: formatFileSize(maxSize)
+                  })}
                 </Box>
                 <File onSelect={(files) => onSelectFile(files)} />
               </>

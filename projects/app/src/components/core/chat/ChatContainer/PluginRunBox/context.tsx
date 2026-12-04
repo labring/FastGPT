@@ -935,6 +935,7 @@ const PluginRunContextProvider = ({
       chatId={props.chatId}
       outLinkAuthData={props.outLinkAuthData}
       fileUploadMode={props.fileUploadMode ?? 'runtime'}
+      fileUploadLimits={props.fileUploadLimits}
     >
       <PluginRunContextInner {...props}>{children}</PluginRunContextInner>
     </WorkflowRuntimeContextProvider>

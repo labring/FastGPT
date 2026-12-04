@@ -17,9 +17,24 @@ export const InitOutLinkChatQuerySchema = z.object({
   })
 });
 export type InitOutLinkChatQueryType = z.infer<typeof InitOutLinkChatQuerySchema>;
+export const OutLinkFileUploadLimitsSchema = z.object({
+  maxUploadFileSize: z.number().int().positive().meta({
+    example: 50,
+    description: '单文件上传大小上限（MB）'
+  }),
+  maxUploadFileCount: z.number().int().positive().meta({
+    example: 10,
+    description: '单次上传文件数量上限'
+  })
+});
+export type OutLinkFileUploadLimitsType = z.infer<typeof OutLinkFileUploadLimitsSchema>;
+
 export const InitOutLinkChatResponseSchema = InitChatResponseSchema.and(
   z.object({
-    branding: OutLinkBrandingSchema.meta({ description: '服务端计算的品牌有效展示状态' })
+    branding: OutLinkBrandingSchema.meta({ description: '服务端计算的品牌有效展示状态' }),
+    uploadLimits: OutLinkFileUploadLimitsSchema.meta({
+      description: '应用所属团队生效的文件上传大小与数量限制'
+    })
   })
 );
 export type InitOutLinkChatResponseType = z.infer<typeof InitOutLinkChatResponseSchema>;

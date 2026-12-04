@@ -2,6 +2,7 @@ import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import { type BoxProps } from '@chakra-ui/react';
 import { useAudioPlay } from '@/web/common/utils/voice';
 import { type OutLinkChatAuthProps } from '@fastgpt/global/support/permission/chat';
+import type { FileUploadLimitsType } from '@fastgpt/global/common/file/limit';
 import {
   type AppQGConfigType,
   type AppTTSConfigType,
@@ -38,6 +39,7 @@ export type ChatProviderProps = {
   sourceTarget: ChatSourceTarget;
   chatId: string;
   outLinkAuthData?: OutLinkChatAuthProps;
+  fileUploadLimits?: FileUploadLimitsType;
 
   InputLeftComponent?: React.ReactNode;
 
@@ -311,6 +313,7 @@ const Provider = ({
       chatId={chatId}
       outLinkAuthData={outLinkAuthData}
       fileUploadMode={fileUploadMode}
+      fileUploadLimits={props.fileUploadLimits}
     >
       <ChatBoxContext.Provider value={value}>{children}</ChatBoxContext.Provider>
     </WorkflowRuntimeContextProvider>

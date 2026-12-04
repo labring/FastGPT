@@ -3,6 +3,11 @@ import type { TeamSubSchemaType } from '../../support/wallet/sub/type';
 
 type UploadPlan = Pick<TeamSubSchemaType, 'maxUploadFileSize' | 'maxUploadFileCount'>;
 
+export type FileUploadLimitsType = {
+  maxUploadFileSize: number;
+  maxUploadFileCount: number;
+};
+
 /**
  * 解析用户上传额度：团队覆盖值 → 套餐配置 → 系统配置 → 默认值。
  * 大小单位为 MB；大小和数量的 0 均表示未配置，使用 || 跳过历史空值转换得到的 0。

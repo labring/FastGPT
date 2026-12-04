@@ -4,7 +4,10 @@ import {
 } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
-import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
+import {
+  getTeamCanHideShareBrand,
+  getTeamFileUploadLimits
+} from '@fastgpt/service/support/wallet/sub/service';
 import { MongoTeamSub } from '@fastgpt/service/support/wallet/sub/schema';
 import { Types } from '@fastgpt/service/common/mongo';
 
@@ -130,5 +133,43 @@ describe('getTeamCanHideShareBrand', () => {
       throw new Error('primary unavailable');
     });
     await expect(getTeamCanHideShareBrand(teamId)).rejects.toThrow('primary unavailable');
+  });
+});
+
+describe('getTeamFileUploadLimits', () => {
+  it('resolves team overrides, standard plan limits, and system fallback without writing', async () => {
+    getTestInstanceConfig().resource.uploadFileMaxSize = 200;
+    getTestInstanceConfig().resource.uploadFileMaxAmount = 20;
+    getTestInstanceConfig().commercial.subPlans!.standard!.free!.maxUploadFileSize = 15;
+    getTestInstanceConfig().commercial.subPlans!.standard!.free!.maxUploadFileCount = 3;
+    getTestInstanceConfig().commercial.subPlans!.standard!.basic!.maxUploadFileSize = 50;
+    getTestInstanceConfig().commercial.subPlans!.standard!.basic!.maxUploadFileCount = 10;
+
+    // 无订阅记录时回退免费套餐，且不触发订阅初始化写入
+    expect(await getTeamFileUploadLimits(teamId)).toEqual({
+      maxUploadFileSize: 15,
+      maxUploadFileCount: 3
+    });
+    expect(await MongoTeamSub.countDocuments({ teamId })).toBe(0);
+
+    // 存在标准套餐与团队覆盖值时，团队覆盖优先于套餐配置
+    await MongoTeamSub.create({
+      teamId,
+      type: SubTypeEnum.standard,
+      currentSubLevel: StandardSubLevelEnum.basic,
+      expiredTime: new Date('2099-01-01'),
+      maxUploadFileSize: 30
+    });
+    expect(await getTeamFileUploadLimits(teamId)).toEqual({
+      maxUploadFileSize: 30,
+      maxUploadFileCount: 10
+    });
+
+    // 开源/无套餐配置时回退系统资源上限
+    getTestInstanceConfig().commercial.subPlans = undefined;
+    expect(await getTeamFileUploadLimits(teamId)).toEqual({
+      maxUploadFileSize: 200,
+      maxUploadFileCount: 20
+    });
   });
 });

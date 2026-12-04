@@ -59,6 +59,7 @@ import { postMarkChatRead } from '@/web/core/chat/history/api';
 import { useSandboxEditor, useSandboxStatus } from '@/pageComponents/chat/SandboxEditor/hook';
 import type { GetHistoriesBodyType } from '@fastgpt/global/openapi/core/chat/history/api';
 import type { OutLinkBrandingType } from '@fastgpt/global/support/outLink/branding';
+import type { FileUploadLimitsType } from '@fastgpt/global/common/file/limit';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 
 const logger = getLogger(LogCategories.MODULE.CHAT.ITEM);
@@ -172,6 +173,7 @@ const OutLink = (props: Props & BrandingPageProps) => {
 
   const initSign = useRef(false);
   const [branding, setBranding] = useState<OutLinkBrandingType>();
+  const [uploadLimits, setUploadLimits] = useState<FileUploadLimitsType>();
   const { data, loading } = useRequest(
     async () => {
       const shareId = outLinkAuthData?.shareId;
@@ -206,8 +208,11 @@ const OutLink = (props: Props & BrandingPageProps) => {
       manual: false,
       refreshDeps: [shareId, outLinkAuthData, chatId],
       onSuccess(res) {
-        // 补写 chatId 时会跳过初始化；只用有效响应更新品牌，避免 undefined 清空展示状态。
-        if (res) setBranding(res.branding);
+        // 补写 chatId 时会跳过初始化；只用有效响应更新品牌和上传限制，避免 undefined 清空展示状态。
+        if (res) {
+          setBranding(res.branding);
+          setUploadLimits(res.uploadLimits);
+        }
       },
       onFinally() {
         forbidLoadChatRef.current = false;
@@ -550,6 +555,7 @@ const OutLink = (props: Props & BrandingPageProps) => {
                       appId={appId}
                       chatId={chatId}
                       outLinkAuthData={outLinkAuthData}
+                      fileUploadLimits={uploadLimits}
                       initialVariables={formatedCustomVariables}
                       onNewChat={() => {
                         clearChatRecords();
@@ -566,6 +572,7 @@ const OutLink = (props: Props & BrandingPageProps) => {
                       sourceTarget={{ sourceType: ChatSourceTypeEnum.app, sourceId: appId }}
                       chatId={chatId}
                       outLinkAuthData={outLinkAuthData}
+                      fileUploadLimits={uploadLimits}
                       features={{
                         autoResume: true,
                         fbTypes: ['user'],

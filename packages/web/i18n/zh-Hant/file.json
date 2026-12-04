@@ -12,6 +12,7 @@
   "select_file_amount_limit": "最多可選擇 {{max}} 個檔案",
   "some_file_count_exceeds_limit": "已超過 {{maxCount}} 個檔案上限，系統已自動截斷",
   "some_file_size_exceeds_limit": "部分檔案超過 {{maxSize}} 大小限制，已自動過濾",
+  "upload_file_limit_tip": "最多 {{maxCount}} 個檔案，單個不超過 {{maxSize}}",
   "support_file_type": "支援 {{fileType}} 格式的檔案",
   "template_csv_file_select_tip": "僅支持<highlight>嚴格按照模板格式</highlight>的 {{fileType}} 文件",
   "upload_error_description": "單次僅支援上傳多個檔案或一個資料夾",
