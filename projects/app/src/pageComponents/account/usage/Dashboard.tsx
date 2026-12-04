@@ -49,8 +49,17 @@ const UsageDashboard = ({
           <UsageExportButton controller={controller} />
         </Flex>
       </Flex>
-      <MyBox {...accountContentScrollStyles} px={[3, 6]} isLoading={totalPointsLoading}>
-        <DashboardChart totalPoints={totalPoints} totalUsage={totalUsage} />
+      <MyBox
+        flex={['0 0 auto', '1 0 0']}
+        h={['auto', 0]}
+        minH={0}
+        display={'flex'}
+        flexDirection={'column'}
+        isLoading={totalPointsLoading}
+      >
+        <Box {...accountContentScrollStyles} px={[3, 6]}>
+          <DashboardChart totalPoints={totalPoints} totalUsage={totalUsage} />
+        </Box>
       </MyBox>
     </>
   );
