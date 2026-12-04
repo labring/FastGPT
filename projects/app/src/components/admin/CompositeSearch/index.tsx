@@ -182,7 +182,7 @@ const AdminCompositeSearch = <TField extends string>({
           w={triggerW}
           minW={triggerW}
           h={'full'}
-          px={3}
+          px={2.5}
           flexShrink={0}
           bg={'white'}
           fontSize={'sm'}
@@ -200,21 +200,17 @@ const AdminCompositeSearch = <TField extends string>({
             zIndex: 1
           }}
           _active={{ transform: 'none' }}
-          rightIcon={<MyIcon name={'core/chat/chevronDown'} w={4} color={'myGray.500'} />}
-          sx={{
-            '& > span': {
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              w: '100%'
-            }
-          }}
+          iconSpacing={1.5}
+          rightIcon={
+            <MyIcon name={'core/chat/chevronDown'} w={4} flexShrink={0} color={'myGray.500'} />
+          }
         >
-          <Box whiteSpace={'nowrap'}>{activeOption?.label}</Box>
+          <Box overflow={'hidden'} textOverflow={'ellipsis'} whiteSpace={'nowrap'}>
+            {activeOption?.label}
+          </Box>
         </MenuButton>
         <MenuList
           minW={triggerW}
-          w={triggerW}
           p={'6px'}
           display={'flex'}
           flexDirection={'column'}
