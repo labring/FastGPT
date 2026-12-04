@@ -127,7 +127,7 @@
   "migrations.20261127_backfill_name_sort_key.validation": "Sıralama anahtarı geriye dönük doldurma sonucunu doğrula",
   "migrations.20261127_backfill_name_sort_key.result": "{{memberScannedCount}} ekip üyesi ({{memberBackfilledCount}} geriye dönük dolduruldu) ve {{collectionScannedCount}} veri kümesi koleksiyonu ({{collectionBackfilledCount}} geriye dönük dolduruldu) tarandı.",
   "migrations.20261125_migrate_dataset_document_training.name": "Mevcut bilgi tabanı eğitimini taşı",
-  "migrations.20261125_migrate_dataset_document_training.description": "Eski App süreçlerini ve varsa eski Pro süreçlerini durdurun. Taşınacak bilgi tabanlarındaki eğitimle ilgili yazma işlemlerini duraklatın. Geçiş, eski görevleri ve parçaları hazırladıktan sonra belge eğitim durumlarını yayımlar. Diğer belgelerin eğitimi devam eder.",
+  "migrations.20261125_migrate_dataset_document_training.description": "Tüm App ve varsa Pro düğümlerinin yükseltildiğinden emin olun ve taşınacak veri kümelerindeki dizinleme yazma işlemlerini duraklatın. Geçiş, eski görevleri ve parçaları hazırladıktan sonra belge dizinleme durumlarını yayımlar. Diğer belgelerin dizinlemesi devam eder.",
   "migrations.20261125_migrate_dataset_document_training.result": "{{legacyTasks}} eski görev ve {{candidateData}} parça kontrol edildi, {{documents}} belge için eğitim geri yüklendi ve {{duplicateParse}} yinelenen ayrıştırma görevi atlandı.",
   "migrations.20261125_migrate_dataset_document_training.preflight": "Geçiş koşullarını kontrol et ve kaynak anlık görüntüsünü kaydet",
   "migrations.20261125_migrate_dataset_document_training.legacyTasks": "Eski eğitim görevlerini taşı",
