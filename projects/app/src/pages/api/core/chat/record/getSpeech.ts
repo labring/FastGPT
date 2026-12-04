@@ -7,6 +7,7 @@ import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { pushAudioSpeechUsage } from '@/service/support/wallet/usage/push';
 import { authType2UsageSource } from '@/service/support/wallet/usage/utils';
 import { text2Speech } from '@fastgpt/service/core/ai/audio/speech';
+import { getTTSBillableUsage } from '@fastgpt/service/core/ai/audio/utils';
 
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { GetChatSpeechBodySchema } from '@fastgpt/global/openapi/core/chat/record/api';
@@ -118,12 +119,16 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
       model: ttsModel,
       voice: ttsConfig.voice,
       speed: ttsConfig.speed,
-      onSuccess: async ({ model, buffer }) => {
+      onSuccess: async ({ model, buffer, usage }) => {
         try {
           /* bill */
           pushAudioSpeechUsage({
-            model: model,
-            charsLength: input.length,
+            model,
+            usage: getTTSBillableUsage({
+              pricing: model.pricing,
+              charsLength: input.length,
+              usage
+            }),
             tmbId,
             teamId,
             source: authType2UsageSource({ authType })

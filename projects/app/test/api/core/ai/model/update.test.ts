@@ -306,7 +306,7 @@ describe('admin settings model create/update api', () => {
         pricing:
           type === ModelTypeEnum.stt
             ? { type: 'duration' as const, unitPrice: 0.125 }
-            : { unitPrice: 0.125 }
+            : { type: 'characters' as const, unitPrice: 0.125 }
       };
       const created = await callApi({ handler: createModelApi, body: { modelData: doc } });
       expect(created.code).toBe(200);

@@ -393,6 +393,7 @@
   "model.stt_billing_type": "Faturalama türü",
   "model.stt_billing_duration": "Süreye göre",
   "model.stt_billing_tokens": "Token'a göre",
+  "model.tts_billing_characters": "Karakter sayısına göre",
   "model.stt_input_price": "Giriş fiyatı (puan)",
   "model.stt_output_price": "Çıkış fiyatı (puan)",
   "model.cache_price_tip": "Fiyat birimi: puan / M token, en fazla 2 ondalık basamak."

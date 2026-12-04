@@ -71,6 +71,33 @@ describe('formatDbModelToDocumentData', () => {
     ).toEqual({ unitPrice: 2 });
   });
 
+  it('normalizes legacy TTS prices to characters and preserves explicit TTS token pricing', () => {
+    const ttsDoc = {
+      ...document,
+      type: ModelTypeEnum.tts,
+      model: 'tts-1',
+      name: 'TTS-1',
+      config: { voices: [{ label: 'Alloy', value: 'alloy' }] }
+    };
+
+    expect(
+      formatDbModelToDocumentData({ ...ttsDoc, pricing: { unitPrice: 3500 } }).pricing
+    ).toEqual({ type: 'characters', unitPrice: 3500 });
+    expect(
+      formatDbModelToDocumentData({
+        ...ttsDoc,
+        pricing: { type: 'tokens', inputPrice: 1.5, outputPrice: 12 }
+      }).pricing
+    ).toEqual({ type: 'tokens', inputPrice: 1.5, outputPrice: 12 });
+    expect(
+      formatDbModelToDocumentData({ ...ttsDoc, pricing: { type: 'duration', unitPrice: 1 } })
+        .pricing
+    ).toBeUndefined();
+    expect(
+      formatDbModelToDocumentData({ ...ttsDoc, pricing: { inputPrice: 1.5 } }).pricing
+    ).toBeUndefined();
+  });
+
   it('normalizes unknown or unordered LLM reasoningEffortList on read without mutating source', () => {
     const raw = {
       ...document,

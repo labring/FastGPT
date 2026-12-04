@@ -213,6 +213,35 @@ describe('ModelConfigForm comprehensive price', () => {
     });
   });
 
+  it('saves separate input and output TTS prices and switches between characters and tokens', async () => {
+    await render({ type: ModelTypeEnum.tts, unitPrice: 3500 });
+    expect(container.textContent).toContain('/ 1M common:unit.character');
+    const select = Array.from(container.querySelectorAll('select')).find((element) =>
+      Array.from(element.options).some((option) => option.value === 'tokens')
+    )!;
+    await act(async () => {
+      select.value = 'tokens';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(container.textContent).toContain('/ 1M Tokens');
+    expect(container.querySelector('input[name="pricing.unitPrice"]')).toBeNull();
+    await fillAndBlur(
+      container.querySelector<HTMLInputElement>('input[name="pricing.inputPrice"]')!,
+      '1.5'
+    );
+    await fillAndBlur(
+      container.querySelector<HTMLInputElement>('input[name="pricing.outputPrice"]')!,
+      '12'
+    );
+    await act(async () => container.querySelector('form')!.requestSubmit());
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0][0].pricing).toEqual({
+      type: 'tokens',
+      inputPrice: 1.5,
+      outputPrice: 12
+    });
+  });
+
   it('fixes duration pricing to 60 seconds before and after switching price types', async () => {
     await render({ type: ModelTypeEnum.stt, unitPrice: 0.2 });
     expect(container.querySelector('input[name="pricing.secondsPerUnit"]')).toBeNull();

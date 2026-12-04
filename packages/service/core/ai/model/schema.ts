@@ -63,7 +63,7 @@ const AIModelSchema = new Schema(
           unitPrice: Number,
           inputPrice: Number,
           outputPrice: Number,
-          type: { type: String, enum: ['duration', 'tokens'] }
+          type: { type: String, enum: ['duration', 'characters', 'tokens'] }
         },
         { _id: false, minimize: false }
       ),

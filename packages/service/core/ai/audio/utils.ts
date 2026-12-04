@@ -1,8 +1,10 @@
-import { resolveSTTPricing } from '@fastgpt/global/core/ai/model/pricing';
+import { resolveSTTPricing, resolveTTSPricing } from '@fastgpt/global/core/ai/model/pricing';
 import type { ModelPricingType } from '@fastgpt/global/core/ai/model/schema';
 import type {
   STTBillableUsageType,
-  STTUpstreamUsageType
+  STTUpstreamUsageType,
+  TTSBillableUsageType,
+  TTSUpstreamUsageType
 } from '@fastgpt/global/core/ai/audio/type';
 
 /**
@@ -34,6 +36,42 @@ export const getSTTBillableUsage = ({
     value >= 0
       ? value
       : 0;
+  return {
+    type: 'tokens',
+    inputTokens: getTokens(usage?.input_tokens),
+    outputTokens: getTokens(usage?.output_tokens)
+  };
+};
+
+/**
+ * 仅按模型价格口径提取 TTS 计费用量。
+ * - characters：按输入字符数计费（安全非负整数）。
+ * - tokens：仅接受上游返回的 input_tokens / output_tokens 安全非负整数；缺失或非法记 0，
+ *   不从输入字符数或 total_tokens 估算。
+ */
+export const getTTSBillableUsage = ({
+  pricing,
+  charsLength,
+  usage
+}: {
+  pricing?: ModelPricingType;
+  charsLength?: number;
+  usage?: TTSUpstreamUsageType;
+}): TTSBillableUsageType => {
+  const resolved = resolveTTSPricing(pricing);
+  if (resolved.type === 'characters') {
+    return {
+      type: 'characters',
+      charsLength:
+        typeof charsLength === 'number' && Number.isSafeInteger(charsLength) && charsLength >= 0
+          ? charsLength
+          : 0
+    };
+  }
+
+  const getTokens = (value: unknown) =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+
   return {
     type: 'tokens',
     inputTokens: getTokens(usage?.input_tokens),

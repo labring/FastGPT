@@ -631,7 +631,7 @@ public final class ModelsCatalogRes {
     private ModelsCatalogResDataModelsItemEmbeddingPricing() {}
 
     /**
-     * 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒
+     * 综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒
      */
     @JsonProperty("unitPrice")
     public Double unitPrice() {
@@ -980,7 +980,7 @@ public final class ModelsCatalogRes {
     private ModelsCatalogResDataModelsItemRerankPricing() {}
 
     /**
-     * 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒
+     * 综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒
      */
     @JsonProperty("unitPrice")
     public Double unitPrice() {
@@ -1269,19 +1269,30 @@ public final class ModelsCatalogRes {
   }
 
   /**
-   * 每固定计价单位的积分单价；缺省免费
+   * ModelsCatalogResDataModelsItemTtsPricing Characters variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ModelsCatalogResDataModelsItemTtsPricing {
+  public static final class ModelsCatalogResDataModelsItemTtsPricingCharacters {
+    @JsonProperty("type")
+    private String type;
+
     @JsonProperty("unitPrice")
     private Double unitPrice;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private ModelsCatalogResDataModelsItemTtsPricing() {}
+    private ModelsCatalogResDataModelsItemTtsPricingCharacters() {}
 
     /**
-     * 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒
+     * Fixed value: "characters".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    /**
+     * 每百万字符的积分单价
      */
     @JsonProperty("unitPrice")
     public Double unitPrice() {
@@ -1298,6 +1309,112 @@ public final class ModelsCatalogRes {
     @JsonAnyGetter
     public Map<String, Object> additionalProperties() {
       return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * ModelsCatalogResDataModelsItemTtsPricing Tokens variant.
+   */
+  @JsonIgnoreProperties(ignoreUnknown = true)
+  public static final class ModelsCatalogResDataModelsItemTtsPricingTokens {
+    @JsonProperty("type")
+    private String type;
+
+    @JsonProperty("inputPrice")
+    private Double inputPrice;
+
+    @JsonProperty("outputPrice")
+    private Double outputPrice;
+
+    private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
+
+    private ModelsCatalogResDataModelsItemTtsPricingTokens() {}
+
+    /**
+     * Fixed value: "tokens".
+     */
+    @JsonProperty("type")
+    public String type() {
+      return type;
+    }
+
+    /**
+     * 每百万输入 Tokens 的积分单价
+     */
+    @JsonProperty("inputPrice")
+    public Double inputPrice() {
+      return inputPrice;
+    }
+
+    /**
+     * 每百万输出 Tokens 的积分单价
+     */
+    @JsonProperty("outputPrice")
+    public Double outputPrice() {
+      return outputPrice;
+    }
+
+    @JsonAnySetter
+    void putAdditionalProperty(String key, Object value) {
+      if (key != null) {
+        this.additionalProperties.put(key, value);
+      }
+    }
+
+    @JsonAnyGetter
+    public Map<String, Object> additionalProperties() {
+      return Collections.unmodifiableMap(additionalProperties);
+    }
+  }
+
+  /**
+   * TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费
+   */
+  public static final class ModelsCatalogResDataModelsItemTtsPricing {
+    private final JsonNode rawJson;
+
+    @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+    public ModelsCatalogResDataModelsItemTtsPricing(JsonNode rawJson) {
+      this.rawJson = rawJson;
+    }
+
+    public static ModelsCatalogResDataModelsItemTtsPricing fromJson(JsonNode rawJson) {
+      return new ModelsCatalogResDataModelsItemTtsPricing(rawJson);
+    }
+
+    @JsonValue
+    public JsonNode rawJson() {
+      return rawJson;
+    }
+
+    public boolean isCharacters() {
+      return rawJson != null && rawJson.isObject() && "characters".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<ModelsCatalogResDataModelsItemTtsPricingCharacters> asCharacters() {
+      if (!isCharacters()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ModelsCatalogResDataModelsItemTtsPricingCharacters.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
+    }
+
+    public boolean isTokens() {
+      return rawJson != null && rawJson.isObject() && "tokens".equals(rawJson.path("type").asText(""));
+    }
+
+    public Optional<ModelsCatalogResDataModelsItemTtsPricingTokens> asTokens() {
+      if (!isTokens()) {
+        return Optional.empty();
+      }
+      try {
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ModelsCatalogResDataModelsItemTtsPricingTokens.class));
+      } catch (Exception ignored) {
+        return Optional.empty();
+      }
     }
   }
 
@@ -1515,7 +1632,7 @@ public final class ModelsCatalogRes {
     }
 
     /**
-     * 每固定计价单位的积分单价；缺省免费
+     * TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费
      */
     @JsonProperty("pricing")
     public ModelsCatalogResDataModelsItemTtsPricing pricing() {

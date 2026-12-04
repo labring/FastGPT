@@ -2470,7 +2470,7 @@ class DatasetsDetailReq(FastGPTRequestModel):
 
 class DatasetsDetailResVectorModelPricing(FastGPTResponseModel):
     """每固定计价单位的积分单价；缺省免费"""
-    unit_price: float | None = Field(default=None, validation_alias=AliasChoices("unit_price", "unitPrice"), serialization_alias="unitPrice", description="综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒")
+    unit_price: float | None = Field(default=None, validation_alias=AliasChoices("unit_price", "unitPrice"), serialization_alias="unitPrice", description="综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒")
 
 
 class DatasetsDetailResVectorModelConfig(FastGPTResponseModel):
@@ -2976,6 +2976,17 @@ class ModelsCatalogResDataModelsItemVariant3(FastGPTResponseModel):
     config: ModelsCatalogResDataModelsItemVariant3Config
 
 
+class ModelsCatalogResDataModelsItemVariant4PricingVariant1(FastGPTResponseModel):
+    type: Literal["characters"]
+    unit_price: float | None = Field(default=None, validation_alias=AliasChoices("unit_price", "unitPrice"), serialization_alias="unitPrice", description="每百万字符的积分单价")
+
+
+class ModelsCatalogResDataModelsItemVariant4PricingVariant2(FastGPTResponseModel):
+    type: Literal["tokens"]
+    input_price: float | None = Field(default=None, validation_alias=AliasChoices("input_price", "inputPrice"), serialization_alias="inputPrice", description="每百万输入 Tokens 的积分单价")
+    output_price: float | None = Field(default=None, validation_alias=AliasChoices("output_price", "outputPrice"), serialization_alias="outputPrice", description="每百万输出 Tokens 的积分单价")
+
+
 class ModelsCatalogResDataModelsItemVariant4Config(FastGPTResponseModel):
     voices: list[ChatRecordsListByAnchorResListItemVariant3ValueItemInteractiveVariant2ParamsInputFormItemListItem]
 
@@ -2993,7 +3004,7 @@ class ModelsCatalogResDataModelsItemVariant4(FastGPTResponseModel):
     is_active: bool | None = Field(default=None, validation_alias=AliasChoices("is_active", "isActive"), serialization_alias="isActive", description="模型是否启用")
     is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
     test_mode: bool | None = Field(default=None, validation_alias=AliasChoices("test_mode", "testMode"), serialization_alias="testMode", description="是否为测试模式")
-    pricing: DatasetsDetailResVectorModelPricing | None = Field(default=None, description="每固定计价单位的积分单价；缺省免费")
+    pricing: ModelsCatalogResDataModelsItemVariant4PricingVariant1 | ModelsCatalogResDataModelsItemVariant4PricingVariant2 | None = Field(default=None, description="TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费")
     type: Literal["tts"]
     config: ModelsCatalogResDataModelsItemVariant4Config
 
@@ -3001,12 +3012,6 @@ class ModelsCatalogResDataModelsItemVariant4(FastGPTResponseModel):
 class ModelsCatalogResDataModelsItemVariant5PricingVariant1(FastGPTResponseModel):
     type: Literal["duration"]
     unit_price: float | None = Field(default=None, validation_alias=AliasChoices("unit_price", "unitPrice"), serialization_alias="unitPrice", description="每 60 秒的积分单价")
-
-
-class ModelsCatalogResDataModelsItemVariant5PricingVariant2(FastGPTResponseModel):
-    type: Literal["tokens"]
-    input_price: float | None = Field(default=None, validation_alias=AliasChoices("input_price", "inputPrice"), serialization_alias="inputPrice", description="每百万输入 Tokens 的积分单价")
-    output_price: float | None = Field(default=None, validation_alias=AliasChoices("output_price", "outputPrice"), serialization_alias="outputPrice", description="每百万输出 Tokens 的积分单价")
 
 
 class ModelsCatalogResDataModelsItemVariant5(FastGPTResponseModel):
@@ -3022,7 +3027,7 @@ class ModelsCatalogResDataModelsItemVariant5(FastGPTResponseModel):
     is_active: bool | None = Field(default=None, validation_alias=AliasChoices("is_active", "isActive"), serialization_alias="isActive", description="模型是否启用")
     is_upcoming_deprecation: bool | None = Field(default=None, validation_alias=AliasChoices("is_upcoming_deprecation", "isUpcomingDeprecation"), serialization_alias="isUpcomingDeprecation", description="模型是否即将下架")
     test_mode: bool | None = Field(default=None, validation_alias=AliasChoices("test_mode", "testMode"), serialization_alias="testMode", description="是否为测试模式")
-    pricing: ModelsCatalogResDataModelsItemVariant5PricingVariant1 | ModelsCatalogResDataModelsItemVariant5PricingVariant2 | None = Field(default=None, description="STT 固定按每 60 秒或每百万 Tokens 计价；缺省免费")
+    pricing: ModelsCatalogResDataModelsItemVariant5PricingVariant1 | ModelsCatalogResDataModelsItemVariant4PricingVariant2 | None = Field(default=None, description="STT 固定按每 60 秒或每百万 Tokens 计价；缺省免费")
     type: Literal["stt"]
     config: dict[str, Any]
 
@@ -3110,7 +3115,7 @@ class ModelsListResModelsItemVariant4(FastGPTResponseModel):
     provider: str = Field(description="模型提供商标识")
     test_mode: bool | None = Field(default=None, validation_alias=AliasChoices("test_mode", "testMode"), serialization_alias="testMode", description="是否为测试模式")
     type: Literal["tts"] = Field(description="模型类型")
-    pricing: DatasetsDetailResVectorModelPricing | None = Field(default=None, description="每固定计价单位的积分单价；缺省免费")
+    pricing: ModelsCatalogResDataModelsItemVariant4PricingVariant1 | ModelsCatalogResDataModelsItemVariant4PricingVariant2 | None = Field(default=None, description="TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费")
 
 
 class ModelsListResModelsItemVariant5(FastGPTResponseModel):
@@ -3118,7 +3123,7 @@ class ModelsListResModelsItemVariant5(FastGPTResponseModel):
     provider: str = Field(description="模型提供商标识")
     test_mode: bool | None = Field(default=None, validation_alias=AliasChoices("test_mode", "testMode"), serialization_alias="testMode", description="是否为测试模式")
     type: Literal["stt"] = Field(description="模型类型")
-    pricing: ModelsCatalogResDataModelsItemVariant5PricingVariant1 | ModelsCatalogResDataModelsItemVariant5PricingVariant2 | None = Field(default=None, description="STT 固定按每 60 秒或每百万 Tokens 计价；缺省免费")
+    pricing: ModelsCatalogResDataModelsItemVariant5PricingVariant1 | ModelsCatalogResDataModelsItemVariant4PricingVariant2 | None = Field(default=None, description="STT 固定按每 60 秒或每百万 Tokens 计价；缺省免费")
 
 
 ModelsListResModelsItem: TypeAlias = ModelsListResModelsItemVariant1 | ModelsListResModelsItemVariant2 | ModelsListResModelsItemVariant3 | ModelsListResModelsItemVariant4 | ModelsListResModelsItemVariant5

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getSTTBillableUsage } from '@fastgpt/service/core/ai/audio/utils';
+import { getSTTBillableUsage, getTTSBillableUsage } from '@fastgpt/service/core/ai/audio/utils';
 
 describe('getSTTBillableUsage', () => {
   it.each([
@@ -76,5 +76,63 @@ describe('getSTTBillableUsage', () => {
         usage: { input_tokens: 0, output_tokens: 0, total_tokens: 77 }
       })
     ).toEqual({ type: 'tokens', inputTokens: 0, outputTokens: 0 });
+  });
+});
+
+describe('getTTSBillableUsage', () => {
+  it.each([undefined, { unitPrice: 3500 }, { type: 'characters' as const, unitPrice: 3500 }])(
+    'uses input charsLength for character pricing %j',
+    (pricing) => {
+      expect(
+        getTTSBillableUsage({
+          pricing,
+          charsLength: 42,
+          usage: { input_tokens: 14, output_tokens: 35, total_tokens: 49 }
+        })
+      ).toEqual({ type: 'characters', charsLength: 42 });
+    }
+  );
+
+  it('zeroes invalid charsLength in character mode', () => {
+    for (const charsLength of [undefined, -1, 1.5, NaN, Infinity]) {
+      expect(getTTSBillableUsage({ charsLength })).toEqual({
+        type: 'characters',
+        charsLength: 0
+      });
+    }
+  });
+
+  it('extracts input and output tokens independently in token mode and ignores chars/total', () => {
+    expect(
+      getTTSBillableUsage({
+        pricing: { type: 'tokens', inputPrice: 1.5, outputPrice: 12 },
+        charsLength: 42,
+        usage: { input_tokens: 14, output_tokens: 35, total_tokens: 999 }
+      })
+    ).toEqual({ type: 'tokens', inputTokens: 14, outputTokens: 35 });
+
+    expect(
+      getTTSBillableUsage({
+        pricing: { type: 'tokens' },
+        charsLength: 42,
+        usage: { input_tokens: 14, output_tokens: 0, total_tokens: 14 }
+      })
+    ).toEqual({ type: 'tokens', inputTokens: 14, outputTokens: 0 });
+
+    expect(
+      getTTSBillableUsage({
+        pricing: { type: 'tokens' },
+        charsLength: 42,
+        usage: { total_tokens: 99 }
+      })
+    ).toEqual({ type: 'tokens', inputTokens: 0, outputTokens: 0 });
+
+    expect(
+      getTTSBillableUsage({
+        pricing: { type: 'tokens' },
+        charsLength: 42,
+        usage: { input_tokens: -1, output_tokens: 35 }
+      })
+    ).toEqual({ type: 'tokens', inputTokens: 0, outputTokens: 35 });
   });
 });

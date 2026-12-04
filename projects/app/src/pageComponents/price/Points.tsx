@@ -7,7 +7,11 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getPublicModelList } from '@/web/core/ai/model/catalogApi';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import PriceTiersLabel from '@/components/core/ai/PriceTiersLabel';
-import { roundModelPrice, resolveSTTPricing } from '@fastgpt/global/core/ai/model/pricing';
+import {
+  roundModelPrice,
+  resolveSTTPricing,
+  resolveTTSPricing
+} from '@fastgpt/global/core/ai/model/pricing';
 
 const Points = () => {
   const { t } = useSafeTranslation();
@@ -50,7 +54,9 @@ export const AiPointsTable = () => {
   });
   const llmModelList = modelList.filter((model) => model.type === ModelTypeEnum.llm);
   const embeddingModelList = modelList.filter((model) => model.type === ModelTypeEnum.embedding);
-  const ttsModelList = modelList.filter((model) => model.type === ModelTypeEnum.tts);
+  const ttsModelList = modelList
+    .filter((model) => model.type === ModelTypeEnum.tts)
+    .map((model) => ({ ...model, ttsPricing: resolveTTSPricing(model.pricing) }));
   const sttModelList = modelList
     .filter((model) => model.type === ModelTypeEnum.stt)
     .map((model) => ({ ...model, sttPricing: resolveSTTPricing(model.pricing) }));
@@ -134,14 +140,21 @@ export const AiPointsTable = () => {
           </Box>
         </Box>
         <Box flex={4} textAlign={'center'}>
-          {ttsModelList?.map((item, i) => (
+          {ttsModelList.map((item, i) => (
             <Flex key={`${item.provider}-${item.name}`} py={4} bg={i % 2 !== 0 ? 'myGray.50' : ''}>
               <Box flex={'1 0 0'}>{item.name}</Box>
               <Box flex={'1 0 0'}>
-                {roundModelPrice(item.pricing?.unitPrice) +
+                {item.ttsPricing.type === 'tokens' ? (
+                  <>
+                    <Box>{`${t('common:Input')}: ${roundModelPrice(item.ttsPricing.inputPrice)} ${t('common:support.wallet.subscription.point')} / 1M Tokens`}</Box>
+                    <Box>{`${t('common:Output')}: ${roundModelPrice(item.ttsPricing.outputPrice)} ${t('common:support.wallet.subscription.point')} / 1M Tokens`}</Box>
+                  </>
+                ) : (
+                  roundModelPrice(item.ttsPricing.unitPrice) +
                   t('common:support.wallet.subscription.point') +
                   ' / 1M ' +
-                  t('common:unit.character')}
+                  t('common:unit.character')
+                )}
               </Box>
             </Flex>
           ))}

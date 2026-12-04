@@ -393,6 +393,7 @@
   "model.stt_billing_type": "计费类型",
   "model.stt_billing_duration": "按时长",
   "model.stt_billing_tokens": "按 Tokens",
+  "model.tts_billing_characters": "按字符长度",
   "model.stt_input_price": "输入价格（积分）",
   "model.stt_output_price": "输出价格（积分）",
   "model.cache_price_tip": "价格单位：积分 / M Tokens，最多 2 位小数。"

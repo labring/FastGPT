@@ -5,6 +5,7 @@ import {
   AIModelDocumentDataSchema,
   ModelPricingSchema,
   STTModelPricingSchema,
+  TTSModelPricingSchema,
   type AIModelDataType,
   type AIModelDocumentDataType
 } from '@fastgpt/global/core/ai/model/schema';
@@ -102,6 +103,18 @@ export const formatDbModelToDocumentData = (
       );
       return result.success ? result.data : undefined;
     }
+    if (dbModel.type === ModelTypeEnum.tts) {
+      const missingType =
+        typeof pricing === 'object' &&
+        !Array.isArray(pricing) &&
+        !('type' in pricing) &&
+        !('inputPrice' in pricing) &&
+        !('outputPrice' in pricing);
+      const result = TTSModelPricingSchema.safeParse(
+        missingType ? { ...pricing, type: 'characters' } : pricing
+      );
+      return result.success ? result.data : undefined;
+    }
     // 旧阶梯上限由迁移读取。这里仅保留新上限及价格，尚未回填时首档按无限上限计费。
     const result = ModelPricingSchema.safeParse(pricing);
     return result.success ? result.data : undefined;
@@ -118,6 +131,17 @@ export const flatModelToDocumentData = (input: Record<string, any>): AIModelDocu
   const normalized = { ...input };
   if (normalized.type === ModelTypeEnum.llm) {
     normalized.maxResponse = normalized.maxResponse ?? normalized.maxTokens ?? 16000;
+  }
+  if (
+    normalized.type === ModelTypeEnum.tts &&
+    normalized.pricing &&
+    typeof normalized.pricing === 'object' &&
+    !Array.isArray(normalized.pricing) &&
+    !('type' in normalized.pricing) &&
+    !('inputPrice' in normalized.pricing) &&
+    !('outputPrice' in normalized.pricing)
+  ) {
+    normalized.pricing = { ...normalized.pricing, type: 'characters' };
   }
 
   const configKeys = configKeysMap[normalized.type as ModelTypeEnum] ?? [];

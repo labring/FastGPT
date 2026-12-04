@@ -85,6 +85,46 @@ describe('admin system model API schemas', () => {
     expect(pricing).toContain('unitPrice');
   });
 
+  it.each([
+    { path: '/core/ai/model/create', method: 'post' as const },
+    { path: '/core/ai/model/update', method: 'put' as const }
+  ])('documents both TTS price modes in $path', ({ path, method }) => {
+    const body = openAPIDocument.paths?.[path]?.[method]?.requestBody as any;
+    const models = body?.content['application/json'].schema.properties.modelData.oneOf as any[];
+    const tts = models.find(
+      (model) =>
+        model.properties.type.const === 'tts' || model.properties.type.enum?.includes('tts')
+    );
+    const pricing = JSON.stringify(tts?.properties.pricing);
+    expect(pricing).toContain('characters');
+    expect(pricing).toContain('tokens');
+    expect(pricing).toContain('unitPrice');
+    expect(pricing).toContain('inputPrice');
+    expect(pricing).toContain('outputPrice');
+  });
+
+  it('imports legacy character-priced TTS JSON alongside explicit TTS pricing modes', () => {
+    const base = {
+      modelId: '68ad85a7463006c963799a05',
+      scope: 'system' as const,
+      type: 'tts' as const,
+      provider: 'OpenAI',
+      model: 'tts-1',
+      name: 'TTS-1',
+      config: { voices: [{ label: 'Alloy', value: 'alloy' }] }
+    };
+
+    expect(
+      ImportedSystemModelSchema.parse({ ...base, pricing: { unitPrice: 15 } }).pricing
+    ).toEqual({ type: 'characters', unitPrice: 15 });
+    expect(
+      ImportedSystemModelSchema.parse({
+        ...base,
+        pricing: { type: 'tokens', inputPrice: 1.5, outputPrice: 12 }
+      }).pricing
+    ).toEqual({ type: 'tokens', inputPrice: 1.5, outputPrice: 12 });
+  });
+
   it('validates unique model IDs for batch status and delete operations', () => {
     const modelIds = ['68ad85a7463006c963799a05', '68ad85a7463006c963799a06'];
 

@@ -3,6 +3,11 @@ import { createUsage, concatUsage } from '@fastgpt/service/support/wallet/usage/
 import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { TTSModelDataType, AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import { calculateModelPrice, resolveTTSPricing } from '@fastgpt/global/core/ai/model/pricing';
+import {
+  TTSBillableUsageSchema,
+  type TTSBillableUsageType
+} from '@fastgpt/global/core/ai/audio/type';
 
 export const pushGenerateVectorUsage = ({
   usageId,
@@ -135,24 +140,30 @@ export const pushQuestionGuideUsage = ({
   });
 };
 
+/** 按 TTS 模型计费口径（字符或 Tokens）计算积分并记录对应明细字段。 */
 export const pushAudioSpeechUsage = ({
   appName = i18nT('common:support.wallet.usage.Audio Speech'),
   model,
-  charsLength,
+  usage,
   teamId,
   tmbId,
   source = UsageSourceEnum.fastgpt
 }: {
   appName?: string;
   model: TTSModelDataType;
-  charsLength: number;
+  usage: TTSBillableUsageType;
   teamId: string;
   tmbId: string;
   source: UsageSourceEnum;
 }) => {
-  const { totalPoints } = formatModelChars2Points({
-    model,
-    inputTokens: charsLength
+  const pricing = resolveTTSPricing(model.pricing);
+  const billableUsage = TTSBillableUsageSchema.parse(usage);
+  if (pricing.type !== billableUsage.type) {
+    throw new Error('TTS pricing and usage types do not match');
+  }
+  const { totalPoints } = calculateModelPrice({
+    config: model,
+    ttsUsage: billableUsage
   });
 
   createUsage({
@@ -166,7 +177,9 @@ export const pushAudioSpeechUsage = ({
         moduleName: appName,
         amount: totalPoints,
         modelId: model.modelId,
-        charsLength
+        ...(billableUsage.type === 'characters'
+          ? { charsLength: billableUsage.charsLength }
+          : { inputTokens: billableUsage.inputTokens, outputTokens: billableUsage.outputTokens })
       }
     ]
   });
