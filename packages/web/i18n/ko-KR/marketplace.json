@@ -44,7 +44,7 @@
   "admin_delete_desc_middle": "을(를) 호출하여 MongoDB의 해당 버전 인덱스 레코드와 S3의",
   "admin_delete_desc_prefix": "곧",
   "admin_delete_desc_suffix": ", manifest 및 정적 리소스 파일을 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
-  "admin_delete_etag_conflict": "{{pluginId}}@{{version}}이(가) 다시 게시되었습니다(ETag 불일치). 목록을 새로고침했으니 확인 후 다시 시도해 주세요.",
+  "admin_delete_etag_conflict": "{{pluginId}}@{{version}}이(가) 다시 게시되었습니다(ETag 불일치). 최신 데이터를 다시 동기화하고 있으니 확인 후 다시 시도해 주세요.",
   "admin_delete_failed": "플러그인 버전 삭제 실패",
   "admin_delete_latest": "최신 삭제",
   "admin_delete_modal_title": "플러그인 버전 삭제 확인",

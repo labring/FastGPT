@@ -116,71 +116,78 @@ export const uploadMarketplacePkg = async ({
   });
   const downloadUrl = getPkgDownloadURLByKey(pkgObjectKey);
 
-  await Promise.all([
-    uploadPkgToS3({
-      objectKey: pkgObjectKey,
-      buffer,
-      filename: pkgFilename
-    }),
-    ...(parsedPkg.files.readme
-      ? [
+  // 在同版本互斥锁内串行执行对象上传与索引发布，防止与并发删除重叠导致已发布索引指向缺失对象。
+  const record = await pluginRepo.runWithVersionLock(
+    { pluginId: tool.pluginId, version: tool.version },
+    async () => {
+      await Promise.all([
+        uploadPkgToS3({
+          objectKey: pkgObjectKey,
+          buffer,
+          filename: pkgFilename
+        }),
+        ...(parsedPkg.files.readme
+          ? [
+              uploadParsedFile({
+                file: parsedPkg.files.readme,
+                source,
+                pluginId: tool.pluginId,
+                version: tool.version,
+                etag: tool.etag
+              })
+            ]
+          : []),
+        ...Object.values(parsedPkg.files.readmes ?? {}).map((file) =>
           uploadParsedFile({
-            file: parsedPkg.files.readme,
+            file,
             source,
             pluginId: tool.pluginId,
             version: tool.version,
             etag: tool.etag
           })
-        ]
-      : []),
-    ...Object.values(parsedPkg.files.readmes ?? {}).map((file) =>
-      uploadParsedFile({
-        file,
-        source,
-        pluginId: tool.pluginId,
-        version: tool.version,
-        etag: tool.etag
-      })
-    ),
-    ...(parsedPkg.files.logos ?? []).map((file) =>
-      uploadParsedFile({
-        file,
-        source,
-        pluginId: tool.pluginId,
-        version: tool.version,
-        etag: tool.etag
-      })
-    ),
-    ...(parsedPkg.files.assets ?? []).map((file) =>
-      uploadParsedFile({
-        file,
-        source,
-        pluginId: tool.pluginId,
-        version: tool.version,
-        etag: tool.etag
-      })
-    )
-  ]);
+        ),
+        ...(parsedPkg.files.logos ?? []).map((file) =>
+          uploadParsedFile({
+            file,
+            source,
+            pluginId: tool.pluginId,
+            version: tool.version,
+            etag: tool.etag
+          })
+        ),
+        ...(parsedPkg.files.assets ?? []).map((file) =>
+          uploadParsedFile({
+            file,
+            source,
+            pluginId: tool.pluginId,
+            version: tool.version,
+            etag: tool.etag
+          })
+        )
+      ]);
 
-  const now = new Date();
-  const record = MarketplaceToolManifestZodSchema.parse({
-    type: parsedPkg.info.type,
-    pluginId: tool.pluginId,
-    version: tool.version,
-    etag: tool.etag,
-    source,
-    tool,
-    downloadObjectKey: pkgObjectKey,
-    downloadUrl,
-    readmeUrl: tool.readmeUrl,
-    readmeUrls: tool.readmeUrls,
-    filename: pkgFilename,
-    size: buffer.length,
-    createTime: now,
-    updateTime: now
-  });
+      const now = new Date();
+      const nextRecord = MarketplaceToolManifestZodSchema.parse({
+        type: parsedPkg.info.type,
+        pluginId: tool.pluginId,
+        version: tool.version,
+        etag: tool.etag,
+        source,
+        tool,
+        downloadObjectKey: pkgObjectKey,
+        downloadUrl,
+        readmeUrl: tool.readmeUrl,
+        readmeUrls: tool.readmeUrls,
+        filename: pkgFilename,
+        size: buffer.length,
+        createTime: now,
+        updateTime: now
+      });
 
-  await pluginRepo.publishToolManifest(record);
+      await pluginRepo.publishToolManifest(nextRecord);
+      return nextRecord;
+    }
+  );
 
   await refreshToolList();
 

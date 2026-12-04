@@ -6,16 +6,17 @@ const sdkMocks = vi.hoisted(() => ({
 }));
 
 const repoMocks = vi.hoisted(() => ({
-  publishToolManifest: vi.fn()
+  publishToolManifest: vi.fn(),
+  runWithVersionLock: vi.fn(
+    async (_target: { pluginId: string; version: string }, fn: () => Promise<unknown>) => fn()
+  )
 }));
 
 const s3Mocks = vi.hoisted(() => ({
   getPkgFilename: vi.fn(({ pluginId, version, etag }) => `${pluginId}@${version}@${etag}.pkg`),
   getPkgDownloadURLByKey: vi.fn((key: string) => `https://cdn.example.com/${key}`),
   getPkgObjectKey: vi.fn(({ source, pluginId, version, filename }) =>
-    source && filename
-      ? `pkgs/${source}/${filename}`
-      : `pkgs/${pluginId}/${version}.pkg`
+    source && filename ? `pkgs/${source}/${filename}` : `pkgs/${pluginId}/${version}.pkg`
   ),
   getPluginAssetObjectKey: vi.fn(({ source, pluginId, version, etag, filePath }) =>
     [source ?? 'assets', pluginId, version, etag, ...filePath].join('/')
@@ -70,6 +71,10 @@ describe('uploadMarketplacePkg', () => {
   beforeEach(() => {
     sdkMocks.parsePkg.mockReset();
     repoMocks.publishToolManifest.mockReset();
+    repoMocks.runWithVersionLock.mockReset();
+    repoMocks.runWithVersionLock.mockImplementation(
+      async (_target: { pluginId: string; version: string }, fn: () => Promise<unknown>) => fn()
+    );
     Object.values(s3Mocks).forEach((mock) => {
       if (typeof mock === 'function' && 'mockClear' in mock) {
         mock.mockClear();
@@ -134,6 +139,10 @@ describe('uploadMarketplacePkg', () => {
       filename: 'README.zh-CN.md',
       contentType: 'text/plain'
     });
+    expect(repoMocks.runWithVersionLock).toHaveBeenCalledWith(
+      { pluginId: 'tool-a', version: '1.2.3' },
+      expect.any(Function)
+    );
     expect(repoMocks.publishToolManifest).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'tool',

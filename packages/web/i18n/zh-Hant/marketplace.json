@@ -44,7 +44,7 @@
   "admin_delete_desc_middle": "刪除該版本在 MongoDB 中的索引記錄以及 S3 中對應的",
   "admin_delete_desc_prefix": "即將呼叫",
   "admin_delete_desc_suffix": "、manifest 與靜態資源檔案。此操作無法復原。",
-  "admin_delete_etag_conflict": "{{pluginId}}@{{version}} 已被重新發布（ETag 不符），已重新整理列表，請確認後再操作。",
+  "admin_delete_etag_conflict": "{{pluginId}}@{{version}} 已被重新發布（ETag 不符），正在重新同步最新資料，請確認後再操作。",
   "admin_delete_failed": "刪除插件版本失敗",
   "admin_delete_latest": "刪除最新",
   "admin_delete_modal_title": "確認刪除插件版本",

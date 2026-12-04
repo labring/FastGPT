@@ -281,9 +281,33 @@ export const reconcilePluginsListAfterDelete = ({
       (max, ver) => (ver.updateTime > max ? ver.updateTime : max),
       latest.updateTime
     );
+    const latestChanged =
+      latest.version !== item.latestVersion ||
+      latest.source !== item.source ||
+      latest.etag !== item.etag;
+
+    // 当被删的是最新版时，剩余最新版本的 manifest 尚未拉取，须降级为仅保留剩余索引可证实的字段，
+    // 防止已删版本的名称、大小、密钥标记等摘要误贴到剩余版本并流入下一次删除确认框。
+    const manifestDerivedFallback = latestChanged
+      ? {
+          name: item.pluginId,
+          description: '',
+          icon: '',
+          author: undefined,
+          tags: [],
+          isToolset: false,
+          childCount: 0,
+          hasSecret: false,
+          permission: [],
+          size: 0,
+          downloadUrl: '',
+          manifestLoadError: undefined
+        }
+      : {};
 
     nextList.push({
       ...item,
+      ...manifestDerivedFallback,
       source: latest.source,
       sources: Array.from(new Set(remainingVersions.map((ver) => ver.source))),
       latestVersion: latest.version,

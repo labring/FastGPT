@@ -44,7 +44,7 @@
   "admin_delete_desc_middle": "çağrılarak bu sürümün MongoDB dizin kaydı ve ilgili S3",
   "admin_delete_desc_prefix": "Şu uç nokta çağrılacak:",
   "admin_delete_desc_suffix": ", manifest ve statik varlıkları silinecektir. Bu işlem geri alınamaz.",
-  "admin_delete_etag_conflict": "{{pluginId}}@{{version}} yeniden yayınlandı (ETag uyuşmazlığı). Liste yenilendi, lütfen silmeden önce doğrulayın.",
+  "admin_delete_etag_conflict": "{{pluginId}}@{{version}} yeniden yayınlandı (ETag uyuşmazlığı). Güncel veriler yeniden senkronize ediliyor, lütfen silmeden önce doğrulayın.",
   "admin_delete_failed": "Eklenti sürümü silinemedi",
   "admin_delete_latest": "En Yeniyi Sil",
   "admin_delete_modal_title": "Eklenti Sürümünü Silmeyi Onayla",

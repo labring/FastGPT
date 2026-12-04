@@ -44,7 +44,7 @@
   "admin_delete_desc_middle": "to delete this version's MongoDB index record and corresponding S3",
   "admin_delete_desc_prefix": "This will call",
   "admin_delete_desc_suffix": ", manifest, and static assets. This action cannot be undone.",
-  "admin_delete_etag_conflict": "{{pluginId}}@{{version}} was updated (ETag mismatch). List refreshed — please verify before deleting.",
+  "admin_delete_etag_conflict": "{{pluginId}}@{{version}} was updated (ETag mismatch). Syncing the latest data — please verify before deleting.",
   "admin_delete_failed": "Failed to delete plugin version",
   "admin_delete_latest": "Delete Latest",
   "admin_delete_modal_title": "Confirm Delete Plugin Version",

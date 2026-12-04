@@ -55,18 +55,23 @@ const createListFixture = (): AdminPluginsListResponse => ({
           updateTime: '2026-05-01T12:00:00.000Z'
         }
       ],
-      name: { en: 'Tool A', 'zh-CN': '工具 A' },
-      description: { en: 'Desc A' },
+      name: { en: 'Tool A v2', 'zh-CN': '工具 A v2' },
+      description: { en: 'Desc A v2' },
+      icon: 'https://cdn.example.com/tool-a-v2.png',
+      author: 'FastGPT Team',
       tags: ['search'],
       size: 2048,
-      isToolset: false,
-      childCount: 0,
-      hasSecret: false,
+      isToolset: true,
+      childCount: 2,
+      hasSecret: true,
+      permission: ['read'],
+      downloadUrl: 'https://cdn.example.com/tool-a-2.0.0.pkg',
       downloadCount: 100,
       downloads7d: 20,
       downloads30d: 60,
       createTime: '2026-05-01T00:00:00.000Z',
-      updateTime: '2026-05-03T00:00:00.000Z'
+      updateTime: '2026-05-03T00:00:00.000Z',
+      manifestLoadError: 'stale error'
     },
     {
       pluginId: 'mod-a',
@@ -86,11 +91,15 @@ const createListFixture = (): AdminPluginsListResponse => ({
         }
       ],
       name: { en: 'Mod A' },
+      description: '',
+      icon: '',
       tags: [],
       size: 1024,
       isToolset: false,
       childCount: 0,
       hasSecret: false,
+      permission: [],
+      downloadUrl: 'https://cdn.example.com/mod-a-1.0.0.pkg',
       downloadCount: 50,
       downloads7d: 5,
       downloads30d: 20,
@@ -235,7 +244,7 @@ describe('admin web helpers', () => {
     ).toHaveLength(1);
   });
 
-  it('reconciles local plugins list after deleting one version of a multi-version plugin', () => {
+  it('resets manifest-derived fields when deleting the latest version of a multi-version plugin', () => {
     const data = createListFixture();
     const next = reconcilePluginsListAfterDelete({
       data,
@@ -248,13 +257,39 @@ describe('admin web helpers', () => {
     });
 
     expect(next.list).toHaveLength(2);
-    expect(next.list[0]).toMatchObject({
+    expect(next.list[0]).toEqual({
       pluginId: 'tool-a',
+      type: 'tool',
       source: 'community',
       sources: ['community'],
       latestVersion: '1.0.0',
       etag: 'etag-100',
       versionCount: 1,
+      versions: [
+        {
+          version: '1.0.0',
+          source: 'community',
+          etag: 'etag-100',
+          createTime: '2026-05-01T00:00:00.000Z',
+          updateTime: '2026-05-01T12:00:00.000Z'
+        }
+      ],
+      name: 'tool-a',
+      description: '',
+      icon: '',
+      author: undefined,
+      tags: [],
+      isToolset: false,
+      childCount: 0,
+      hasSecret: false,
+      permission: [],
+      size: 0,
+      downloadUrl: '',
+      manifestLoadError: undefined,
+      downloadCount: 100,
+      downloads7d: 20,
+      downloads30d: 60,
+      createTime: '2026-05-01T00:00:00.000Z',
       updateTime: '2026-05-01T12:00:00.000Z'
     });
     expect(next.summary).toMatchObject({
@@ -264,6 +299,51 @@ describe('admin web helpers', () => {
       totalVersions: 2,
       officialVersionCount: 1,
       communityVersionCount: 1,
+      otherVersionCount: 0
+    });
+  });
+
+  it('preserves latest manifest summary when deleting a non-latest version', () => {
+    const data = createListFixture();
+    const next = reconcilePluginsListAfterDelete({
+      data,
+      target: {
+        pluginId: 'tool-a',
+        type: 'tool',
+        version: '1.0.0',
+        source: 'community'
+      }
+    });
+
+    expect(next.list).toHaveLength(2);
+    expect(next.list[0]).toMatchObject({
+      pluginId: 'tool-a',
+      source: 'official',
+      sources: ['official'],
+      latestVersion: '2.0.0',
+      etag: 'etag-200',
+      versionCount: 1,
+      name: { en: 'Tool A v2', 'zh-CN': '工具 A v2' },
+      description: { en: 'Desc A v2' },
+      icon: 'https://cdn.example.com/tool-a-v2.png',
+      author: 'FastGPT Team',
+      tags: ['search'],
+      isToolset: true,
+      childCount: 2,
+      hasSecret: true,
+      permission: ['read'],
+      size: 2048,
+      downloadUrl: 'https://cdn.example.com/tool-a-2.0.0.pkg',
+      createTime: '2026-05-02T00:00:00.000Z',
+      updateTime: '2026-05-03T00:00:00.000Z'
+    });
+    expect(next.summary).toMatchObject({
+      totalPlugins: 2,
+      toolCount: 1,
+      moderationCount: 1,
+      totalVersions: 2,
+      officialVersionCount: 2,
+      communityVersionCount: 0,
       otherVersionCount: 0
     });
   });
