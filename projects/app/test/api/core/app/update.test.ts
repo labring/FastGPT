@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import handler from '@/pages/api/core/app/update';
+import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
@@ -151,6 +152,59 @@ describe('app update avatar transaction consistency', () => {
       expect(res.code).toBe(200);
       expect(refreshAvatarSpy).toHaveBeenCalledExactlyOnceWith(avatarA, avatarB, expect.anything());
       expect((await MongoApp.findById(app._id).lean())?.avatar).toBe(avatarA);
+    } finally {
+      authSpy.mockRestore();
+      vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
+    }
+  });
+
+  it('rejects with unExist and skips child update, TTL promotion, and audit when app is deleted after auth', async () => {
+    const { owner } = await getFakeUsers(1);
+    const oldAvatar = `/api/system/img/avatar/${owner.teamId}/del-old.png`;
+    const newAvatar = `/api/system/img/avatar/${owner.teamId}/del-new.png`;
+    const toolSet = await MongoApp.create({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      type: AppTypeEnum.mcpToolSet,
+      name: 'Deleting ToolSet',
+      avatar: oldAvatar
+    });
+    const childTool = await MongoApp.create({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      parentId: toolSet._id,
+      type: AppTypeEnum.mcpTool,
+      name: 'Deleting Child',
+      avatar: oldAvatar
+    });
+
+    const originalAuthApp = appAuth.authApp;
+    const authSpy = vi.spyOn(appAuth, 'authApp').mockImplementationOnce(async (params) => {
+      const authResult = await originalAuthApp(params);
+      await MongoApp.updateOne({ _id: toolSet._id }, { $set: { deleteTime: new Date() } });
+      return authResult;
+    });
+
+    const baseAvatarSource = getS3AvatarSource();
+    const refreshAvatarSpy = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(getS3AvatarSource).mockImplementation(() => ({
+      ...baseAvatarSource,
+      refreshAvatar: refreshAvatarSpy
+    }));
+
+    try {
+      const res = await Call(handler, {
+        auth: owner,
+        query: { appId: String(toolSet._id) },
+        body: { name: 'Should Fail', avatar: newAvatar }
+      });
+
+      expect(res.code).toBe(500);
+      expect(res.error).toBe(AppErrEnum.unExist);
+      expect(refreshAvatarSpy).not.toHaveBeenCalled();
+      expect(addAuditLog).not.toHaveBeenCalled();
+      expect((await MongoApp.findById(toolSet._id).lean())?.avatar).toBe(oldAvatar);
+      expect((await MongoApp.findById(childTool._id).lean())?.avatar).toBe(oldAvatar);
     } finally {
       authSpy.mockRestore();
       vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);

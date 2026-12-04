@@ -77,8 +77,8 @@ async function handler(req: ApiRequestProps<UpdateAppBodyType, UpdateAppQueryTyp
   await runInTransaction(
     async (tx) => {
       const session = bridgeDbSessionToClientSession(tx, 'main');
-      const previousApp = await MongoApp.findByIdAndUpdate(
-        appId,
+      const previousApp = await MongoApp.findOneAndUpdate(
+        { _id: appId, deleteTime: null },
         {
           ...(name && { name }),
           ...(type && { type }),
@@ -88,6 +88,10 @@ async function handler(req: ApiRequestProps<UpdateAppBodyType, UpdateAppQueryTyp
         },
         { session, new: false, projection: { avatar: 1 } }
       ).lean();
+
+      if (!previousApp) {
+        return Promise.reject(AppErrEnum.unExist);
+      }
 
       if (app.type === AppTypeEnum.mcpToolSet && nextAvatar) {
         await MongoApp.updateMany(
@@ -100,7 +104,7 @@ async function handler(req: ApiRequestProps<UpdateAppBodyType, UpdateAppQueryTyp
       if (nextAvatar) {
         await getS3AvatarSource().refreshAvatar(
           nextAvatar,
-          previousApp?.avatar ?? undefined,
+          previousApp.avatar ?? undefined,
           session
         );
       }

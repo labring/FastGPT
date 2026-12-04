@@ -98,7 +98,10 @@ async function handler(req: ApiRequestProps<UpdateSkillBody>) {
     async (tx) => {
       const session = bridgeDbSessionToClientSession(tx, 'main');
       const previousSkill = await updateSkill({ skillId, data: updateData, session });
-      if (avatar !== undefined && previousSkill) {
+      if (!previousSkill) {
+        return Promise.reject(SkillErrEnum.unExist);
+      }
+      if (avatar !== undefined) {
         // 技能更新接口以空串表示显式清空头像，转换为 refreshAvatar 的 null 清空语义以回收旧头像；
         // 省略 avatar（undefined）则保留增量更新语义不触发清理；旧值取事务内实际命中的文档，防并发过期读。
         await getS3AvatarSource().refreshAvatar(
