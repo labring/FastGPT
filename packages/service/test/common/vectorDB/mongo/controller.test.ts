@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
     DB_MAX_LINK: 10
   },
   connection: { readyState: 0 },
-  connect: vi.fn<(...args: unknown[]) => Promise<void>>(),
+  connect: vi.fn<(uri: string, options?: { dbName?: string }) => Promise<void>>(),
   list: vi.fn<() => Promise<unknown[]>>(),
   create: vi.fn<(...args: unknown[]) => Promise<string>>(),
   syncIndexes: vi.fn<typeof syncMongoCollectionIndexes>(),
@@ -99,7 +99,7 @@ describe('Mongo embedding initialization', () => {
       mocks.env.SEARCH_MONGO_URL = uri;
       await connectEmbeddingMongo();
       expect(mocks.connect).toHaveBeenCalledWith(uri, expect.any(Object));
-      expect(mocks.connect.mock.calls[0][1].dbName).toBe(dbName);
+      expect(mocks.connect.mock.calls[0]?.[1]?.dbName).toBe(dbName);
     }
   );
 

@@ -10,7 +10,8 @@ export const getPrimaryDbDialect = (): DbDialect =>
   getConfiguredDbRuntime()?.dialect ?? serviceEnv.DB_DIALECT;
 
 /**
- * 判断当前是否运行在 OceanBase 主方言模式（非 Mongo 主库，无历史 Mongo-legacy 集合可查）。
+ * 判断当前是否运行在 OceanBase 主方言模式。
+ * 若需判断是否具备可读取/迁移的历史 Mongo-legacy 数据源（含伴生 `fallbackMongo` 或显式 `MONGODB_URI`），请使用 `hasLegacyMongoSource`。
  */
 export const isOceanBasePrimaryDialect = (): boolean => getPrimaryDbDialect() === 'oceanbase';
 

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildWorkerIsolatedDatabaseName } from '@fastgpt/dal/db/testing';
 import { serviceEnv } from '@fastgpt/service/env';
 import {
   connectEmbeddingMongo,
@@ -27,7 +28,10 @@ describe('Mongo embedding ordinary index conflict handling (real MongoDB)', () =
     Reflect.set(
       serviceEnv,
       'SEARCH_MONGO_URL',
-      buildDedicatedSearchMongoUrl(baseMongoUri, 'fastgpt_vector_index_conflict_test')
+      buildDedicatedSearchMongoUrl(
+        baseMongoUri,
+        buildWorkerIsolatedDatabaseName('fg_vec_idx_conflict')
+      )
     );
     await connectEmbeddingMongo();
   });

@@ -7,7 +7,7 @@ import { SystemConfigsTypeMap } from '@fastgpt/global/common/system/config/const
  *
  * 仅用于兼容历史 Mongo 版本向 `system_instance_configs` 升级迁移与迁移前只读审计；
  * 不再作为运行时业务存储，不迁入业务 DAL 仓储，也不在 OceanBase 中建表。
- * 在 `DB_DIALECT=oceanbase`（无历史 Mongo 源）模式下，迁移与巡检路径必须跳过本集合查询。
+ * 在无伴生历史 Mongo 源的纯 OceanBase 模式下，迁移与巡检路径必须跳过本集合查询；伴生 Mongo 混合模式按 `hasLegacyMongoSource` 继续读取迁移。
  */
 const { Schema } = connectionMongo;
 
