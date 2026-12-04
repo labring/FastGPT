@@ -121,7 +121,9 @@ export const UpdatePlanBodySchema = z.discriminatedUnion('type', [
     maxUploadFileSize: optionalEmptyToUndefined(NumSchema).meta({
       description: '最大上传文件大小'
     }),
-    maxUploadFileCount: optionalEmptyToUndefined(NumSchema).meta({ description: '最大上传文件数' }),
+    maxUploadFileCount: optionalEmptyToUndefined(IntSchema).meta({
+      description: '最大上传文件数'
+    }),
     canHideShareBrandOverride: BoolSchema.optional().meta({
       description: '品牌标识控制权限覆盖，未设置时跟随套餐',
       example: true
