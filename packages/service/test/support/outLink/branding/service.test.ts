@@ -3,6 +3,7 @@ import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type { OutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import {
+  getOutLinkBrandCreate,
   getOutLinkBrandUpdate,
   getOutLinkBranding
 } from '@fastgpt/service/support/outLink/branding/service';
@@ -41,6 +42,59 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('getOutLinkBrandCreate', () => {
+  it('defaults isShowBrand to false for teams that can hide brand and true otherwise', async () => {
+    expect(
+      await getOutLinkBrandCreate({
+        teamId,
+        type: PublishChannelEnum.share,
+        getTeamCanHideShareBrand
+      })
+    ).toEqual({ isShowBrand: true });
+    expect(getTeamCanHideShareBrand).toHaveBeenCalledWith(teamId);
+
+    vi.mocked(getTeamCanHideShareBrand).mockResolvedValueOnce(true);
+    expect(
+      await getOutLinkBrandCreate({
+        teamId,
+        type: PublishChannelEnum.share,
+        getTeamCanHideShareBrand
+      })
+    ).toEqual({ isShowBrand: false });
+  });
+
+  it('falls back to showing brand when entitlement lookup fails without blocking creation', async () => {
+    vi.mocked(getTeamCanHideShareBrand).mockRejectedValueOnce(new Error('lookup failed'));
+    expect(
+      await getOutLinkBrandCreate({
+        teamId,
+        type: PublishChannelEnum.share,
+        getTeamCanHideShareBrand
+      })
+    ).toEqual({ isShowBrand: true });
+  });
+
+  it('skips entitlement lookup and returns empty config when disabled or non-share', async () => {
+    expect(
+      await getOutLinkBrandCreate({
+        teamId,
+        type: PublishChannelEnum.feishu,
+        getTeamCanHideShareBrand
+      })
+    ).toEqual({});
+
+    brandingEnv.enabled = false;
+    expect(
+      await getOutLinkBrandCreate({
+        teamId,
+        type: PublishChannelEnum.share,
+        getTeamCanHideShareBrand
+      })
+    ).toEqual({});
+    expect(getTeamCanHideShareBrand).not.toHaveBeenCalled();
+  });
 });
 
 describe('getOutLinkBrandUpdate', () => {
