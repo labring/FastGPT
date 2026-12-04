@@ -1,5 +1,6 @@
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { extractStaticModelId } from '@fastgpt/global/common/workflow/model/parse';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { Types, type ClientSession } from '../../common/mongo';
 import { bridgeDbSessionToClientSession } from '../../common/mongo/sessionRun';
@@ -44,9 +45,7 @@ export type DatasetModelReferenceRow = Partial<DatasetModelReferenceFields> & {
 
 const datasetModelReferenceProjection = {
   _id: 1,
-  agentModelId: 1,
-  vlmModelId: 1,
-  vectorModelId: 1
+  ...Object.fromEntries(datasetModelFields.map((field) => [field, 1] as const))
 } as const;
 
 const datasetModelReplacementProjection = {
@@ -65,6 +64,18 @@ const datasetModelReferenceScope = (teamId: string) => ({
 /** 将原始 BSON 或字符串模型 ID 转为供业务匹配使用的字符串。 */
 export const getDatasetStoredModelId = (value: StoredDatasetModelId) =>
   typeof value === 'string' || value instanceof Types.ObjectId ? String(value) : undefined;
+
+/** 将知识库的静态模型槽位归一为稳定模型 ID。 */
+export const getDatasetReferenceId = (value: StoredDatasetModelId): string | undefined => {
+  const id = extractStaticModelId(getDatasetStoredModelId(value));
+  return id ? normalizeEntityId(id) : undefined;
+};
+
+/** 读取知识库所有静态模型槽位的引用。 */
+export const getDatasetReferenceIds = (dataset: DatasetModelReferenceRow): string[] =>
+  datasetModelFields
+    .map((field) => getDatasetReferenceId(dataset[field]))
+    .filter((id) => id !== undefined);
 
 /** 流式读取影响查询所需的模型 ID，按指定 ID 缩小候选集。 */
 export const iterateDatasetModelReferences = ({

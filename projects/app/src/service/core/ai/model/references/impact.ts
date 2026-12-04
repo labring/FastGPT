@@ -1,36 +1,28 @@
-import pLimit from 'p-limit';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import type { AppResourcesType } from '@fastgpt/global/core/app/type';
 import {
   ReplaceableModelTypeSchema,
   type ModelImpactItem
 } from '@fastgpt/global/openapi/core/ai/model/references';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
+import { teamUsesAnyModel } from '@fastgpt/service/core/ai/model/references/orchestration';
+import { getAppResourceModelIds } from '@fastgpt/service/core/app/resource/utils';
 import {
   findPublishedVersionModelResources,
   findTeamPublishedAppPointerPage,
-  iteratePublishedVersionModelResources,
   iterateTeamPublishedVersionIds
 } from '@fastgpt/service/core/app/resourceLookup';
 import {
-  datasetModelSlots,
-  getDatasetStoredModelId,
-  iterateDatasetModelReferences,
-  type DatasetModelReferenceRow
+  getDatasetReferenceId,
+  getDatasetReferenceIds,
+  iterateDatasetModelReferences
 } from '@fastgpt/service/core/dataset/entity';
-import { createReferenceModelLookup, getStaticModelReference } from './reference';
-
-const datasetModelFields = Object.values(datasetModelSlots);
-type DatasetModelIdValue = DatasetModelReferenceRow[(typeof datasetModelFields)[number]];
+import { createReferenceModelLookup } from './reference';
 
 export type PublishedModelReplacementCandidate = {
   appId: string;
   publishedVersionId: string;
 };
-
-export const getDatasetReferenceId = (value: DatasetModelIdValue) =>
-  getStaticModelReference({ modelId: getDatasetStoredModelId(value) })?.modelId;
 
 const versionBatchSize = 1000;
 const appScanPageSize = 500;
@@ -150,82 +142,13 @@ export const hasTeamModelImpact = async ({
     teamId,
     modelIds
   });
-  if (requestedIds?.size === 0) return { exists: false };
-  const requestedIdList = requestedIds && [...requestedIds];
-
-  // 先扫描知识库游标，命中任意一条即关闭游标返回，避免继续扫描应用版本。
-  for await (const dataset of iterateDatasetModelReferences({
+  const exists = await teamUsesAnyModel({
     teamId,
-    modelIds: requestedIdList
-  })) {
-    if (getDatasetReferenceIds(dataset).some(matchesId)) return { exists: true };
-  }
-
-  let found = false;
-  const scanVersionBatch = async (batch: string[]) => {
-    if (found || batch.length === 0) return;
-    for await (const resources of iteratePublishedVersionModelResources({
-      versionIds: batch,
-      modelIds: requestedIdList
-    })) {
-      if (found) return;
-      if (getAppResourceModelIds(resources).some(matchesAppId)) {
-        found = true;
-        return;
-      }
-    }
-  };
-
-  // 流式分批读取发布指针：首批 200 条快速短路探测，未命中再以有界并发扫描后续批次。
-  const probeSize = 200;
-  const limit = pLimit(4);
-  const inFlight = new Set<Promise<void>>();
-  let scanFailure: { error: unknown } | undefined;
-  let probed = false;
-  let pendingBatch: string[] = [];
-
-  const enqueueBatch = async (batch: string[]) => {
-    const task = limit(() => scanVersionBatch(batch))
-      .catch((error: unknown) => {
-        // 读取发布指针时后台批次也可能失败，不能把已完成的失败任务当作未命中。
-        scanFailure ??= { error };
-      })
-      .finally(() => {
-        inFlight.delete(task);
-      });
-    inFlight.add(task);
-    // 限制排队批次数，保证内存占用不随团队规模线性增长。
-    if (inFlight.size >= 4) {
-      await Promise.race(inFlight);
-    }
-  };
-
-  try {
-    for await (const versionId of iterateTeamPublishedVersionIds(teamId)) {
-      if (found || scanFailure) break;
-      pendingBatch.push(versionId);
-      const threshold = probed ? versionBatchSize : probeSize;
-      if (pendingBatch.length < threshold) continue;
-
-      const batch = [...new Set(pendingBatch)];
-      pendingBatch = [];
-      if (!probed) {
-        probed = true;
-        await scanVersionBatch(batch);
-        if (found) break;
-      } else {
-        await enqueueBatch(batch);
-      }
-    }
-    if (!found && !scanFailure && pendingBatch.length > 0) {
-      await enqueueBatch([...new Set(pendingBatch)]);
-    }
-  } finally {
-    await Promise.all(inFlight);
-  }
-
-  if (!found && scanFailure) throw scanFailure.error;
-  return { exists: found };
+    modelIds: requestedIds && [...requestedIds],
+    matchesModelId: matchesId,
+    matchesAppModelId: matchesAppId
+  });
+  return { exists };
 };
 
 /** 按稳定 _id 游标分页读取候选发布应用，每页只加载当页版本的资源快照，避免整团队入内存。 */
@@ -266,17 +189,3 @@ export const forEachPublishedModelReplacementCandidatePage = async ({
     if (apps.length < appScanPageSize) break;
   }
 };
-
-export const getAppResourceModelIds = (resources: AppResourcesType | undefined) =>
-  Array.isArray(resources)
-    ? resources.flatMap((resource) =>
-        resource?.type === 'model' && typeof resource.id === 'string'
-          ? [normalizeEntityId(resource.id)]
-          : []
-      )
-    : [];
-
-const getDatasetReferenceIds = (dataset: DatasetModelReferenceRow) =>
-  datasetModelFields
-    .map((field) => getDatasetReferenceId(dataset[field]))
-    .filter((id) => id !== undefined);

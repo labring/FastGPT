@@ -27,7 +27,10 @@ import {
   createSystemToolResourceKeyCache,
   resolveSelectedToolModelKeysResolver
 } from '@fastgpt/service/core/app/resource/service';
-import { mergeAppResources } from '@fastgpt/service/core/app/resource/utils';
+import {
+  getAppResourceModelIds,
+  mergeAppResources
+} from '@fastgpt/service/core/app/resource/utils';
 import {
   findAppVersionResources,
   findAppVersionWorkflow,
@@ -39,6 +42,7 @@ import { buildDatasetConfigAuditChanges } from '@fastgpt/service/core/dataset/au
 import {
   datasetModelSlots,
   findDatasetModelReplacementRow,
+  getDatasetReferenceId,
   getDatasetStoredModelId,
   iterateDatasetModelReferences,
   iterateDatasetModelReplacementRows,
@@ -58,8 +62,6 @@ import { rebuildDatasetEmbedding } from '@/service/core/dataset/training/rebuild
 import { prepareTeamModelReplacement, type authTeamModelReferences } from './auth';
 import {
   forEachPublishedModelReplacementCandidatePage,
-  getAppResourceModelIds,
-  getDatasetReferenceId,
   type PublishedModelReplacementCandidate
 } from './impact';
 import { rewritePublishedWorkflow, type ModelReplacement } from './rewriteWorkflow';
@@ -616,9 +618,7 @@ const replacePublishedApp = async ({
     if (!version) throw new ReferenceConflictError('Published version was removed');
 
     const nodes = Array.isArray(version.nodes) ? version.nodes : [];
-    const candidateModelIds = new Set(
-      getAppResourceModelIds(version.resources).map(normalizeEntityId)
-    );
+    const candidateModelIds = new Set(getAppResourceModelIds(version.resources));
     const { getSelectedToolModelKeys } = await resolveSelectedToolModelKeysResolver({
       nodes,
       teamId: actor.teamId,
