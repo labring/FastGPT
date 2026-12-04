@@ -1,4 +1,5 @@
 import React from 'react';
+import { useTranslation } from 'next-i18next';
 import { Box, Button, Code, Flex, ModalBody, ModalFooter, Text, VStack } from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import MyTag from '@fastgpt/web/components/common/Tag';
@@ -33,6 +34,8 @@ const DeleteVersionModal = ({
   onClose,
   onConfirm
 }: DeleteVersionModalProps) => {
+  const { t } = useTranslation();
+
   if (!target) return null;
 
   const isLastVersion = target.totalVersions <= 1;
@@ -42,7 +45,7 @@ const DeleteVersionModal = ({
       isOpen={Boolean(target)}
       onClose={isDeleting ? undefined : onClose}
       iconSrc={'common/confirm/deleteTip'}
-      title={'确认删除插件版本'}
+      title={t('marketplace:admin_delete_modal_title')}
       maxW={['92vw', '500px']}
       isCentered
       closeOnOverlayClick={!isDeleting}
@@ -50,9 +53,10 @@ const DeleteVersionModal = ({
       <ModalBody>
         <VStack align={'stretch'} spacing={3.5}>
           <Text fontSize={'sm'} color={'myGray.700'}>
-            即将调用 <Code fontSize={'xs'}>POST /api/admin/pkg/delete</Code> 删除该版本在 MongoDB
-            中的索引记录以及 S3 中对应的 <Code fontSize={'xs'}>.pkg</Code>、manifest
-            和静态资源文件。此操作不可恢复。
+            {t('marketplace:admin_delete_desc_prefix')}{' '}
+            <Code fontSize={'xs'}>POST /api/admin/pkg/delete</Code>{' '}
+            {t('marketplace:admin_delete_desc_middle')} <Code fontSize={'xs'}>.pkg</Code>
+            {t('marketplace:admin_delete_desc_suffix')}
           </Text>
 
           <Box
@@ -65,7 +69,7 @@ const DeleteVersionModal = ({
             <VStack align={'stretch'} spacing={2} fontSize={'xs'}>
               <Flex justifyContent={'space-between'} gap={3}>
                 <Text color={'myGray.500'} flexShrink={0}>
-                  插件名称
+                  {t('marketplace:admin_plugin_name_label')}
                 </Text>
                 <Text fontWeight={'semibold'} color={'myGray.900'} textAlign={'right'}>
                   {target.pluginName}
@@ -73,13 +77,13 @@ const DeleteVersionModal = ({
               </Flex>
               <Flex justifyContent={'space-between'} gap={3} alignItems={'center'}>
                 <Text color={'myGray.500'} flexShrink={0}>
-                  插件 ID
+                  {t('marketplace:admin_plugin_id_label')}
                 </Text>
                 <Code fontSize={'xs'}>{target.pluginId}</Code>
               </Flex>
               <Flex justifyContent={'space-between'} gap={3} alignItems={'center'}>
                 <Text color={'myGray.500'} flexShrink={0}>
-                  目标版本
+                  {t('marketplace:admin_target_version')}
                 </Text>
                 <Flex alignItems={'center'} gap={1.5}>
                   <Code fontSize={'xs'} colorScheme={'red'}>
@@ -87,21 +91,23 @@ const DeleteVersionModal = ({
                   </Code>
                   {target.isLatest && (
                     <MyTag colorSchema={'blue'} type={'borderFill'}>
-                      当前最新
+                      {t('marketplace:admin_label_current_latest')}
                     </MyTag>
                   )}
                 </Flex>
               </Flex>
               <Flex justifyContent={'space-between'} gap={3} alignItems={'center'}>
                 <Text color={'myGray.500'} flexShrink={0}>
-                  类型 / 来源
+                  {t('marketplace:admin_type_and_source')}
                 </Text>
                 <Flex alignItems={'center'} gap={1.5}>
                   <MyTag
                     colorSchema={target.type === 'moderation' ? 'purple' : 'blue'}
                     type={'borderFill'}
                   >
-                    {target.type === 'moderation' ? '内容审核 (moderation)' : '系统工具 (tool)'}
+                    {target.type === 'moderation'
+                      ? t('marketplace:admin_type_moderation_full')
+                      : t('marketplace:admin_type_tool_full')}
                   </MyTag>
                   <MyTag
                     colorSchema={target.source === MarketplaceCommunitySource ? 'green' : 'gray'}
@@ -136,8 +142,9 @@ const DeleteVersionModal = ({
               color={'red.700'}
               fontSize={'xs'}
             >
-              注意：这是该插件在市场中的<strong>唯一版本</strong>
-              ，删除后该插件将从市场列表中完全移除（历史下载统计记录仍保留在数据库）。
+              {t('marketplace:admin_delete_warn_last_prefix')}{' '}
+              <strong>{t('marketplace:admin_delete_warn_last_strong')}</strong>{' '}
+              {t('marketplace:admin_delete_warn_last_suffix')}
             </Box>
           ) : target.isLatest ? (
             <Box
@@ -149,23 +156,22 @@ const DeleteVersionModal = ({
               color={'yellow.800'}
               fontSize={'xs'}
             >
-              注意：删除当前最新版本后，前台市场将自动回退展示剩余最高版本（剩余{' '}
-              {target.totalVersions - 1} 个版本）。
+              {t('marketplace:admin_delete_warn_latest', { count: target.totalVersions - 1 })}
             </Box>
           ) : null}
         </VStack>
       </ModalBody>
       <ModalFooter gap={2}>
         <Button variant={'whiteBase'} onClick={onClose} isDisabled={isDeleting}>
-          取消
+          {t('marketplace:admin_cancel')}
         </Button>
         <Button
           variant={'dangerFill'}
           isLoading={isDeleting}
-          loadingText={'删除中...'}
+          loadingText={t('marketplace:admin_delete_deleting')}
           onClick={() => onConfirm(target)}
         >
-          确认删除 v{target.version}
+          {t('marketplace:admin_delete_confirm_btn', { version: target.version })}
         </Button>
       </ModalFooter>
     </MyModal>

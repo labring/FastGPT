@@ -86,7 +86,7 @@ describe('downloadCount admin stats helpers', () => {
     const [dailyPipeline] = aggregateMock.mock.calls[1] ?? [];
 
     const expectedValidMatch = {
-      toolId: { $type: 'string', $ne: '' },
+      toolId: { $type: 'string', $regex: '^[^/]' },
       $or: [{ type: { $in: ['tool', 'moderation'] } }, { type: { $exists: false } }, { type: null }]
     };
 
@@ -94,7 +94,10 @@ describe('downloadCount admin stats helpers', () => {
       { $match: expectedValidMatch },
       {
         $group: {
-          _id: { type: { $ifNull: ['$type', 'tool'] }, toolId: '$toolId' },
+          _id: {
+            type: { $ifNull: ['$type', 'tool'] },
+            toolId: { $arrayElemAt: [{ $split: ['$toolId', '/'] }, 0] }
+          },
           total: { $sum: '$downloadCount' },
           last7d: {
             $sum: {
@@ -163,7 +166,7 @@ describe('downloadCount admin stats helpers', () => {
     expect(summaryPipeline).toEqual([
       {
         $match: {
-          toolId: 'tool-a',
+          toolId: { $regex: '^tool-a(?:/|$)' },
           $or: [{ type: 'tool' }, { type: { $exists: false } }, { type: null }]
         }
       },
@@ -196,7 +199,7 @@ describe('downloadCount admin stats helpers', () => {
     expect(dailyPipeline).toEqual([
       {
         $match: {
-          toolId: 'tool-a',
+          toolId: { $regex: '^tool-a(?:/|$)' },
           $or: [{ type: 'tool' }, { type: { $exists: false } }, { type: null }],
           time: { $gte: new Date('2026-05-02T00:00:00.000Z') }
         }
@@ -208,6 +211,28 @@ describe('downloadCount admin stats helpers', () => {
         }
       }
     ]);
+  });
+
+  it('escapes regex metacharacters and matches parent/child toolIds without matching sibling prefixes', async () => {
+    aggregateMock.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+
+    const { getPluginDownloadStats } = await import('../../../src/service/downloadCount');
+    await getPluginDownloadStats({
+      pluginId: 'tool.v1+beta',
+      type: 'tool',
+      days: 3,
+      now: new Date('2026-05-03T12:00:00.000Z')
+    });
+
+    const [summaryPipeline] = aggregateMock.mock.calls[0] ?? [];
+    const regexPattern = summaryPipeline[0].$match.toolId.$regex as string;
+    expect(regexPattern).toBe('^tool\\.v1\\+beta(?:/|$)');
+
+    const matcher = new RegExp(regexPattern);
+    expect(matcher.test('tool.v1+beta')).toBe(true);
+    expect(matcher.test('tool.v1+beta/child-search')).toBe(true);
+    expect(matcher.test('tool.v1+beta2')).toBe(false);
+    expect(matcher.test('toolXv1+beta')).toBe(false);
   });
 
   it('matches moderation plugins strictly by type without legacy missing-type records', async () => {
@@ -225,7 +250,7 @@ describe('downloadCount admin stats helpers', () => {
     expect(summaryPipeline[0]).toEqual({
       $match: {
         type: 'moderation',
-        toolId: 'mod-a'
+        toolId: { $regex: '^mod-a(?:/|$)' }
       }
     });
   });

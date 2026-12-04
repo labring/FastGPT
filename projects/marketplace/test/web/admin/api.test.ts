@@ -89,7 +89,7 @@ describe('admin web api client', () => {
     expect(await refreshAdminCache({ token: 'secret-token' })).toEqual({ message: 'ok' });
   });
 
-  it('throws AdminApiError on 401, non-2xx responses, and envelope code >= 400', async () => {
+  it('throws AdminApiError on 401, 409, non-2xx responses, and envelope code >= 400', async () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ code: 401, message: 'Unauthorized' }), {
         status: 401,
@@ -101,6 +101,27 @@ describe('admin web api client', () => {
       name: 'AdminApiError',
       status: 401,
       message: 'Unauthorized'
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: 409, message: 'ETag mismatch' }), {
+        status: 409,
+        headers: { 'content-type': 'application/json' }
+      })
+    );
+    await expect(
+      deleteAdminPluginVersion({
+        token: 'secret-token',
+        pluginId: 'tool-a',
+        version: '1.0.0',
+        source: 'official',
+        type: 'tool',
+        etag: 'stale-etag'
+      })
+    ).rejects.toMatchObject({
+      name: 'AdminApiError',
+      status: 409,
+      message: 'ETag mismatch'
     });
 
     fetchMock.mockResolvedValueOnce(new Response('Bad Gateway', { status: 502 }));
@@ -129,7 +150,7 @@ describe('admin web api client', () => {
     });
   });
 
-  it('wraps non-JSON 200 responses and schema mismatches into readable AdminApiError instead of ZodError', async () => {
+  it('wraps non-JSON 200 responses and schema mismatches into typed AdminApiError codes instead of ZodError', async () => {
     fetchMock.mockResolvedValueOnce(
       new Response('<html><body>SSO Login</body></html>', {
         status: 200,
@@ -139,9 +160,7 @@ describe('admin web api client', () => {
 
     await expect(refreshAdminCache({ token: 'secret-token' })).rejects.toSatisfy(
       (error: unknown) =>
-        error instanceof AdminApiError &&
-        error.status === 200 &&
-        error.message.includes('非 JSON 响应')
+        error instanceof AdminApiError && error.status === 200 && error.code === 'NON_JSON_RESPONSE'
     );
 
     fetchMock.mockResolvedValueOnce(
@@ -155,29 +174,31 @@ describe('admin web api client', () => {
       (error: unknown) =>
         error instanceof AdminApiError &&
         error.status === 200 &&
-        error.message.includes('响应数据格式异常')
+        error.code === 'INVALID_RESPONSE_SCHEMA'
     );
   });
 
-  it('sends POST payload and AbortSignal for deleteAdminPluginVersion and refreshAdminCache', async () => {
+  it('sends POST payload (with optional etag) and AbortSignal for deleteAdminPluginVersion and refreshAdminCache', async () => {
     const controller = new AbortController();
+    const deleteOkResponse = () =>
+      new Response(
+        JSON.stringify({
+          code: 200,
+          data: {
+            pluginId: 'tool-a',
+            version: '1.0.0',
+            source: 'official',
+            type: 'tool',
+            deletedCount: 1,
+            remainingVersions: 0
+          }
+        }),
+        { status: 200 }
+      );
+
     fetchMock
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            code: 200,
-            data: {
-              pluginId: 'tool-a',
-              version: '1.0.0',
-              source: 'official',
-              type: 'tool',
-              deletedCount: 1,
-              remainingVersions: 0
-            }
-          }),
-          { status: 200 }
-        )
-      )
+      .mockResolvedValueOnce(deleteOkResponse())
+      .mockResolvedValueOnce(deleteOkResponse())
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ code: 200, data: { message: 'ok' } }), { status: 200 })
       );
@@ -188,10 +209,36 @@ describe('admin web api client', () => {
       version: '1.0.0',
       source: 'official',
       type: 'tool',
+      etag: 'etag-100',
       signal: controller.signal
     });
 
     expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/admin/pkg/delete', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer secret-token',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        pluginId: 'tool-a',
+        version: '1.0.0',
+        source: 'official',
+        type: 'tool',
+        etag: 'etag-100'
+      }),
+      signal: controller.signal
+    });
+
+    await deleteAdminPluginVersion({
+      token: 'secret-token',
+      pluginId: 'tool-a',
+      version: '1.0.0',
+      source: 'official',
+      type: 'tool',
+      signal: controller.signal
+    });
+
+    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/admin/pkg/delete', {
       method: 'POST',
       headers: {
         Authorization: 'Bearer secret-token',
@@ -207,7 +254,7 @@ describe('admin web api client', () => {
     });
 
     await refreshAdminCache({ token: 'secret-token', signal: controller.signal });
-    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/admin/refresh', {
+    expect(fetchMock).toHaveBeenNthCalledWith(3, '/api/admin/refresh', {
       method: 'POST',
       headers: {
         Authorization: 'Bearer secret-token'

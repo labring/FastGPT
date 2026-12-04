@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { isOfficialToken } from '@/service/auth';
+import { MarketplaceDeleteConflictError } from '@/service/plugin/repo';
 import { deleteMarketplacePkg } from '@/service/tool/delete';
 import {
   DeleteMarketplacePkgBodySchema,
@@ -64,6 +65,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   } catch (error) {
     if (getZodParseErrorInputSource(error)) {
       return sendJson(res, 400, null, 'Invalid request body');
+    }
+    if (error instanceof MarketplaceDeleteConflictError) {
+      return sendJson(res, 409, null, error.message);
     }
 
     return sendJson(

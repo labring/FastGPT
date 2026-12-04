@@ -1,3 +1,4 @@
+import { batchRun } from '@fastgpt/global/common/system/utils';
 import { PluginTextSchema } from '@fastgpt/global/core/plugin/type';
 import {
   MarketplaceCommunitySource,
@@ -52,25 +53,6 @@ const toVersionSummary = (index: MarketplaceToolIndexSchemaType): AdminPluginVer
   updateTime: index.updateTime.toISOString()
 });
 
-const mapWithConcurrency = async <T, R>(
-  items: T[],
-  limit: number,
-  worker: (item: T) => Promise<R>
-): Promise<R[]> => {
-  const results = new Array<R>(items.length);
-  let cursor = 0;
-
-  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (cursor < items.length) {
-      const index = cursor++;
-      results[index] = await worker(items[index]);
-    }
-  });
-
-  await Promise.all(runners);
-  return results;
-};
-
 /**
  * 聚合管理后台插件列表与全局概览统计。
  * 直接读取数据库全量版本索引（绕过前台 10 分钟缓存），并按受限并发加载各插件最新版本的 manifest。
@@ -98,10 +80,10 @@ export const getAdminPluginList = async (): Promise<AdminPluginsListResponse> =>
   );
 
   // 2. 按最新版本加载 manifest 摘要；单个异常不阻塞整页管理列表。
-  const list = await mapWithConcurrency<MarketplaceToolIndexSchemaType[], AdminPluginListItem>(
-    groups,
-    MANIFEST_FETCH_CONCURRENCY,
-    async (sortedIndexes) => {
+  const list = await batchRun<MarketplaceToolIndexSchemaType[], AdminPluginListItem>({
+    arr: groups,
+    batchSize: MANIFEST_FETCH_CONCURRENCY,
+    fn: async (sortedIndexes) => {
       const latestIndex = sortedIndexes[0];
       const versions = sortedIndexes.map(toVersionSummary);
       const sources = Array.from(new Set(versions.map((item) => item.source)));
@@ -193,7 +175,7 @@ export const getAdminPluginList = async (): Promise<AdminPluginsListResponse> =>
         };
       }
     }
-  );
+  });
 
   // 3. 默认按下载量降序，其次最近更新时间降序，最后插件 ID 升序。
   list.sort((a, b) => {

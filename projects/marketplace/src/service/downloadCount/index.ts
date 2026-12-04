@@ -164,9 +164,12 @@ const buildDownloadWindows = ({ days = 30, now = new Date() }: { days?: number; 
   };
 };
 
-// 兼容历史缺失 type 字段的记录（在仅支持 tool 时期写入），同时避免全站汇总与日趋势过滤口径不一致。
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// 兼容历史缺失 type 字段的记录（在仅支持 tool 时期写入），同时排除空串与 `/` 开头的异常 ID，
+// 避免全站汇总、单插件归并与日趋势过滤口径不一致。
 const buildAdminValidRecordMatch = () => ({
-  toolId: { $type: 'string', $ne: '' },
+  toolId: { $type: 'string', $regex: '^[^/]' },
   $or: [
     { type: { $in: [...SUPPORTED_PLUGIN_TYPES] } },
     { type: { $exists: false } },
@@ -174,16 +177,25 @@ const buildAdminValidRecordMatch = () => ({
   ]
 });
 
-const buildPluginRecordMatch = ({ pluginId, type }: { pluginId: string; type: AdminPluginType }) =>
-  type === 'tool'
+// 工具集子工具下载计数按 `parentId/childId` 写入，按单插件汇总与日趋势时需统一归并父插件及其子工具。
+const buildPluginRecordMatch = ({
+  pluginId,
+  type
+}: {
+  pluginId: string;
+  type: AdminPluginType;
+}) => {
+  const toolIdMatch = { $regex: `^${escapeRegExp(pluginId)}(?:/|$)` };
+  return type === 'tool'
     ? {
-        toolId: pluginId,
+        toolId: toolIdMatch,
         $or: [{ type: 'tool' }, { type: { $exists: false } }, { type: null }]
       }
     : {
         type,
-        toolId: pluginId
+        toolId: toolIdMatch
       };
+};
 
 const aggregateDailyCounts = async ({
   match,
@@ -285,7 +297,11 @@ export const getAdminDownloadStats = async ({
       },
       {
         $group: {
-          _id: { type: { $ifNull: ['$type', 'tool'] }, toolId: '$toolId' },
+          _id: {
+            type: { $ifNull: ['$type', 'tool'] },
+            // 将 `parentId/childId` 子工具下载记录统一归并到父插件维度。
+            toolId: { $arrayElemAt: [{ $split: ['$toolId', '/'] }, 0] }
+          },
           total: { $sum: '$downloadCount' },
           last7d: {
             $sum: {

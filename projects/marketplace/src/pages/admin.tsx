@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { GetServerSidePropsContext } from 'next';
 import Head from 'next/head';
 import { useRouter } from 'next/router';
+import { useTranslation } from 'next-i18next';
 import {
   Box,
   Button,
@@ -29,6 +31,8 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTag from '@fastgpt/web/components/common/Tag';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useToast } from '@fastgpt/web/hooks/useToast';
+import { formatFileSize } from '@fastgpt/global/common/file/tools';
+import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 import {
   MarketplaceCommunitySource,
   MarketplaceOfficialSource
@@ -54,16 +58,18 @@ import DownloadChart from '@/web/admin/DownloadChart';
 import PluginDetailDrawer from '@/web/admin/PluginDetailDrawer';
 import {
   extractLocalizedText,
-  formatBytes,
-  formatDateTime,
   formatNumber,
   getSearchableText,
   isSortOption,
   readSessionStorage,
+  reconcilePluginDetailAfterDelete,
+  reconcilePluginsListAfterDelete,
   removeSessionStorage,
   writeSessionStorage,
   type SortOption
 } from '@/web/admin/utils';
+import I18nLngSelector from '@/web/common/Select/I18nLngSelector';
+import { serviceSideProps } from '@/web/common/i18n/utils';
 
 const ADMIN_TOKEN_STORAGE_KEY = 'fastgpt_marketplace_admin_token';
 
@@ -115,6 +121,7 @@ const KpiCard = ({
 );
 
 const MarketplaceAdminPage = () => {
+  const { t, i18n } = useTranslation();
   const router = useRouter();
   const basePath = router.basePath || '';
   const { toast } = useToast();
@@ -155,6 +162,7 @@ const MarketplaceAdminPage = () => {
   const deleteAbortRef = useRef<AbortController | null>(null);
   const loginAbortRef = useRef<AbortController | null>(null);
   const selectedPluginRef = useRef<SelectedPluginState | null>(null);
+  const pluginsDataRef = useRef<AdminPluginsListResponse | null>(null);
   const sessionEpochRef = useRef(0);
   const isAuthenticatingRef = useRef(false);
 
@@ -162,6 +170,38 @@ const MarketplaceAdminPage = () => {
     selectedPluginRef.current = next;
     setSelectedPlugin(next);
   }, []);
+
+  const updatePluginsData = useCallback(
+    (
+      next:
+        | AdminPluginsListResponse
+        | null
+        | ((prev: AdminPluginsListResponse | null) => AdminPluginsListResponse | null)
+    ) => {
+      setPluginsData((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next;
+        pluginsDataRef.current = resolved;
+        return resolved;
+      });
+    },
+    []
+  );
+
+  const resolveApiErrorMessage = useCallback(
+    (error: unknown, fallback: string) => {
+      if (error instanceof AdminApiError) {
+        if (error.code === 'NON_JSON_RESPONSE') {
+          return t('marketplace:admin_err_non_json_response');
+        }
+        if (error.code === 'INVALID_RESPONSE_SCHEMA') {
+          return t('marketplace:admin_err_invalid_response_schema');
+        }
+        return error.message || fallback;
+      }
+      return error instanceof Error ? error.message : fallback;
+    },
+    [t]
+  );
 
   const clearSession = useCallback(
     (message?: string) => {
@@ -173,7 +213,7 @@ const MarketplaceAdminPage = () => {
       deleteAbortRef.current?.abort();
       removeSessionStorage(ADMIN_TOKEN_STORAGE_KEY);
       setToken('');
-      setPluginsData(null);
+      updatePluginsData(null);
       setIsLoadingList(false);
       setIsRefreshingCache(false);
       setIsLoadingDetail(false);
@@ -184,22 +224,22 @@ const MarketplaceAdminPage = () => {
       setDeleteTarget(null);
       setAuthError(message ?? null);
     },
-    [updateSelectedPlugin]
+    [updatePluginsData, updateSelectedPlugin]
   );
 
   const handleUnauthorizedError = useCallback(
-    (error: unknown, message = 'Token 已失效，请重新登录。') => {
+    (error: unknown, message?: string) => {
       if (error instanceof AdminApiError && error.status === 401) {
-        clearSession(message);
+        clearSession(message ?? t('marketplace:admin_token_expired'));
         return true;
       }
       return false;
     },
-    [clearSession]
+    [clearSession, t]
   );
 
   const loadPlugins = useCallback(
-    async (activeToken: string) => {
+    async (activeToken: string, options?: { silent?: boolean }) => {
       const epoch = sessionEpochRef.current;
       listAbortRef.current?.abort();
       const controller = new AbortController();
@@ -213,18 +253,20 @@ const MarketplaceAdminPage = () => {
           signal: controller.signal
         });
         if (controller.signal.aborted || sessionEpochRef.current !== epoch) return null;
-        setPluginsData(result);
+        updatePluginsData(result);
         setAuthError(null);
         return result;
       } catch (error) {
         if (controller.signal.aborted || sessionEpochRef.current !== epoch) return null;
-        if (handleUnauthorizedError(error, 'Token 无效或已失效，请重新输入服务端 AUTH_TOKEN。')) {
+        if (handleUnauthorizedError(error, t('marketplace:admin_token_invalid'))) {
           return null;
         }
-        toast({
-          status: 'error',
-          title: error instanceof Error ? error.message : '加载插件列表失败'
-        });
+        if (!options?.silent) {
+          toast({
+            status: 'error',
+            title: resolveApiErrorMessage(error, t('marketplace:admin_load_plugins_failed'))
+          });
+        }
         return null;
       } finally {
         if (listAbortRef.current === controller) {
@@ -232,7 +274,7 @@ const MarketplaceAdminPage = () => {
         }
       }
     },
-    [basePath, handleUnauthorizedError, toast]
+    [basePath, handleUnauthorizedError, resolveApiErrorMessage, t, toast, updatePluginsData]
   );
 
   // 页面初始化：尝试从 sessionStorage 恢复 token，并拉取标签字典
@@ -280,7 +322,7 @@ const MarketplaceAdminPage = () => {
 
     const trimmed = tokenInput.trim();
     if (!trimmed) {
-      setAuthError('请输入 AUTH_TOKEN');
+      setAuthError(t('marketplace:admin_auth_token_required'));
       return;
     }
 
@@ -302,18 +344,18 @@ const MarketplaceAdminPage = () => {
       sessionEpochRef.current += 1;
       writeSessionStorage(ADMIN_TOKEN_STORAGE_KEY, trimmed);
       setToken(trimmed);
-      setPluginsData(result);
+      updatePluginsData(result);
       setTokenInput('');
       toast({
         status: 'success',
-        title: `已连接管理后台，共 ${result.summary.totalPlugins} 个插件`
+        title: t('marketplace:admin_auth_connected', { count: result.summary.totalPlugins })
       });
     } catch (error) {
       if (controller.signal.aborted) return;
       if (error instanceof AdminApiError && error.status === 401) {
-        setAuthError('AUTH_TOKEN 校验失败（401 Unauthorized），请核对服务端配置。');
+        setAuthError(t('marketplace:admin_auth_failed_401'));
       } else {
-        setAuthError(error instanceof Error ? error.message : '连接管理后台失败');
+        setAuthError(resolveApiErrorMessage(error, t('marketplace:admin_auth_connect_failed')));
       }
     } finally {
       isAuthenticatingRef.current = false;
@@ -357,14 +399,14 @@ const MarketplaceAdminPage = () => {
       } catch (error) {
         if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
         if (handleUnauthorizedError(error)) return;
-        setDetailError(error instanceof Error ? error.message : '加载插件详情失败');
+        setDetailError(resolveApiErrorMessage(error, t('marketplace:admin_detail_load_failed')));
       } finally {
         if (detailAbortRef.current === controller) {
           setIsLoadingDetail(false);
         }
       }
     },
-    [basePath, handleUnauthorizedError]
+    [basePath, handleUnauthorizedError, resolveApiErrorMessage, t]
   );
 
   const handleOpenDetail = useCallback(
@@ -431,7 +473,7 @@ const MarketplaceAdminPage = () => {
       if (refreshed) {
         toast({
           status: 'success',
-          title: '已刷新市场缓存并同步最新数据'
+          title: t('marketplace:admin_cache_refreshed')
         });
       }
     } catch (error) {
@@ -439,7 +481,7 @@ const MarketplaceAdminPage = () => {
       if (handleUnauthorizedError(error)) return;
       toast({
         status: 'error',
-        title: error instanceof Error ? error.message : '刷新缓存失败'
+        title: resolveApiErrorMessage(error, t('marketplace:admin_cache_refresh_failed'))
       });
     } finally {
       if (refreshAbortRef.current === controller) {
@@ -464,17 +506,14 @@ const MarketplaceAdminPage = () => {
         version: target.version,
         source: target.source,
         type: target.type,
+        etag: target.etag,
         signal: controller.signal
       });
       if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
 
-      toast({
-        status: 'success',
-        title: `已删除 ${target.pluginId}@${target.version}`
-      });
       setDeleteTarget(null);
 
-      const refreshed = await loadPlugins(token);
+      const refreshed = await loadPlugins(token, { silent: true });
       if (sessionEpochRef.current !== epoch) return;
 
       // 从 ref 读取最新选中的插件，避免异步刷新期间用户关闭或切换抽屉导致状态竞态。
@@ -485,12 +524,43 @@ const MarketplaceAdminPage = () => {
         currentSelected.type === target.type;
 
       if (!refreshed) {
-        // 列表刷新被中止或瞬时失败时，若抽屉仍停留在被删插件上则安全关闭，避免用户对已删版本重复发起删除。
-        if (isViewingDeletedPlugin) {
-          handleCloseDetail();
+        // 列表刷新瞬时失败时，基于本地状态精确移除已删版本并重算概览统计，避免列表残留过期版本。
+        const currentList = pluginsDataRef.current;
+        const reconciledList = currentList
+          ? reconcilePluginsListAfterDelete({ data: currentList, target })
+          : null;
+        if (reconciledList) {
+          updatePluginsData(reconciledList);
         }
+
+        if (isViewingDeletedPlugin) {
+          const remaining = reconciledList?.list.find(
+            (item) => item.pluginId === target.pluginId && item.type === target.type
+          );
+          if (!remaining || currentSelected.version === target.version) {
+            handleCloseDetail();
+          } else {
+            setPluginDetail((prev) => reconcilePluginDetailAfterDelete({ detail: prev, target }));
+          }
+        }
+
+        toast({
+          status: 'warning',
+          title: t('marketplace:admin_delete_sync_failed', {
+            pluginId: target.pluginId,
+            version: target.version
+          })
+        });
         return;
       }
+
+      toast({
+        status: 'success',
+        title: t('marketplace:admin_delete_success', {
+          pluginId: target.pluginId,
+          version: target.version
+        })
+      });
 
       if (isViewingDeletedPlugin) {
         const remaining = refreshed.list.find(
@@ -520,9 +590,37 @@ const MarketplaceAdminPage = () => {
     } catch (error) {
       if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
       if (handleUnauthorizedError(error)) return;
+
+      // 目标版本在确认删除前已被重新发布（ETag 不匹配）：关闭陈旧弹窗并同步最新列表与抽屉。
+      if (error instanceof AdminApiError && error.status === 409) {
+        setDeleteTarget(null);
+        toast({
+          status: 'warning',
+          title: t('marketplace:admin_delete_etag_conflict', {
+            pluginId: target.pluginId,
+            version: target.version
+          })
+        });
+        const currentSelected = selectedPluginRef.current;
+        void loadPlugins(token);
+        if (
+          currentSelected &&
+          currentSelected.pluginId === target.pluginId &&
+          currentSelected.type === target.type
+        ) {
+          void loadPluginDetail({
+            activeToken: token,
+            pluginId: currentSelected.pluginId,
+            type: currentSelected.type,
+            version: currentSelected.version
+          });
+        }
+        return;
+      }
+
       toast({
         status: 'error',
-        title: error instanceof Error ? error.message : '删除插件版本失败'
+        title: resolveApiErrorMessage(error, t('marketplace:admin_delete_failed'))
       });
     } finally {
       if (deleteAbortRef.current === controller) {
@@ -537,23 +635,23 @@ const MarketplaceAdminPage = () => {
         await navigator.clipboard.writeText(text);
         toast({
           status: 'success',
-          title: `已复制 ${label}`
+          title: t('marketplace:admin_copied', { label })
         });
       } catch {
         toast({
           status: 'error',
-          title: '复制失败，请手动选中复制'
+          title: t('marketplace:admin_copy_failed')
         });
       }
     },
-    [toast]
+    [t, toast]
   );
 
   const sourceFilterOptions = useMemo(() => {
     const baseOptions: Array<{ value: SourceFilter; label: string }> = [
-      { value: 'all', label: '全部来源' },
-      { value: MarketplaceOfficialSource, label: '官方' },
-      { value: MarketplaceCommunitySource, label: '社区' }
+      { value: 'all', label: t('marketplace:admin_all_sources') },
+      { value: MarketplaceOfficialSource, label: t('marketplace:admin_source_official') },
+      { value: MarketplaceCommunitySource, label: t('marketplace:admin_source_community') }
     ];
     const known = new Set(baseOptions.map((opt) => opt.value));
     const extras = new Set<string>();
@@ -572,7 +670,7 @@ const MarketplaceAdminPage = () => {
         .sort()
         .map((source) => ({ value: source, label: source }))
     ];
-  }, [pluginsData?.list]);
+  }, [pluginsData?.list, t]);
 
   const effectiveSourceFilter = useMemo(
     () =>
@@ -642,7 +740,7 @@ const MarketplaceAdminPage = () => {
     return (
       <>
         <Head>
-          <title>Marketplace 管理台</title>
+          <title>{t('marketplace:admin_page_title')}</title>
         </Head>
         <Flex minH={'100vh'} alignItems={'center'} justifyContent={'center'} bg={'#F7F8FA'}>
           <VStack spacing={3}>
@@ -659,9 +757,19 @@ const MarketplaceAdminPage = () => {
     return (
       <>
         <Head>
-          <title>Marketplace 管理台 · 身份验证</title>
+          <title>{t('marketplace:admin_auth_page_title')}</title>
         </Head>
-        <Flex minH={'100vh'} alignItems={'center'} justifyContent={'center'} bg={'#F7F8FA'} px={4}>
+        <Flex
+          minH={'100vh'}
+          alignItems={'center'}
+          justifyContent={'center'}
+          bg={'#F7F8FA'}
+          px={4}
+          position={'relative'}
+        >
+          <Box position={'absolute'} top={5} right={6}>
+            <I18nLngSelector />
+          </Box>
           <Box
             w={'full'}
             maxW={'440px'}
@@ -687,10 +795,10 @@ const MarketplaceAdminPage = () => {
               </Flex>
               <Box>
                 <Text fontSize={'lg'} fontWeight={'bold'} color={'myGray.900'}>
-                  Marketplace 管理台
+                  {t('marketplace:admin_page_title')}
                 </Text>
                 <Text fontSize={'xs'} color={'myGray.500'}>
-                  输入官方管理令牌（AUTH_TOKEN）以查看与管理插件
+                  {t('marketplace:admin_auth_subtitle')}
                 </Text>
               </Box>
             </Flex>
@@ -704,7 +812,7 @@ const MarketplaceAdminPage = () => {
                   <InputGroup size={'md'}>
                     <Input
                       type={showToken ? 'text' : 'password'}
-                      placeholder={'请输入环境变量 AUTH_TOKEN'}
+                      placeholder={t('marketplace:admin_auth_token_placeholder')}
                       value={tokenInput}
                       onChange={(e) => setTokenInput(e.target.value)}
                       isDisabled={isAuthenticating}
@@ -719,7 +827,9 @@ const MarketplaceAdminPage = () => {
                         variant={'ghost'}
                         onClick={() => setShowToken((prev) => !prev)}
                       >
-                        {showToken ? '隐藏' : '显示'}
+                        {showToken
+                          ? t('marketplace:admin_auth_hide')
+                          : t('marketplace:admin_auth_show')}
                       </Button>
                     </InputRightElement>
                   </InputGroup>
@@ -746,17 +856,17 @@ const MarketplaceAdminPage = () => {
                   w={'full'}
                   h={'40px'}
                   isLoading={isAuthenticating}
-                  loadingText={'验证中...'}
+                  loadingText={t('marketplace:admin_auth_submitting')}
                 >
-                  验证并进入管理台
+                  {t('marketplace:admin_auth_submit')}
                 </Button>
 
                 <Flex justifyContent={'space-between'} alignItems={'center'} pt={1}>
                   <Text fontSize={'11px'} color={'myGray.400'}>
-                    令牌仅保存在当前标签页 sessionStorage
+                    {t('marketplace:admin_auth_session_note')}
                   </Text>
                   <Button as={'a'} href={homeUrl} size={'xs'} variant={'ghost'}>
-                    返回市场前台
+                    {t('marketplace:admin_auth_back_to_marketplace')}
                   </Button>
                 </Flex>
               </VStack>
@@ -770,18 +880,23 @@ const MarketplaceAdminPage = () => {
   const summary = pluginsData?.summary;
   const versionSourceSubText = summary
     ? [
-        `官方 ${summary.officialVersionCount}`,
-        `社区 ${summary.communityVersionCount}`,
-        summary.otherVersionCount > 0 ? `其他 ${summary.otherVersionCount}` : null
+        t('marketplace:admin_source_official_count', { count: summary.officialVersionCount }),
+        t('marketplace:admin_source_community_count', { count: summary.communityVersionCount }),
+        summary.otherVersionCount > 0
+          ? t('marketplace:admin_source_other_count', { count: summary.otherVersionCount })
+          : null
       ]
         .filter(Boolean)
         .join(' · ')
-    : '官方 0 · 社区 0';
+    : [
+        t('marketplace:admin_source_official_count', { count: 0 }),
+        t('marketplace:admin_source_community_count', { count: 0 })
+      ].join(' · ');
 
   return (
     <>
       <Head>
-        <title>Marketplace 管理台</title>
+        <title>{t('marketplace:admin_page_title')}</title>
       </Head>
 
       <Box minH={'100vh'} bg={'#F7F8FA'} pb={12}>
@@ -821,21 +936,24 @@ const MarketplaceAdminPage = () => {
               <Box>
                 <Flex alignItems={'center'} gap={2}>
                   <Text fontSize={'md'} fontWeight={'bold'} color={'myGray.900'}>
-                    Marketplace 管理控制台
+                    {t('marketplace:admin_console_title')}
                   </Text>
                   <MyTag colorSchema={'blue'} type={'borderFill'}>
-                    Admin
+                    {t('marketplace:admin_badge_admin')}
                   </MyTag>
                 </Flex>
                 <Text fontSize={'11px'} color={'myGray.500'}>
                   {pluginsData?.generatedAt
-                    ? `数据快照：${formatDateTime(pluginsData.generatedAt)}`
-                    : '实时读取数据库全量版本索引与下载统计'}
+                    ? t('marketplace:admin_snapshot_time', {
+                        time: formatTime2YMDHM(Date.parse(pluginsData.generatedAt)) || '-'
+                      })
+                    : t('marketplace:admin_console_subtitle')}
                 </Text>
               </Box>
             </Flex>
 
             <Flex alignItems={'center'} gap={2} flexWrap={'wrap'}>
+              <I18nLngSelector />
               <Button
                 size={'sm'}
                 variant={'whiteBase'}
@@ -843,7 +961,7 @@ const MarketplaceAdminPage = () => {
                 leftIcon={<MyIcon name={'common/refreshLight'} w={'14px'} />}
                 onClick={() => void loadPlugins(token)}
               >
-                重新拉取
+                {t('marketplace:admin_reload_list')}
               </Button>
               <Button
                 size={'sm'}
@@ -852,13 +970,13 @@ const MarketplaceAdminPage = () => {
                 leftIcon={<MyIcon name={'common/retryLight'} w={'14px'} />}
                 onClick={() => void handleRefreshCache()}
               >
-                刷新前台缓存
+                {t('marketplace:admin_refresh_cache')}
               </Button>
               <Button as={'a'} href={homeUrl} size={'sm'} variant={'whiteBase'}>
-                打开前台市场
+                {t('marketplace:admin_open_storefront')}
               </Button>
               <Button size={'sm'} variant={'whiteDanger'} onClick={() => clearSession()}>
-                退出登录
+                {t('marketplace:admin_logout')}
               </Button>
             </Flex>
           </Flex>
@@ -870,25 +988,30 @@ const MarketplaceAdminPage = () => {
           <Grid templateColumns={['1fr', '1fr', '1.15fr 1fr']} gap={4} alignItems={'stretch'}>
             <Grid templateColumns={['repeat(2, 1fr)', 'repeat(2, 1fr)']} gap={3.5}>
               <KpiCard
-                label={'插件总数'}
-                value={formatNumber(summary?.totalPlugins ?? 0)}
-                subText={`系统工具 ${summary?.toolCount ?? 0} · 内容审核 ${summary?.moderationCount ?? 0}`}
+                label={t('marketplace:admin_kpi_total_plugins')}
+                value={formatNumber(summary?.totalPlugins ?? 0, i18n.language)}
+                subText={t('marketplace:admin_kpi_total_plugins_sub', {
+                  tools: summary?.toolCount ?? 0,
+                  moderation: summary?.moderationCount ?? 0
+                })}
               />
               <KpiCard
-                label={'已发布版本数'}
-                value={formatNumber(summary?.totalVersions ?? 0)}
+                label={t('marketplace:admin_kpi_total_versions')}
+                value={formatNumber(summary?.totalVersions ?? 0, i18n.language)}
                 subText={versionSourceSubText}
               />
               <KpiCard
-                label={'累计总下载量'}
-                value={formatNumber(summary?.totalDownloads ?? 0)}
-                subText={`近 30 天 ${formatNumber(summary?.downloads30d ?? 0)} 次（含已下架插件历史）`}
+                label={t('marketplace:admin_kpi_total_downloads')}
+                value={formatNumber(summary?.totalDownloads ?? 0, i18n.language)}
+                subText={t('marketplace:admin_kpi_total_downloads_sub', {
+                  count: formatNumber(summary?.downloads30d ?? 0, i18n.language)
+                })}
                 accent={'primary.600'}
               />
               <KpiCard
-                label={'近 7 天下载量'}
-                value={formatNumber(summary?.downloads7d ?? 0)}
-                subText={'包含工具与内容审核全部下载'}
+                label={t('marketplace:admin_kpi_downloads_7d')}
+                value={formatNumber(summary?.downloads7d ?? 0, i18n.language)}
+                subText={t('marketplace:admin_kpi_downloads_7d_sub')}
               />
             </Grid>
 
@@ -905,8 +1028,8 @@ const MarketplaceAdminPage = () => {
               <DownloadChart
                 data={summary?.dailyDownloads ?? []}
                 height={138}
-                title={'全站近 30 天下载趋势'}
-                subtitle={'按 UTC 自然日汇总，悬停柱条查看单日下载量'}
+                title={t('marketplace:admin_global_trend_title')}
+                subtitle={t('marketplace:admin_global_trend_subtitle')}
               />
             </Box>
           </Grid>
@@ -937,7 +1060,7 @@ const MarketplaceAdminPage = () => {
                   <Input
                     bg={'myGray.50'}
                     borderRadius={'md'}
-                    placeholder={'搜索插件 ID、名称、作者、版本号...'}
+                    placeholder={t('marketplace:admin_search_placeholder')}
                     value={searchText}
                     onChange={(e) => setSearchText(e.target.value)}
                   />
@@ -948,7 +1071,7 @@ const MarketplaceAdminPage = () => {
                         variant={'ghost'}
                         minW={'auto'}
                         px={1}
-                        aria-label={'清空搜索'}
+                        aria-label={t('marketplace:admin_clear_search')}
                         onClick={() => setSearchText('')}
                       >
                         <MyIcon name={'common/closeLight'} w={'12px'} color={'myGray.500'} />
@@ -967,9 +1090,9 @@ const MarketplaceAdminPage = () => {
                 >
                   {(
                     [
-                      { value: 'all', label: '全部类型' },
-                      { value: 'tool', label: '系统工具' },
-                      { value: 'moderation', label: '内容审核' }
+                      { value: 'all', label: t('marketplace:admin_all_types') },
+                      { value: 'tool', label: t('marketplace:tab_system_tool') },
+                      { value: 'moderation', label: t('marketplace:tab_moderation') }
                     ] as const
                   ).map((option) => (
                     <Button
@@ -1025,14 +1148,17 @@ const MarketplaceAdminPage = () => {
                   color={'myGray.500'}
                   sx={{ fontVariantNumeric: 'tabular-nums' }}
                 >
-                  显示 {filteredPlugins.length} / {pluginsData?.list.length ?? 0} 个插件
+                  {t('marketplace:admin_list_count', {
+                    filtered: filteredPlugins.length,
+                    total: pluginsData?.list.length ?? 0
+                  })}
                 </Text>
                 <Select
                   size={'sm'}
-                  w={'155px'}
+                  w={'175px'}
                   bg={'white'}
                   fontSize={'xs'}
-                  aria-label={'排序方式'}
+                  aria-label={t('marketplace:admin_sort_aria')}
                   value={sortBy}
                   onChange={(e) => {
                     if (isSortOption(e.target.value)) {
@@ -1040,11 +1166,11 @@ const MarketplaceAdminPage = () => {
                     }
                   }}
                 >
-                  <option value={'downloads'}>按总下载量排序</option>
-                  <option value={'downloads7d'}>按近 7 天热度排序</option>
-                  <option value={'updated'}>按最近更新排序</option>
-                  <option value={'versions'}>按版本数排序</option>
-                  <option value={'pluginId'}>按插件 ID 排序</option>
+                  <option value={'downloads'}>{t('marketplace:admin_sort_downloads')}</option>
+                  <option value={'downloads7d'}>{t('marketplace:admin_sort_downloads7d')}</option>
+                  <option value={'updated'}>{t('marketplace:admin_sort_updated')}</option>
+                  <option value={'versions'}>{t('marketplace:admin_sort_versions')}</option>
+                  <option value={'pluginId'}>{t('marketplace:admin_sort_plugin_id')}</option>
                 </Select>
               </Flex>
             </Flex>
@@ -1058,7 +1184,7 @@ const MarketplaceAdminPage = () => {
               </VStack>
             ) : filteredPlugins.length === 0 ? (
               <Box py={12}>
-                <EmptyTip text={'没有找到匹配的插件'} />
+                <EmptyTip text={t('marketplace:admin_empty_plugins')} />
               </Box>
             ) : (
               <TableContainer>
@@ -1066,36 +1192,42 @@ const MarketplaceAdminPage = () => {
                   <Thead bg={'myGray.50'}>
                     <Tr>
                       <Th textTransform={'none'} py={3}>
-                        插件信息
+                        {t('marketplace:admin_plugin_info_col')}
                       </Th>
                       <Th textTransform={'none'} py={3}>
-                        类型
+                        {t('marketplace:admin_type_col')}
                       </Th>
                       <Th textTransform={'none'} py={3}>
-                        来源
+                        {t('marketplace:admin_source_col')}
                       </Th>
                       <Th textTransform={'none'} py={3}>
-                        版本
+                        {t('marketplace:admin_version_col')}
                       </Th>
                       <Th textTransform={'none'} py={3} isNumeric>
-                        下载量
+                        {t('marketplace:admin_downloads_col')}
                       </Th>
                       <Th textTransform={'none'} py={3} isNumeric>
-                        包大小
+                        {t('marketplace:admin_pkg_size_col')}
                       </Th>
                       <Th textTransform={'none'} py={3}>
-                        最近更新
+                        {t('marketplace:admin_updated_col')}
                       </Th>
                       <Th textTransform={'none'} py={3} isNumeric>
-                        操作
+                        {t('marketplace:admin_action_col')}
                       </Th>
                     </Tr>
                   </Thead>
                   <Tbody>
                     {filteredPlugins.map((item) => {
                       const pluginName =
-                        extractLocalizedText({ value: item.name }) || item.pluginId;
-                      const pluginDesc = extractLocalizedText({ value: item.description });
+                        extractLocalizedText({
+                          value: item.name,
+                          preferredLocale: i18n.language
+                        }) || item.pluginId;
+                      const pluginDesc = extractLocalizedText({
+                        value: item.description,
+                        preferredLocale: i18n.language
+                      });
                       const latestVersionMeta = item.versions[0];
 
                       return (
@@ -1127,7 +1259,9 @@ const MarketplaceAdminPage = () => {
                                   </MyTooltip>
                                   {item.isToolset && (
                                     <MyTag colorSchema={'cyan'} type={'borderFill'} flexShrink={0}>
-                                      {item.childCount} 子工具
+                                      {t('marketplace:admin_child_tools_count', {
+                                        count: item.childCount
+                                      })}
                                     </MyTag>
                                   )}
                                   {item.hasSecret && (
@@ -1136,14 +1270,14 @@ const MarketplaceAdminPage = () => {
                                       type={'borderFill'}
                                       flexShrink={0}
                                     >
-                                      需密钥
+                                      {t('marketplace:admin_needs_secret')}
                                     </MyTag>
                                   )}
                                   {item.manifestLoadError && (
                                     <MyTooltip label={item.manifestLoadError}>
                                       <Box flexShrink={0}>
                                         <MyTag colorSchema={'red'} type={'borderFill'}>
-                                          Manifest 异常
+                                          {t('marketplace:admin_manifest_error_tag')}
                                         </MyTag>
                                       </Box>
                                     </MyTooltip>
@@ -1190,7 +1324,9 @@ const MarketplaceAdminPage = () => {
                               colorSchema={item.type === 'moderation' ? 'purple' : 'blue'}
                               type={'borderFill'}
                             >
-                              {item.type === 'moderation' ? '内容审核' : '系统工具'}
+                              {item.type === 'moderation'
+                                ? t('marketplace:tab_moderation')
+                                : t('marketplace:tab_system_tool')}
                             </MyTag>
                           </Td>
 
@@ -1206,7 +1342,9 @@ const MarketplaceAdminPage = () => {
                               </MyTag>
                               {item.sources.length > 1 && (
                                 <Text fontSize={'10px'} color={'myGray.500'}>
-                                  含 {item.sources.join('/')}
+                                  {t('marketplace:admin_includes_sources', {
+                                    sources: item.sources.join('/')
+                                  })}
                                 </Text>
                               )}
                             </Flex>
@@ -1218,7 +1356,9 @@ const MarketplaceAdminPage = () => {
                                 v{item.latestVersion}
                               </Code>
                               <MyTag colorSchema={'gray'} type={'borderFill'}>
-                                {item.versionCount} 版本
+                                {t('marketplace:admin_version_count_tag', {
+                                  count: item.versionCount
+                                })}
                               </MyTag>
                             </Flex>
                           </Td>
@@ -1230,14 +1370,14 @@ const MarketplaceAdminPage = () => {
                               color={'myGray.900'}
                               sx={{ fontVariantNumeric: 'tabular-nums' }}
                             >
-                              {formatNumber(item.downloadCount)}
+                              {formatNumber(item.downloadCount, i18n.language)}
                             </Text>
                             <Text
                               fontSize={'11px'}
                               color={item.downloads7d > 0 ? 'primary.600' : 'myGray.400'}
                               sx={{ fontVariantNumeric: 'tabular-nums' }}
                             >
-                              7d +{formatNumber(item.downloads7d)}
+                              7d +{formatNumber(item.downloads7d, i18n.language)}
                             </Text>
                           </Td>
 
@@ -1249,12 +1389,12 @@ const MarketplaceAdminPage = () => {
                             fontFamily={'mono'}
                             color={'myGray.600'}
                           >
-                            {item.size > 0 ? formatBytes(item.size) : '-'}
+                            {item.size > 0 ? formatFileSize(item.size) : '-'}
                           </Td>
 
                           <Td py={3} whiteSpace={'nowrap'} fontSize={'xs'} color={'myGray.600'}>
                             <Text sx={{ fontVariantNumeric: 'tabular-nums' }}>
-                              {formatDateTime(item.updateTime)}
+                              {formatTime2YMDHM(Date.parse(item.updateTime)) || '-'}
                             </Text>
                           </Td>
 
@@ -1265,7 +1405,7 @@ const MarketplaceAdminPage = () => {
                                 variant={'whitePrimary'}
                                 onClick={() => handleOpenDetail(item)}
                               >
-                                详情与版本
+                                {t('marketplace:admin_details_and_versions')}
                               </Button>
                               <Button
                                 size={'xs'}
@@ -1283,7 +1423,7 @@ const MarketplaceAdminPage = () => {
                                   })
                                 }
                               >
-                                删除最新
+                                {t('marketplace:admin_delete_latest')}
                               </Button>
                             </Flex>
                           </Td>
@@ -1323,5 +1463,13 @@ const MarketplaceAdminPage = () => {
     </>
   );
 };
+
+export async function getServerSideProps(content: GetServerSidePropsContext) {
+  return {
+    props: {
+      ...(await serviceSideProps(content, ['marketplace']))
+    }
+  };
+}
 
 export default MarketplaceAdminPage;

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const modelMocks = vi.hoisted(() => ({
   find: vi.fn(),
   findOne: vi.fn(),
+  findOneAndDelete: vi.fn(),
   updateOne: vi.fn(),
   deleteOne: vi.fn()
 }));
@@ -123,6 +124,7 @@ describe('PluginRepo', () => {
   beforeEach(() => {
     modelMocks.find.mockReset();
     modelMocks.findOne.mockReset();
+    modelMocks.findOneAndDelete.mockReset();
     modelMocks.updateOne.mockReset();
     modelMocks.deleteOne.mockReset();
     Object.values(s3Mocks).forEach((mock) => {
@@ -367,7 +369,7 @@ describe('PluginRepo', () => {
     expect(modelMocks.updateOne).not.toHaveBeenCalled();
   });
 
-  it('deletes a tool version record, manifest, pkg and assets by source', async () => {
+  it('deletes a tool version record, manifest, pkg and assets atomically by source and optional etag', async () => {
     const index = createIndex({
       pluginId: 'tool-a',
       version: '1.0.0',
@@ -375,8 +377,7 @@ describe('PluginRepo', () => {
       source: 'official',
       filename: 'tool-a@1.0.0@etag-1.pkg'
     });
-    modelMocks.findOne.mockReturnValue(mockLean(index));
-    modelMocks.deleteOne.mockResolvedValue({ deletedCount: 1 });
+    modelMocks.findOneAndDelete.mockReturnValue(mockLean(index));
     s3Mocks.deleteObjectFromS3.mockResolvedValue(undefined);
     s3Mocks.deleteObjectsByPrefixFromS3.mockResolvedValue({ keys: [] });
 
@@ -385,21 +386,19 @@ describe('PluginRepo', () => {
     const result = await repo.deleteToolVersion({
       pluginId: 'tool-a',
       version: '1.0.0',
-      source: 'official'
+      source: 'official',
+      etag: 'etag-1'
     });
 
-    expect(modelMocks.findOne).toHaveBeenCalledWith({
+    expect(modelMocks.findOneAndDelete).toHaveBeenCalledWith({
       type: 'tool',
       pluginId: 'tool-a',
       version: '1.0.0',
+      etag: 'etag-1',
       $or: [{ source: 'official' }, { source: { $exists: false } }, { source: null }]
     });
-    expect(modelMocks.deleteOne).toHaveBeenCalledWith({
-      type: 'tool',
-      pluginId: 'tool-a',
-      version: '1.0.0',
-      $or: [{ source: 'official' }, { source: { $exists: false } }, { source: null }]
-    });
+    expect(modelMocks.findOne).not.toHaveBeenCalled();
+    expect(modelMocks.deleteOne).not.toHaveBeenCalled();
     expect(s3Mocks.deleteObjectFromS3).toHaveBeenCalledWith(
       'marketplace/tools/official/tool-a/1.0.0.json'
     );
@@ -416,7 +415,47 @@ describe('PluginRepo', () => {
     });
   });
 
+  it('throws MarketplaceDeleteConflictError and skips S3 deletion when etag no longer matches', async () => {
+    const republished = createIndex({
+      pluginId: 'tool-a',
+      version: '1.0.0',
+      etag: 'etag-new',
+      source: 'official'
+    });
+    modelMocks.findOneAndDelete.mockReturnValue(mockLean(null));
+    modelMocks.findOne.mockReturnValue(mockLean(republished));
+
+    const { MarketplaceDeleteConflictError, PluginRepo } =
+      await import('../../../src/service/plugin/repo');
+
+    await expect(
+      new PluginRepo().deleteToolVersion({
+        pluginId: 'tool-a',
+        version: '1.0.0',
+        source: 'official',
+        etag: 'etag-stale'
+      })
+    ).rejects.toThrow(MarketplaceDeleteConflictError);
+
+    expect(modelMocks.findOneAndDelete).toHaveBeenCalledWith({
+      type: 'tool',
+      pluginId: 'tool-a',
+      version: '1.0.0',
+      etag: 'etag-stale',
+      $or: [{ source: 'official' }, { source: { $exists: false } }, { source: null }]
+    });
+    expect(modelMocks.findOne).toHaveBeenCalledWith({
+      type: 'tool',
+      pluginId: 'tool-a',
+      version: '1.0.0',
+      $or: [{ source: 'official' }, { source: { $exists: false } }, { source: null }]
+    });
+    expect(s3Mocks.deleteObjectFromS3).not.toHaveBeenCalled();
+    expect(s3Mocks.deleteObjectsByPrefixFromS3).not.toHaveBeenCalled();
+  });
+
   it('rejects deleting a missing tool version before touching storage', async () => {
+    modelMocks.findOneAndDelete.mockReturnValue(mockLean(null));
     modelMocks.findOne.mockReturnValue(mockLean(null));
 
     const { PluginRepo } = await import('../../../src/service/plugin/repo');
@@ -425,7 +464,8 @@ describe('PluginRepo', () => {
       new PluginRepo().deleteToolVersion({
         pluginId: 'tool-a',
         version: '9.9.9',
-        source: 'official'
+        source: 'official',
+        etag: 'etag-missing'
       })
     ).rejects.toThrow('Marketplace tool not found: tool-a@9.9.9');
 
@@ -434,14 +474,13 @@ describe('PluginRepo', () => {
     expect(s3Mocks.deleteObjectsByPrefixFromS3).not.toHaveBeenCalled();
   });
 
-  it('uses legacy asset prefix when deleting an official record without source', async () => {
+  it('uses legacy asset prefix when deleting an official record without source or etag', async () => {
     const index = createIndex({
       pluginId: 'tool-a',
       version: '1.0.0',
       etag: 'etag-1'
     });
-    modelMocks.findOne.mockReturnValue(mockLean(index));
-    modelMocks.deleteOne.mockResolvedValue({ deletedCount: 1 });
+    modelMocks.findOneAndDelete.mockReturnValue(mockLean(index));
     s3Mocks.deleteObjectFromS3.mockResolvedValue(undefined);
     s3Mocks.deleteObjectsByPrefixFromS3.mockResolvedValue({ keys: [] });
 
@@ -452,6 +491,12 @@ describe('PluginRepo', () => {
       source: 'official'
     });
 
+    expect(modelMocks.findOneAndDelete).toHaveBeenCalledWith({
+      type: 'tool',
+      pluginId: 'tool-a',
+      version: '1.0.0',
+      $or: [{ source: 'official' }, { source: { $exists: false } }, { source: null }]
+    });
     expect(s3Mocks.deleteObjectFromS3).toHaveBeenCalledWith('marketplace/tools/tool-a/1.0.0.json');
     expect(s3Mocks.deleteObjectsByPrefixFromS3).toHaveBeenCalledWith('assets/tool-a/1.0.0/etag-1/');
   });

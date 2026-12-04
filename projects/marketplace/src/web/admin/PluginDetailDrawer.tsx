@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useTranslation } from 'next-i18next';
 import {
   Box,
   Button,
@@ -34,6 +35,8 @@ import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTag from '@fastgpt/web/components/common/Tag';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
+import { formatFileSize } from '@fastgpt/global/common/file/tools';
+import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 import type { SystemPluginToolTagType } from '@fastgpt/global/core/plugin/type';
 import {
   MarketplaceCommunitySource,
@@ -53,8 +56,6 @@ import {
   extractAllLocaleEntries,
   extractChildTools,
   extractLocalizedText,
-  formatBytes,
-  formatDateTime,
   formatNumber,
   getSafeHttpUrl
 } from './utils';
@@ -121,6 +122,7 @@ const getTrimmedString = (value: unknown): string | undefined => {
 };
 
 const SafeExternalLink = ({ url, label }: { url?: string; label?: string }) => {
+  const { t } = useTranslation();
   const trimmedUrl = getTrimmedString(url);
   if (!trimmedUrl) {
     return <Text color={'myGray.400'}>-</Text>;
@@ -129,7 +131,7 @@ const SafeExternalLink = ({ url, label }: { url?: string; label?: string }) => {
   const safeHref = getSafeHttpUrl(trimmedUrl);
   if (!safeHref) {
     return (
-      <MyTooltip label={`已拦截非 HTTP(S) 链接：${trimmedUrl}`}>
+      <MyTooltip label={t('marketplace:admin_invalid_link_blocked', { url: trimmedUrl })}>
         <Text color={'red.500'} fontFamily={'mono'} isTruncated maxW={'260px'}>
           {trimmedUrl}
         </Text>
@@ -167,121 +169,129 @@ const VersionsTable = ({
   onSelectVersion: (version: string) => void;
   onRequestDeleteVersion: (target: DeleteVersionTarget) => void;
   onCopy: (text: string, label: string) => void;
-}) => (
-  <Box border={'1px solid'} borderColor={'myGray.200'} borderRadius={'md'} overflow={'hidden'}>
-    <TableContainer>
-      <Table size={'sm'} variant={'simple'}>
-        <Thead bg={'myGray.50'}>
-          <Tr>
-            <Th textTransform={'none'}>版本号</Th>
-            <Th textTransform={'none'}>来源</Th>
-            <Th textTransform={'none'}>ETag</Th>
-            <Th textTransform={'none'}>更新时间</Th>
-            <Th textTransform={'none'} isNumeric>
-              操作
-            </Th>
-          </Tr>
-        </Thead>
-        <Tbody>
-          {versions.map((ver) => {
-            const isSelected = ver.version === selectedVersion;
-            const isLatest = ver.version === latestVersion;
-            return (
-              <Tr key={`${ver.source}:${ver.version}`} bg={isSelected ? 'primary.50' : 'white'}>
-                <Td>
-                  <Flex alignItems={'center'} gap={1.5}>
-                    <Code fontSize={'xs'} fontWeight={'semibold'}>
-                      v{ver.version}
-                    </Code>
-                    {isLatest && (
-                      <MyTag colorSchema={'blue'} type={'borderFill'}>
-                        最新
-                      </MyTag>
-                    )}
-                    {isSelected && (
-                      <MyTag colorSchema={'green'} type={'borderFill'}>
-                        当前查看
-                      </MyTag>
-                    )}
-                  </Flex>
-                </Td>
-                <Td>
-                  <MyTag
-                    colorSchema={ver.source === MarketplaceCommunitySource ? 'green' : 'gray'}
-                    type={'borderFill'}
-                  >
-                    {ver.source}
-                  </MyTag>
-                </Td>
-                <Td maxW={'180px'}>
-                  <Flex alignItems={'center'} gap={1}>
-                    <MyTooltip label={ver.etag} showOnlyWhenOverflow>
-                      <Text
-                        fontFamily={'mono'}
-                        fontSize={'xs'}
-                        color={'myGray.600'}
-                        isTruncated
-                        maxW={'130px'}
+}) => {
+  const { t } = useTranslation();
+
+  return (
+    <Box border={'1px solid'} borderColor={'myGray.200'} borderRadius={'md'} overflow={'hidden'}>
+      <TableContainer>
+        <Table size={'sm'} variant={'simple'}>
+          <Thead bg={'myGray.50'}>
+            <Tr>
+              <Th textTransform={'none'}>{t('marketplace:admin_version_number_col')}</Th>
+              <Th textTransform={'none'}>{t('marketplace:admin_source_col')}</Th>
+              <Th textTransform={'none'}>ETag</Th>
+              <Th textTransform={'none'}>{t('marketplace:admin_version_updated_col')}</Th>
+              <Th textTransform={'none'} isNumeric>
+                {t('marketplace:admin_action_col')}
+              </Th>
+            </Tr>
+          </Thead>
+          <Tbody>
+            {versions.map((ver) => {
+              const isSelected = ver.version === selectedVersion;
+              const isLatest = ver.version === latestVersion;
+              return (
+                <Tr key={`${ver.source}:${ver.version}`} bg={isSelected ? 'primary.50' : 'white'}>
+                  <Td>
+                    <Flex alignItems={'center'} gap={1.5}>
+                      <Code fontSize={'xs'} fontWeight={'semibold'}>
+                        v{ver.version}
+                      </Code>
+                      {isLatest && (
+                        <MyTag colorSchema={'blue'} type={'borderFill'}>
+                          {t('marketplace:admin_label_latest')}
+                        </MyTag>
+                      )}
+                      {isSelected && (
+                        <MyTag colorSchema={'green'} type={'borderFill'}>
+                          {t('marketplace:admin_label_viewing')}
+                        </MyTag>
+                      )}
+                    </Flex>
+                  </Td>
+                  <Td>
+                    <MyTag
+                      colorSchema={ver.source === MarketplaceCommunitySource ? 'green' : 'gray'}
+                      type={'borderFill'}
+                    >
+                      {ver.source}
+                    </MyTag>
+                  </Td>
+                  <Td maxW={'180px'}>
+                    <Flex alignItems={'center'} gap={1}>
+                      <MyTooltip label={ver.etag} showOnlyWhenOverflow>
+                        <Text
+                          fontFamily={'mono'}
+                          fontSize={'xs'}
+                          color={'myGray.600'}
+                          isTruncated
+                          maxW={'130px'}
+                        >
+                          {ver.etag}
+                        </Text>
+                      </MyTooltip>
+                      <Button
+                        size={'xs'}
+                        variant={'ghost'}
+                        px={1}
+                        minW={'auto'}
+                        aria-label={t('marketplace:admin_copy_etag_aria', {
+                          version: ver.version
+                        })}
+                        onClick={() => onCopy(ver.etag, `v${ver.version} ETag`)}
                       >
-                        {ver.etag}
-                      </Text>
-                    </MyTooltip>
-                    <Button
-                      size={'xs'}
-                      variant={'ghost'}
-                      px={1}
-                      minW={'auto'}
-                      aria-label={`复制版本 ${ver.version} ETag`}
-                      onClick={() => onCopy(ver.etag, `v${ver.version} ETag`)}
-                    >
-                      <MyIcon name={'copy'} w={'12px'} color={'myGray.500'} />
-                    </Button>
-                  </Flex>
-                </Td>
-                <Td fontSize={'xs'} color={'myGray.600'} whiteSpace={'nowrap'}>
-                  <Text>{formatDateTime(ver.updateTime)}</Text>
-                  <Text fontSize={'11px'} color={'myGray.400'}>
-                    创建 {formatDateTime(ver.createTime)}
-                  </Text>
-                </Td>
-                <Td isNumeric whiteSpace={'nowrap'}>
-                  <Flex justifyContent={'flex-end'} gap={1.5}>
-                    <Button
-                      size={'xs'}
-                      variant={isSelected ? 'primary' : 'whiteBase'}
-                      isDisabled={isSelected}
-                      onClick={() => onSelectVersion(ver.version)}
-                    >
-                      {isSelected ? '查看中' : '查看'}
-                    </Button>
-                    <Button
-                      size={'xs'}
-                      variant={'whiteDanger'}
-                      onClick={() =>
-                        onRequestDeleteVersion({
-                          pluginId,
-                          pluginName,
-                          version: ver.version,
-                          source: ver.source,
-                          type: pluginType,
-                          etag: ver.etag,
-                          totalVersions: versions.length,
-                          isLatest
-                        })
-                      }
-                    >
-                      删除
-                    </Button>
-                  </Flex>
-                </Td>
-              </Tr>
-            );
-          })}
-        </Tbody>
-      </Table>
-    </TableContainer>
-  </Box>
-);
+                        <MyIcon name={'copy'} w={'12px'} color={'myGray.500'} />
+                      </Button>
+                    </Flex>
+                  </Td>
+                  <Td fontSize={'xs'} color={'myGray.600'} whiteSpace={'nowrap'}>
+                    <Text>{formatTime2YMDHM(Date.parse(ver.updateTime)) || '-'}</Text>
+                    <Text fontSize={'11px'} color={'myGray.400'}>
+                      {t('marketplace:admin_created_at', {
+                        time: formatTime2YMDHM(Date.parse(ver.createTime)) || '-'
+                      })}
+                    </Text>
+                  </Td>
+                  <Td isNumeric whiteSpace={'nowrap'}>
+                    <Flex justifyContent={'flex-end'} gap={1.5}>
+                      <Button
+                        size={'xs'}
+                        variant={isSelected ? 'primary' : 'whiteBase'}
+                        isDisabled={isSelected}
+                        onClick={() => onSelectVersion(ver.version)}
+                      >
+                        {isSelected ? t('marketplace:admin_viewing') : t('marketplace:admin_view')}
+                      </Button>
+                      <Button
+                        size={'xs'}
+                        variant={'whiteDanger'}
+                        onClick={() =>
+                          onRequestDeleteVersion({
+                            pluginId,
+                            pluginName,
+                            version: ver.version,
+                            source: ver.source,
+                            type: pluginType,
+                            etag: ver.etag,
+                            totalVersions: versions.length,
+                            isLatest
+                          })
+                        }
+                      >
+                        {t('marketplace:admin_delete')}
+                      </Button>
+                    </Flex>
+                  </Td>
+                </Tr>
+              );
+            })}
+          </Tbody>
+        </Table>
+      </TableContainer>
+    </Box>
+  );
+};
 
 const ManifestUnavailableCard = ({
   version,
@@ -291,31 +301,35 @@ const ManifestUnavailableCard = ({
   version: string;
   errorMessage?: string;
   versionMeta?: AdminPluginVersionSummary;
-}) => (
-  <Box
-    p={4}
-    borderRadius={'md'}
-    bg={'orange.50'}
-    border={'1px solid'}
-    borderColor={'orange.200'}
-    color={'orange.900'}
-    fontSize={'xs'}
-  >
-    <Text fontWeight={'semibold'} mb={1.5}>
-      v{version} 的 S3 Manifest 读取失败
-    </Text>
-    <Text color={'orange.800'} mb={versionMeta ? 3 : 0}>
-      {errorMessage || '无法读取该版本的 manifest 内容，可切换到其他版本或直接删除此损坏版本。'}
-    </Text>
-    {versionMeta && (
-      <VStack align={'stretch'} spacing={1} fontFamily={'mono'} color={'orange.900'}>
-        <Text>source: {versionMeta.source}</Text>
-        <Text>etag: {versionMeta.etag}</Text>
-        {versionMeta.filename && <Text>filename: {versionMeta.filename}</Text>}
-      </VStack>
-    )}
-  </Box>
-);
+}) => {
+  const { t } = useTranslation();
+
+  return (
+    <Box
+      p={4}
+      borderRadius={'md'}
+      bg={'orange.50'}
+      border={'1px solid'}
+      borderColor={'orange.200'}
+      color={'orange.900'}
+      fontSize={'xs'}
+    >
+      <Text fontWeight={'semibold'} mb={1.5}>
+        {t('marketplace:admin_detail_manifest_failed_title', { version })}
+      </Text>
+      <Text color={'orange.800'} mb={versionMeta ? 3 : 0}>
+        {errorMessage || t('marketplace:admin_detail_manifest_failed_desc')}
+      </Text>
+      {versionMeta && (
+        <VStack align={'stretch'} spacing={1} fontFamily={'mono'} color={'orange.900'}>
+          <Text>source: {versionMeta.source}</Text>
+          <Text>etag: {versionMeta.etag}</Text>
+          {versionMeta.filename && <Text>filename: {versionMeta.filename}</Text>}
+        </VStack>
+      )}
+    </Box>
+  );
+};
 
 /**
  * 管理台插件详情抽屉：展示插件多语言元信息、所有版本、子工具与 Schema、下载趋势及原始 Manifest JSON。
@@ -333,6 +347,7 @@ const PluginDetailDrawer = ({
   onRequestDeleteVersion,
   onCopy
 }: PluginDetailDrawerProps) => {
+  const { t, i18n } = useTranslation();
   const [expandedChildState, setExpandedChildState] = useState<{
     contextKey: string;
     childId: string;
@@ -341,10 +356,13 @@ const PluginDetailDrawer = ({
   const tagNameMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const tag of toolTags) {
-      map.set(tag.tagId, extractLocalizedText({ value: tag.tagName }) || tag.tagId);
+      map.set(
+        tag.tagId,
+        extractLocalizedText({ value: tag.tagName, preferredLocale: i18n.language }) || tag.tagId
+      );
     }
     return map;
-  }, [toolTags]);
+  }, [i18n.language, toolTags]);
 
   const activePluginId = detail?.pluginId ?? summaryItem?.pluginId ?? '';
   const activeType = detail?.type ?? summaryItem?.type ?? 'tool';
@@ -382,8 +400,10 @@ const PluginDetailDrawer = ({
   const tool = useMemo(() => manifest?.tool ?? {}, [manifest?.tool]);
 
   const displayName =
-    extractLocalizedText({ value: tool.name }) ||
-    (summaryItem ? extractLocalizedText({ value: summaryItem.name }) : '') ||
+    extractLocalizedText({ value: tool.name, preferredLocale: i18n.language }) ||
+    (summaryItem
+      ? extractLocalizedText({ value: summaryItem.name, preferredLocale: i18n.language })
+      : '') ||
     activePluginId;
 
   const displayIcon = (typeof tool.icon === 'string' && tool.icon) || summaryItem?.icon || '';
@@ -484,7 +504,9 @@ const PluginDetailDrawer = ({
                     colorSchema={activeType === 'moderation' ? 'purple' : 'blue'}
                     type={'borderFill'}
                   >
-                    {activeType === 'moderation' ? '内容审核' : '系统工具'}
+                    {activeType === 'moderation'
+                      ? t('marketplace:tab_moderation')
+                      : t('marketplace:tab_system_tool')}
                   </MyTag>
                   <MyTag
                     colorSchema={activeSource === MarketplaceCommunitySource ? 'green' : 'gray'}
@@ -494,7 +516,7 @@ const PluginDetailDrawer = ({
                   </MyTag>
                   {childTools.length > 0 && (
                     <MyTag colorSchema={'cyan'} type={'borderFill'}>
-                      工具集 · {childTools.length} 子工具
+                      {t('marketplace:admin_toolset_badge', { count: childTools.length })}
                     </MyTag>
                   )}
                 </Flex>
@@ -509,9 +531,9 @@ const PluginDetailDrawer = ({
                     h={'22px'}
                     px={1.5}
                     leftIcon={<MyIcon name={'copy'} w={'12px'} />}
-                    onClick={() => onCopy(activePluginId, '插件 ID')}
+                    onClick={() => onCopy(activePluginId, t('marketplace:admin_plugin_id_label'))}
                   >
-                    复制 ID
+                    {t('marketplace:admin_copy_id')}
                   </Button>
                 </Flex>
               </Box>
@@ -526,13 +548,16 @@ const PluginDetailDrawer = ({
                   fontFamily={'mono'}
                   fontSize={'xs'}
                   value={activeVersion}
-                  aria-label={'选择查看的插件版本'}
+                  aria-label={t('marketplace:admin_detail_select_version_aria')}
                   onChange={(e) => onSelectVersion(e.target.value)}
                 >
                   {versions.map((ver) => (
                     <option key={`${ver.source}:${ver.version}`} value={ver.version}>
                       v{ver.version}
-                      {ver.version === latestVersion ? ' (最新)' : ''} [{ver.source}]
+                      {ver.version === latestVersion
+                        ? ` (${t('marketplace:admin_label_latest')})`
+                        : ''}{' '}
+                      [{ver.source}]
                     </option>
                   ))}
                 </Select>
@@ -548,7 +573,7 @@ const PluginDetailDrawer = ({
                   variant={'whiteBase'}
                   leftIcon={<MyIcon name={'common/download'} w={'14px'} />}
                 >
-                  下载 .pkg
+                  {t('marketplace:admin_detail_download_pkg')}
                 </Button>
               )}
 
@@ -559,7 +584,7 @@ const PluginDetailDrawer = ({
                 isDisabled={!canDeleteCurrentVersion}
                 onClick={handleDeleteCurrentVersion}
               >
-                删除此版本
+                {t('marketplace:admin_delete_this_version')}
               </Button>
             </Flex>
           </Flex>
@@ -577,12 +602,12 @@ const PluginDetailDrawer = ({
                 color={'red.700'}
                 fontSize={'sm'}
               >
-                加载插件详情失败：{errorMessage}
+                {t('marketplace:admin_detail_load_failed_prefix', { message: errorMessage })}
               </Box>
               {versions.length > 0 && activePluginId && (
                 <Box>
                   <Text fontSize={'sm'} fontWeight={'semibold'} color={'myGray.900'} mb={2.5}>
-                    已索引版本列表（可切换或删除损坏版本）
+                    {t('marketplace:admin_detail_indexed_versions_fallback')}
                   </Text>
                   <VersionsTable
                     pluginId={activePluginId}
@@ -621,19 +646,18 @@ const PluginDetailDrawer = ({
                   color={'orange.800'}
                   fontSize={'xs'}
                 >
-                  当前版本 Manifest 加载失败（{manifestLoadError}
-                  ），已降级展示版本索引与下载统计，仍可在版本管理中切换版本或删除该版本。
+                  {t('marketplace:admin_detail_manifest_degraded', { error: manifestLoadError })}
                 </Box>
               )}
 
               <Grid templateColumns={['repeat(2, 1fr)', 'repeat(4, 1fr)']} gap={3}>
                 <MetaTile
-                  label={'累计下载量'}
-                  value={formatNumber(effectiveDetail.downloads.total)}
-                  subValue={`7d +${formatNumber(effectiveDetail.downloads.last7d)} · 30d +${formatNumber(effectiveDetail.downloads.last30d)}`}
+                  label={t('marketplace:admin_kpi_total_downloads')}
+                  value={formatNumber(effectiveDetail.downloads.total, i18n.language)}
+                  subValue={`7d +${formatNumber(effectiveDetail.downloads.last7d, i18n.language)} · 30d +${formatNumber(effectiveDetail.downloads.last30d, i18n.language)}`}
                 />
                 <MetaTile
-                  label={'当前查看版本'}
+                  label={t('marketplace:admin_detail_current_version')}
                   value={
                     <Flex alignItems={'center'} gap={1.5}>
                       <Text fontFamily={'mono'}>v{effectiveDetail.selectedVersion}</Text>
@@ -644,27 +668,36 @@ const PluginDetailDrawer = ({
                       )}
                     </Flex>
                   }
-                  subValue={`共 ${effectiveDetail.versions.length} 个已发布版本`}
+                  subValue={t('marketplace:admin_detail_total_versions', {
+                    count: effectiveDetail.versions.length
+                  })}
                 />
                 <MetaTile
-                  label={'插件包大小'}
-                  value={manifest ? formatBytes(manifest.size) : '-'}
-                  subValue={`来源: ${activeSource}`}
+                  label={t('marketplace:admin_detail_pkg_size')}
+                  value={manifest && manifest.size >= 0 ? formatFileSize(manifest.size) : '-'}
+                  subValue={t('marketplace:admin_detail_source_sub', { source: activeSource })}
                 />
                 <MetaTile
-                  label={'最近更新时间'}
-                  value={formatDateTime(
-                    manifest?.updateTime ?? activeVersionMeta?.updateTime ?? ''
-                  )}
-                  subValue={`创建: ${formatDateTime(manifest?.createTime ?? activeVersionMeta?.createTime ?? '')}`}
+                  label={t('marketplace:admin_detail_updated_at')}
+                  value={
+                    formatTime2YMDHM(
+                      Date.parse(manifest?.updateTime ?? activeVersionMeta?.updateTime ?? '')
+                    ) || '-'
+                  }
+                  subValue={t('marketplace:admin_created_at', {
+                    time:
+                      formatTime2YMDHM(
+                        Date.parse(manifest?.createTime ?? activeVersionMeta?.createTime ?? '')
+                      ) || '-'
+                  })}
                 />
               </Grid>
 
               <Tabs colorScheme={'blue'} size={'sm'} variant={'line'} isLazy>
                 <TabList borderBottomColor={'myGray.200'} gap={1}>
-                  <Tab fontWeight={'medium'}>概览与元信息</Tab>
+                  <Tab fontWeight={'medium'}>{t('marketplace:admin_detail_tab_overview')}</Tab>
                   <Tab fontWeight={'medium'}>
-                    版本管理
+                    {t('marketplace:admin_detail_tab_versions')}
                     <Box
                       as={'span'}
                       ml={1.5}
@@ -679,7 +712,7 @@ const PluginDetailDrawer = ({
                     </Box>
                   </Tab>
                   <Tab fontWeight={'medium'}>
-                    内容与 Schema
+                    {t('marketplace:admin_detail_tab_schema')}
                     {childTools.length > 0 && (
                       <Box
                         as={'span'}
@@ -695,8 +728,8 @@ const PluginDetailDrawer = ({
                       </Box>
                     )}
                   </Tab>
-                  <Tab fontWeight={'medium'}>下载统计</Tab>
-                  <Tab fontWeight={'medium'}>原始 Manifest</Tab>
+                  <Tab fontWeight={'medium'}>{t('marketplace:admin_detail_tab_downloads')}</Tab>
+                  <Tab fontWeight={'medium'}>{t('marketplace:admin_detail_tab_raw')}</Tab>
                 </TabList>
 
                 <TabPanels pt={4}>
@@ -717,12 +750,12 @@ const PluginDetailDrawer = ({
                           borderRadius={'md'}
                         >
                           <Text fontSize={'sm'} fontWeight={'semibold'} color={'myGray.900'} mb={3}>
-                            多语言名称与简介
+                            {t('marketplace:admin_detail_basic_section')}
                           </Text>
                           <VStack align={'stretch'} spacing={2.5} fontSize={'xs'}>
                             <Box>
                               <Text color={'myGray.500'} mb={1}>
-                                名称 (name)
+                                {t('marketplace:admin_detail_name')}
                               </Text>
                               <VStack align={'stretch'} spacing={1}>
                                 {nameLocales.map((entry) => (
@@ -745,7 +778,7 @@ const PluginDetailDrawer = ({
 
                             <Box pt={1}>
                               <Text color={'myGray.500'} mb={1}>
-                                简介 (description)
+                                {t('marketplace:admin_detail_description')}
                               </Text>
                               {descLocales.length > 0 ? (
                                 <VStack align={'stretch'} spacing={1.5}>
@@ -766,14 +799,16 @@ const PluginDetailDrawer = ({
                                   ))}
                                 </VStack>
                               ) : (
-                                <Text color={'myGray.400'}>无简介</Text>
+                                <Text color={'myGray.400'}>
+                                  {t('marketplace:admin_detail_no_description')}
+                                </Text>
                               )}
                             </Box>
 
                             {versionDescLocales.length > 0 && (
                               <Box pt={1}>
                                 <Text color={'myGray.500'} mb={1}>
-                                  版本更新说明 (versionDescription)
+                                  {t('marketplace:admin_detail_version_desc')}
                                 </Text>
                                 <VStack align={'stretch'} spacing={1.5}>
                                   {versionDescLocales.map((entry) => (
@@ -810,11 +845,13 @@ const PluginDetailDrawer = ({
                               color={'myGray.900'}
                               mb={3}
                             >
-                              属性与权限
+                              {t('marketplace:admin_detail_props_section')}
                             </Text>
                             <VStack align={'stretch'} spacing={2.5} fontSize={'xs'}>
                               <Flex justifyContent={'space-between'} gap={2}>
-                                <Text color={'myGray.500'}>作者 (author)</Text>
+                                <Text color={'myGray.500'}>
+                                  {t('marketplace:admin_detail_author')}
+                                </Text>
                                 <Text color={'myGray.800'} fontWeight={'medium'}>
                                   {author || '-'}
                                 </Text>
@@ -826,7 +863,7 @@ const PluginDetailDrawer = ({
                                   alignItems={'center'}
                                 >
                                   <Text color={'myGray.500'} flexShrink={0}>
-                                    审核服务商 (meta.provider)
+                                    {t('marketplace:admin_detail_moderation_provider')}
                                   </Text>
                                   {moderationProvider ? (
                                     <Code fontSize={'xs'}>{moderationProvider}</Code>
@@ -841,7 +878,7 @@ const PluginDetailDrawer = ({
                                 alignItems={'flex-start'}
                               >
                                 <Text color={'myGray.500'} flexShrink={0}>
-                                  标签 (tags)
+                                  {t('marketplace:admin_detail_tags')}
                                 </Text>
                                 <Flex gap={1.5} flexWrap={'wrap'} justifyContent={'flex-end'}>
                                   {tags.length > 0 ? (
@@ -851,7 +888,9 @@ const PluginDetailDrawer = ({
                                       </MyTag>
                                     ))
                                   ) : (
-                                    <Text color={'myGray.400'}>无</Text>
+                                    <Text color={'myGray.400'}>
+                                      {t('marketplace:admin_detail_none')}
+                                    </Text>
                                   )}
                                 </Flex>
                               </Flex>
@@ -861,7 +900,7 @@ const PluginDetailDrawer = ({
                                 alignItems={'flex-start'}
                               >
                                 <Text color={'myGray.500'} flexShrink={0}>
-                                  声明权限 (permission)
+                                  {t('marketplace:admin_detail_permissions')}
                                 </Text>
                                 <Flex gap={1.5} flexWrap={'wrap'} justifyContent={'flex-end'}>
                                   {permissions.length > 0 ? (
@@ -871,7 +910,9 @@ const PluginDetailDrawer = ({
                                       </MyTag>
                                     ))
                                   ) : (
-                                    <Text color={'myGray.400'}>无特殊权限</Text>
+                                    <Text color={'myGray.400'}>
+                                      {t('marketplace:admin_detail_no_permissions')}
+                                    </Text>
                                   )}
                                 </Flex>
                               </Flex>
@@ -890,7 +931,7 @@ const PluginDetailDrawer = ({
                               color={'myGray.900'}
                               mb={3}
                             >
-                              外部文档与链接
+                              {t('marketplace:admin_detail_links_section')}
                             </Text>
                             <VStack align={'stretch'} spacing={2} fontSize={'xs'}>
                               {activeType === 'moderation' && (
@@ -900,20 +941,20 @@ const PluginDetailDrawer = ({
                                   alignItems={'center'}
                                 >
                                   <Text color={'myGray.500'} flexShrink={0}>
-                                    接入文档 (docUrl)
+                                    {t('marketplace:admin_detail_doc_url')}
                                   </Text>
                                   <SafeExternalLink url={moderationDocUrl} />
                                 </Flex>
                               )}
                               <Flex justifyContent={'space-between'} gap={2} alignItems={'center'}>
                                 <Text color={'myGray.500'} flexShrink={0}>
-                                  源码仓库
+                                  {t('marketplace:admin_detail_repo_url')}
                                 </Text>
                                 <SafeExternalLink url={repoUrl} />
                               </Flex>
                               <Flex justifyContent={'space-between'} gap={2} alignItems={'center'}>
                                 <Text color={'myGray.500'} flexShrink={0}>
-                                  使用教程
+                                  {t('marketplace:admin_detail_tutorial_url')}
                                 </Text>
                                 <SafeExternalLink url={tutorialUrl || courseUrl} />
                               </Flex>
@@ -921,13 +962,16 @@ const PluginDetailDrawer = ({
                                 <Text color={'myGray.500'} flexShrink={0}>
                                   README
                                 </Text>
-                                <SafeExternalLink url={manifest.readmeUrl} label={'打开 README'} />
+                                <SafeExternalLink
+                                  url={manifest.readmeUrl}
+                                  label={t('marketplace:admin_detail_open_readme')}
+                                />
                               </Flex>
                               {manifest.readmeUrls &&
                                 Object.keys(manifest.readmeUrls).length > 0 && (
                                   <Box pt={1}>
                                     <Text color={'myGray.500'} mb={1}>
-                                      多语言 README
+                                      {t('marketplace:admin_detail_multilang_readme')}
                                     </Text>
                                     <Flex gap={1.5} flexWrap={'wrap'}>
                                       {Object.entries(manifest.readmeUrls).map(([lang, url]) => {
@@ -936,11 +980,15 @@ const PluginDetailDrawer = ({
                                           return (
                                             <MyTooltip
                                               key={lang}
-                                              label={`已拦截非 HTTP(S) 链接：${url}`}
+                                              label={t('marketplace:admin_invalid_link_blocked', {
+                                                url
+                                              })}
                                             >
                                               <Box>
                                                 <MyTag colorSchema={'red'} type={'borderFill'}>
-                                                  {lang} (无效链接)
+                                                  {t('marketplace:admin_invalid_link_tag', {
+                                                    lang
+                                                  })}
                                                 </MyTag>
                                               </Box>
                                             </MyTooltip>
@@ -974,14 +1022,23 @@ const PluginDetailDrawer = ({
                           borderRadius={'md'}
                         >
                           <Text fontSize={'sm'} fontWeight={'semibold'} color={'myGray.900'} mb={3}>
-                            存储与包校验信息
+                            {t('marketplace:admin_detail_storage_section')}
                           </Text>
                           <VStack align={'stretch'} spacing={2} fontSize={'xs'}>
                             {[
-                              { label: '文件名 (filename)', value: manifest.filename },
+                              {
+                                label: t('marketplace:admin_detail_filename'),
+                                value: manifest.filename
+                              },
                               { label: 'ETag', value: manifest.etag },
-                              { label: '对象存储 Key', value: manifest.downloadObjectKey },
-                              { label: '下载地址', value: manifest.downloadUrl }
+                              {
+                                label: t('marketplace:admin_detail_object_key'),
+                                value: manifest.downloadObjectKey
+                              },
+                              {
+                                label: t('marketplace:admin_detail_download_url'),
+                                value: manifest.downloadUrl
+                              }
                             ].map((row) => (
                               <Flex
                                 key={row.label}
@@ -1010,7 +1067,7 @@ const PluginDetailDrawer = ({
                                   leftIcon={<MyIcon name={'copy'} w={'12px'} />}
                                   onClick={() => onCopy(row.value, row.label)}
                                 >
-                                  复制
+                                  {t('marketplace:admin_copy')}
                                 </Button>
                               </Flex>
                             ))}
@@ -1046,9 +1103,9 @@ const PluginDetailDrawer = ({
                     ) : (
                       <VStack align={'stretch'} spacing={4}>
                         <SchemaInspector
-                          label={'密钥配置 (secretSchema)'}
+                          label={t('marketplace:admin_detail_secret_schema')}
                           schema={tool.secretSchema}
-                          emptyText={'无需密钥'}
+                          emptyText={t('marketplace:admin_detail_no_secret')}
                           accentTagColor={'yellow'}
                           onCopy={onCopy}
                         />
@@ -1064,7 +1121,7 @@ const PluginDetailDrawer = ({
                             >
                               <Flex alignItems={'center'} gap={2} mb={3}>
                                 <Text fontSize={'sm'} fontWeight={'semibold'} color={'myGray.900'}>
-                                  内容审核配置 (meta)
+                                  {t('marketplace:admin_detail_moderation_config')}
                                 </Text>
                                 <MyTag colorSchema={'purple'} type={'borderFill'}>
                                   moderation
@@ -1077,12 +1134,14 @@ const PluginDetailDrawer = ({
                                   alignItems={'center'}
                                 >
                                   <Text color={'myGray.500'} flexShrink={0}>
-                                    审核服务商 (provider)
+                                    {t('marketplace:admin_detail_moderation_provider_short')}
                                   </Text>
                                   {moderationProvider ? (
                                     <Code fontSize={'xs'}>{moderationProvider}</Code>
                                   ) : (
-                                    <Text color={'myGray.400'}>未声明</Text>
+                                    <Text color={'myGray.400'}>
+                                      {t('marketplace:admin_detail_not_declared')}
+                                    </Text>
                                   )}
                                 </Flex>
                                 <Flex
@@ -1091,7 +1150,7 @@ const PluginDetailDrawer = ({
                                   alignItems={'center'}
                                 >
                                   <Text color={'myGray.500'} flexShrink={0}>
-                                    接入文档 (docUrl)
+                                    {t('marketplace:admin_detail_doc_url')}
                                   </Text>
                                   <SafeExternalLink url={moderationDocUrl} />
                                 </Flex>
@@ -1099,7 +1158,7 @@ const PluginDetailDrawer = ({
                             </Box>
                             {extraModerationMeta && (
                               <SchemaInspector
-                                label={'扩展元信息 (meta)'}
+                                label={t('marketplace:admin_detail_extra_meta')}
                                 schema={extraModerationMeta}
                                 accentTagColor={'purple'}
                                 onCopy={onCopy}
@@ -1110,18 +1169,24 @@ const PluginDetailDrawer = ({
                           <Box>
                             <Flex alignItems={'center'} justifyContent={'space-between'} mb={2.5}>
                               <Text fontSize={'sm'} fontWeight={'semibold'} color={'myGray.900'}>
-                                工具集子工具列表 ({childTools.length})
+                                {t('marketplace:admin_child_tools_list_title', {
+                                  count: childTools.length
+                                })}
                               </Text>
                               <Text fontSize={'xs'} color={'myGray.500'}>
-                                点击展开每个子工具的入参 / 出参定义
+                                {t('marketplace:admin_child_tools_hint')}
                               </Text>
                             </Flex>
                             <VStack align={'stretch'} spacing={2.5}>
                               {childTools.map((child) => {
                                 const childName =
-                                  extractLocalizedText({ value: child.name }) || child.id;
+                                  extractLocalizedText({
+                                    value: child.name,
+                                    preferredLocale: i18n.language
+                                  }) || child.id;
                                 const childDesc = extractLocalizedText({
-                                  value: child.description
+                                  value: child.description,
+                                  preferredLocale: i18n.language
                                 });
                                 const isExpanded = expandedChildId === child.id;
 
@@ -1212,13 +1277,13 @@ const PluginDetailDrawer = ({
                                         bg={'#FAFBFC'}
                                       >
                                         <SchemaInspector
-                                          label={'入参 Schema (inputSchema)'}
+                                          label={t('marketplace:admin_detail_input_schema')}
                                           schema={child.inputSchema}
                                           accentTagColor={'blue'}
                                           onCopy={onCopy}
                                         />
                                         <SchemaInspector
-                                          label={'出参 Schema (outputSchema)'}
+                                          label={t('marketplace:admin_detail_output_schema')}
                                           schema={child.outputSchema}
                                           accentTagColor={'purple'}
                                           onCopy={onCopy}
@@ -1233,13 +1298,13 @@ const PluginDetailDrawer = ({
                         ) : (
                           <>
                             <SchemaInspector
-                              label={'入参 Schema (inputSchema)'}
+                              label={t('marketplace:admin_detail_input_schema')}
                               schema={tool.inputSchema}
                               accentTagColor={'blue'}
                               onCopy={onCopy}
                             />
                             <SchemaInspector
-                              label={'出参 Schema (outputSchema)'}
+                              label={t('marketplace:admin_detail_output_schema')}
                               schema={tool.outputSchema}
                               accentTagColor={'purple'}
                               onCopy={onCopy}
@@ -1255,19 +1320,22 @@ const PluginDetailDrawer = ({
                     <VStack align={'stretch'} spacing={4}>
                       <Grid templateColumns={['1fr', 'repeat(3, 1fr)']} gap={3}>
                         <MetaTile
-                          label={'历史累计下载'}
-                          value={formatNumber(effectiveDetail.downloads.total)}
-                          subValue={'MongoDB 聚合总计'}
+                          label={t('marketplace:admin_detail_downloads_total')}
+                          value={formatNumber(effectiveDetail.downloads.total, i18n.language)}
+                          subValue={t('marketplace:admin_detail_downloads_total_sub')}
                         />
                         <MetaTile
-                          label={'近 7 天下载'}
-                          value={formatNumber(effectiveDetail.downloads.last7d)}
-                          subValue={'近 7 个自然日 (UTC)'}
+                          label={t('marketplace:admin_detail_downloads_7d')}
+                          value={formatNumber(effectiveDetail.downloads.last7d, i18n.language)}
+                          subValue={t('marketplace:admin_detail_downloads_7d_sub')}
                         />
                         <MetaTile
-                          label={'近 30 天下载'}
-                          value={formatNumber(effectiveDetail.downloads.last30d)}
-                          subValue={`活跃天数 ${activeDaysCount} / ${effectiveDetail.downloads.daily.length} 天`}
+                          label={t('marketplace:admin_detail_downloads_30d')}
+                          value={formatNumber(effectiveDetail.downloads.last30d, i18n.language)}
+                          subValue={t('marketplace:admin_active_days', {
+                            active: activeDaysCount,
+                            total: effectiveDetail.downloads.daily.length
+                          })}
                         />
                       </Grid>
 
@@ -1280,8 +1348,8 @@ const PluginDetailDrawer = ({
                         <DownloadChart
                           data={effectiveDetail.downloads.daily}
                           height={180}
-                          title={'近 30 天按日下载趋势'}
-                          subtitle={'悬停柱条查看单日下载次数'}
+                          title={t('marketplace:admin_detail_downloads_trend_title')}
+                          subtitle={t('marketplace:admin_detail_downloads_trend_subtitle')}
                         />
                       </Box>
                     </VStack>
@@ -1299,15 +1367,22 @@ const PluginDetailDrawer = ({
                       <VStack align={'stretch'} spacing={3}>
                         <Flex alignItems={'center'} justifyContent={'space-between'}>
                           <Text fontSize={'xs'} color={'myGray.600'}>
-                            完整 S3 Manifest 记录（v{effectiveDetail.selectedVersion}）
+                            {t('marketplace:admin_detail_raw_manifest_desc', {
+                              version: effectiveDetail.selectedVersion
+                            })}
                           </Text>
                           <Button
                             size={'xs'}
                             variant={'whiteBase'}
                             leftIcon={<MyIcon name={'copy'} w={'12px'} />}
-                            onClick={() => onCopy(rawManifestJson, '原始 Manifest JSON')}
+                            onClick={() =>
+                              onCopy(
+                                rawManifestJson,
+                                t('marketplace:admin_detail_raw_manifest_label')
+                              )
+                            }
                           >
-                            复制全部 JSON
+                            {t('marketplace:admin_copy_all_json')}
                           </Button>
                         </Flex>
                         <Box

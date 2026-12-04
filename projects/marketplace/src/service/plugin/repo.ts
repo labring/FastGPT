@@ -24,6 +24,18 @@ import { MarketplaceOfficialSource } from '@fastgpt/global/openapi/core/plugin/m
 
 const logger = getLogger(LogCategories.MODULE.API);
 
+/**
+ * 删除指定版本时 ETag 与数据库当前记录不匹配（同版本已被并发重发覆盖）的冲突错误。
+ */
+export class MarketplaceDeleteConflictError extends Error {
+  readonly status = 409;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'MarketplaceDeleteConflictError';
+  }
+}
+
 type ToolIndexFilter = {
   type?: 'tool' | 'moderation';
   toolId?: string;
@@ -142,34 +154,43 @@ export class PluginRepo {
     pluginId,
     version,
     source = MarketplaceOfficialSource,
-    type = 'tool'
+    type = 'tool',
+    etag
   }: {
     pluginId: string;
     version: string;
     source?: string;
     type?: 'tool' | 'moderation';
+    etag?: string;
   }) {
-    const index = await MongoMarketplaceTool.findOne({
+    const baseFilter = {
       type,
       pluginId,
       version,
       ...getSourceFilter(source)
+    };
+
+    // 使用原子 findOneAndDelete 绑定可选 etag，防止同版本在确认删除期间被重新发布后误删新包。
+    const deleted = await MongoMarketplaceTool.findOneAndDelete({
+      ...baseFilter,
+      ...(etag ? { etag } : {})
     }).lean();
 
-    if (!index) {
+    if (!deleted) {
+      if (etag) {
+        const current = await MongoMarketplaceTool.findOne(baseFilter).lean();
+        if (current) {
+          throw new MarketplaceDeleteConflictError(
+            `Marketplace tool version etag mismatch: ${pluginId}@${version}`
+          );
+        }
+      }
       throw new Error(`Marketplace tool not found: ${pluginId}@${version}`);
     }
 
-    const parsedIndex = MarketplaceToolIndexZodSchema.parse(index);
+    const parsedIndex = MarketplaceToolIndexZodSchema.parse(deleted);
     const manifestObjectKey = getToolManifestObjectKey(parsedIndex);
     const pkgObjectKey = getPkgObjectKey(parsedIndex);
-
-    await MongoMarketplaceTool.deleteOne({
-      type: parsedIndex.type,
-      pluginId,
-      version,
-      ...getSourceFilter(source)
-    });
 
     await Promise.all([
       deleteObjectFromS3(manifestObjectKey).catch((error) => {

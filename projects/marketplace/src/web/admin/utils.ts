@@ -1,3 +1,12 @@
+import {
+  MarketplaceCommunitySource,
+  MarketplaceOfficialSource
+} from '@fastgpt/global/openapi/core/plugin/marketplace/api';
+import type {
+  AdminPluginDetailResponse,
+  AdminPluginType,
+  AdminPluginsListResponse
+} from '@/global/admin/type';
 import { isPlainRecord, parseStringArray } from '@/global/admin/utils';
 
 export type SortOption = 'downloads' | 'downloads7d' | 'updated' | 'versions' | 'pluginId';
@@ -67,29 +76,23 @@ export const removeSessionStorage = (key: string): void => {
   }
 };
 
-export const formatBytes = (bytes: number): string => {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  const exponent = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  const value = bytes / 1024 ** exponent;
-  return `${value >= 100 || exponent === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[exponent]}`;
-};
+export const formatNumber = (value: number, locale = 'en'): string =>
+  new Intl.NumberFormat(locale || 'en').format(Number.isFinite(value) ? value : 0);
 
-export const formatNumber = (value: number): string =>
-  new Intl.NumberFormat('zh-CN').format(Number.isFinite(value) ? value : 0);
-
-export const formatDateTime = (iso: string): string => {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '-';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
-    date.getHours()
-  )}:${pad(date.getMinutes())}`;
+const getLocaleFallbackOrder = (preferredLocale: string): string[] => {
+  const normalized = preferredLocale.trim() || 'en';
+  if (normalized.toLowerCase().startsWith('zh-hant')) {
+    return [normalized, 'zh-Hant', 'zh-CN', 'en'];
+  }
+  if (normalized.toLowerCase().startsWith('zh')) {
+    return [normalized, 'zh-CN', 'zh-Hant', 'en'];
+  }
+  return [normalized, 'en', 'zh-CN', 'zh-Hant'];
 };
 
 export const extractLocalizedText = ({
   value,
-  preferredLocale = 'zh-CN'
+  preferredLocale = 'en'
 }: {
   value: unknown;
   preferredLocale?: string;
@@ -97,7 +100,7 @@ export const extractLocalizedText = ({
   if (typeof value === 'string') return value;
   if (!isPlainRecord(value)) return '';
 
-  const candidates = [preferredLocale, 'zh-CN', 'en', 'zh-Hant'];
+  const candidates = getLocaleFallbackOrder(preferredLocale);
   for (const key of candidates) {
     const candidate = value[key];
     if (typeof candidate === 'string' && candidate.trim()) {
@@ -159,7 +162,10 @@ const formatSchemaType = (schema: Record<string, unknown>): string => {
   return 'unknown';
 };
 
-export const extractJsonSchemaFields = (schema: unknown): JsonSchemaFieldSummary[] => {
+export const extractJsonSchemaFields = (
+  schema: unknown,
+  preferredLocale = 'en'
+): JsonSchemaFieldSummary[] => {
   if (!isPlainRecord(schema) || !isPlainRecord(schema.properties)) return [];
 
   const requiredSet = new Set(parseStringArray(schema.required));
@@ -176,7 +182,7 @@ export const extractJsonSchemaFields = (schema: unknown): JsonSchemaFieldSummary
     const description =
       typeof rawProp.description === 'string'
         ? rawProp.description
-        : extractLocalizedText({ value: rawProp.description }) || undefined;
+        : extractLocalizedText({ value: rawProp.description, preferredLocale }) || undefined;
     const defaultValue =
       rawProp.default !== undefined ? JSON.stringify(rawProp.default) : undefined;
     const enumValues =
@@ -224,4 +230,141 @@ export const getSearchableText = (value: unknown): string => {
   if (typeof value === 'string') return value.toLowerCase();
   if (!isPlainRecord(value)) return '';
   return parseStringArray(Object.values(value)).join(' ').toLowerCase();
+};
+
+export type DeletedVersionRef = {
+  pluginId: string;
+  type: AdminPluginType;
+  version: string;
+  source: string;
+};
+
+/**
+ * 删除成功但列表全量刷新失败时，从本地列表中精确剔除已删版本并重算概览计数，
+ * 避免列表中残留已删版本导致二次误操作。
+ */
+export const reconcilePluginsListAfterDelete = ({
+  data,
+  target
+}: {
+  data: AdminPluginsListResponse;
+  target: DeletedVersionRef;
+}): AdminPluginsListResponse => {
+  let changed = false;
+  const nextList: AdminPluginsListResponse['list'] = [];
+
+  for (const item of data.list) {
+    if (item.pluginId !== target.pluginId || item.type !== target.type) {
+      nextList.push(item);
+      continue;
+    }
+
+    const remainingVersions = item.versions.filter(
+      (ver) => !(ver.version === target.version && ver.source === target.source)
+    );
+    if (remainingVersions.length === item.versions.length) {
+      nextList.push(item);
+      continue;
+    }
+
+    changed = true;
+    if (remainingVersions.length === 0) {
+      continue;
+    }
+
+    const latest = remainingVersions[0];
+    const earliestCreateTime = remainingVersions.reduce(
+      (min, ver) => (ver.createTime < min ? ver.createTime : min),
+      latest.createTime
+    );
+    const latestUpdateTime = remainingVersions.reduce(
+      (max, ver) => (ver.updateTime > max ? ver.updateTime : max),
+      latest.updateTime
+    );
+
+    nextList.push({
+      ...item,
+      source: latest.source,
+      sources: Array.from(new Set(remainingVersions.map((ver) => ver.source))),
+      latestVersion: latest.version,
+      etag: latest.etag,
+      versionCount: remainingVersions.length,
+      versions: remainingVersions,
+      createTime: earliestCreateTime,
+      updateTime: latestUpdateTime
+    });
+  }
+
+  if (!changed) return data;
+
+  let toolCount = 0;
+  let moderationCount = 0;
+  let totalVersions = 0;
+  let officialVersionCount = 0;
+  let communityVersionCount = 0;
+  let otherVersionCount = 0;
+
+  for (const item of nextList) {
+    if (item.type === 'moderation') {
+      moderationCount += 1;
+    } else {
+      toolCount += 1;
+    }
+    totalVersions += item.versions.length;
+    for (const ver of item.versions) {
+      if (ver.source === MarketplaceOfficialSource) {
+        officialVersionCount += 1;
+      } else if (ver.source === MarketplaceCommunitySource) {
+        communityVersionCount += 1;
+      } else {
+        otherVersionCount += 1;
+      }
+    }
+  }
+
+  return {
+    ...data,
+    list: nextList,
+    summary: {
+      ...data.summary,
+      totalPlugins: nextList.length,
+      toolCount,
+      moderationCount,
+      totalVersions,
+      officialVersionCount,
+      communityVersionCount,
+      otherVersionCount
+    }
+  };
+};
+
+/**
+ * 删除成功但详情/列表刷新失败时，同步裁剪本地详情抽屉中的版本列表：
+ * - 若当前展示的正是被删版本或已无剩余版本，返回 null 交由外层切换或关闭抽屉；
+ * - 若当前展示的是同插件其他版本，则保留当前视图并移除被删版本。
+ */
+export const reconcilePluginDetailAfterDelete = ({
+  detail,
+  target
+}: {
+  detail: AdminPluginDetailResponse | null;
+  target: DeletedVersionRef;
+}): AdminPluginDetailResponse | null => {
+  if (!detail) return null;
+  if (detail.pluginId !== target.pluginId || detail.type !== target.type) {
+    return detail;
+  }
+
+  const remainingVersions = detail.versions.filter(
+    (ver) => !(ver.version === target.version && ver.source === target.source)
+  );
+  if (remainingVersions.length === 0 || detail.selectedVersion === target.version) {
+    return null;
+  }
+
+  return {
+    ...detail,
+    latestVersion: remainingVersions[0].version,
+    versions: remainingVersions
+  };
 };

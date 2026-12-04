@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useTranslation } from 'next-i18next';
 import {
   Box,
   Button,
@@ -31,15 +32,19 @@ type SchemaInspectorProps = {
 const SchemaInspector = ({
   label,
   schema,
-  emptyText = '未定义',
+  emptyText,
   accentTagColor = 'blue',
   onCopy
 }: SchemaInspectorProps) => {
+  const { t, i18n } = useTranslation();
   // 绑定当前展开原始视图的 schema 引用，切换插件或版本导致 schema 变更时自动回到字段视图。
   const [rawViewSchema, setRawViewSchema] = useState<unknown>(null);
   const showRaw = rawViewSchema !== null && rawViewSchema === schema;
 
-  const fields = useMemo(() => extractJsonSchemaFields(schema), [schema]);
+  const fields = useMemo(
+    () => extractJsonSchemaFields(schema, i18n.language),
+    [i18n.language, schema]
+  );
   const hasSchema = hasMeaningfulSchema(schema);
   const rawJson = useMemo(
     () => (hasSchema ? JSON.stringify(schema, null, 2) : ''),
@@ -70,11 +75,13 @@ const SchemaInspector = ({
           </Text>
           {hasSchema ? (
             <MyTag colorSchema={accentTagColor} type={'borderFill'}>
-              {fields.length > 0 ? `${fields.length} 个字段` : 'JSON'}
+              {fields.length > 0
+                ? t('marketplace:admin_schema_fields_count', { count: fields.length })
+                : 'JSON'}
             </MyTag>
           ) : (
             <MyTag colorSchema={'gray'} type={'borderFill'}>
-              {emptyText}
+              {emptyText ?? t('marketplace:admin_schema_undefined')}
             </MyTag>
           )}
         </Flex>
@@ -87,7 +94,9 @@ const SchemaInspector = ({
                 variant={'whiteBase'}
                 onClick={() => setRawViewSchema(showRaw ? null : schema)}
               >
-                {showRaw ? '字段视图' : '原始 JSON'}
+                {showRaw
+                  ? t('marketplace:admin_schema_field_view')
+                  : t('marketplace:admin_schema_raw_json')}
               </Button>
             )}
             {onCopy && (
@@ -97,7 +106,7 @@ const SchemaInspector = ({
                 leftIcon={<MyIcon name={'copy'} w={'12px'} />}
                 onClick={() => onCopy(rawJson, label)}
               >
-                复制
+                {t('marketplace:admin_copy')}
               </Button>
             )}
           </Flex>
@@ -112,16 +121,16 @@ const SchemaInspector = ({
                 <Thead bg={'#FAFBFC'}>
                   <Tr>
                     <Th fontSize={'11px'} color={'myGray.600'} textTransform={'none'}>
-                      字段名
+                      {t('marketplace:admin_schema_field_name_col')}
                     </Th>
                     <Th fontSize={'11px'} color={'myGray.600'} textTransform={'none'}>
-                      类型
+                      {t('marketplace:admin_schema_field_type_col')}
                     </Th>
                     <Th fontSize={'11px'} color={'myGray.600'} textTransform={'none'}>
-                      必填
+                      {t('marketplace:admin_schema_field_required_col')}
                     </Th>
                     <Th fontSize={'11px'} color={'myGray.600'} textTransform={'none'}>
-                      说明 / 约束
+                      {t('marketplace:admin_schema_field_desc_col')}
                     </Th>
                   </Tr>
                 </Thead>
@@ -144,11 +153,11 @@ const SchemaInspector = ({
                       <Td verticalAlign={'top'}>
                         {field.required ? (
                           <MyTag colorSchema={'red'} type={'borderFill'}>
-                            必填
+                            {t('marketplace:admin_schema_required')}
                           </MyTag>
                         ) : (
                           <Text fontSize={'xs'} color={'myGray.400'}>
-                            可选
+                            {t('marketplace:admin_schema_optional')}
                           </Text>
                         )}
                       </Td>
@@ -166,12 +175,16 @@ const SchemaInspector = ({
                         )}
                         {field.enumValues && field.enumValues.length > 0 && (
                           <Text fontSize={'11px'} color={'myGray.500'} fontFamily={'mono'}>
-                            枚举: {field.enumValues.join(' | ')}
+                            {t('marketplace:admin_schema_enum', {
+                              values: field.enumValues.join(' | ')
+                            })}
                           </Text>
                         )}
                         {field.defaultValue !== undefined && (
                           <Text fontSize={'11px'} color={'myGray.500'} fontFamily={'mono'}>
-                            默认: {field.defaultValue}
+                            {t('marketplace:admin_schema_default', {
+                              value: field.defaultValue
+                            })}
                           </Text>
                         )}
                         {!field.description &&

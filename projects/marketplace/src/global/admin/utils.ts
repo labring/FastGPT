@@ -1,7 +1,7 @@
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import type { AdminPluginType } from './type';
 
-export const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+export { isPlainRecord };
 
 export const parseStringArray = (value: unknown): string[] => {
   if (!Array.isArray(value)) return [];

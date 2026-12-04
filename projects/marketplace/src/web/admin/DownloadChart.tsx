@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useTranslation } from 'next-i18next';
 import { Box, Flex, Text } from '@chakra-ui/react';
 import type { AdminDownloadDailyPoint } from '@/global/admin/type';
 import { formatNumber } from './utils';
@@ -21,6 +22,7 @@ const DownloadChart = ({
   subtitle,
   accentColor = '#3370FF'
 }: DownloadChartProps) => {
+  const { t, i18n } = useTranslation();
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
 
   const { maxCount, totalInRange, peakPoint } = useMemo(() => {
@@ -89,7 +91,9 @@ const DownloadChart = ({
                   color={'primary.600'}
                   sx={{ fontVariantNumeric: 'tabular-nums' }}
                 >
-                  {formatNumber(activePoint.count)} 次下载
+                  {t('marketplace:admin_chart_downloads_count', {
+                    count: formatNumber(activePoint.count, i18n.language)
+                  })}
                 </Text>
               </Flex>
             ) : (
@@ -98,9 +102,15 @@ const DownloadChart = ({
                 color={'myGray.500'}
                 sx={{ fontVariantNumeric: 'tabular-nums' }}
               >
-                近 {data.length} 天合计 {formatNumber(totalInRange)}
+                {t('marketplace:admin_chart_range_total', {
+                  days: data.length,
+                  total: formatNumber(totalInRange, i18n.language)
+                })}
                 {peakPoint && peakPoint.count > 0
-                  ? ` · 峰值 ${formatNumber(peakPoint.count)} (${peakPoint.date.slice(5)})`
+                  ? ` · ${t('marketplace:admin_chart_peak', {
+                      count: formatNumber(peakPoint.count, i18n.language),
+                      date: peakPoint.date.slice(5)
+                    })}`
                   : ''}
               </Text>
             )}
@@ -125,7 +135,7 @@ const DownloadChart = ({
           height={viewHeight}
           preserveAspectRatio="none"
           role="img"
-          aria-label={title || '下载趋势图'}
+          aria-label={title || t('marketplace:admin_chart_aria_label')}
           style={{ display: 'block' }}
           onMouseLeave={() => setActiveIndex(null)}
         >
@@ -157,7 +167,10 @@ const DownloadChart = ({
                 key={point.date}
                 tabIndex={0}
                 role={'button'}
-                aria-label={`${point.date}：${formatNumber(point.count)} 次下载`}
+                aria-label={t('marketplace:admin_chart_bar_aria', {
+                  date: point.date,
+                  count: formatNumber(point.count, i18n.language)
+                })}
                 onMouseEnter={() => setActiveIndex(index)}
                 onFocus={() => setActiveIndex(index)}
                 onBlur={() => setActiveIndex((prev) => (prev === index ? null : prev))}

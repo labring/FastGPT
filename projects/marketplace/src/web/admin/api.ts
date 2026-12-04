@@ -21,13 +21,25 @@ const ApiEnvelopeSchema = z.object({
   message: z.string().optional()
 });
 
+export type AdminApiErrorCode = 'NON_JSON_RESPONSE' | 'INVALID_RESPONSE_SCHEMA';
+
 export class AdminApiError extends Error {
   readonly status: number;
+  readonly code?: AdminApiErrorCode;
 
-  constructor({ status, message }: { status: number; message: string }) {
+  constructor({
+    status,
+    message,
+    code
+  }: {
+    status: number;
+    message: string;
+    code?: AdminApiErrorCode;
+  }) {
     super(message);
     this.name = 'AdminApiError';
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -81,7 +93,8 @@ const requestAdminJson = async <T>({
   if (rawJson === null) {
     throw new AdminApiError({
       status: response.status,
-      message: '服务端返回了非 JSON 响应，请检查接口路径或服务状态'
+      code: 'NON_JSON_RESPONSE',
+      message: 'Server returned a non-JSON response'
     });
   }
 
@@ -90,7 +103,8 @@ const requestAdminJson = async <T>({
   if (!parsed.success) {
     throw new AdminApiError({
       status: response.status,
-      message: '接口响应数据格式异常，请稍后重试'
+      code: 'INVALID_RESPONSE_SCHEMA',
+      message: 'Invalid API response format'
     });
   }
 
@@ -148,6 +162,7 @@ export const deleteAdminPluginVersion = async ({
   version,
   source,
   type,
+  etag,
   signal
 }: {
   token: string;
@@ -156,6 +171,7 @@ export const deleteAdminPluginVersion = async ({
   version: string;
   source: string;
   type: AdminPluginType;
+  etag?: string;
   signal?: AbortSignal;
 }): Promise<DeleteMarketplacePkgResponseType> =>
   requestAdminJson({
@@ -166,7 +182,8 @@ export const deleteAdminPluginVersion = async ({
       pluginId,
       version,
       source,
-      type
+      type,
+      ...(etag ? { etag } : {})
     },
     signal,
     schema: DeleteMarketplacePkgResponseSchema
