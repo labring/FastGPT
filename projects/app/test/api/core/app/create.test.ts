@@ -22,9 +22,10 @@ import {
 import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { Types } from '@fastgpt/service/common/mongo';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
-import { MongoAppTemplate } from '@fastgpt/service/core/app/templates/templateSchema';
 import { migrateAppTemplateWorkflowToCurrent } from '@fastgpt/service/core/app/templates/utils';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
@@ -282,9 +283,13 @@ describe('create api', () => {
     );
 
     const templateId = `${AppToolSourceEnum.community}-githubIssue`;
-    await MongoAppTemplate.create({
+    await injectRepo(AppTemplateRepoToken).create({
       templateId,
-      avatar: '/stale-db-avatar.png'
+      name: 'Legacy community template',
+      tags: [],
+      type: AppTypeEnum.workflow,
+      avatar: '/stale-db-avatar.png',
+      workflow: { nodes: [], edges: [] }
     });
 
     const res = await Call<CreateAppBodyType, EmptyRequestParams, string>(createapi.default, {
@@ -743,14 +748,15 @@ describe('commercial template app creation avatar lifecycle', () => {
     const templateAvatar = `/api/system/img/avatar/${owner.teamId}/template-src.png`;
     const copiedAvatar = `/api/system/img/avatar/${owner.teamId}/app-copied.png`;
 
-    await MongoAppTemplate.create({
+    await injectRepo(AppTemplateRepoToken).create({
       templateId,
       name: 'Commercial Avatar Template',
       intro: 'template intro',
       avatar: templateAvatar,
       type: AppTypeEnum.simple,
       isActive: true,
-      tags: []
+      tags: [],
+      workflow: { nodes: [], edges: [] }
     });
 
     const order: string[] = [];
