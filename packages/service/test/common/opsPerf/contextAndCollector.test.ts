@@ -1,5 +1,10 @@
 import { performance } from 'node:perf_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpsPerfBucketRepoToken } from '@fastgpt/dal/db/repos/opsPerfBucket/repo';
+import type { OpsPerfBucketRepository } from '@fastgpt/dal/db/repos/opsPerfBucket/repo.type';
+import { OpsPerfEventRepoToken } from '@fastgpt/dal/db/repos/opsPerfEvent/repo';
+import type { OpsPerfEventRepository } from '@fastgpt/dal/db/repos/opsPerfEvent/repo.type';
 import {
   enqueueOpsPerfRecord,
   flushOpsPerfBuffer,
@@ -15,8 +20,32 @@ import {
   withPerfContext
 } from '@fastgpt/service/common/opsPerf/context';
 import { trackDatasetEmbeddingPerf } from '@fastgpt/service/common/opsPerf/datasetSearch';
-import { MongoOpsPerfBucket, MongoOpsPerfEvent } from '@fastgpt/service/common/opsPerf/schema';
 import * as systemConstants from '@fastgpt/service/common/system/constants';
+import { resetDalRepoOverrides } from '../../utils/dalRepoMock';
+
+const { bucketOverrides, eventOverrides } = vi.hoisted(() => {
+  const nextBucketOverrides: Partial<OpsPerfBucketRepository> = {};
+  const nextEventOverrides: Partial<OpsPerfEventRepository> = {};
+  return {
+    bucketOverrides: nextBucketOverrides,
+    eventOverrides: nextEventOverrides
+  };
+});
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  const { createDalRepoContainerMock } = await import('../../utils/dalRepoMock');
+  const withBucket = createDalRepoContainerMock({
+    actual,
+    tokenName: 'OpsPerfBucketRepository',
+    overrides: bucketOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withBucket,
+    tokenName: 'OpsPerfEventRepository',
+    overrides: eventOverrides
+  });
+});
 
 describe('opsPerf context and collector', () => {
   beforeEach(() => {
@@ -24,6 +53,8 @@ describe('opsPerf context and collector', () => {
   });
 
   afterEach(() => {
+    resetDalRepoOverrides(bucketOverrides);
+    resetDalRepoOverrides(eventOverrides);
     vi.restoreAllMocks();
     resetOpsPerfBufferForTest();
   });
@@ -192,7 +223,12 @@ describe('opsPerf context and collector', () => {
     const secondFlush = await flushOpsPerfBuffer();
     expect(secondFlush).toEqual({ bucketsFlushed: 1, eventsFlushed: 1 });
 
-    const buckets = await MongoOpsPerfBucket.find({ domain: 'dataset.search' }).lean();
+    const startTime = new Date(bucketTime.getTime() - 3600_000);
+    const buckets = await injectRepo(OpsPerfBucketRepoToken).findByDomainSince({
+      domain: 'dataset.search',
+      granularity: '1h',
+      startTime
+    });
     expect(buckets).toHaveLength(1);
     expect(buckets[0]?.total.count).toBe(2);
     expect(buckets[0]?.total.maxMs).toBe(2300);
@@ -204,7 +240,12 @@ describe('opsPerf context and collector', () => {
     expect(buckets[0]?.stages?.dbPipeline?.count).toBe(2);
     expect(buckets[0]?.stages?.dbPipeline?.sumMs).toBe(1005);
 
-    const events = await MongoOpsPerfEvent.find({ domain: 'dataset.search' }).lean();
+    const { list: events } = await injectRepo(OpsPerfEventRepoToken).findPage({
+      domain: 'dataset.search',
+      startTime,
+      pageNum: 1,
+      pageSize: 10
+    });
     expect(events).toHaveLength(2);
   });
 
@@ -491,16 +532,16 @@ describe('opsPerf context and collector', () => {
     });
     const insertedBatchSizes: number[] = [];
 
-    vi.spyOn(MongoOpsPerfBucket, 'bulkWrite').mockResolvedValue({} as any);
-    const insertSpy = vi
-      .spyOn(MongoOpsPerfEvent, 'insertMany')
-      .mockImplementation(async (docs: any) => {
-        insertedBatchSizes.push(Array.isArray(docs) ? docs.length : 0);
-        if (insertedBatchSizes.length === 1) {
-          await firstInsertGate;
-        }
-        return [] as any;
-      });
+    bucketOverrides.mergeBucketIncrements = vi.fn<OpsPerfBucketRepository['mergeBucketIncrements']>(
+      async () => undefined
+    );
+    const insertSpy = vi.fn<OpsPerfEventRepository['insertManyUnordered']>(async ({ items }) => {
+      insertedBatchSizes.push(items.length);
+      if (insertedBatchSizes.length === 1) {
+        await firstInsertGate;
+      }
+    });
+    eventOverrides.insertManyUnordered = insertSpy;
 
     // 1. Batch 1 fills to 500 -> triggers high-watermark flush, paused on slow Mongo insertMany
     for (let i = 0; i < 500; i++) {

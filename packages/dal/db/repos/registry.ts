@@ -18,6 +18,8 @@ import { mcpKeyMongoCollection } from './mcpKey/mongo/schema';
 import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/mongo/schema';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
 import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
+import { opsPerfBucketMongoCollection } from './opsPerfBucket/mongo/schema';
+import { opsPerfEventMongoCollection } from './opsPerfEvent/mongo/schema';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
 import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
 import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
@@ -46,6 +48,8 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   modelStatusProbeRecordMongoCollection,
   moderationRecordMongoCollection,
   openApiTagMongoCollection,
+  opsPerfBucketMongoCollection,
+  opsPerfEventMongoCollection,
   s3DownloadAliasMongoCollection,
   s3TtlMongoCollection,
   s3UploadSessionMongoCollection,

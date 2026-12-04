@@ -1,0 +1,162 @@
+import type { FilterQuery } from 'mongoose';
+import z from 'zod';
+import { OpsPerfDomainValues, type OpsPerfDomain } from '@fastgpt/global/common/opsPerf/constants';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
+import type { DbRuntime } from '../../../runtime';
+import type { DbSession } from '../../../types';
+import {
+  CreateOpsPerfEventWriteSchema,
+  DEFAULT_OPS_PERF_EVENT_PAGE_LIMIT,
+  MAX_OPS_PERF_EVENT_PAGE_LIMIT,
+  OpsPerfEventDomainReadSchema,
+  type CreateOpsPerfEventWriteInput,
+  type FindOpsPerfEventsPageParams,
+  type OpsPerfEventDomainDTO,
+  type OpsPerfEventRepository
+} from '../repo.type';
+import { opsPerfEventMongoCollection, type OpsPerfEventMongoDoc } from './schema';
+
+const OPS_PERF_EVENT_PROJECTION = {
+  _id: 1,
+  schemaVersion: 1,
+  domain: 1,
+  createTime: 1,
+  expireAt: 1,
+  reason: 1,
+  status: 1,
+  errorCode: 1,
+  teamId: 1,
+  resourceIds: 1,
+  totalMs: 1,
+  dims: 1,
+  stages: 1,
+  detail: 1
+} as const;
+
+/** OpsPerfEvent 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口，路由至 `log` 数据源）。 */
+export class MongoOpsPerfEventRepository
+  extends MongoRepositoryBase<OpsPerfEventMongoDoc, typeof OpsPerfEventDomainReadSchema>
+  implements OpsPerfEventRepository
+{
+  constructor(runtime?: DbRuntime) {
+    super({
+      collection: opsPerfEventMongoCollection,
+      readSchema: OpsPerfEventDomainReadSchema,
+      runtime
+    });
+  }
+
+  async insertManyUnordered({
+    items,
+    tx
+  }: {
+    items: readonly CreateOpsPerfEventWriteInput[];
+    tx?: DbSession;
+  }): Promise<void> {
+    const txOpts = this.txOpts(tx);
+    if (items.length === 0) {
+      return;
+    }
+
+    const parsedItems = items.map((item) => CreateOpsPerfEventWriteSchema.parse(item));
+    const docs = parsedItems.map((item) => ({
+      _id: this.oid(createEntityId()),
+      schemaVersion: item.schemaVersion,
+      domain: item.domain,
+      createTime: item.createTime,
+      expireAt: item.expireAt,
+      reason: item.reason,
+      status: item.status,
+      ...(item.errorCode !== undefined ? { errorCode: item.errorCode } : {}),
+      ...(item.teamId !== undefined ? { teamId: this.oid(item.teamId) } : {}),
+      resourceIds: item.resourceIds,
+      totalMs: item.totalMs,
+      dims: item.dims,
+      stages: item.stages,
+      detail: item.detail
+    }));
+
+    const inActiveTx = this.isInActiveTransaction(txOpts);
+    for (const chunk of this.chunkBatch(docs)) {
+      await this.withUniqueConflict(() =>
+        inActiveTx
+          ? this.model.insertMany(chunk, {
+              ...txOpts,
+              ordered: true
+            })
+          : this.model.insertMany(chunk, {
+              ...txOpts,
+              ordered: false,
+              throwOnValidationError: true
+            })
+      );
+    }
+  }
+
+  async findPage<D extends OpsPerfDomain = OpsPerfDomain>({
+    domain,
+    startTime,
+    reason,
+    searchMode,
+    indexScale,
+    resourceId,
+    pageNum = 1,
+    pageSize = DEFAULT_OPS_PERF_EVENT_PAGE_LIMIT,
+    tx,
+    useReadReplica
+  }: FindOpsPerfEventsPageParams<D>): Promise<{
+    total: number;
+    list: Extract<OpsPerfEventDomainDTO, { domain: D }>[];
+  }> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const validDomain = z.enum(OpsPerfDomainValues).parse(domain);
+    const validStartTime = PersistedDateSchema.parse(startTime);
+    const safePageNum = Number.isFinite(pageNum) && pageNum >= 1 ? Math.trunc(pageNum) : 1;
+    const safeLimit = clampQueryLimit(pageSize, {
+      defaultLimit: DEFAULT_OPS_PERF_EVENT_PAGE_LIMIT,
+      maxLimit: MAX_OPS_PERF_EVENT_PAGE_LIMIT
+    });
+    const offset = (safePageNum - 1) * safeLimit;
+
+    const filter: FilterQuery<OpsPerfEventMongoDoc> = {
+      domain: validDomain,
+      createTime: { $gte: validStartTime }
+    };
+    if (reason !== undefined) {
+      filter.reason = reason;
+    }
+    if (searchMode !== undefined) {
+      filter['dims.searchMode'] = searchMode;
+    }
+    if (indexScale !== undefined) {
+      filter['dims.indexScale'] = indexScale;
+    }
+    const trimmedResourceId = resourceId?.trim();
+    if (trimmedResourceId !== undefined && trimmedResourceId.length > 0) {
+      filter.resourceIds = trimmedResourceId;
+    }
+
+    const { total, list } = await this.findOffsetPage({
+      filter,
+      projection: OPS_PERF_EVENT_PROJECTION,
+      // 与存量复合索引 { domain: 1, createTime: -1 } / { domain: 1, reason: 1, createTime: -1 } /
+      // { domain: 1, resourceIds: 1, createTime: -1 } 严格对齐，避免附加 _id 触发阻塞内存 SORT。
+      sort: { createTime: -1 },
+      offset,
+      limit: safeLimit,
+      defaultLimit: DEFAULT_OPS_PERF_EVENT_PAGE_LIMIT,
+      maxLimit: MAX_OPS_PERF_EVENT_PAGE_LIMIT,
+      tx,
+      readOpts
+    });
+
+    return {
+      total,
+      list: list.filter(
+        (row): row is Extract<OpsPerfEventDomainDTO, { domain: D }> => row.domain === domain
+      )
+    };
+  }
+}

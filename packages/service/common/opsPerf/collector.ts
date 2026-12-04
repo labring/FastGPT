@@ -1,5 +1,6 @@
 import { addDays } from 'date-fns';
 import {
+  isSafeOpsPerfPathKey,
   OPS_PERF_BUCKET_RETENTION_DAYS,
   OPS_PERF_DOMAIN_CONFIG,
   OPS_PERF_EVENT_RETENTION_DAYS,
@@ -18,12 +19,16 @@ import type {
   OpsPerfDomainPayloadMap,
   OpsPerfEventStageTiming
 } from '@fastgpt/global/common/opsPerf/type';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpsPerfBucketRepoToken } from '@fastgpt/dal/db/repos/opsPerfBucket/repo';
+import { OpsPerfEventRepoToken } from '@fastgpt/dal/db/repos/opsPerfEvent/repo';
 import { getLogger, LogCategories } from '../logger';
 import { isProVersion } from '../system/constants';
-import { Types, type AnyBulkWriteOperation } from '../mongo';
-import { MongoOpsPerfBucket, MongoOpsPerfEvent } from './schema';
 
 const logger = getLogger(LogCategories.EVENT.OPS_PERF);
+const opsPerfBucketRepo = injectRepo(OpsPerfBucketRepoToken);
+const opsPerfEventRepo = injectRepo(OpsPerfEventRepoToken);
 
 const FLUSH_INTERVAL_MS = 10_000;
 const MAX_BUCKET_BUFFER_SIZE = 2_000;
@@ -31,9 +36,6 @@ const MAX_EVENT_BUFFER_SIZE = 500;
 const NORMAL_EVENT_SAMPLE_RATE = 0.02;
 const MAX_NORMAL_SAMPLE_EVENTS_PER_WINDOW = 200;
 const ALLOWED_ERROR_CODES = new Set<string>(OpsPerfErrorCodeValues);
-
-/** 仅允许安全字段标识进入 Mongo 点路径（防止外部异常字符破坏点路径更新）。 */
-const SAFE_PATH_KEY_RE = /^[a-zA-Z0-9_]+$/;
 
 type BufferedStageAccum = {
   count: number;
@@ -44,6 +46,7 @@ type BufferedStageAccum = {
 };
 
 type BufferedBucketEntry = {
+  schemaVersion: 1;
   domain: OpsPerfDomain;
   granularity: '1h';
   bucketTime: Date;
@@ -69,7 +72,7 @@ type BufferedEventEntry = {
   reason: OpsPerfEventReason;
   status: OpsPerfEventStatus;
   errorCode?: OpsPerfErrorCode;
-  teamId?: Types.ObjectId;
+  teamId?: string;
   resourceIds: string[];
   totalMs: number;
   dims: Record<string, unknown>;
@@ -242,6 +245,7 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
         return undefined;
       }
       const created: BufferedBucketEntry = {
+        schemaVersion: 1,
         domain: input.domain,
         granularity: '1h',
         bucketTime,
@@ -299,7 +303,7 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
         const stagesRecord = input.stages as Record<string, OpsPerfEventStageTiming | undefined>;
 
         for (const [stageKey, timing] of Object.entries(stagesRecord)) {
-          if (!timing || !SAFE_PATH_KEY_RE.test(stageKey)) continue;
+          if (!timing || !isSafeOpsPerfPathKey(stageKey)) continue;
           accumulateBucketStage({
             stageKey,
             stageMs: normalizeDurationMs(timing.ms),
@@ -346,7 +350,7 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
       if (input.metrics) {
         for (const [metricKey, delta] of Object.entries(input.metrics)) {
           if (
-            !SAFE_PATH_KEY_RE.test(metricKey) ||
+            !isSafeOpsPerfPathKey(metricKey) ||
             typeof delta !== 'number' ||
             !Number.isFinite(delta) ||
             delta === 0
@@ -401,14 +405,12 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
 
     const resourceIds = (input.resourceIds ?? []).filter(Boolean);
     const validTeamId =
-      input.teamId && Types.ObjectId.isValid(input.teamId)
-        ? new Types.ObjectId(input.teamId)
-        : undefined;
+      input.teamId && isValidEntityId(input.teamId) ? normalizeEntityId(input.teamId) : undefined;
 
     const cleanStages: Record<string, OpsPerfEventStageTiming> = {};
     if (input.stages) {
       for (const [stageKey, timing] of Object.entries(input.stages)) {
-        if (!timing || !SAFE_PATH_KEY_RE.test(stageKey)) continue;
+        if (!timing || !isSafeOpsPerfPathKey(stageKey)) continue;
         cleanStages[stageKey] = {
           offsetMs: normalizeDurationMs(timing.offsetMs),
           ms: normalizeDurationMs(timing.ms),
@@ -460,79 +462,11 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
   }
 };
 
-/** 构造单个小时桶的原子 upsert bulkWrite 操作。 */
-const buildBucketBulkOp = (entry: BufferedBucketEntry): AnyBulkWriteOperation<any> => {
-  const inc: Record<string, number> = {
-    'total.count': entry.total.count,
-    'total.errorCount': entry.total.errorCount,
-    'total.sumMs': entry.total.sumMs
-  };
-  const max: Record<string, number> = {
-    'total.maxMs': entry.total.maxMs
-  };
-
-  for (const [histKey, count] of Object.entries(entry.total.hist)) {
-    if (count > 0) inc[`total.hist.${histKey}`] = count;
-  }
-
-  for (const [stageKey, st] of Object.entries(entry.stages)) {
-    inc[`stages.${stageKey}.count`] = st.count;
-    inc[`stages.${stageKey}.errorCount`] = st.errorCount;
-    inc[`stages.${stageKey}.sumMs`] = st.sumMs;
-    max[`stages.${stageKey}.maxMs`] = st.maxMs;
-    for (const [histKey, count] of Object.entries(st.hist)) {
-      if (count > 0) inc[`stages.${stageKey}.hist.${histKey}`] = count;
-    }
-  }
-
-  for (const [metricKey, delta] of Object.entries(entry.metrics)) {
-    if (delta !== 0) inc[`metrics.${metricKey}`] = delta;
-  }
-
-  return {
-    updateOne: {
-      filter: {
-        domain: entry.domain,
-        granularity: entry.granularity,
-        bucketTime: entry.bucketTime,
-        dimKey: entry.dimKey
-      },
-      update: {
-        $setOnInsert: {
-          schemaVersion: 1,
-          domain: entry.domain,
-          granularity: entry.granularity,
-          bucketTime: entry.bucketTime,
-          expireAt: entry.expireAt,
-          dimKey: entry.dimKey,
-          dims: entry.dims
-        },
-        $inc: inc,
-        $max: max
-      },
-      upsert: true
-    }
-  };
-};
-
-/** 判断 bulkWrite 错误是否由跨实例首条整点 upsert 并发唯一键冲突引起。 */
-const isDuplicateKeyBulkError = (error: unknown): boolean => {
-  if (!error || typeof error !== 'object') return false;
-  const errObj = error as { code?: number; writeErrors?: Array<{ code?: number }> };
-  if (errObj.code === 11000) return true;
-  return (
-    Array.isArray(errObj.writeErrors) &&
-    errObj.writeErrors.length > 0 &&
-    errObj.writeErrors.every((item) => item.code === 11000)
-  );
-};
-
 /**
- * 将内存缓冲的小时聚合桶和单点样本批量刷入 connectionLogMongo。
+ * 将内存缓冲的小时聚合桶和单点样本批量刷入日志库仓储。
  *
  * - 单写者串行循环：先原子换出队列确保刷盘期间新指标不丢不重；若刷盘期间再次收到高水位或并发刷盘请求，
  *   保留 `flushRequested` 标志并在当前批次写完后立即继续消费下一批，避免持续高峰丢唤醒
- * - 若多个 Pod 在新整点首次 upsert 碰撞 E11000，仅对冲突项重试一次即可安全累加
  */
 export const flushOpsPerfBuffer = async (): Promise<{
   bucketsFlushed: number;
@@ -583,34 +517,11 @@ export const flushOpsPerfBuffer = async (): Promise<{
 
       const bucketsFlushed = await (async () => {
         if (bucketEntries.length === 0) return 0;
-        const bulkOps = bucketEntries.map(buildBucketBulkOp);
         try {
-          await MongoOpsPerfBucket.bulkWrite(bulkOps, { ordered: false });
-          return bulkOps.length;
+          await opsPerfBucketRepo.mergeBucketIncrements({ items: bucketEntries });
+          return bucketEntries.length;
         } catch (error) {
-          if (isDuplicateKeyBulkError(error)) {
-            // 整点首条文档并发 upsert 碰撞：重试冲突操作即可转入已有文档原子 $inc
-            try {
-              const writeErrors =
-                (error as { writeErrors?: Array<{ index?: number }> }).writeErrors ?? [];
-              const retryOps =
-                writeErrors.length > 0
-                  ? writeErrors
-                      .map((item) =>
-                        typeof item.index === 'number' ? bulkOps[item.index] : undefined
-                      )
-                      .filter((op): op is (typeof bulkOps)[number] => op !== undefined)
-                  : bulkOps;
-              if (retryOps.length > 0) {
-                await MongoOpsPerfBucket.bulkWrite(retryOps, { ordered: false });
-              }
-              return bulkOps.length;
-            } catch (retryError) {
-              logger.error('Ops perf bucket bulkWrite retry failed', { error: retryError });
-            }
-          } else {
-            logger.error('Ops perf bucket bulkWrite failed', { error });
-          }
+          logger.error('Ops perf bucket merge failed', { error });
           return 0;
         }
       })();
@@ -618,10 +529,10 @@ export const flushOpsPerfBuffer = async (): Promise<{
       const eventsFlushed = await (async () => {
         if (eventEntries.length === 0) return 0;
         try {
-          await MongoOpsPerfEvent.insertMany(eventEntries, { ordered: false });
+          await opsPerfEventRepo.insertManyUnordered({ items: eventEntries });
           return eventEntries.length;
         } catch (error) {
-          logger.error('Ops perf event insertMany failed', { error });
+          logger.error('Ops perf event insert failed', { error });
           return 0;
         }
       })();
