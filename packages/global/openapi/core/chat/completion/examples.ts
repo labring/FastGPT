@@ -517,7 +517,7 @@ export const getChatCompletionResponseExamples = (version: CompletionExampleVers
         {
           label: '业务错误',
           data: {
-            code: 510001,
+            code: 511001,
             statusText: 'agentSandboxInitializing',
             message: '沙箱正在初始化，请稍后重试',
             data: null,
