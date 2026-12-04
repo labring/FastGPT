@@ -17,7 +17,7 @@ import {
   AIModelDocumentDataSchema,
   TTSModelConfigSchema,
   TTSModelDocumentSchema,
-  TTSModelPricingSchema
+  TTSModelPricingInputSchema
 } from '../../../../core/ai/model/schema';
 import z from 'zod';
 import { BoolSchema, IntSchema } from '../../../../common/zod';
@@ -511,7 +511,9 @@ export type UpdateModelChannelsBody = z.infer<typeof UpdateModelChannelsBodySche
 export const CreateModelDataSchema = z.discriminatedUnion('type', [
   LLMModelDocumentSchema.omit({ sortOrder: true }),
   EmbeddingModelDocumentSchema.omit({ sortOrder: true }),
-  TTSModelDocumentSchema.omit({ sortOrder: true }),
+  TTSModelDocumentSchema.omit({ sortOrder: true }).extend({
+    pricing: TTSModelPricingInputSchema.optional()
+  }),
   STTModelDocumentSchema.omit({ sortOrder: true }),
   RerankModelDocumentSchema.omit({ sortOrder: true })
 ]);
@@ -669,9 +671,10 @@ export const UpdateModelDataSchema = z
     EmbeddingModelDocumentSchema.omit({ tmbId: true, teamId: true, sortOrder: true }).extend(
       UpdateModelField
     ),
-    TTSModelDocumentSchema.omit({ tmbId: true, teamId: true, sortOrder: true }).extend(
-      UpdateModelField
-    ),
+    TTSModelDocumentSchema.omit({ tmbId: true, teamId: true, sortOrder: true }).extend({
+      ...UpdateModelField,
+      pricing: TTSModelPricingInputSchema.optional()
+    }),
     STTModelDocumentSchema.omit({ tmbId: true, teamId: true, sortOrder: true }).extend(
       UpdateModelField
     ),
@@ -762,16 +765,6 @@ const ImportedLLMPricingSchema = z
   })
   .optional();
 
-/** 旧版导出的 TTS 单价固定按字符计费；显式指定计价类型时按当前合约校验。 */
-const ImportedTTSPricingSchema = z
-  .union([
-    TTSModelPricingSchema,
-    z
-      .strictObject({ unitPrice: ModelPricingSchema.shape.unitPrice })
-      .transform(({ unitPrice }) => ({ type: 'characters' as const, unitPrice }))
-  ])
-  .optional();
-
 /** 4.17.5 导出的 STT 单价固定按时长计费；显式指定计价类型时按当前合约校验。 */
 const ImportedSTTPricingSchema = z
   .union([
@@ -796,7 +789,7 @@ export const ImportedSystemModelSchema = z.discriminatedUnion('type', [
   TTSModelDocumentSchema.omit({ sortOrder: true }).extend({
     ...ImportedModelIdField,
     config: TTSModelConfigSchema,
-    pricing: ImportedTTSPricingSchema
+    pricing: TTSModelPricingInputSchema.optional()
   }),
   STTModelDocumentSchema.omit({ sortOrder: true }).extend({
     ...ImportedModelIdField,

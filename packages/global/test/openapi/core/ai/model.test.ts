@@ -103,9 +103,9 @@ describe('admin system model API schemas', () => {
     expect(pricing).toContain('outputPrice');
   });
 
-  it('imports legacy character-priced TTS JSON alongside explicit TTS pricing modes', () => {
-    const base = {
-      modelId: '68ad85a7463006c963799a05',
+  it('accepts legacy character-priced TTS input across create, update, and import schemas while stripping unknown fields', () => {
+    const modelId = '68ad85a7463006c963799a05';
+    const baseModel = {
       scope: 'system' as const,
       type: 'tts' as const,
       provider: 'OpenAI',
@@ -114,15 +114,67 @@ describe('admin system model API schemas', () => {
       config: { voices: [{ label: 'Alloy', value: 'alloy' }] }
     };
 
-    expect(
-      ImportedSystemModelSchema.parse({ ...base, pricing: { unitPrice: 15 } }).pricing
-    ).toEqual({ type: 'characters', unitPrice: 15 });
+    for (const legacyPricing of [{ unitPrice: 15 }, { unitPrice: 15, extraLegacyField: 'drop' }]) {
+      expect(
+        CreateModelBodySchema.parse({
+          channelType: 'system',
+          modelData: { ...baseModel, pricing: legacyPricing }
+        }).modelData.pricing
+      ).toEqual({ type: 'characters', unitPrice: 15 });
+
+      expect(
+        UpdateModelBodySchema.parse({
+          modelId,
+          channelType: 'system',
+          modelData: { ...baseModel, pricing: legacyPricing }
+        }).modelData.pricing
+      ).toEqual({ type: 'characters', unitPrice: 15 });
+
+      expect(
+        ImportedSystemModelSchema.parse({
+          ...baseModel,
+          modelId,
+          pricing: legacyPricing
+        }).pricing
+      ).toEqual({ type: 'characters', unitPrice: 15 });
+    }
+
     expect(
       ImportedSystemModelSchema.parse({
-        ...base,
-        pricing: { type: 'tokens', inputPrice: 1.5, outputPrice: 12 }
+        ...baseModel,
+        modelId,
+        pricing: { type: 'tokens', inputPrice: 1.5, outputPrice: 12, extraField: 'drop' }
       }).pricing
     ).toEqual({ type: 'tokens', inputPrice: 1.5, outputPrice: 12 });
+
+    for (const invalidPricing of [
+      { inputPrice: 10 },
+      { outputPrice: 20 },
+      { unitPrice: 15, inputPrice: 10 },
+      { tiers: [{ inputPrice: 1, outputPrice: 2 }] },
+      { type: 'duration', unitPrice: 15 }
+    ]) {
+      expect(() =>
+        CreateModelBodySchema.parse({
+          channelType: 'system',
+          modelData: { ...baseModel, pricing: invalidPricing }
+        })
+      ).toThrow();
+      expect(() =>
+        UpdateModelBodySchema.parse({
+          modelId,
+          channelType: 'system',
+          modelData: { ...baseModel, pricing: invalidPricing }
+        })
+      ).toThrow();
+      expect(() =>
+        ImportedSystemModelSchema.parse({
+          ...baseModel,
+          modelId,
+          pricing: invalidPricing
+        })
+      ).toThrow();
+    }
   });
 
   it('validates unique model IDs for batch status and delete operations', () => {

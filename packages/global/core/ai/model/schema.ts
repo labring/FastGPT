@@ -61,22 +61,55 @@ export const UnitModelPricingSchema = ModelPricingSchema.omit({
   outputPrice: true,
   type: true
 });
-/** TTS 价格支持按字符（每百万字符单价）或按 Tokens（每百万输入/输出分别定价）。 */
-export const TTSModelPricingSchema = z.union([
-  z.object({
-    type: z.literal('characters'),
-    unitPrice: UnitModelPricingSchema.shape.unitPrice.meta({
-      description: '每百万字符的积分单价',
-      example: 2
-    })
-  }),
-  z.object({
-    type: z.literal('tokens'),
-    inputPrice: ModelPricingSchema.shape.inputPrice,
-    outputPrice: ModelPricingSchema.shape.outputPrice
+const TTSCharacterPricingSchema = z.object({
+  type: z.literal('characters'),
+  unitPrice: UnitModelPricingSchema.shape.unitPrice.meta({
+    description: '每百万字符的积分单价',
+    example: 2
   })
+});
+const TTSTokenPricingSchema = z.object({
+  type: z.literal('tokens'),
+  inputPrice: ModelPricingSchema.shape.inputPrice,
+  outputPrice: ModelPricingSchema.shape.outputPrice
+});
+/** TTS 价格支持按字符（每百万字符单价）或按 Tokens（每百万输入/输出分别定价）。 */
+export const TTSModelPricingSchema = z.discriminatedUnion('type', [
+  TTSCharacterPricingSchema,
+  TTSTokenPricingSchema
 ]);
 export type TTSModelPricingType = z.infer<typeof TTSModelPricingSchema>;
+
+/**
+ * 兼容旧版未带 `type` 的字符计费输入（如 v4.17.6 旧页面创建/更新、历史 JSON 导入、旧库与模板）。
+ * 显式携带 `type` 时复用标准契约并剥离无关字段；缺失 `type` 时拒绝冲突计价字段（inputPrice/outputPrice/tiers），
+ * 剥离无关扩展字段并统一输出带 `type: 'characters'` 的规范结构。
+ */
+export const TTSModelPricingInputSchema = z.union([
+  TTSModelPricingSchema,
+  z
+    .looseObject({
+      unitPrice: UnitModelPricingSchema.shape.unitPrice
+    })
+    .superRefine((val, ctx) => {
+      if (
+        val.type !== undefined ||
+        val.inputPrice !== undefined ||
+        val.outputPrice !== undefined ||
+        val.tiers !== undefined
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message:
+            'Legacy TTS pricing only accepts unitPrice without type/inputPrice/outputPrice/tiers'
+        });
+      }
+    })
+    .transform(({ unitPrice }) => ({
+      type: 'characters' as const,
+      ...(unitPrice !== undefined ? { unitPrice } : {})
+    }))
+]);
 /** STT 价格必须明确声明口径；旧数据由后台迁移补齐。 */
 export const STTModelPricingSchema = z.union([
   z.object({

@@ -35,10 +35,12 @@ export const TTSBillableUsageSchema = z.discriminatedUnion('type', [
 ]);
 export type TTSBillableUsageType = z.infer<typeof TTSBillableUsageSchema>;
 
-/** OpenAI 标准 TTS SSE `speech.audio.done` 上游 usage 形态；按 unknown 检查防脏数据误计费。 */
+/** OpenAI 标准 TTS SSE `speech.audio.done` 上游 usage 形态（兼容 prompt/completion 别名）；按 unknown 检查防脏数据误计费。 */
 export type TTSUpstreamUsageType = {
   input_tokens?: unknown;
   output_tokens?: unknown;
+  prompt_tokens?: unknown;
+  completion_tokens?: unknown;
   /** 上游统计字段，不参与 TTS 计费，也不用于推导输入或输出数量。 */
   total_tokens?: unknown;
 };

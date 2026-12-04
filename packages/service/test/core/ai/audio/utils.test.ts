@@ -134,5 +134,28 @@ describe('getTTSBillableUsage', () => {
         usage: { input_tokens: -1, output_tokens: 35 }
       })
     ).toEqual({ type: 'tokens', inputTokens: 0, outputTokens: 35 });
+
+    // Supports prompt_tokens / completion_tokens aliases and prefers explicit standard fields (including 0).
+    expect(
+      getTTSBillableUsage({
+        pricing: { type: 'tokens', inputPrice: 600, outputPrice: 12000 },
+        charsLength: 42,
+        usage: { prompt_tokens: 21, completion_tokens: 272 }
+      })
+    ).toEqual({ type: 'tokens', inputTokens: 21, outputTokens: 272 });
+
+    expect(
+      getTTSBillableUsage({
+        pricing: { type: 'tokens' },
+        usage: { input_tokens: 0, prompt_tokens: 21, output_tokens: 0, completion_tokens: 272 }
+      })
+    ).toEqual({ type: 'tokens', inputTokens: 0, outputTokens: 0 });
+
+    expect(
+      getTTSBillableUsage({
+        pricing: { type: 'tokens' },
+        usage: { input_tokens: 10, prompt_tokens: 21, completion_tokens: 272 }
+      })
+    ).toEqual({ type: 'tokens', inputTokens: 10, outputTokens: 272 });
   });
 });

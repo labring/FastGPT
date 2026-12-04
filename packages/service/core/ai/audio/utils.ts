@@ -46,8 +46,9 @@ export const getSTTBillableUsage = ({
 /**
  * 仅按模型价格口径提取 TTS 计费用量。
  * - characters：按输入字符数计费（安全非负整数）。
- * - tokens：仅接受上游返回的 input_tokens / output_tokens 安全非负整数；缺失或非法记 0，
- *   不从输入字符数或 total_tokens 估算。
+ * - tokens：逐项优先采用上游标准字段（input_tokens / output_tokens，保留显式 0），
+ *   仅在标准字段缺省（undefined）时兼容回退 prompt_tokens / completion_tokens；
+ *   缺失或非法记 0，不从输入字符数或 total_tokens 估算。
  */
 export const getTTSBillableUsage = ({
   pricing,
@@ -69,12 +70,14 @@ export const getTTSBillableUsage = ({
     };
   }
 
-  const getTokens = (value: unknown) =>
-    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  const getTokenCount = (primary: unknown, fallback: unknown) => {
+    const value = primary !== undefined ? primary : fallback;
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  };
 
   return {
     type: 'tokens',
-    inputTokens: getTokens(usage?.input_tokens),
-    outputTokens: getTokens(usage?.output_tokens)
+    inputTokens: getTokenCount(usage?.input_tokens, usage?.prompt_tokens),
+    outputTokens: getTokenCount(usage?.output_tokens, usage?.completion_tokens)
   };
 };
