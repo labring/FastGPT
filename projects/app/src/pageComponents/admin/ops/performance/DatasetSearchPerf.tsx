@@ -809,7 +809,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
                         {Math.round(row.p50Ms).toLocaleString()} /{' '}
-                        <Text as={'span'} color={row.p95Ms >= 1000 ? 'orange.600' : 'primary.600'}>
+                        <Text as={'span'} color={row.p95Ms >= 1000 ? 'red.600' : 'primary.600'}>
                           {Math.round(row.p95Ms).toLocaleString()} ms
                         </Text>
                       </Td>
@@ -898,7 +898,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
                         {Math.round(row.p50Ms)} /{' '}
-                        <Text as={'span'} color={row.p95Ms >= 1000 ? 'orange.600' : 'primary.600'}>
+                        <Text as={'span'} color={row.p95Ms >= 1000 ? 'red.600' : 'primary.600'}>
                           {Math.round(row.p95Ms)} ms
                         </Text>
                       </Td>
@@ -971,7 +971,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
                         {Math.round(row.p50Ms)} /{' '}
-                        <Text as={'span'} color={row.p95Ms >= 2000 ? 'red.600' : 'primary.600'}>
+                        <Text as={'span'} color={row.p95Ms >= 5000 ? 'red.600' : 'primary.600'}>
                           {Math.round(row.p95Ms)} ms
                         </Text>
                       </Td>
