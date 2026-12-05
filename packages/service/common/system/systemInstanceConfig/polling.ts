@@ -1,5 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
 import { SYSTEM_INSTANCE_CONFIG_SCOPES } from '@fastgpt/global/common/system/config/schema';
-import { MongoSystemInstanceConfig } from './schema';
 import { getLogger, LogCategories } from '../../logger';
 
 type ScopeVersions = Record<string, string>;
@@ -7,13 +8,10 @@ type ConfigPoller = { stop: () => Promise<void> };
 
 /** 只从主库批量读取版本元数据；文档身份参与比较，删除后同 revision 重建也能被发现。 */
 export const readSystemConfigScopeVersions = async (): Promise<ScopeVersions> => {
-  const docs = await MongoSystemInstanceConfig.find(
-    { domain: { $in: SYSTEM_INSTANCE_CONFIG_SCOPES } },
-    { _id: 1, domain: 1, revision: 1 }
-  )
-    .read('primary')
-    .lean();
-  return Object.fromEntries(docs.map((doc) => [doc.domain, `${doc._id}:${doc.revision ?? 0}`]));
+  const docs = await injectRepo(SystemInstanceConfigRepoToken).findScopeVersions({
+    domains: SYSTEM_INSTANCE_CONFIG_SCOPES
+  });
+  return Object.fromEntries(docs.map((doc) => [doc.domain, `${doc._id}:${doc.revision}`]));
 };
 
 /**

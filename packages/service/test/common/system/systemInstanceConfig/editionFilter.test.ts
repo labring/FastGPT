@@ -5,11 +5,15 @@ import {
   getServiceEdition,
   updateDomainConfig
 } from '../../../../common/system/systemInstanceConfig/controller';
-import { MongoSystemInstanceConfig } from '../../../../common/system/systemInstanceConfig/schema';
+import {
+  clearSystemInstanceConfigCollection,
+  findOneSystemInstanceConfigDoc,
+  seedSystemInstanceConfigDocs
+} from '@test/utils/systemInstanceConfigFixture';
 
 describe('service edition gating for Admin config APIs', () => {
   beforeEach(async () => {
-    await MongoSystemInstanceConfig.deleteMany({});
+    await clearSystemInstanceConfigCollection();
   });
 
   it('detects edition from PRO_URL presence (community by default in test env)', () => {
@@ -59,7 +63,7 @@ describe('service edition gating for Admin config APIs', () => {
     expect(pro.effectiveConfig).toHaveProperty('loginProviders.github.clientId', 'cid');
     expect(pro).not.toHaveProperty('secretKeys');
     expect(pro).not.toHaveProperty('configuredSecretKeys');
-    const stored = await MongoSystemInstanceConfig.findOne({ domain: 'auth' }).lean();
+    const stored = await findOneSystemInstanceConfigDoc({ domain: 'auth' });
     const storedOverrides = stored?.overrides as
       | { loginProviders?: { github?: { secret?: { secret: string } } } }
       | undefined;
@@ -131,7 +135,7 @@ describe('service edition gating for Admin config APIs', () => {
 
   it('hides pro-only commercial fields pre-seeded in DB from community reads', async () => {
     // 模拟历史上由商业版写入的文档：社区版部署读取时必须过滤
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'commercial',
       schemaVersion: 1,
       revision: 1,
@@ -149,7 +153,7 @@ describe('service edition gating for Admin config APIs', () => {
   });
 
   it('defaults the edition argument to the server-side authoritative detection', async () => {
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'commercial',
       schemaVersion: 1,
       revision: 1,

@@ -7,7 +7,7 @@ import {
   getSystemInstanceConfig,
   getSystemConfigRuntimeState
 } from '../../../../common/system/systemInstanceConfig/runtime';
-import { MongoSystemInstanceConfig } from '../../../../common/system/systemInstanceConfig/schema';
+import { clearSystemInstanceConfigCollection } from '@test/utils/systemInstanceConfigFixture';
 
 describe('Runtime Switchover Integration Test', () => {
   const previousContext = getSystemConfigRuntimeState().frontendContext;
@@ -18,7 +18,7 @@ describe('Runtime Switchover Integration Test', () => {
   beforeEach(async () => {
     // 本组验证商业版可编辑字段的刷新；社区版固定功能值由 Manager 用例单独覆盖。
     getSystemConfigRuntimeState().frontendContext = { commercialService: true };
-    await MongoSystemInstanceConfig.deleteMany({});
+    await clearSystemInstanceConfigCollection();
     await reloadSystemInstanceConfig();
   });
 

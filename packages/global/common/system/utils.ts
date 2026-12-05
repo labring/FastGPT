@@ -2,6 +2,10 @@
 export const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** 将未知边界值安全收窄为普通对象记录，非普通对象时返回空对象以便按属性探测读取。 */
+export const toPlainRecord = (value: unknown): Record<string, unknown> =>
+  isPlainRecord(value) ? value : {};
+
 export const delay = (ms: number) =>
   new Promise((resolve) => {
     setTimeout(() => {

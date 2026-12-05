@@ -7,7 +7,14 @@ import {
   isDbTransientConflictError
 } from './errors';
 import { getConfiguredDbRuntime, getDbLogger, getDbRuntime } from './runtime';
-import type { DbDatasource, DbDialect, DbSession, DialectAwareRepoToken } from './types';
+import type {
+  DbDatasource,
+  DbDialect,
+  DbSession,
+  DbTransactionReadConsistency,
+  DbTransactionWriteDurability,
+  DialectAwareRepoToken
+} from './types';
 
 export const DEFAULT_TRANSACTION_TIMEOUT_MS = 60_000;
 export const DEFAULT_MAX_CONFLICT_RETRIES = 3;
@@ -235,6 +242,10 @@ export type RunInTransactionOptions = {
   repos?: readonly DialectAwareRepoToken[];
   maxConflictRetries?: number;
   timeoutMs?: number;
+  /** 可选事务读一致性级别（Phase 1A 仅 MongoDB 支持 `'snapshot'`；路由到 OceanBase 时 fail-closed 抛 `DbConfigurationError`）。 */
+  readConsistency?: DbTransactionReadConsistency;
+  /** 可选事务写持久性级别（Phase 1A 仅 MongoDB 支持 `'majority'`；路由到 OceanBase 时 fail-closed 抛 `DbConfigurationError`）。 */
+  writeDurability?: DbTransactionWriteDurability;
   /** 可选冲突重试退避基准毫秒数（OceanBase 冲突重试默认 10ms 指数抖动退避，避免锁活锁）。 */
   retryBackoffBaseMs?: number;
 };
@@ -269,6 +280,8 @@ export const runInTransaction = async <T>(
     repos,
     maxConflictRetries = DEFAULT_MAX_CONFLICT_RETRIES,
     timeoutMs = DEFAULT_TRANSACTION_TIMEOUT_MS,
+    readConsistency,
+    writeDurability,
     retryBackoffBaseMs = DEFAULT_CONFLICT_RETRY_BACKOFF_BASE_MS
   } = options;
 
@@ -292,6 +305,15 @@ export const runInTransaction = async <T>(
   })();
 
   const runtime = resolvedDialect !== undefined ? getDbRuntime(resolvedDialect) : getDbRuntime();
+  if (
+    runtime.dialect === 'oceanbase' &&
+    ((readConsistency !== undefined && readConsistency !== 'default') ||
+      (writeDurability !== undefined && writeDurability !== 'default'))
+  ) {
+    throw new DbConfigurationError(
+      `OceanBase transactions do not support non-default consistency options in Phase 1A (readConsistency=${String(readConsistency)}, writeDurability=${String(writeDurability)})`
+    );
+  }
   const effectiveDatasource = runtime.resolveEffectiveDatasource(datasource);
   const runner = runtime.getTransactionRunner();
   const logger = runtime.getLogger();
@@ -304,6 +326,8 @@ export const runInTransaction = async <T>(
       const result = await runner({
         datasource: effectiveDatasource,
         timeoutMs,
+        ...(readConsistency !== undefined ? { readConsistency } : {}),
+        ...(writeDurability !== undefined ? { writeDurability } : {}),
         execute: async (nativeTx) => {
           // 若底层驱动（如 Mongo withTransaction）内部瞬态重试并复用同一 nativeTx 重入 execute，
           // 必须先销毁上一轮 DbSession 及其桥接映射，避免 afterCommit 写入已废弃会话导致丢失。

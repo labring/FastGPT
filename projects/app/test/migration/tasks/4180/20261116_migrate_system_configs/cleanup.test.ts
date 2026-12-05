@@ -1,3 +1,4 @@
+import { toPlainRecord as asRecord } from '@fastgpt/global/common/system/utils';
 import { readMigrationDomainConfig } from '@/migration/tasks/4180/20261116_migrate_system_configs/validation';
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 import {
@@ -7,11 +8,24 @@ import {
   cleanupInstanceConfigDeprecatedFields,
   verifyInstanceConfigDeprecatedFields
 } from '@/migration/tasks/4180/20261116_migrate_system_configs/cleanup';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import {
+  clearSystemInstanceConfigCollection,
+  findOneSystemInstanceConfigDoc,
+  getSystemInstanceConfigCollection,
+  withSystemInstanceConfigRepoOverride
+} from '@test/utils/systemInstanceConfigFixture';
 import {
   decryptDomainSecrets,
   encryptDomainSecrets
 } from '@fastgpt/service/common/system/systemInstanceConfig/secrets';
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  const { createSystemInstanceConfigContainerMock } =
+    await import('@test/utils/systemInstanceConfigFixture');
+  return createSystemInstanceConfigContainerMock(actual);
+});
+const getCollection = () => getSystemInstanceConfigCollection();
 
 const logger = { info: () => {}, warn: () => {}, error: () => {} };
 
@@ -214,7 +228,7 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
     explicitDefaultPaths?: string[];
   }) => {
     const domain = doc.domain ?? doc._id;
-    await MongoSystemInstanceConfig.collection.insertOne({
+    await getCollection().insertOne({
       domain,
       schemaVersion: 1,
       revision: doc.revision,
@@ -223,11 +237,11 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
       updatedBy: { actor: 'system' },
       createdAt: new Date(),
       updatedAt: new Date()
-    } as any);
+    });
   };
 
   beforeEach(async () => {
-    await MongoSystemInstanceConfig.deleteMany({});
+    await clearSystemInstanceConfigCollection();
   });
 
   it('removes the unused Alipay endpoint without losing payment credentials or rewriting on replay', async () => {
@@ -246,16 +260,14 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
     });
 
     expect((await cleanupInstanceConfigDeprecatedFields({ logger })).removedFieldCount).toBe(1);
-    const first = await MongoSystemInstanceConfig.collection.findOne({ domain: 'commercial' });
+    const first = await getCollection().findOne({ domain: 'commercial' });
     expect(first?.overrides).toEqual(stored);
     expect(decryptDomainSecrets('commercial', first?.overrides)).toEqual({ payment: { alipay } });
     expect(first?.revision).toBe(5);
     expect((await verifyInstanceConfigDeprecatedFields()).invalidDomains).toEqual([]);
 
     expect((await cleanupInstanceConfigDeprecatedFields({ logger })).removedFieldCount).toBe(0);
-    expect(await MongoSystemInstanceConfig.collection.findOne({ domain: 'commercial' })).toEqual(
-      first
-    );
+    expect(await getCollection().findOne({ domain: 'commercial' })).toEqual(first);
   });
 
   it('cleans deprecated fields and passes verification', async () => {
@@ -269,7 +281,7 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
     expect(result.updatedDomains).toEqual(['vector']);
     expect(result.removedFieldCount).toBe(1);
 
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'vector' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'vector' });
     expect(doc?.overrides).toEqual({ hnswEfSearch: 200 });
 
     const verification = await verifyInstanceConfigDeprecatedFields();
@@ -278,18 +290,18 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
   });
 
   it('removes retired channel overrides and default markers while preserving task concurrency', async () => {
-    await MongoSystemInstanceConfig.collection.insertOne({
+    await getCollection().insertOne({
       domain: 'performance',
       schemaVersion: 1,
       revision: 4,
       overrides: { channel: { wechatConcurrency: 20 }, task: { evalConcurrency: 7 } },
       explicitDefaultPaths: ['channel.wechatConcurrency', 'tracking.retentionHours']
-    } as any);
+    });
 
     expect((await cleanupInstanceConfigDeprecatedFields({ logger })).updatedDomains).toEqual([
       'performance'
     ]);
-    const cleaned = await MongoSystemInstanceConfig.findOne({ domain: 'performance' }).lean();
+    const cleaned = await findOneSystemInstanceConfigDoc({ domain: 'performance' });
     expect(cleaned).toMatchObject({
       revision: 5,
       overrides: { task: { evalConcurrency: 7 } },
@@ -300,7 +312,7 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
   });
 
   it('cleans a legacy string-id security document without a domain field', async () => {
-    await MongoSystemInstanceConfig.collection.insertOne({
+    await getCollection().insertOne({
       _id: 'security',
       revision: 3,
       overrides: {
@@ -309,12 +321,12 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
         fileUrlWhitelist: ['cdn.example.com']
       },
       explicitDefaultPaths: ['csrfEnabled']
-    } as any);
+    });
 
     expect((await cleanupInstanceConfigDeprecatedFields({ logger })).updatedDomains).toEqual([
       'security'
     ]);
-    const doc = await MongoSystemInstanceConfig.collection.findOne({ _id: 'security' } as any);
+    const doc = await getCollection().findOne({ _id: 'security' });
     expect(doc).toMatchObject({
       _id: 'security',
       revision: 4,
@@ -337,9 +349,9 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
     });
 
     await cleanupInstanceConfigDeprecatedFields({ logger });
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'performance' }).lean();
-    expect(doc?.overrides.workflow.maxRunTimes).toBe(-1);
-    expect(doc?.overrides.chat?.logUrl).toBeUndefined();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'performance' });
+    expect(asRecord(asRecord(doc?.overrides).workflow).maxRunTimes).toBe(-1);
+    expect(asRecord(asRecord(doc?.overrides).chat).logUrl).toBeUndefined();
   });
 
   it('retries cleanup against the latest doc after a concurrent revision bump', async () => {
@@ -350,25 +362,29 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
     });
 
     // 首次 CAS 前真实推进版本并修改保留字段，重试必须保留并发写入的值。
-    const collection = MongoSystemInstanceConfig.collection;
-    const spy = vi.spyOn(collection, 'findOneAndUpdate').mockImplementationOnce((async (
-      filter: any
-    ) => {
-      await collection.updateOne(
-        { _id: filter._id },
-        { $set: { 'overrides.hnswEfSearch': 250 }, $inc: { revision: 1 } }
-      );
-      return null;
-    }) as any);
-
-    const result = await cleanupInstanceConfigDeprecatedFields({ logger });
-    spy.mockRestore();
+    const vectorBefore = await findOneSystemInstanceConfigDoc({ domain: 'vector' });
+    let casCalled = 0;
+    const result = await withSystemInstanceConfigRepoOverride({
+      method: 'updateRawByCas',
+      override: async (params, original) => {
+        casCalled += 1;
+        if (casCalled === 1 && vectorBefore?._id) {
+          await getCollection().updateOne(
+            { _id: vectorBefore._id },
+            { $set: { 'overrides.hnswEfSearch': 250 }, $inc: { revision: 1 } }
+          );
+        }
+        return original(params);
+      },
+      run: () => cleanupInstanceConfigDeprecatedFields({ logger })
+    });
+    expect(casCalled).toBe(2);
 
     // 重试分支成功补齐清理，域仍计入 updatedDomains
     expect(result.updatedDomains).toEqual(['vector']);
     expect(result.removedFieldCount).toBe(1);
 
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'vector' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'vector' });
     expect(doc?.overrides).toEqual({ hnswEfSearch: 250 });
     expect(doc?.revision).toBe(3);
 
@@ -394,13 +410,13 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
     expect(result.updatedDomains).toEqual(['security']);
     expect(result.removedFieldCount).toBe(1);
 
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'security' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'security' });
     expect(doc?.overrides).toEqual({ checkInternalIp: true });
     expect((await verifyInstanceConfigDeprecatedFields()).remainingDocuments).toEqual([]);
   });
 
   it('cleans deprecated entries from explicitDefaultPaths while preserving valid default markers', async () => {
-    await MongoSystemInstanceConfig.collection.insertOne({
+    await getCollection().insertOne({
       domain: 'security',
       schemaVersion: 1,
       revision: 1,
@@ -411,7 +427,7 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
         'censor.customCensorUrl',
         'checkExternalFile'
       ]
-    } as any);
+    });
 
     const beforeVerify = await verifyInstanceConfigDeprecatedFields();
     expect(beforeVerify.remainingDocuments).toEqual(['security']);
@@ -420,7 +436,7 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
     expect(result.updatedDomains).toEqual(['security']);
     expect(result.removedFieldCount).toBe(3);
 
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'security' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'security' });
     expect(doc?.explicitDefaultPaths).toEqual(['checkExternalFile']);
     expect((await verifyInstanceConfigDeprecatedFields()).remainingDocuments).toEqual([]);
   });
@@ -443,7 +459,7 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
     expect(result.updatedDomains).toEqual(['subservice']);
     expect(result.removedFieldCount).toBe(2);
 
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'subservice' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'subservice' });
     expect(doc?.overrides).toEqual({
       agentSandbox: {
         enabled: true,
@@ -513,7 +529,7 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
     const result = await cleanupInstanceConfigDeprecatedFields({ logger });
     expect(result.updatedDomains).toEqual(['subservice']);
 
-    const cleanedDoc = await MongoSystemInstanceConfig.findOne({ domain: 'subservice' }).lean();
+    const cleanedDoc = await findOneSystemInstanceConfigDoc({ domain: 'subservice' });
     expect(decryptDomainSecrets('subservice', cleanedDoc?.overrides)).toEqual({
       agentSandbox: {
         enabled: true,
@@ -534,7 +550,7 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
     expect((await verifyInstanceConfigDeprecatedFields()).remainingDocuments).toEqual([]);
 
     // 缺少必填 opensandbox 凭据（apiKey/image/volumeManagerUrl/volumeManagerToken）时不自动开启 enabled=true。
-    await MongoSystemInstanceConfig.deleteMany({});
+    await clearSystemInstanceConfigCollection();
     await seedDirtyDoc({
       domain: 'subservice',
       revision: 1,
@@ -552,10 +568,10 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
     });
 
     await cleanupInstanceConfigDeprecatedFields({ logger });
-    const incompleteDoc = await MongoSystemInstanceConfig.findOne({ domain: 'subservice' }).lean();
+    const incompleteDoc = await findOneSystemInstanceConfigDoc({ domain: 'subservice' });
     expect(incompleteDoc?.overrides).not.toHaveProperty('agentSandbox.enabled');
 
-    await MongoSystemInstanceConfig.deleteMany({});
+    await clearSystemInstanceConfigCollection();
     await seedDirtyDoc({
       domain: 'subservice',
       revision: 1,
@@ -568,7 +584,7 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
     });
 
     await cleanupInstanceConfigDeprecatedFields({ logger });
-    const disabledDoc = await MongoSystemInstanceConfig.findOne({ domain: 'subservice' }).lean();
+    const disabledDoc = await findOneSystemInstanceConfigDoc({ domain: 'subservice' });
     expect(disabledDoc?.overrides).toEqual({
       agentSandbox: { opensandbox: { baseUrl: 'https://sandbox.example.test' } }
     });
@@ -602,7 +618,7 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
       });
 
       await cleanupInstanceConfigDeprecatedFields({ logger });
-      const promotedDoc = await MongoSystemInstanceConfig.findOne({ domain: 'subservice' }).lean();
+      const promotedDoc = await findOneSystemInstanceConfigDoc({ domain: 'subservice' });
       expect(decryptDomainSecrets('subservice', promotedDoc?.overrides)).toEqual({
         agentSandbox: {
           enabled: true,
@@ -622,7 +638,7 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
       });
 
       // 若管理员曾显式清空 proxy.secret，不得在清理阶段从 ENV 复活代理配置或自动开启。
-      await MongoSystemInstanceConfig.deleteMany({});
+      await clearSystemInstanceConfigCollection();
       await seedDirtyDoc({
         domain: 'subservice',
         revision: 1,
@@ -645,9 +661,9 @@ describe('cleanupInstanceConfigDeprecatedFields (integration)', () => {
       });
 
       await cleanupInstanceConfigDeprecatedFields({ logger });
-      const clearedProxyDoc = await MongoSystemInstanceConfig.findOne({
+      const clearedProxyDoc = await findOneSystemInstanceConfigDoc({
         domain: 'subservice'
-      }).lean();
+      });
       expect(decryptDomainSecrets('subservice', clearedProxyDoc?.overrides)).toEqual({
         agentSandbox: {
           opensandbox: {

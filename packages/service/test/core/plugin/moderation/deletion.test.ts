@@ -1,7 +1,27 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemModerationPluginRepoToken } from '@fastgpt/dal/db/repos/systemModerationPlugin/repo';
+import type {
+  SystemModerationPluginDomainDTO,
+  SystemModerationPluginRepository
+} from '@fastgpt/dal/db/repos/systemModerationPlugin/repo.type';
+import { connectionMongo } from '../../../../common/mongo';
+import { bridgeClientSessionToDbSession } from '../../../../common/mongo/sessionRun';
+import {
+  findOneSystemModerationPluginDoc,
+  getSystemModerationPluginCollection,
+  insertSystemModerationPluginDocs,
+  withSystemModerationPluginRepoOverride
+} from '@test/utils/systemModerationPluginFixture';
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  const { createSystemModerationPluginContainerMock } =
+    await import('@test/utils/systemModerationPluginFixture');
+  return createSystemModerationPluginContainerMock(actual);
+});
+
 import * as lifecycle from '../../../../thirdProvider/fastgptPlugin/lifecycle';
-import * as entity from '../../../../core/plugin/moderation/entity';
-import { MongoSystemModerationPlugin } from '../../../../core/plugin/moderation/schema';
 import * as fastgptPluginMod from '../../../../thirdProvider/fastgptPlugin/moderation';
 import {
   deleteModerationPlugin,
@@ -59,23 +79,54 @@ describe('moderation plugin deletion and filtering', () => {
       })
     );
 
-    vi.spyOn(entity, 'findAllModerationConfigs').mockResolvedValue([
-      {
-        pluginId: 'plugin-active',
-        enabled: false,
-        deleted: false
-      },
-      {
-        pluginId: 'plugin-deleted',
-        enabled: false,
-        deleted: true,
-        secretsVal: { apiKey: 'historical-secret' }
-      }
-    ]);
+    const buildPluginDto = (
+      overrides: Partial<SystemModerationPluginDomainDTO> & { _id: string; pluginId: string }
+    ): SystemModerationPluginDomainDTO => ({
+      source: 'system',
+      enabled: false,
+      deleted: false,
+      ...overrides
+    });
 
-    const list = await getAdminModerationPluginList();
+    const list = await withSystemModerationPluginRepoOverride({
+      method: 'listAll',
+      override: async () => [
+        buildPluginDto({
+          _id: '000000000000000000000011',
+          pluginId: 'plugin-active',
+          enabled: false,
+          deleted: false
+        }),
+        buildPluginDto({
+          _id: '000000000000000000000012',
+          pluginId: 'plugin-deleted',
+          enabled: false,
+          deleted: true,
+          secretsVal: { apiKey: 'historical-secret' }
+        })
+      ],
+      run: () => getAdminModerationPluginList()
+    });
     expect(list.map((item) => item.pluginId)).toEqual(['plugin-active']);
-    const all = await getAdminModerationPluginList({ includeDeleted: true });
+    const all = await withSystemModerationPluginRepoOverride({
+      method: 'listAll',
+      override: async () => [
+        buildPluginDto({
+          _id: '000000000000000000000011',
+          pluginId: 'plugin-active',
+          enabled: false,
+          deleted: false
+        }),
+        buildPluginDto({
+          _id: '000000000000000000000012',
+          pluginId: 'plugin-deleted',
+          enabled: false,
+          deleted: true,
+          secretsVal: { apiKey: 'historical-secret' }
+        })
+      ],
+      run: () => getAdminModerationPluginList({ includeDeleted: true })
+    });
     expect(all.find((item) => item.pluginId === 'plugin-deleted')?.deleted).toBe(true);
   });
 
@@ -94,21 +145,39 @@ describe('moderation plugin deletion and filtering', () => {
         version: '1.0.0'
       }
     ]);
-    vi.spyOn(entity, 'findModerationConfig').mockResolvedValue(null);
     const deleteConfigSpy = vi
-      .spyOn(entity, 'softDeleteModerationConfig')
-      .mockResolvedValue({ deletedCount: 1 } as any);
+      .fn<SystemModerationPluginRepository['softDelete']>()
+      .mockResolvedValue({
+        _id: '000000000000000000000013',
+        pluginId: 'new-plugin',
+        source: 'system',
+        enabled: false,
+        deleted: true
+      });
 
     await expect(
-      deleteModerationPlugin({ pluginId: 'new-plugin', source: 'system' })
+      withSystemModerationPluginRepoOverride({
+        method: 'findByPluginAndSource',
+        override: async () => null,
+        run: () =>
+          withSystemModerationPluginRepoOverride({
+            method: 'softDelete',
+            override: async (params) => deleteConfigSpy(params),
+            run: () => deleteModerationPlugin({ pluginId: 'new-plugin', source: 'system' })
+          })
+      })
     ).resolves.toEqual({
       auditSnapshot: { wasEnabled: false }
     });
-    expect(deleteConfigSpy).toHaveBeenCalledWith({ pluginId: 'new-plugin', source: 'system' });
+    expect(deleteConfigSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { pluginId: 'new-plugin', source: 'system' }
+      })
+    );
   });
 
   it('rejects deletion without disabling active plugin or global policy when inventory query fails', async () => {
-    await MongoSystemModerationPlugin.create([
+    await insertSystemModerationPluginDocs([
       { pluginId: 'plugin-a', source: 'system', enabled: true, deleted: false },
       { pluginId: 'plugin-b', source: 'system', enabled: false, deleted: false }
     ]);
@@ -141,10 +210,10 @@ describe('moderation plugin deletion and filtering', () => {
       activePluginId: 'plugin-a'
     });
     expect(
-      await MongoSystemModerationPlugin.findOne({ pluginId: 'plugin-a', source: 'system' }).lean()
+      await findOneSystemModerationPluginDoc({ pluginId: 'plugin-a', source: 'system' })
     ).toMatchObject({ enabled: true, deleted: false });
     expect(
-      await MongoSystemModerationPlugin.findOne({ pluginId: 'plugin-b', source: 'system' }).lean()
+      await findOneSystemModerationPluginDoc({ pluginId: 'plugin-b', source: 'system' })
     ).toMatchObject({ enabled: false, deleted: false });
   });
 
@@ -152,20 +221,32 @@ describe('moderation plugin deletion and filtering', () => {
     vi.spyOn(fastgptPluginMod, 'getModerationPluginDetail').mockResolvedValue({
       type: 'moderation'
     } as any);
-    const restore = vi.spyOn(entity, 'restoreModerationConfigs').mockResolvedValue({} as any);
-    await restoreModerationPlugin({ pluginId: 'plugin-deleted' });
-    expect(restore).toHaveBeenCalledWith({ pluginIds: ['plugin-deleted'], source: 'system' });
+    const restore = vi
+      .fn<SystemModerationPluginRepository['restoreDeleted']>()
+      .mockResolvedValue(1);
+    await withSystemModerationPluginRepoOverride({
+      method: 'restoreDeleted',
+      override: async (params) => restore(params),
+      run: () => restoreModerationPlugin({ pluginId: 'plugin-deleted' })
+    });
+    expect(restore).toHaveBeenCalledWith({
+      data: { pluginIds: ['plugin-deleted'], source: 'system' }
+    });
   });
 
   it('does not restore an unavailable package', async () => {
     vi.mocked(lifecycle.getRetainedModerationDetail).mockRejectedValue(new Error('missing'));
-    const restore = vi.spyOn(entity, 'restoreModerationConfigs');
-    await expect(restoreModerationPlugin({ pluginId: 'missing' })).rejects.toThrow('missing');
+    const restore = vi.fn<SystemModerationPluginRepository['restoreDeleted']>();
+    await withSystemModerationPluginRepoOverride({
+      method: 'restoreDeleted',
+      override: async (params) => restore(params),
+      run: () => expect(restoreModerationPlugin({ pluginId: 'missing' })).rejects.toThrow('missing')
+    });
     expect(restore).not.toHaveBeenCalled();
   });
 
   it('restores tombstones without changing credentials, version or already active records', async () => {
-    await MongoSystemModerationPlugin.create([
+    await insertSystemModerationPluginDocs([
       {
         pluginId: 'restore-saved',
         source: 'system',
@@ -177,48 +258,54 @@ describe('moderation plugin deletion and filtering', () => {
       { pluginId: 'restore-active', source: 'system', deleted: false, enabled: true },
       { pluginId: 'restore-saved', source: 'teamId:other', deleted: true }
     ]);
-    await entity.restoreModerationConfigs({ pluginIds: ['restore-saved', 'restore-active'] });
-    const restored = await MongoSystemModerationPlugin.findOne({
+    await injectRepo(SystemModerationPluginRepoToken).restoreDeleted({
+      data: { pluginIds: ['restore-saved', 'restore-active'] }
+    });
+    const restored = await findOneSystemModerationPluginDoc({
       pluginId: 'restore-saved',
       source: 'system'
-    }).lean();
+    });
     expect(restored).toMatchObject({
       deleted: false,
       enabled: false,
       version: '1.0.0',
       secretsVal: { key: 'encrypted-fixture' }
     });
+    expect(await findOneSystemModerationPluginDoc({ pluginId: 'restore-active' })).toMatchObject({
+      enabled: true
+    });
     expect(
-      await MongoSystemModerationPlugin.findOne({ pluginId: 'restore-active' }).lean()
-    ).toMatchObject({ enabled: true });
-    expect(
-      await MongoSystemModerationPlugin.findOne({
+      await findOneSystemModerationPluginDoc({
         pluginId: 'restore-saved',
         source: 'teamId:other'
-      }).lean()
+      })
     ).toMatchObject({ deleted: true });
   });
 
   it('forwards optional session when restoring moderation configs', async () => {
     const updateManySpy = vi
-      .spyOn(MongoSystemModerationPlugin, 'updateMany')
-      .mockResolvedValue({ modifiedCount: 1 } as any);
-    const fakeSession = { id: 'mock-session' } as any;
+      .spyOn(Object.getPrototypeOf(getSystemModerationPluginCollection()), 'updateMany')
+      .mockResolvedValueOnce({ modifiedCount: 1 });
+    const session = await connectionMongo.startSession();
 
-    await entity.restoreModerationConfigs({
-      pluginIds: ['restore-saved'],
-      source: 'system',
-      session: fakeSession
-    });
+    try {
+      await injectRepo(SystemModerationPluginRepoToken).restoreDeleted({
+        data: { pluginIds: ['restore-saved'], source: 'system' },
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
 
-    expect(updateManySpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        pluginId: { $in: ['restore-saved'] },
-        deleted: true
-      }),
-      expect.any(Object),
-      { session: fakeSession }
-    );
+      expect(updateManySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pluginId: { $in: ['restore-saved'] },
+          deleted: true
+        }),
+        expect.any(Object),
+        expect.objectContaining({ session })
+      );
+    } finally {
+      updateManySpy.mockRestore();
+      await session.endSession();
+    }
   });
 
   it('rejects deletion if the plugin is currently enabled and other moderation plugins remain installed', async () => {
@@ -236,15 +323,27 @@ describe('moderation plugin deletion and filtering', () => {
         version: '1.0.0'
       }
     ]);
-    vi.spyOn(entity, 'findModerationConfig').mockResolvedValue({
-      pluginId: 'active-plugin',
-      enabled: true
-    });
-    const deleteConfigSpy = vi.spyOn(entity, 'softDeleteModerationConfig');
+    const deleteConfigSpy = vi.fn<SystemModerationPluginRepository['softDelete']>();
 
-    await expect(deleteModerationPlugin({ pluginId: 'active-plugin' })).rejects.toBe(
-      'Disable the moderation plugin before deleting it'
-    );
+    await withSystemModerationPluginRepoOverride({
+      method: 'findByPluginAndSource',
+      override: async () => ({
+        _id: '000000000000000000000014',
+        pluginId: 'active-plugin',
+        source: 'system',
+        enabled: true,
+        deleted: false
+      }),
+      run: () =>
+        withSystemModerationPluginRepoOverride({
+          method: 'softDelete',
+          override: async (params) => deleteConfigSpy(params),
+          run: () =>
+            expect(deleteModerationPlugin({ pluginId: 'active-plugin' })).rejects.toBe(
+              'Disable the moderation plugin before deleting it'
+            )
+        })
+    });
     expect(deleteConfigSpy).not.toHaveBeenCalled();
   });
 
@@ -278,9 +377,9 @@ describe('moderation plugin deletion and filtering', () => {
       auditSnapshot: { wasEnabled: true }
     });
 
-    const deletedRecord = await MongoSystemModerationPlugin.findOne({
+    const deletedRecord = await findOneSystemModerationPluginDoc({
       pluginId: 'last-active-plugin'
-    }).lean();
+    });
     expect(deletedRecord).toMatchObject({
       deleted: true,
       enabled: false
@@ -339,9 +438,11 @@ describe('moderation plugin deletion and filtering', () => {
       }
     );
 
-    vi.spyOn(entity, 'findAllModerationConfigs').mockResolvedValue([]);
-
-    const list = await getAdminModerationPluginList();
+    const list = await withSystemModerationPluginRepoOverride({
+      method: 'listAll',
+      override: async () => [],
+      run: () => getAdminModerationPluginList()
+    });
     expect(list.find((item) => item.pluginId === 'keyword')?.etag).toBe('etag-keyword-detail');
     expect(list.find((item) => item.pluginId === 'broken-plugin')?.etag).toBe('etag-broken-list');
   });

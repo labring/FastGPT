@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProbeConnectionBody } from '@fastgpt/global/openapi/admin/system/instanceConfig/probe';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import {
+  findOneSystemInstanceConfigDoc,
+  getSystemInstanceConfigCollection
+} from '@test/utils/systemInstanceConfigFixture';
 
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
@@ -122,7 +125,7 @@ describe('admin subservice probe', () => {
         submittedOverrides: overrides,
         actor: { actor: 'admin' }
       });
-      const stored = await MongoSystemInstanceConfig.findOne({ domain: 'subservice' }).lean();
+      const stored = await findOneSystemInstanceConfigDoc({ domain: 'subservice' });
       const storedToken = readSecret(stored?.overrides);
       expect(storedToken).toEqual({ secret: expect.any(String) });
       expect(JSON.stringify(stored?.overrides)).not.toContain('persisted-secret');
@@ -205,7 +208,7 @@ describe('admin subservice probe', () => {
   });
 
   it('keeps damaged credentials readable but rejects their use before probing', async () => {
-    await MongoSystemInstanceConfig.collection.insertOne({
+    await getSystemInstanceConfigCollection().insertOne({
       domain: 'subservice',
       revision: 1,
       schemaVersion: 1,

@@ -1,4 +1,6 @@
-import { restoreModerationConfigs } from './moderation/entity';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemModerationPluginRepoToken } from '@fastgpt/dal/db/repos/systemModerationPlugin/repo';
+import { bridgeClientSessionToDbSession } from '../../common/mongo/sessionRun';
 import { MongoSystemTool } from './tool/systemToolSchema';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import type { ClientSession } from '../../common/mongo';
@@ -15,7 +17,11 @@ export const restoreLocalPluginConfigs = async ({
   const escapedIds = pluginIds.map((id) =>
     `systemTool-${id}`.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   );
-  await restoreModerationConfigs({ pluginIds, session });
+  const tx = bridgeClientSessionToDbSession(session, 'main');
+  await injectRepo(SystemModerationPluginRepoToken).restoreDeleted({
+    data: { pluginIds },
+    tx
+  });
   await MongoSystemTool.updateMany(
     {
       status: PluginStatusEnum.Offline,

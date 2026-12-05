@@ -1,7 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { SystemModerationPluginRepository } from '@fastgpt/dal/db/repos/systemModerationPlugin/repo.type';
+import { connectionMongo } from '../../../common/mongo';
+import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
+import {
+  createSystemModerationPluginContainerMock,
+  findOneSystemModerationPluginDoc,
+  insertSystemModerationPluginDocs,
+  withSystemModerationPluginRepoOverride
+} from '@test/utils/systemModerationPluginFixture';
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  return createSystemModerationPluginContainerMock(actual);
+});
+
 import { restoreLocalPluginConfigs } from '../../../core/plugin/restoreLocalConfigs';
 import { MongoSystemTool } from '../../../core/plugin/tool/systemToolSchema';
-import { MongoSystemModerationPlugin } from '../../../core/plugin/moderation/schema';
 
 describe('restoreLocalPluginConfigs', () => {
   it('restores only confirmed parent and child configs while retaining secrets', async () => {
@@ -14,7 +28,7 @@ describe('restoreLocalPluginConfigs', () => {
       { pluginId: 'systemTool-restore.example/child', status: 'Offline' },
       { pluginId: 'systemTool-restoreXexample', status: 'Offline' }
     ]);
-    await MongoSystemModerationPlugin.create({
+    await insertSystemModerationPluginDocs({
       pluginId: 'restore.example',
       source: 'system',
       deleted: true,
@@ -31,38 +45,53 @@ describe('restoreLocalPluginConfigs', () => {
     expect(
       (await MongoSystemTool.findOne({ pluginId: 'systemTool-restoreXexample' }))?.status
     ).toBe('Offline');
-    expect(
-      await MongoSystemModerationPlugin.findOne({ pluginId: 'restore.example' }).lean()
-    ).toMatchObject({ deleted: false, enabled: false, secretsVal: { key: 'encrypted-fixture' } });
+    expect(await findOneSystemModerationPluginDoc({ pluginId: 'restore.example' })).toMatchObject({
+      deleted: false,
+      enabled: false,
+      secretsVal: { key: 'encrypted-fixture' }
+    });
   });
 
   it('forwards optional session sequentially across moderation and system tool updates', async () => {
-    const callOrder: string[] = [];
-    const modUpdateSpy = vi
-      .spyOn(MongoSystemModerationPlugin, 'updateMany')
-      .mockImplementation((async () => {
-        callOrder.push('moderation');
-        return { modifiedCount: 1 };
-      }) as any);
-    const toolUpdateSpy = vi.spyOn(MongoSystemTool, 'updateMany').mockImplementation((async () => {
-      callOrder.push('tool');
-      return { modifiedCount: 1 };
-    }) as any);
-    const fakeSession = { id: 'mock-session' } as any;
-
-    await restoreLocalPluginConfigs({
-      pluginIds: ['restore.example'],
-      session: fakeSession
+    const session = await connectionMongo.startSession();
+    const toolUpdateSpy = vi.spyOn(MongoSystemTool, 'updateMany').mockResolvedValue({
+      acknowledged: true,
+      matchedCount: 1,
+      modifiedCount: 1,
+      upsertedCount: 0,
+      upsertedId: null
     });
 
-    expect(callOrder).toEqual(['moderation', 'tool']);
-    expect(modUpdateSpy).toHaveBeenCalledWith(expect.any(Object), expect.any(Object), {
-      session: fakeSession
-    });
-    expect(toolUpdateSpy).toHaveBeenCalledWith(expect.any(Object), expect.any(Object), {
-      session: fakeSession
-    });
-    modUpdateSpy.mockRestore();
-    toolUpdateSpy.mockRestore();
+    try {
+      let capturedTxSession: unknown;
+      const moderationSpy = vi.fn<SystemModerationPluginRepository['restoreDeleted']>(
+        async (params) => {
+          capturedTxSession = bridgeDbSessionToClientSession(params.tx, 'main');
+          return 1;
+        }
+      );
+      await withSystemModerationPluginRepoOverride({
+        method: 'restoreDeleted',
+        override: moderationSpy,
+        run: () =>
+          restoreLocalPluginConfigs({
+            pluginIds: ['restore.example'],
+            session
+          })
+      });
+
+      expect(moderationSpy).toHaveBeenCalledTimes(1);
+      expect(toolUpdateSpy).toHaveBeenCalledTimes(1);
+      expect(moderationSpy.mock.invocationCallOrder[0]).toBeLessThan(
+        toolUpdateSpy.mock.invocationCallOrder[0]
+      );
+      expect(capturedTxSession).toBe(session);
+      expect(toolUpdateSpy).toHaveBeenCalledWith(expect.any(Object), expect.any(Object), {
+        session
+      });
+    } finally {
+      toolUpdateSpy.mockRestore();
+      await session.endSession();
+    }
   });
 });

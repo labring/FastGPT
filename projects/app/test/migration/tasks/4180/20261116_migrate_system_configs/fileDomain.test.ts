@@ -1,18 +1,18 @@
+import { toPlainRecord as asRecord } from '@fastgpt/global/common/system/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import { getSystemInstanceConfigCollection } from '@test/utils/systemInstanceConfigFixture';
 import {
   rehomeFileDomain,
   verifyFileDomainMigration
 } from '@/migration/tasks/4180/20261116_migrate_system_configs/backfill';
-
-const collection = MongoSystemInstanceConfig.collection;
+const getCollection = () => getSystemInstanceConfigCollection();
 const assertActive = vi.fn();
-const read = () => collection.findOne({ domain: 'storage' });
+const read = () => getCollection().findOne({ domain: 'storage' });
 const run = (FILE_DOMAIN?: string) =>
   rehomeFileDomain({ assertActive, legacyEnv: { FILE_DOMAIN } });
 beforeEach(async () => {
   assertActive.mockReset().mockResolvedValue(undefined);
-  await collection.insertOne({
+  await getSystemInstanceConfigCollection().insertOne({
     domain: 'storage',
     revision: 3,
     overrides: { downloadMode: 'short-redirect' },
@@ -34,23 +34,23 @@ describe('rehomeFileDomain', () => {
   });
 
   it('preserves saved values and explicit clears without validating unused legacy ENV', async () => {
-    await collection.updateOne(
+    await getCollection().updateOne(
       { domain: 'storage' },
       { $set: { 'overrides.fileDomain': 'https://admin.test' } }
     );
     expect(await run('invalid')).toEqual({ updatedDocuments: 0 });
-    await collection.updateOne(
+    await getCollection().updateOne(
       { domain: 'storage' },
       { $unset: { 'overrides.fileDomain': '' }, $set: { explicitDefaultPaths: ['fileDomain'] } }
     );
     await run('https://legacy.test');
-    expect((await read())?.overrides.fileDomain).toBe('');
+    expect(asRecord((await read())?.overrides).fileDomain).toBe('');
     await verifyFileDomainMigration();
   });
 
   it('persists an absent source as empty and never revives legacy ENV on replay', async () => {
     await run();
-    expect((await read())?.overrides.fileDomain).toBe('');
+    expect(asRecord((await read())?.overrides).fileDomain).toBe('');
     expect(await run('https://legacy.test')).toEqual({ updatedDocuments: 0 });
   });
 
@@ -62,15 +62,18 @@ describe('rehomeFileDomain', () => {
     'https://files.test#private'
   ])('retains an invalid legacy file address for administrator repair: %s', async (domain) => {
     await run(domain);
-    expect((await read())?.overrides.fileDomain).toBe(domain);
+    expect(asRecord((await read())?.overrides).fileDomain).toBe(domain);
     await verifyFileDomainMigration();
   });
 
   it('rejects malformed stored configuration and explicit-default metadata', async () => {
-    await collection.updateOne({ domain: 'storage' }, { $set: { 'overrides.fileDomain': null } });
+    await getCollection().updateOne(
+      { domain: 'storage' },
+      { $set: { 'overrides.fileDomain': null } }
+    );
     await run('https://files.test');
-    expect((await read())?.overrides.fileDomain).toBeNull();
-    await collection.updateOne(
+    expect(asRecord((await read())?.overrides).fileDomain).toBeNull();
+    await getCollection().updateOne(
       { domain: 'storage' },
       { $set: { explicitDefaultPaths: 'fileDomain' } }
     );
@@ -79,18 +82,18 @@ describe('rehomeFileDomain', () => {
 
   it('retries a concurrent administrator save and preserves the new value', async () => {
     assertActive.mockImplementationOnce(async () => {
-      await collection.updateOne(
+      await getCollection().updateOne(
         { domain: 'storage' },
         { $set: { 'overrides.fileDomain': 'https://admin.test' }, $inc: { revision: 1 } }
       );
     });
     expect(await run('https://legacy.test')).toEqual({ updatedDocuments: 0 });
-    expect((await read())?.overrides.fileDomain).toBe('https://admin.test');
+    expect(asRecord((await read())?.overrides).fileDomain).toBe('https://admin.test');
   });
 
   it('stops after bounded CAS conflicts or a lost lease', async () => {
     assertActive.mockImplementation(async () => {
-      await collection.updateOne({ domain: 'storage' }, { $inc: { revision: 1 } });
+      await getCollection().updateOne({ domain: 'storage' }, { $inc: { revision: 1 } });
     });
     await expect(run()).rejects.toThrow('repeatedly conflicted');
     expect(assertActive).toHaveBeenCalledTimes(5);
@@ -103,9 +106,12 @@ describe('rehomeFileDomain', () => {
 describe('verifyFileDomainMigration', () => {
   it('rejects absent, incomplete and invalid persistent targets', async () => {
     await expect(verifyFileDomainMigration()).rejects.toThrow('migration is incomplete');
-    await collection.updateOne({ domain: 'storage' }, { $set: { 'overrides.fileDomain': 123 } });
+    await getCollection().updateOne(
+      { domain: 'storage' },
+      { $set: { 'overrides.fileDomain': 123 } }
+    );
     await expect(verifyFileDomainMigration()).resolves.toBeUndefined();
-    await collection.deleteMany({});
+    await getCollection().deleteMany({});
     await expect(run()).rejects.toThrow('Storage instance config is missing');
     await expect(verifyFileDomainMigration()).rejects.toThrow('Storage instance config is missing');
   });

@@ -1,8 +1,23 @@
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import {
+  clearSystemInstanceConfigCollection,
+  findOneSystemInstanceConfigDoc,
+  getSystemInstanceConfigCollection,
+  seedSystemInstanceConfigDocs,
+  withSystemInstanceConfigRepoOverride
+} from '@test/utils/systemInstanceConfigFixture';
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  const { createSystemInstanceConfigContainerMock } =
+    await import('@test/utils/systemInstanceConfigFixture');
+  return createSystemInstanceConfigContainerMock(actual);
+});
+
 import { decryptDomainSecrets } from '@fastgpt/service/common/system/systemInstanceConfig/secrets';
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
 import { SystemConfigsTypeEnum } from '@fastgpt/global/common/system/config/constants';
@@ -26,7 +41,7 @@ const assertActive = vi.fn(async () => {});
 describe('restoreCustomDomainConfig', () => {
   beforeEach(async () => {
     assertActive.mockClear();
-    await MongoSystemInstanceConfig.create({ domain: 'site', overrides: {}, revision: 1 });
+    await seedSystemInstanceConfigDocs({ domain: 'site', overrides: {}, revision: 1 });
     await MongoSystemConfigs.create({
       type: SystemConfigsTypeEnum.fastgpt,
       value: { systemEnv: { customDomain: legacy } }
@@ -51,19 +66,21 @@ describe('restoreCustomDomainConfig', () => {
       updatedFields: 9
     });
     await expect(verifyCustomDomainConfig()).resolves.toBeUndefined();
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
-    expect(doc?.overrides.customDomain.kc.aliyun).toEqual({ secret: expect.any(String) });
-    expect(decryptDomainSecrets('site', doc?.overrides).customDomain).toEqual(legacy);
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'site' });
+    const kc = (doc?.overrides as { customDomain?: { kc?: { aliyun?: unknown } } } | undefined)
+      ?.customDomain?.kc;
+    expect(kc?.aliyun).toEqual({ secret: expect.any(String) });
+    expect(decryptDomainSecrets('site', doc?.overrides as any).customDomain).toEqual(legacy);
     await expect(restoreCustomDomainConfig({ assertActive })).resolves.toEqual({
       updatedFields: 0
     });
-    expect((await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean())?.revision).toBe(
+    expect((await findOneSystemInstanceConfigDoc({ domain: 'site' }))?.revision).toBe(
       doc?.revision
     );
   });
 
   it('preserves administrator values and explicit clearing', async () => {
-    await MongoSystemInstanceConfig.updateOne(
+    await getSystemInstanceConfigCollection().updateOne(
       { domain: 'site' },
       {
         $set: {
@@ -73,9 +90,19 @@ describe('restoreCustomDomainConfig', () => {
       }
     );
     await restoreCustomDomainConfig({ assertActive });
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
-    expect(doc?.overrides.customDomain.issuerServiceName.aliyun).toBe('admin-issuer');
-    expect(doc?.overrides.customDomain.kc?.aliyun).toBeUndefined();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'site' });
+    const customDomain = (
+      doc?.overrides as
+        | {
+            customDomain?: {
+              issuerServiceName?: { aliyun?: unknown };
+              kc?: { aliyun?: unknown };
+            };
+          }
+        | undefined
+    )?.customDomain;
+    expect(customDomain?.issuerServiceName?.aliyun).toBe('admin-issuer');
+    expect(customDomain?.kc?.aliyun).toBeUndefined();
     expect(doc?.explicitDefaultPaths).toContain('customDomain.kc.aliyun');
     await expect(verifyCustomDomainConfig()).resolves.toBeUndefined();
   });
@@ -83,29 +110,37 @@ describe('restoreCustomDomainConfig', () => {
   it('records empty defaults when the old fields were never configured', async () => {
     await MongoSystemConfigs.deleteMany({ type: SystemConfigsTypeEnum.fastgpt });
     await restoreCustomDomainConfig({ assertActive });
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'site' });
     expect(doc?.overrides).toEqual({});
     expect(doc?.explicitDefaultPaths).toHaveLength(9);
     await expect(verifyCustomDomainConfig()).resolves.toBeUndefined();
   });
 
   it('retries a revision conflict and retains a concurrent administrator update', async () => {
-    const update = MongoSystemInstanceConfig.collection.updateOne.bind(
-      MongoSystemInstanceConfig.collection
-    );
-    vi.spyOn(MongoSystemInstanceConfig.collection, 'updateOne').mockImplementationOnce(async () => {
-      await update(
-        { domain: 'site' },
-        {
-          $set: { 'overrides.customDomain.nginxServiceName.aliyun': 'admin-nginx' },
-          $inc: { revision: 1 }
+    let attempts = 0;
+    await withSystemInstanceConfigRepoOverride({
+      method: 'updateRawByCas',
+      override: async (params, original) => {
+        attempts += 1;
+        if (attempts === 1) {
+          await getSystemInstanceConfigCollection().updateOne(
+            { domain: 'site' },
+            {
+              $set: { 'overrides.customDomain.nginxServiceName.aliyun': 'admin-nginx' },
+              $inc: { revision: 1 }
+            }
+          );
+          return { modifiedCount: 0 };
         }
-      );
-      return { modifiedCount: 0 } as Awaited<ReturnType<typeof update>>;
+        return original(params);
+      },
+      run: () => restoreCustomDomainConfig({ assertActive })
     });
-    await restoreCustomDomainConfig({ assertActive });
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
-    expect(doc?.overrides.customDomain.nginxServiceName.aliyun).toBe('admin-nginx');
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'site' });
+    expect(
+      (doc?.overrides as { customDomain?: { nginxServiceName?: { aliyun?: unknown } } } | undefined)
+        ?.customDomain?.nginxServiceName?.aliyun
+    ).toBe('admin-nginx');
     await expect(verifyCustomDomainConfig()).resolves.toBeUndefined();
   });
 
@@ -118,22 +153,28 @@ describe('restoreCustomDomainConfig', () => {
       { $set: { 'value.systemEnv.customDomain.kc.aliyun': { secret: 'synthetic-private-value' } } }
     );
     await restoreCustomDomainConfig({ assertActive });
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
-    expect(doc?.overrides.customDomain.kc.aliyun).toEqual({ secret: 'synthetic-private-value' });
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'site' });
+    expect(
+      (doc?.overrides as { customDomain?: { kc?: { aliyun?: unknown } } } | undefined)?.customDomain
+        ?.kc?.aliyun
+    ).toEqual({ secret: 'synthetic-private-value' });
     await expect(verifyCustomDomainConfig()).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalled();
     expect(JSON.stringify(warn.mock.calls)).not.toContain('synthetic-private-value');
   });
 
   it('retains invalid persisted configuration while filling missing siblings', async () => {
-    await MongoSystemInstanceConfig.collection.updateOne(
+    await getSystemInstanceConfigCollection().updateOne(
       { domain: 'site' },
       { $set: { overrides: { customDomain: { kc: { aliyun: 123 } } } } }
     );
     await restoreCustomDomainConfig({ assertActive });
     expect(
-      (await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean())?.overrides.customDomain
-        .kc.aliyun
+      (
+        (await findOneSystemInstanceConfigDoc({ domain: 'site' }))?.overrides as
+          | { customDomain?: { kc?: { aliyun?: unknown } } }
+          | undefined
+      )?.customDomain?.kc?.aliyun
     ).toBe(123);
     await expect(verifyCustomDomainConfig()).resolves.toBeUndefined();
   });
@@ -142,9 +183,9 @@ describe('restoreCustomDomainConfig', () => {
     'refuses invalid persisted state: %s',
     async (invalid) => {
       if (invalid === 'missing') {
-        await MongoSystemInstanceConfig.deleteMany({ domain: 'site' });
+        await clearSystemInstanceConfigCollection({ domain: 'site' });
       } else {
-        await MongoSystemInstanceConfig.collection.updateOne(
+        await getSystemInstanceConfigCollection().updateOne(
           { domain: 'site' },
           {
             $set:
@@ -167,35 +208,32 @@ describe('restoreCustomDomainConfig', () => {
         }
       })
     ).rejects.toThrow('Synthetic lease loss');
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'site' });
     expect(doc?.revision).toBe(1);
     expect(doc?.overrides).toEqual({});
   });
 
   it('fails after persistent conflicts without writing partial configuration', async () => {
-    vi.spyOn(MongoSystemInstanceConfig.collection, 'updateOne').mockResolvedValue({
-      modifiedCount: 0
-    } as Awaited<ReturnType<typeof MongoSystemInstanceConfig.collection.updateOne>>);
-    await expect(restoreCustomDomainConfig({ assertActive })).rejects.toThrow(
-      'repeatedly conflicted'
-    );
-    expect((await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean())?.overrides).toEqual(
-      {}
-    );
+    await withSystemInstanceConfigRepoOverride({
+      method: 'updateRawByCas',
+      override: async () => ({ modifiedCount: 0 }),
+      run: () =>
+        expect(restoreCustomDomainConfig({ assertActive })).rejects.toThrow('repeatedly conflicted')
+    });
+    expect((await findOneSystemInstanceConfigDoc({ domain: 'site' }))?.overrides).toEqual({});
   });
 
   it('restores legacy customDomain fields in hybrid OceanBase mode with fallbackMongo', async () => {
     await closeDbRuntime();
-    configureDbRuntime({
+    configureDalRuntime({
       dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-      fallbackMongo: { mainWriteUrl: process.env.MONGODB_URI! }
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
     });
     await expect(restoreCustomDomainConfig({ assertActive })).resolves.toEqual({
       updatedFields: 9
     });
     await expect(verifyCustomDomainConfig()).resolves.toBeUndefined();
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'site' });
     expect(decryptDomainSecrets('site', doc?.overrides)?.customDomain).toEqual(legacy);
   });
 
@@ -206,9 +244,10 @@ describe('restoreCustomDomainConfig', () => {
       mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
     });
     const findOneSpy = vi.spyOn(MongoSystemConfigs, 'findOne');
-    await restoreCustomDomainConfig({ assertActive });
+    // Phase 1A 中 SystemInstanceConfig 仅提供 Mongo 实现；纯 OceanBase 模式保持 fail-closed 且不触发旧 Mongo 查询。
+    await expect(restoreCustomDomainConfig({ assertActive })).rejects.toThrow(DbConfigurationError);
     expect(findOneSpy).not.toHaveBeenCalled();
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
-    expect(doc?.explicitDefaultPaths).toHaveLength(9);
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'site' });
+    expect(doc?.explicitDefaultPaths).toEqual([]);
   });
 });

@@ -1,8 +1,9 @@
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
-import type { Types } from '@fastgpt/service/common/mongo';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import { connectionMongo, type Types } from '@fastgpt/service/common/mongo';
 import type { SystemMigrationLogger } from '@/migration/registry';
 
+const SYSTEM_INSTANCE_CONFIG_COLLECTION_NAME = 'system_instance_configs';
 const FEATURE_DOMAIN = 'feature';
 const LEGACY_AGENT_ENGINE_FIELD = 'agentEngine';
 
@@ -18,13 +19,10 @@ type RawFeatureInstanceConfigDoc = {
   updatedAt?: Date;
 };
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 /** 使用真实 BSON 文档泛型（`_id: ObjectId | string`）访问原生集合，读写与复查共享同一类型。 */
 const getFeatureConfigCollection = () =>
-  MongoSystemInstanceConfig.db.collection<RawFeatureInstanceConfigDoc>(
-    MongoSystemInstanceConfig.collection.collectionName
+  connectionMongo.connection.collection<RawFeatureInstanceConfigDoc>(
+    SYSTEM_INSTANCE_CONFIG_COLLECTION_NAME
   );
 
 /** 兼容标准 domain='feature' 文档及早期以域名字符串作为 _id 的遗留文档。 */
@@ -45,7 +43,7 @@ const dirtyFeatureAgentEngineFilter = {
 /** 统计单条 feature 文档中待清理的历史 agentEngine 项数量（overrides 键 + explicitDefaultPaths 标记）。 */
 const countDirtyAgentEngineEntries = (doc: RawFeatureInstanceConfigDoc): number => {
   const overrideCount =
-    isPlainObject(doc.overrides) && Object.hasOwn(doc.overrides, LEGACY_AGENT_ENGINE_FIELD) ? 1 : 0;
+    isPlainRecord(doc.overrides) && Object.hasOwn(doc.overrides, LEGACY_AGENT_ENGINE_FIELD) ? 1 : 0;
   const markerCount = Array.isArray(doc.explicitDefaultPaths)
     ? doc.explicitDefaultPaths.filter((entry) => entry === LEGACY_AGENT_ENGINE_FIELD).length
     : 0;

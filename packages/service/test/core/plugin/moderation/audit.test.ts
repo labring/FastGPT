@@ -15,16 +15,33 @@ import {
   withTeamAuditRepoOverride
 } from '@test/utils/teamAuditFixture';
 
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
+import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
+import {
+  clearSystemInstanceConfigCollection,
+  countSystemInstanceConfigDocs,
+  findOneSystemInstanceConfigDoc,
+  seedSystemInstanceConfigDocs,
+  withSystemInstanceConfigRepoOverride
+} from '@test/utils/systemInstanceConfigFixture';
+import {
+  clearSystemModerationPluginCollection,
+  findOneSystemModerationPluginDoc,
+  findSystemModerationPluginDocs,
+  insertSystemModerationPluginDocs,
+  withSystemModerationPluginRepoOverride
+} from '@test/utils/systemModerationPluginFixture';
+
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
   const { createTeamAuditContainerMock } = await import('@test/utils/teamAuditFixture');
-  return createTeamAuditContainerMock(actual);
+  const { createSystemInstanceConfigContainerMock } =
+    await import('@test/utils/systemInstanceConfigFixture');
+  return createSystemInstanceConfigContainerMock(createTeamAuditContainerMock(actual));
 });
-import { MongoSystemModerationPlugin } from '@fastgpt/service/core/plugin/moderation/schema';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import * as remoteModeration from '@fastgpt/service/thirdProvider/fastgptPlugin/moderation';
 import * as lifecycle from '@fastgpt/service/thirdProvider/fastgptPlugin/lifecycle';
-import * as moderationEntity from '@fastgpt/service/core/plugin/moderation/entity';
 import * as moderationService from '@fastgpt/service/core/plugin/moderation/service';
 import {
   hasModerationPolicyConfigChanged,
@@ -45,8 +62,8 @@ describe('moderation admin audit helpers', () => {
   beforeEach(async () => {
     await Promise.all([
       clearTeamAuditCollection(),
-      MongoSystemModerationPlugin.deleteMany({}),
-      MongoSystemInstanceConfig.deleteMany({ domain: 'moderationPolicy' })
+      clearSystemModerationPluginCollection(),
+      clearSystemInstanceConfigCollection({ domain: 'moderationPolicy' })
     ]);
   });
 
@@ -198,12 +215,12 @@ describe('moderation admin audit helpers', () => {
     });
 
     it('logs old plugin disable, new plugin enable, and policy update when switching plugin and editing strategy', async () => {
-      await MongoSystemModerationPlugin.create({
+      await insertSystemModerationPluginDocs({
         pluginId: 'baidu-moderation',
         source: 'system',
         enabled: true
       });
-      await MongoSystemInstanceConfig.create({
+      await seedSystemInstanceConfigDocs({
         domain: 'moderationPolicy',
         overrides: {
           ...DefaultSystemModerationPolicy,
@@ -254,7 +271,7 @@ describe('moderation admin audit helpers', () => {
     });
 
     it('logs plugin disablement when global moderation is turned off', async () => {
-      await MongoSystemModerationPlugin.create({
+      await insertSystemModerationPluginDocs({
         pluginId: 'baidu-moderation',
         source: 'system',
         enabled: true
@@ -287,7 +304,7 @@ describe('moderation admin audit helpers', () => {
 
   describe('recordModerationConfigAudit', () => {
     it('logs config modification without exposing any secret values and handles enable/disable transitions', async () => {
-      await MongoSystemModerationPlugin.create({
+      await insertSystemModerationPluginDocs({
         pluginId: 'old-active',
         source: 'system',
         enabled: true
@@ -332,7 +349,7 @@ describe('moderation admin audit helpers', () => {
     });
 
     it('logs disablement and resolves names without exposing credentials', async () => {
-      await MongoSystemModerationPlugin.create({
+      await insertSystemModerationPluginDocs({
         pluginId: 'active-plugin',
         source: 'system',
         enabled: true
@@ -449,42 +466,42 @@ describe('moderation admin audit helpers', () => {
   describe('committed mutation audit snapshots', () => {
     it('keeps at most one plugin enabled when concurrent transactions create the policy record', async () => {
       // 首次写入时还没有可竞争的策略行，唯一索引同样必须阻止创建两条记录。
-      await MongoSystemInstanceConfig.createIndexes();
-      await MongoSystemModerationPlugin.create([
+      await injectRepo(SystemInstanceConfigRepoToken).ensureDomainUniqueIndex();
+      await insertSystemModerationPluginDocs([
         { pluginId: 'A', source: 'system', enabled: false },
         { pluginId: 'B', source: 'system', enabled: false }
       ]);
 
       const bothReady = Promise.withResolvers<void>();
       let writeAttempts = 0;
-      const originalUpdate =
-        MongoSystemInstanceConfig.findOneAndUpdate.bind(MongoSystemInstanceConfig);
-      vi.spyOn(MongoSystemInstanceConfig, 'findOneAndUpdate').mockImplementation((async (
-        ...args: Parameters<typeof originalUpdate>
-      ) => {
-        if (++writeAttempts === 2) bothReady.resolve();
-        await bothReady.promise;
-        return originalUpdate(...args);
-      }) as any);
 
-      const results = await Promise.allSettled(
-        ['A', 'B'].map((activePluginId) =>
-          moderationService.updateModerationPolicy({
-            ...DefaultSystemModerationPolicy,
-            enabled: true,
-            activePluginId
-          })
-        )
-      );
+      const results = await withSystemInstanceConfigRepoOverride({
+        method: 'upsertDomainOverrides',
+        override: async (params, original) => {
+          if (++writeAttempts === 2) bothReady.resolve();
+          await bothReady.promise;
+          return original(params);
+        },
+        run: () =>
+          Promise.allSettled(
+            ['A', 'B'].map((activePluginId) =>
+              moderationService.updateModerationPolicy({
+                ...DefaultSystemModerationPolicy,
+                enabled: true,
+                activePluginId
+              })
+            )
+          )
+      });
 
-      const enabled = await MongoSystemModerationPlugin.find({ enabled: true }).lean();
-      const policy = await MongoSystemInstanceConfig.findOne({ domain: 'moderationPolicy' }).lean();
+      const enabled = await findSystemModerationPluginDocs({ enabled: true });
+      const policy = await findOneSystemInstanceConfigDoc({ domain: 'moderationPolicy' });
       expect(results.some((result) => result.status === 'fulfilled')).toBe(true);
       expect(enabled).toHaveLength(1);
-      expect(policy?.overrides.activePluginId).toBe(enabled[0].pluginId);
-      expect(await MongoSystemInstanceConfig.countDocuments({ domain: 'moderationPolicy' })).toBe(
-        1
+      expect((policy?.overrides as { activePluginId?: string } | undefined)?.activePluginId).toBe(
+        enabled[0].pluginId
       );
+      expect(await countSystemInstanceConfigDocs({ domain: 'moderationPolicy' })).toBe(1);
     });
 
     it.each(['policy', 'config'] as const)(
@@ -495,11 +512,11 @@ describe('moderation admin audit helpers', () => {
           enabled: true,
           activePluginId: 'A'
         };
-        await MongoSystemInstanceConfig.create({
+        await seedSystemInstanceConfigDocs({
           domain: 'moderationPolicy',
           overrides: originalPolicy
         });
-        await MongoSystemModerationPlugin.create([
+        await insertSystemModerationPluginDocs([
           { pluginId: 'A', source: 'system', enabled: true },
           { pluginId: 'B', source: 'system', enabled: false }
         ]);
@@ -524,27 +541,7 @@ describe('moderation admin audit helpers', () => {
         const firstRead = Promise.withResolvers<void>();
         const bothRead = Promise.withResolvers<void>();
         const firstCommitted = Promise.withResolvers<void>();
-        const findEnabled = moderationEntity.findEnabledModerationConfig;
         let reads = 0;
-        // 两个事务先读到 A，再放行 B 的提交；A 的旧事务必须发生写冲突并重新读取 B。
-        vi.spyOn(moderationEntity, 'findEnabledModerationConfig').mockImplementation(
-          async (session) => {
-            const config = await findEnabled(session);
-            const read = ++reads;
-            if (read <= 2) {
-              expect(session?.inTransaction()).toBe(true);
-              expect(config?.pluginId).toBe('A');
-              if (read === 1) {
-                firstRead.resolve();
-                await bothRead.promise;
-              } else {
-                bothRead.resolve();
-                await firstCommitted.promise;
-              }
-            }
-            return config;
-          }
-        );
 
         // 使用真实事务与审计库，只替换远端插件元数据及配置探测。
         const mutateAndAudit = async (pluginId: string) => {
@@ -574,13 +571,37 @@ describe('moderation admin audit helpers', () => {
             });
           }
         };
-        const first = mutateAndAudit('B').finally(() => firstCommitted.resolve());
-        await firstRead.promise;
-        await Promise.all([first, mutateAndAudit('A')]);
+        // 两个事务先读到 A，再放行 B 的提交；A 的旧事务必须发生写冲突并重新读取 B。
+        await withSystemModerationPluginRepoOverride({
+          method: 'findEnabled',
+          override: async (params, original) => {
+            const config = await original(params);
+            const read = ++reads;
+            if (read <= 2) {
+              expect(bridgeDbSessionToClientSession(params?.tx, 'main')?.inTransaction()).toBe(
+                true
+              );
+              expect(config?.pluginId).toBe('A');
+              if (read === 1) {
+                firstRead.resolve();
+                await bothRead.promise;
+              } else {
+                bothRead.resolve();
+                await firstCommitted.promise;
+              }
+            }
+            return config;
+          },
+          run: async () => {
+            const first = mutateAndAudit('B').finally(() => firstCommitted.resolve());
+            await firstRead.promise;
+            await Promise.all([first, mutateAndAudit('A')]);
+          }
+        });
 
         expect(reads).toBeGreaterThanOrEqual(3);
         expect(await moderationService.getModerationPolicy()).toEqual(originalPolicy);
-        expect(await MongoSystemModerationPlugin.find({ enabled: true }).lean()).toMatchObject([
+        expect(await findSystemModerationPluginDocs({ enabled: true })).toMatchObject([
           { pluginId: 'A' }
         ]);
         const disable = AdminAuditEventEnum.ADMIN_DISABLE_MODERATION_PLUGIN;
@@ -685,7 +706,7 @@ describe('moderation admin audit helpers', () => {
     it.each(['preTransaction', 'inTransaction'] as const)(
       'logs ENABLE, DISABLE and UNINSTALL when another request enables the last inactive plugin during %s uninstall window',
       async (windowMode) => {
-        await MongoSystemModerationPlugin.create({
+        await insertSystemModerationPluginDocs({
           pluginId: 'A',
           source: 'system',
           enabled: false,
@@ -737,20 +758,56 @@ describe('moderation admin audit helpers', () => {
         const concurrentEnableDone = Promise.withResolvers<void>();
         let inTxReads = 0;
 
+        const runWindowTest = async () => {
+          const uninstallTask = (async () => {
+            const { auditSnapshot } = await moderationService.deleteModerationPlugin({
+              pluginId: 'A',
+              source: 'system'
+            });
+            await recordModerationUninstallAudit({
+              operator,
+              pluginId: 'A',
+              source: 'system',
+              snapshot: auditSnapshot
+            });
+          })();
+
+          await uninstallPaused.promise;
+
+          const { item, auditSnapshot: enableSnapshot } =
+            await moderationService.saveModerationConfig({
+              pluginId: 'A',
+              enabled: true
+            });
+          await recordModerationConfigAudit({
+            operator,
+            snapshot: enableSnapshot,
+            pluginId: 'A',
+            pluginName: item.name,
+            secretsUpdated: false,
+            nextEnabled: true
+          });
+          concurrentEnableDone.resolve();
+
+          await uninstallTask;
+        };
+
         if (windowMode === 'preTransaction') {
           // 卸载预检读到 enabled=false 后、进入数据库事务前，另一请求启用最后插件 A。
           vi.spyOn(lifecycle, 'disableSystemPlugin').mockImplementationOnce(async () => {
             uninstallPaused.resolve();
             await concurrentEnableDone.promise;
           });
+          await runWindowTest();
         } else {
           vi.spyOn(lifecycle, 'disableSystemPlugin').mockResolvedValueOnce(undefined);
-          const originalFindConfig = moderationEntity.findModerationConfig;
           // 卸载事务内首次读到 enabled=false 后暂停，另一事务提交启用 A，触发写冲突重试并重读 enabled=true。
-          vi.spyOn(moderationEntity, 'findModerationConfig').mockImplementation(
-            async (query, session) => {
-              const record = await originalFindConfig(query, session);
-              if (session?.inTransaction() && query.pluginId === 'A') {
+          await withSystemModerationPluginRepoOverride({
+            method: 'findByPluginAndSource',
+            override: async (params, original) => {
+              const record = await original(params);
+              const inTx = bridgeDbSessionToClientSession(params.tx, 'main')?.inTransaction();
+              if (inTx && params.pluginId === 'A') {
                 const readIndex = ++inTxReads;
                 if (readIndex === 1) {
                   expect(record?.enabled).toBe(false);
@@ -759,47 +816,16 @@ describe('moderation admin audit helpers', () => {
                 }
               }
               return record;
-            }
-          );
+            },
+            run: runWindowTest
+          });
         }
-
-        const uninstallTask = (async () => {
-          const { auditSnapshot } = await moderationService.deleteModerationPlugin({
-            pluginId: 'A',
-            source: 'system'
-          });
-          await recordModerationUninstallAudit({
-            operator,
-            pluginId: 'A',
-            source: 'system',
-            snapshot: auditSnapshot
-          });
-        })();
-
-        await uninstallPaused.promise;
-
-        const { item, auditSnapshot: enableSnapshot } =
-          await moderationService.saveModerationConfig({
-            pluginId: 'A',
-            enabled: true
-          });
-        await recordModerationConfigAudit({
-          operator,
-          snapshot: enableSnapshot,
-          pluginId: 'A',
-          pluginName: item.name,
-          secretsUpdated: false,
-          nextEnabled: true
-        });
-        concurrentEnableDone.resolve();
-
-        await uninstallTask;
 
         if (windowMode === 'inTransaction') {
           expect(inTxReads).toBeGreaterThanOrEqual(2);
         }
         expect(
-          await MongoSystemModerationPlugin.findOne({ pluginId: 'A', source: 'system' }).lean()
+          await findOneSystemModerationPluginDoc({ pluginId: 'A', source: 'system' })
         ).toMatchObject({
           deleted: true,
           enabled: false

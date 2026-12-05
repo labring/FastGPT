@@ -1,3 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import {
   hasDamagedSecurityOverrides,
@@ -5,7 +8,6 @@ import {
   readMigrationDomainConfig,
   readMigrationConfigValue
 } from './validation';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import {
   decryptDomainSecrets,
   encryptDomainSecrets
@@ -14,20 +16,18 @@ import { hasOverridePath } from '@fastgpt/global/common/system/config/merge';
 import { SystemConfigsTypeEnum } from '@fastgpt/global/common/system/config/constants';
 import { hasLegacyMongoSource } from '@fastgpt/service/common/db/dialect';
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
+import { toPlainRecord } from '@fastgpt/global/common/system/utils';
 import { StorageConfigSchema } from '@fastgpt/global/common/system/config/schemas/storage';
 import { IntSchema } from '@fastgpt/global/common/zod';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 
 const logger = getLogger(LogCategories.SYSTEM.UPGRADE);
 
-/** 使用原生集合兼容早期字符串 _id 域文档，避免 Mongoose 将 security 强制转换为 ObjectId。 */
+/** 兼容早期字符串 _id 域文档，统一经由 DAL 主库读取保留真实主键身份。 */
 const readSecurityConfig = () =>
-  MongoSystemInstanceConfig.collection.findOne(
-    {
-      $or: [{ domain: 'security' }, { $expr: { $eq: ['$_id', 'security'] } }]
-    },
-    { readPreference: 'primary' }
-  );
+  injectRepo(SystemInstanceConfigRepoToken).findRawByDomain({
+    domain: 'security',
+    includeStringIdFallback: true
+  });
 
 /** 检查显式默认值标记，避免把损坏的元数据误判为用户已关闭开关。 */
 const hasExplicitFileCheckDefault = (paths: unknown): boolean => {
@@ -53,7 +53,7 @@ export const backfillExternalFileCheck = async ({
     if (!doc) throw new Error('Security instance config is missing');
     if (hasDamagedSecurityOverrides(doc.overrides)) return { updatedDocuments: 0 };
 
-    const overrides = decryptDomainSecrets('security', doc.overrides ?? {});
+    const overrides = decryptDomainSecrets('security', toPlainRecord(doc.overrides));
     const security = readMigrationDomainConfig({ domain: 'security', overrides });
     if (
       Object.hasOwn(overrides, 'checkExternalFile') ||
@@ -69,17 +69,16 @@ export const backfillExternalFileCheck = async ({
       : rawWhitelist !== undefined && rawWhitelist !== null && rawWhitelist !== '';
 
     await assertActive();
-    const result = await MongoSystemInstanceConfig.collection.updateOne(
-      { _id: doc._id, revision: doc.revision },
-      {
-        $set: {
-          'overrides.checkExternalFile': hasLegacyFileWhitelist,
-          updatedBy: { actor: 'migration' },
-          updatedAt: new Date()
-        },
-        $inc: { revision: 1 }
+    const result = await injectRepo(SystemInstanceConfigRepoToken).updateRawByCas({
+      data: {
+        id: doc._id,
+        expectedRevision: doc.revision,
+        matchMissingRevision: doc.revision === undefined,
+        setPatchEntries: { checkExternalFile: hasLegacyFileWhitelist },
+        updatedBy: { actor: 'migration' },
+        updatedAt: new Date()
       }
-    );
+    });
     if (result.modifiedCount === 1) return { updatedDocuments: 1 };
     // 配置可能由另一个节点更新；重新读取名单和显式默认标记，不能基于旧值覆盖。
   }
@@ -140,17 +139,16 @@ export const backfillModelDeprecationSms = async ({
 }: {
   assertActive: () => Promise<void>;
 }) => {
+  const instanceConfigRepo = injectRepo(SystemInstanceConfigRepoToken);
   const legacyTemplate = await readLegacyTemplate();
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const doc = await MongoSystemInstanceConfig.collection.findOne(
-      {
-        $or: [{ domain: 'auth' }, { $expr: { $eq: ['$_id', 'auth'] } }]
-      },
-      { readPreference: 'primary' }
-    );
+    const doc = await instanceConfigRepo.findRawByDomain({
+      domain: 'auth',
+      includeStringIdFallback: true
+    });
     if (!doc) throw new Error('Auth instance config is missing');
 
-    const overrides = decryptDomainSecrets('auth', doc.overrides ?? {});
+    const overrides = decryptDomainSecrets('auth', toPlainRecord(doc.overrides));
     readMigrationDomainConfig({ domain: 'auth', overrides });
     if (
       hasOverridePath(overrides, templatePath) ||
@@ -160,14 +158,17 @@ export const backfillModelDeprecationSms = async ({
     }
     if (legacyTemplate === undefined) return { updatedDocuments: 0 };
 
-    const target = {
+    const loginProviders = toPlainRecord(overrides.loginProviders);
+    const sms = toPlainRecord(loginProviders.sms);
+    const modelDeprecation = toPlainRecord(sms.modelDeprecation);
+    const target: Record<string, unknown> = {
       ...overrides,
       loginProviders: {
-        ...overrides.loginProviders,
+        ...loginProviders,
         sms: {
-          ...overrides.loginProviders?.sms,
+          ...sms,
           modelDeprecation: {
-            ...overrides.loginProviders?.sms?.modelDeprecation,
+            ...modelDeprecation,
             zh: legacyTemplate
           }
         }
@@ -180,21 +181,20 @@ export const backfillModelDeprecationSms = async ({
       throw new Error('Invalid legacy model deprecation SMS template');
     }
     await assertActive();
-    const result = await MongoSystemInstanceConfig.collection.updateOne(
-      { _id: doc._id, revision: doc.revision },
-      {
-        $set: {
-          overrides: encryptDomainSecrets({
-            domain: 'auth',
-            data: target,
-            previousStored: doc.overrides
-          }),
-          updatedAt: new Date(),
-          updatedBy: { actor: 'migration' }
-        },
-        $inc: { revision: 1 }
+    const result = await instanceConfigRepo.updateRawByCas({
+      data: {
+        id: doc._id,
+        expectedRevision: doc.revision,
+        matchMissingRevision: doc.revision === undefined,
+        setOverrides: encryptDomainSecrets({
+          domain: 'auth',
+          data: target,
+          previousStored: doc.overrides
+        }),
+        updatedAt: new Date(),
+        updatedBy: { actor: 'migration' }
       }
-    );
+    });
     if (result.modifiedCount === 1) return { updatedDocuments: 1 };
   }
   throw new Error('Model deprecation SMS backfill repeatedly conflicted with config updates');
@@ -204,12 +204,10 @@ export const backfillModelDeprecationSms = async ({
 export const verifyModelDeprecationSms = async () => {
   const [legacyTemplate, doc] = await Promise.all([
     readLegacyTemplate(),
-    MongoSystemInstanceConfig.collection.findOne(
-      {
-        $or: [{ domain: 'auth' }, { $expr: { $eq: ['$_id', 'auth'] } }]
-      },
-      { readPreference: 'primary' }
-    )
+    injectRepo(SystemInstanceConfigRepoToken).findRawByDomain({
+      domain: 'auth',
+      includeStringIdFallback: true
+    })
   ]);
   if (!doc) throw new Error('Auth instance config is missing');
   const overrides = decryptDomainSecrets('auth', doc.overrides ?? {});
@@ -229,15 +227,13 @@ export const rehomeFileDomain = async ({
   assertActive: () => Promise<void>;
   legacyEnv?: Record<string, string | undefined>;
 }) => {
+  const instanceConfigRepo = injectRepo(SystemInstanceConfigRepoToken);
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const doc = await MongoSystemInstanceConfig.collection.findOne(
-      { domain: 'storage' },
-      { readPreference: 'primary' }
-    );
+    const doc = await instanceConfigRepo.findRawByDomain({ domain: 'storage' });
     if (!doc) throw new Error('Storage instance config is missing');
-    const overrides = decryptDomainSecrets('storage', doc.overrides ?? {});
+    const overrides = decryptDomainSecrets('storage', toPlainRecord(doc.overrides));
     const paths = doc.explicitDefaultPaths ?? [];
-    if (!Array.isArray(paths) || !paths.every((path) => typeof path === 'string')) {
+    if (!Array.isArray(paths) || !paths.every((path): path is string => typeof path === 'string')) {
       throw new Error('Invalid storage explicit-default metadata');
     }
     try {
@@ -259,17 +255,16 @@ export const rehomeFileDomain = async ({
     }
 
     await assertActive();
-    const result = await MongoSystemInstanceConfig.collection.updateOne(
-      { _id: doc._id, revision: doc.revision },
-      {
-        $set: {
-          'overrides.fileDomain': fileDomain,
-          updatedAt: new Date(),
-          updatedBy: { actor: 'migration' }
-        },
-        $inc: { revision: 1 }
+    const result = await instanceConfigRepo.updateRawByCas({
+      data: {
+        id: doc._id,
+        expectedRevision: doc.revision,
+        matchMissingRevision: doc.revision === undefined,
+        setPatchEntries: { fileDomain },
+        updatedAt: new Date(),
+        updatedBy: { actor: 'migration' }
       }
-    );
+    });
     if (result.modifiedCount === 1) return { updatedDocuments: 1 };
   }
   throw new Error('File service domain migration repeatedly conflicted with config updates');
@@ -277,10 +272,9 @@ export const rehomeFileDomain = async ({
 
 /** 要求地址真实落库或有显式默认标记，不能仅凭 Schema 默认值判定回填完成。 */
 export const verifyFileDomainMigration = async () => {
-  const doc = await MongoSystemInstanceConfig.collection.findOne(
-    { domain: 'storage' },
-    { readPreference: 'primary' }
-  );
+  const doc = await injectRepo(SystemInstanceConfigRepoToken).findRawByDomain({
+    domain: 'storage'
+  });
   if (!doc) throw new Error('Storage instance config is missing');
   try {
     readMigrationDomainConfig({
@@ -290,10 +284,9 @@ export const verifyFileDomainMigration = async () => {
   } catch {
     throw new Error('Invalid storage configuration after file domain migration');
   }
-  if (
-    !Object.hasOwn(doc.overrides ?? {}, 'fileDomain') &&
-    !doc.explicitDefaultPaths?.includes('fileDomain')
-  ) {
+  const storedOverrides = toPlainRecord(doc.overrides);
+  const explicitPaths = Array.isArray(doc.explicitDefaultPaths) ? doc.explicitDefaultPaths : [];
+  if (!Object.hasOwn(storedOverrides, 'fileDomain') && !explicitPaths.includes('fileDomain')) {
     throw new Error('File service domain migration is incomplete');
   }
 };
@@ -309,19 +302,16 @@ const policies = [
 
 /** 读取并校验两个目标域；默认值标记与已有字段同样代表管理员的持久化意图。 */
 const readPolicyDocuments = async () => {
-  const docs = await MongoSystemInstanceConfig.collection
-    .find(
-      { domain: { $in: policies.map((policy) => policy.domain) } },
-      { readPreference: 'primary' }
-    )
-    .toArray();
+  const docs = await injectRepo(SystemInstanceConfigRepoToken).listRawDocuments({
+    domains: policies.map((policy) => policy.domain)
+  });
 
   return policies.map((policy) => {
     const doc = docs.find((item) => item.domain === policy.domain);
     if (!doc) throw new Error(`Missing HTTP policy configuration domain: ${policy.domain}`);
-    const overrides = decryptDomainSecrets(policy.domain, doc.overrides ?? {});
+    const overrides = decryptDomainSecrets(policy.domain, toPlainRecord(doc.overrides));
     const paths: unknown = doc.explicitDefaultPaths ?? [];
-    if (!Array.isArray(paths) || !paths.every((item) => typeof item === 'string')) {
+    if (!Array.isArray(paths) || !paths.every((item): item is string => typeof item === 'string')) {
       throw new Error(`Invalid HTTP policy explicit-default metadata: ${policy.domain}`);
     }
     try {
@@ -382,16 +372,19 @@ export const rehomeHttpRuntimePolicies = async ({
     if (plans.length === 0) return { updatedDocuments: 0 };
 
     await assertActive();
+    const instanceConfigRepo = injectRepo(SystemInstanceConfigRepoToken);
     try {
-      await mongoSessionRun(async (session) => {
-        // driver 重试事务回调时也检查 lease，避免旧 runId 再发起写入。
-        await assertActive();
-        for (const { doc, target, domain } of plans) {
-          const result = await MongoSystemInstanceConfig.collection.updateOne(
-            { _id: doc._id, revision: doc.revision },
-            {
-              $set: {
-                overrides: encryptDomainSecrets({
+      await runInTransaction(
+        async (tx) => {
+          // driver 重试事务回调时也检查 lease，避免旧 runId 再发起写入。
+          await assertActive();
+          for (const { doc, target, domain } of plans) {
+            const result = await instanceConfigRepo.updateRawByCas({
+              data: {
+                id: doc._id,
+                expectedRevision: doc.revision,
+                matchMissingRevision: doc.revision === undefined,
+                setOverrides: encryptDomainSecrets({
                   domain,
                   data: target,
                   previousStored: doc.overrides
@@ -399,13 +392,13 @@ export const rehomeHttpRuntimePolicies = async ({
                 updatedAt: new Date(),
                 updatedBy: { actor: 'migration' }
               },
-              $inc: { revision: 1 }
-            },
-            { session }
-          );
-          if (result.modifiedCount !== 1) throw new PolicyRevisionConflict();
-        }
-      });
+              tx
+            });
+            if (result.modifiedCount !== 1) throw new PolicyRevisionConflict();
+          }
+        },
+        { repos: [SystemInstanceConfigRepoToken] }
+      );
       return { updatedDocuments: plans.length };
     } catch (error) {
       if (!(error instanceof PolicyRevisionConflict)) throw error;
@@ -456,15 +449,13 @@ export const restoreCustomDomainConfig = async ({
         .lean();
   const source = legacy?.value?.systemEnv?.customDomain ?? {};
 
+  const instanceConfigRepo = injectRepo(SystemInstanceConfigRepoToken);
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const doc = await MongoSystemInstanceConfig.collection.findOne(
-      { domain: 'site' },
-      { readPreference: 'primary' }
-    );
+    const doc = await instanceConfigRepo.findRawByDomain({ domain: 'site' });
     if (!doc) throw new Error('Site instance config is missing');
-    const overrides = decryptDomainSecrets('site', doc.overrides ?? {});
+    const overrides = decryptDomainSecrets('site', toPlainRecord(doc.overrides));
     const paths = doc.explicitDefaultPaths ?? [];
-    if (!Array.isArray(paths) || !paths.every((path) => typeof path === 'string')) {
+    if (!Array.isArray(paths) || !paths.every((path): path is string => typeof path === 'string')) {
       throw new Error('Invalid site explicit-default metadata');
     }
     try {
@@ -473,7 +464,7 @@ export const restoreCustomDomainConfig = async ({
       throw new Error('Invalid existing site configuration');
     }
 
-    const merged = structuredClone(overrides);
+    const merged: Record<string, unknown> = structuredClone(overrides);
     const explicit = new Set<string>(paths);
     let updatedFields = 0;
     for (const group of groups) {
@@ -490,9 +481,11 @@ export const restoreCustomDomainConfig = async ({
         if (value === '') {
           explicit.add(field);
         } else {
-          merged.customDomain ??= {};
-          merged.customDomain[group] ??= {};
-          merged.customDomain[group][provider] = value;
+          const customDomain = toPlainRecord(merged.customDomain);
+          const groupConfig = toPlainRecord(customDomain[group]);
+          groupConfig[provider] = value;
+          customDomain[group] = groupConfig;
+          merged.customDomain = customDomain;
         }
         updatedFields += 1;
       }
@@ -505,22 +498,21 @@ export const restoreCustomDomainConfig = async ({
       throw new Error('Invalid restored custom domain configuration');
     }
     await assertActive();
-    const result = await MongoSystemInstanceConfig.collection.updateOne(
-      { _id: doc._id, revision: doc.revision },
-      {
-        $set: {
-          overrides: encryptDomainSecrets({
-            domain: 'site',
-            data: merged,
-            previousStored: doc.overrides
-          }),
-          explicitDefaultPaths: [...explicit],
-          updatedAt: new Date(),
-          updatedBy: { actor: 'migration' }
-        },
-        $inc: { revision: 1 }
+    const result = await instanceConfigRepo.updateRawByCas({
+      data: {
+        id: doc._id,
+        expectedRevision: doc.revision,
+        matchMissingRevision: doc.revision === undefined,
+        setOverrides: encryptDomainSecrets({
+          domain: 'site',
+          data: merged,
+          previousStored: doc.overrides
+        }),
+        explicitDefaultPaths: [...explicit],
+        updatedAt: new Date(),
+        updatedBy: { actor: 'migration' }
       }
-    );
+    });
     if (result.modifiedCount === 1) return { updatedFields };
   }
   throw new Error('Custom domain configuration repeatedly conflicted with config updates');
@@ -528,13 +520,10 @@ export const restoreCustomDomainConfig = async ({
 
 /** 九个字段均须有值或显式默认标记，不能只按 Schema 自动补出的空字符串验收。 */
 export const verifyCustomDomainConfig = async () => {
-  const doc = await MongoSystemInstanceConfig.collection.findOne(
-    { domain: 'site' },
-    { readPreference: 'primary' }
-  );
+  const doc = await injectRepo(SystemInstanceConfigRepoToken).findRawByDomain({ domain: 'site' });
   if (!doc) throw new Error('Site instance config is missing');
   const paths = doc.explicitDefaultPaths ?? [];
-  if (!Array.isArray(paths) || !paths.every((path) => typeof path === 'string')) {
+  if (!Array.isArray(paths) || !paths.every((path): path is string => typeof path === 'string')) {
     throw new Error('Invalid site explicit-default metadata');
   }
   try {
@@ -545,10 +534,11 @@ export const verifyCustomDomainConfig = async () => {
   } catch {
     throw new Error('Invalid restored site configuration');
   }
+  const storedOverrides = toPlainRecord(doc.overrides);
   for (const group of groups) {
     for (const provider of providers) {
       const field = `customDomain.${group}.${provider}`;
-      if (!hasOverridePath(doc.overrides, field) && !paths.includes(field)) {
+      if (!hasOverridePath(storedOverrides, field) && !paths.includes(field)) {
         throw new Error(`Custom domain configuration is incomplete: ${field}`);
       }
     }

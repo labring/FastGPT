@@ -1,12 +1,12 @@
+import { toPlainRecord as asRecord } from '@fastgpt/global/common/system/utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import { getSystemInstanceConfigCollection } from '@test/utils/systemInstanceConfigFixture';
 import { decryptDomainSecrets } from '@fastgpt/service/common/system/systemInstanceConfig/secrets';
 import {
   rehomeAgentSandboxProxy,
   verifyAgentSandboxProxyMigration
 } from '@/migration/tasks/4180/20261116_migrate_system_configs/subservices';
-
-const collection = MongoSystemInstanceConfig.collection;
+const getCollection = () => getSystemInstanceConfigCollection();
 const assertActive = vi.fn().mockResolvedValue(undefined);
 const legacyEnv = {
   AGENT_SANDBOX_PROXY_URL: 'wss://proxy.test/base',
@@ -15,11 +15,11 @@ const legacyEnv = {
 };
 const run = (env: Record<string, string | undefined> = legacyEnv) =>
   rehomeAgentSandboxProxy({ assertActive, legacyEnv: env });
-const read = () => collection.findOne({ domain: 'subservice' });
+const read = () => getCollection().findOne({ domain: 'subservice' });
 
 beforeEach(async () => {
   assertActive.mockReset().mockResolvedValue(undefined);
-  await collection.insertOne({
+  await getSystemInstanceConfigCollection().insertOne({
     domain: 'subservice',
     revision: 4,
     overrides: { mcp: { enabled: false } },
@@ -31,7 +31,9 @@ describe('rehomeAgentSandboxProxy', () => {
   it('imports all three fields atomically and ignores changed ENV on replay', async () => {
     expect(await run()).toEqual({ updatedDocuments: 1 });
     const stored = (await read())?.overrides;
-    expect(stored.agentSandbox.proxy.secret).toEqual({ secret: expect.any(String) });
+    expect(asRecord(asRecord(asRecord(stored).agentSandbox).proxy).secret).toEqual({
+      secret: expect.any(String)
+    });
     expect(decryptDomainSecrets('subservice', stored).agentSandbox.proxy).toEqual({
       wsUrl: legacyEnv.AGENT_SANDBOX_PROXY_URL,
       previewUrl: legacyEnv.AGENT_SANDBOX_PREVIEW_PROXY_URL,
@@ -43,7 +45,7 @@ describe('rehomeAgentSandboxProxy', () => {
   });
 
   it('imports proxy config for an enabled sandbox provider whose stored subservice lacks proxy fields', async () => {
-    await collection.updateOne(
+    await getCollection().updateOne(
       { domain: 'subservice' },
       {
         $set: {
@@ -71,7 +73,7 @@ describe('rehomeAgentSandboxProxy', () => {
   });
 
   it('completes enabled sandbox proxy migration with warnings when legacy fields are missing', async () => {
-    await collection.updateOne(
+    await getCollection().updateOne(
       { domain: 'subservice' },
       {
         $set: {
@@ -87,11 +89,13 @@ describe('rehomeAgentSandboxProxy', () => {
 
     await expect(run({})).resolves.toEqual({ updatedDocuments: 1 });
     await expect(verifyAgentSandboxProxyMigration()).resolves.toBeUndefined();
-    expect((await read())?.overrides.agentSandbox.proxy.wsUrl).toBe('');
+    expect(asRecord(asRecord(asRecord((await read())?.overrides).agentSandbox).proxy).wsUrl).toBe(
+      ''
+    );
   });
 
   it('preserves administrator values and explicit clears, including absent ENV', async () => {
-    await collection.updateOne(
+    await getCollection().updateOne(
       { domain: 'subservice' },
       {
         $set: {
@@ -101,18 +105,18 @@ describe('rehomeAgentSandboxProxy', () => {
       }
     );
     await run();
-    expect((await read())?.overrides.agentSandbox.proxy).toEqual({
+    expect(asRecord(asRecord((await read())?.overrides).agentSandbox).proxy).toEqual({
       wsUrl: 'ws://admin.test',
       previewUrl: '',
       secret: ''
     });
     await verifyAgentSandboxProxyMigration();
-    await collection.updateOne(
+    await getCollection().updateOne(
       { domain: 'subservice' },
       { $set: { overrides: {}, explicitDefaultPaths: [] } }
     );
     await run({});
-    expect((await read())?.overrides.agentSandbox.proxy).toEqual({
+    expect(asRecord(asRecord((await read())?.overrides).agentSandbox).proxy).toEqual({
       wsUrl: '',
       previewUrl: '',
       secret: ''
@@ -140,7 +144,7 @@ describe('rehomeAgentSandboxProxy', () => {
   it.each([null, 'invalid', { secret: null }])(
     'does not normalize malformed stored proxy data: %j',
     async (proxy) => {
-      await collection.updateOne(
+      await getCollection().updateOne(
         { domain: 'subservice' },
         { $set: { 'overrides.agentSandbox.proxy': proxy } }
       );
@@ -154,7 +158,7 @@ describe('rehomeAgentSandboxProxy', () => {
 
   it('retries CAS conflicts and preserves a concurrent administrator save', async () => {
     assertActive.mockImplementationOnce(async () => {
-      await collection.updateOne(
+      await getCollection().updateOne(
         { domain: 'subservice' },
         {
           $set: { 'overrides.agentSandbox.proxy': { wsUrl: 'wss://admin.test' } },
@@ -163,13 +167,15 @@ describe('rehomeAgentSandboxProxy', () => {
       );
     });
     await run();
-    expect((await read())?.overrides.agentSandbox.proxy.wsUrl).toBe('wss://admin.test');
+    expect(asRecord(asRecord(asRecord((await read())?.overrides).agentSandbox).proxy).wsUrl).toBe(
+      'wss://admin.test'
+    );
     expect((await read())?.revision).toBe(6);
   });
 
   it('fails bounded retries without claiming completion', async () => {
     assertActive.mockImplementation(async () => {
-      await collection.updateOne({ domain: 'subservice' }, { $inc: { revision: 1 } });
+      await getCollection().updateOne({ domain: 'subservice' }, { $inc: { revision: 1 } });
     });
     await expect(run()).rejects.toThrow('repeatedly conflicted');
     expect(assertActive).toHaveBeenCalledTimes(5);
@@ -184,7 +190,7 @@ describe('rehomeAgentSandboxProxy', () => {
   });
 
   it('rejects malformed metadata', async () => {
-    await collection.updateOne(
+    await getCollection().updateOne(
       { domain: 'subservice' },
       { $set: { explicitDefaultPaths: 'invalid' } }
     );
@@ -192,7 +198,7 @@ describe('rehomeAgentSandboxProxy', () => {
   });
 
   it('requires a persisted domain', async () => {
-    await collection.deleteMany({});
+    await getCollection().deleteMany({});
     await expect(run()).rejects.toThrow('Subservice instance config is missing');
     await expect(verifyAgentSandboxProxyMigration()).rejects.toThrow(
       'Subservice instance config is missing'
@@ -203,7 +209,7 @@ describe('rehomeAgentSandboxProxy', () => {
 describe('verifyAgentSandboxProxyMigration', () => {
   it('does not claim completion from schema defaults or accept invalid persisted data', async () => {
     await expect(verifyAgentSandboxProxyMigration()).rejects.toThrow('migration is incomplete');
-    await collection.updateOne(
+    await getCollection().updateOne(
       { domain: 'subservice' },
       { $set: { 'overrides.agentSandbox.proxy': { secret: 'short' } } }
     );

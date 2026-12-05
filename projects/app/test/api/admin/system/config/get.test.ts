@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { updateDomainConfig } from '@fastgpt/service/common/system/systemInstanceConfig/controller';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import { findOneSystemInstanceConfigDoc } from '@test/utils/systemInstanceConfigFixture';
 import { serviceEnv } from '@fastgpt/service/env';
 import {
   GetDomainConfigResponseSchema,
@@ -53,7 +53,7 @@ describe('instance config get API', () => {
       },
       actor: { actor: 'admin' }
     });
-    const stored = await MongoSystemInstanceConfig.findOne({ domain: 'providers' }).lean();
+    const stored = await findOneSystemInstanceConfigDoc({ domain: 'providers' });
     const storedOverrides = stored?.overrides as
       | { documentParse?: { customPdf?: { key?: { secret: string } } } }
       | undefined;
