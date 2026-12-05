@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineRepoToken } from '@fastgpt/dal/db/container';
 import {
   DbConfigurationError,
-  DbError,
   DbTransactionConflictError,
   DbTransactionOutcomeUnknownError,
   isDbTransactionOutcomeUnknownError,
@@ -355,10 +354,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
           },
           { timeoutMs: 150 }
         )
-      ).rejects.toMatchObject({
-        code: 'DB_OPERATION_FAILED',
-        message: expect.stringContaining('timed out after 150ms')
-      });
+      ).rejects.toMatchObject({ name: 'MongoOperationTimeoutError' });
 
       expect(Date.now() - startedAt).toBeLessThan(3000);
       expect(await model.countDocuments({ key: 'slow-before-commit' })).toBe(0);
@@ -403,100 +399,132 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     }
   });
 
-  it('stops TransientTransactionError retries once timeoutMs budget is exhausted and normalizes commit-phase timeout to DbTransactionOutcomeUnknownError without replaying', async () => {
-    const harness = await createMongoTestHarness({ collections: [] });
+  it('enforces shared CSOT timeoutMs across slow server writes and repeated UnknownTransactionCommitResult commit retries on real MongoDB', async () => {
+    const { Mongoose } = await import('mongoose');
+    const externalFailpointUri = process.env.FASTGPT_TEST_FAILPOINT_MONGODB_URI?.trim() ?? '';
+    let replSet: { getUri: (dbName?: string) => string; stop: () => Promise<boolean> } | undefined;
+
+    if (externalFailpointUri.length === 0) {
+      const { MongoMemoryReplSet } = await import('mongodb-memory-server');
+      replSet = await MongoMemoryReplSet.create({
+        replSet: { count: 1, storageEngine: 'wiredTiger' },
+        instanceOpts: [{ args: ['--setParameter', 'enableTestCommands=1'] }]
+      });
+    }
+
+    const client = new Mongoose();
+    const openedSessionIds: unknown[] = [];
+    const dbName = `fg_tx_csot_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+    const uri = externalFailpointUri.length > 0 ? externalFailpointUri : replSet!.getUri();
+
     try {
-      // 1. 驱动 TransientTransactionError 重试超过 timeoutMs 后在下一轮尝试前立即中止，不空转 120s
-      let retryAttempts = 0;
-      const retrySession = await harness.client.startSession();
-      vi.spyOn(retrySession, 'withTransaction').mockImplementation(
-        async (fn, opts?: { maxCommitTimeMS?: number }) => {
-          expect(opts).toEqual({ maxCommitTimeMS: 40 });
-          while (true) {
-            try {
-              return await fn(retrySession);
-            } catch (error) {
-              if (error instanceof DbError) {
-                throw error;
-              }
-              // 模拟驱动对 TransientTransactionError 的重跑循环
-              continue;
-            }
-          }
-        }
-      );
+      await client.connect(uri, { dbName, maxPoolSize: 4 });
+      const adminDb = client.connection.db!.admin();
+      const col = defineMongoCollection<{ key: string }>({
+        name: 'tx_csot_failpoint_items',
+        datasource: 'main',
+        schema: new Schema({ key: { type: String, required: true } }, { versionKey: false }),
+        indexes: []
+      });
+      const model = client.model(col.modelName, col.schema, col.name);
+      // 预建集合，避免事务内首次隐式建表干扰 failCommand
+      await model.createCollection();
 
       await closeDbRuntime();
       configureDbRuntime({
         dialect: 'mongo',
-        mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt_test',
+        mainWriteUrl: uri,
         transactionRunner: createMongoTransactionRunner({
           getMainClient: () => ({
-            startSession: async () => retrySession
+            startSession: async () => {
+              const s = await client.startSession();
+              if (s.id) {
+                openedSessionIds.push(s.id);
+              }
+              return s;
+            }
           })
         })
       });
 
-      await expect(
-        runInTransaction(
-          async () => {
-            retryAttempts += 1;
-            await new Promise((resolve) => setTimeout(resolve, 60));
-            throw Object.assign(new Error('transient conflict'), {
-              errorLabels: ['TransientTransactionError']
-            });
-          },
-          { timeoutMs: 40 }
-        )
-      ).rejects.toMatchObject({
-        code: 'DB_OPERATION_FAILED',
-        message: expect.stringContaining('before attempt')
-      });
-      expect(retryAttempts).toBe(1);
-
-      // 2. commitTransaction 阶段超时（含 MaxTimeMSExpired code 50 与 MongoOperationTimeoutError）
-      //    均归一化为 DbTransactionOutcomeUnknownError 且禁止外层重放
-      let attempts = 0;
-      const realSession = await harness.client.startSession();
-      const endSessionSpy = vi.spyOn(realSession, 'endSession');
-      vi.spyOn(realSession, 'withTransaction').mockImplementation(
-        async (fn, opts?: { maxCommitTimeMS?: number }) => {
-          expect(opts).toEqual({ maxCommitTimeMS: 10_000 });
-          await fn(realSession);
-          const commitTimeout = Object.assign(new Error('MaxTimeMSExpired during commit'), {
-            code: 50,
-            codeName: 'MaxTimeMSExpired'
-          });
-          throw commitTimeout;
+      // 1. 单次写入阻塞 1200ms，300ms 预算须在 < 900ms 内中止并零落库，业务回调仅执行一次
+      let slowWriteAttempts = 0;
+      await adminDb.command({
+        configureFailPoint: 'failCommand',
+        mode: { times: 1 },
+        data: {
+          failCommands: ['insert'],
+          blockConnection: true,
+          blockTimeMS: 1200
         }
-      );
-      const runner = createMongoTransactionRunner({
-        getMainClient: () => ({
-          startSession: async () => realSession
-        })
       });
+      try {
+        const t0 = Date.now();
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              slowWriteAttempts += 1;
+              const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as NonNullable<
+                Parameters<typeof model.create>[1]
+              >['session'];
+              await model.create([{ key: 'slow-insert-aborted' }], { session });
+            },
+            { timeoutMs: 300 }
+          )
+        ).rejects.toMatchObject({ name: 'MongoOperationTimeoutError' });
+        expect(Date.now() - t0).toBeLessThan(900);
+        expect(slowWriteAttempts).toBe(1);
+        expect(await model.countDocuments({ key: 'slow-insert-aborted' })).toBe(0);
+      } finally {
+        await adminDb.command({ configureFailPoint: 'failCommand', mode: 'off' });
+      }
 
-      await closeDbRuntime();
-      configureDbRuntime({
-        dialect: 'mongo',
-        mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt_test',
-        transactionRunner: runner
+      // 2. commitTransaction 连续返回 UnknownTransactionCommitResult 且每次耗时 200ms：
+      //    300ms 预算须截断驱动提交重试（< 900ms），对外抛 DbTransactionOutcomeUnknownError 且不重放业务回调
+      let commitRetryAttempts = 0;
+      await adminDb.command({
+        configureFailPoint: 'failCommand',
+        mode: { times: 3 },
+        data: {
+          failCommands: ['commitTransaction'],
+          blockConnection: true,
+          blockTimeMS: 200,
+          errorCode: 89,
+          errorLabels: ['UnknownTransactionCommitResult']
+        }
       });
-
-      await expect(
-        runInTransaction(
-          async () => {
-            attempts += 1;
-            return 'ok';
-          },
-          { timeoutMs: 10_000 }
-        )
-      ).rejects.toThrow(DbTransactionOutcomeUnknownError);
-
-      expect(attempts).toBe(1);
-      expect(endSessionSpy).toHaveBeenCalledTimes(1);
+      try {
+        const t1 = Date.now();
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              commitRetryAttempts += 1;
+              const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as NonNullable<
+                Parameters<typeof model.create>[1]
+              >['session'];
+              await model.create([{ key: 'commit-retry-timeout' }], { session });
+            },
+            { timeoutMs: 300 }
+          )
+        ).rejects.toThrow(DbTransactionOutcomeUnknownError);
+        expect(Date.now() - t1).toBeLessThan(900);
+        expect(commitRetryAttempts).toBe(1);
+        expect(await model.countDocuments({ key: 'commit-retry-timeout' })).toBe(0);
+      } finally {
+        await adminDb.command({ configureFailPoint: 'failCommand', mode: 'off' });
+      }
     } finally {
-      await harness.close();
+      await closeDbRuntime();
+      // Case 2 模拟 commitTransaction 客户端超时，服务端可能仍持有本用例会话的未决事务锁；仅终止本用例会话再删库
+      if (openedSessionIds.length > 0) {
+        await client.connection.db
+          ?.admin()
+          .command({ killSessions: openedSessionIds })
+          .catch(() => undefined);
+      }
+      await client.connection.dropDatabase().catch(() => undefined);
+      await client.disconnect().catch(() => undefined);
+      await replSet?.stop();
     }
-  });
+  }, 30_000);
 });

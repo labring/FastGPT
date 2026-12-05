@@ -37,13 +37,6 @@ const DAL_FORBIDDEN_UPSTREAM_IMPORT_PATTERNS = [
   }
 ];
 
-const DAL_REPO_TYPE_FORBIDDEN_DRIVER_PATTERNS = [
-  {
-    group: [...DAL_REPO_TYPE_FORBIDDEN_DRIVER_IMPORT_GROUPS],
-    message: 'repo.type.ts 与 _shared 契约模块必须保持 100% 数据库驱动无关，禁止引入底层驱动包。'
-  }
-];
-
 const MONGO_SCHEMA_IMPLICIT_INDEX_REDLINES = [
   {
     selector:
@@ -285,15 +278,7 @@ export default defineConfig([
       'pro/admin/src/dal/db/repos/_shared/**/*.ts'
     ],
     rules: {
-      'no-restricted-imports': [
-        'error',
-        {
-          patterns: [
-            ...DAL_FORBIDDEN_UPSTREAM_IMPORT_PATTERNS,
-            ...DAL_REPO_TYPE_FORBIDDEN_DRIVER_PATTERNS
-          ]
-        }
-      ]
+      'fastgpt/dal-contract-purity': 'error'
     }
   },
   {

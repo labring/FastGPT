@@ -590,7 +590,13 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'repo.type.ts importing mongoose',
         filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
         code: "import type { Types } from 'mongoose';\nexport type Id = Types.ObjectId;\n",
-        ruleId: 'no-restricted-imports'
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'Pro _shared contract leaking pg, dynamic mongodb import, Mongo operator, and z.coerce.date',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "import type { Pool } from 'pg';\nimport type { ClientConfig } from 'pg/lib/client';\nconst d = import('mongodb');\nconst op = '$set';\nexport type T = Pool | ClientConfig | typeof d | typeof op;\n",
+        ruleId: 'fastgpt/dal-contract-purity'
       },
       {
         name: 'repo.type.ts using z.coerce.date()',

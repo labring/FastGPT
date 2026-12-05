@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import ts from 'typescript';
 import { findBlockedPrivateDalImportsInSource } from '../../packages/dal/privateBoundary.mjs';
+import { findDalContractPurityViolationsInSource } from '../../packages/dal/contractPurity.mjs';
 import { createNoParallelTxSessionRule } from './noParallelTxSession.mjs';
 import { noS3IoInTransactionRule } from './noS3IoInTransaction.mjs';
 
@@ -128,6 +129,38 @@ const noPrivateDalRepoImportsRule = {
         context.report({
           loc: violation.loc,
           message: DAL_PRIVATE_BOUNDARY_MESSAGE
+        });
+      }
+    }
+  })
+};
+
+/**
+ * 复用 `contractPurity.mjs` 的单一 TypeScript AST 校验器，在 ESLint 实时拦截
+ * DAL 契约文件（`repo.type.ts` / `_shared/*.ts`）中的驱动包导入、驱动类型标识符、Mongo `$` 操作符与 `z.coerce.date()`。
+ *
+ * @type {import('eslint').Rule.RuleModule}
+ */
+const dalContractPurityRule = {
+  meta: {
+    type: 'problem',
+    docs: {
+      description: 'Enforce database-driver agnostic purity on DAL repo.type.ts and _shared modules'
+    },
+    schema: []
+  },
+  create: (context) => ({
+    Program: () => {
+      const content = context.sourceCode?.text ?? context.getSourceCode().text;
+      const violations = findDalContractPurityViolationsInSource({
+        filePath: context.filename,
+        content,
+        ts
+      });
+      for (const violation of violations) {
+        context.report({
+          loc: violation.loc,
+          message: violation.message
         });
       }
     }
@@ -1678,6 +1711,7 @@ export const fastgptEslintPlugin = {
   },
   rules: {
     'no-private-dal-repo-imports': noPrivateDalRepoImportsRule,
+    'dal-contract-purity': dalContractPurityRule,
     'no-parallel-tx-session': createNoParallelTxSessionRule(ts),
     'no-s3-io-in-transaction': noS3IoInTransactionRule,
     'no-zod-coerce-number': noZodCoerceNumberRule,

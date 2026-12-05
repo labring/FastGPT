@@ -204,6 +204,7 @@ const isSetupHarnessFile = (filePath) =>
   filePath === 'packages/dal/test/global-setup.ts' ||
   filePath === 'packages/dal/vitestBoundary.ts' ||
   filePath === 'packages/dal/privateBoundary.mjs' ||
+  filePath === 'packages/dal/contractPurity.mjs' ||
   filePath === 'packages/dal/db/testing.ts' ||
   matchesPrefix(filePath, 'packages/dal/db/testing') ||
   matchesPrefix(filePath, 'packages/dal/testing');
@@ -234,6 +235,7 @@ export const IMPLICIT_DEPENDENCY_RULES = [
       file === 'packages/service/package.json' ||
       file === 'packages/dal/vitestBoundary.ts' ||
       file === 'packages/dal/privateBoundary.mjs' ||
+      file === 'packages/dal/contractPurity.mjs' ||
       file === 'eslint.config.mjs' ||
       matchesPrefix(file, 'scripts/eslint') ||
       /(?:^|\/)vitest(?:\.[^/]+)?\.config\.[cm]?ts$/.test(file) ||
@@ -520,6 +522,7 @@ const LINT_DIFF_CONFIG_PREFIXES = [
   'vitest.eslint.config.mts',
   'scripts/eslint',
   'packages/dal/privateBoundary.mjs',
+  'packages/dal/contractPurity.mjs',
   'package.json',
   'pnpm-lock.yaml',
   'pnpm-workspace.yaml',
