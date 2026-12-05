@@ -2,7 +2,7 @@ import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { PersistedDateSchema } from '../../parse';
-import type { DbSession } from '../../types';
+import type { DbWriteOptions } from '../../types';
 
 /**
  * S3 临时对象分片上传标记的读取契约（宽容校验）。
@@ -100,23 +100,22 @@ export type DeleteS3TtlByKeysInput = z.input<typeof DeleteS3TtlByKeysInputSchema
 
 export type S3TtlIdParams = {
   id: string;
-  tx?: DbSession;
-};
-
-type WithTx<T> = T & { tx?: DbSession };
+} & DbWriteOptions;
 
 export type S3TtlRepository = {
-  create: (params: WithTx<CreateS3TtlInput>) => Promise<S3TtlDomainDTO>;
-  extendExpirationUpsert: (params: WithTx<ExtendS3TtlExpirationInput>) => Promise<void>;
-  markMultipartUploadById: (params: WithTx<MarkS3TtlMultipartInput>) => Promise<boolean>;
+  create: (params: CreateS3TtlInput & DbWriteOptions) => Promise<S3TtlDomainDTO>;
+  extendExpirationUpsert: (params: ExtendS3TtlExpirationInput & DbWriteOptions) => Promise<void>;
+  markMultipartUploadById: (params: MarkS3TtlMultipartInput & DbWriteOptions) => Promise<boolean>;
   clearMultipartMarkerById: (params: S3TtlIdParams) => Promise<boolean>;
   finalizeMultipartUpload: (
-    params: WithTx<S3MultipartUploadKeyInput>
+    params: S3MultipartUploadKeyInput & DbWriteOptions
   ) => Promise<S3MultipartFinalizeStatus>;
-  findExpired: (params?: WithTx<FindExpiredS3TtlInput>) => Promise<S3TtlExpiredBatchResult>;
-  findPendingKeys: (params: WithTx<FindPendingS3TtlKeysInput>) => Promise<string[]>;
+  findExpired: (
+    params?: FindExpiredS3TtlInput & DbWriteOptions
+  ) => Promise<S3TtlExpiredBatchResult>;
+  findPendingKeys: (params: FindPendingS3TtlKeysInput & DbWriteOptions) => Promise<string[]>;
   deleteById: (params: S3TtlIdParams) => Promise<number>;
-  deleteByKey: (params: WithTx<S3TtlKeyInput>) => Promise<number>;
-  deleteByKeys: (params: WithTx<DeleteS3TtlByKeysInput>) => Promise<number>;
-  deleteMultipartUpload: (params: WithTx<S3MultipartUploadKeyInput>) => Promise<number>;
+  deleteByKey: (params: S3TtlKeyInput & DbWriteOptions) => Promise<number>;
+  deleteByKeys: (params: DeleteS3TtlByKeysInput & DbWriteOptions) => Promise<number>;
+  deleteMultipartUpload: (params: S3MultipartUploadKeyInput & DbWriteOptions) => Promise<number>;
 };

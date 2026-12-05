@@ -1,7 +1,8 @@
 import type { FilterQuery, Types } from 'mongoose';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { buildEqOrInFilter } from '../../../mongo/query';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -153,19 +154,17 @@ export class MongoMcpKeyRepository
       return [];
     }
 
-    const docs = await this.model
-      .find(
-        {
-          teamId: teamOid,
-          _id: buildEqOrInFilter(idOids),
-          'apps.appId': appOid
-        },
-        MCP_KEY_NAME_PROJECTION,
-        readOpts
-      )
-      .lean();
-
-    return this.parseList(docs, McpKeyNameReadSchema);
+    return this.findManyByInChunks({
+      values: idOids,
+      buildFilter: (idFilter) => ({
+        teamId: teamOid,
+        _id: idFilter,
+        'apps.appId': appOid
+      }),
+      projection: MCP_KEY_NAME_PROJECTION,
+      readSchema: McpKeyNameReadSchema,
+      readOpts
+    });
   }
 
   async countByMember({

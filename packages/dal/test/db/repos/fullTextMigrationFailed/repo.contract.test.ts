@@ -3,7 +3,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
-  DbConfigurationError,
   DbTransactionConflictError,
   DbUniqueConflictError,
   isDbUniqueConflictError
@@ -13,11 +12,11 @@ import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   inspectMongoExplainResult,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { FullTextMigrationFailedRepoToken } from '@fastgpt/dal/db/repos/fullTextMigrationFailed/repo';
 import { FullTextMigrationFailedDomainReadSchema } from '@fastgpt/dal/db/repos/fullTextMigrationFailed/repo.type';
@@ -633,67 +632,69 @@ describe('FullTextMigrationFailedRepository legacy upgrade indexes, explain plan
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos option, and rejects OceanBase/log DbSession', async () => {
-    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [fullTextMigrationFailedMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(FullTextMigrationFailedRepoToken);
 
-    try {
-      const repo = injectRepo(FullTextMigrationFailedRepoToken);
-
-      await runInTransaction(
-        async (mongoTx) => {
-          await repo.upsertMany({
-            items: [{ migrationId: 'hybrid-mig', dataId: '1', error: 'err' }],
-            tx: mongoTx
-          });
-        },
-        { repos: [FullTextMigrationFailedRepoToken] }
-      );
-      expect(obTxRunner).not.toHaveBeenCalled();
-      expect(await repo.listByMigrationId({ migrationId: 'hybrid-mig' })).toHaveLength(1);
-
-      await expect(
-        runInTransaction(
+        await runInTransaction(
           async (mongoTx) => {
-            await repo.deleteByDataIds({ migrationId: 'hybrid-mig', dataIds: ['1'], tx: mongoTx });
-            throw new Error('rollback hybrid failed tx');
+            await repo.upsertMany({
+              items: [{ migrationId: 'hybrid-mig', dataId: '1', error: 'err' }],
+              tx: mongoTx
+            });
           },
-          { dialect: 'mongo' }
-        )
-      ).rejects.toThrow('rollback hybrid failed tx');
-      expect(await repo.listByMigrationId({ migrationId: 'hybrid-mig' })).toHaveLength(1);
+          { repos: [FullTextMigrationFailedRepoToken] }
+        );
+        expect(getOceanBaseTxCalls()).toBe(0);
+        expect(await repo.listByMigrationId({ migrationId: 'hybrid-mig' })).toHaveLength(1);
 
-      // 空输入短路边界同样必须严格校验 OceanBase / log DbSession
-      await runInTransaction(async (obTx) => {
-        await expect(repo.listByMigrationId({ migrationId: '', tx: obTx })).rejects.toThrow(
-          DbConfigurationError
-        );
-        await expect(repo.upsertMany({ items: [], tx: obTx })).rejects.toThrow(
-          DbConfigurationError
-        );
         await expect(
-          repo.deleteByDataIds({ migrationId: '', dataIds: [], tx: obTx })
-        ).rejects.toThrow(DbConfigurationError);
-      });
+          runInTransaction(
+            async (mongoTx) => {
+              await repo.deleteByDataIds({
+                migrationId: 'hybrid-mig',
+                dataIds: ['1'],
+                tx: mongoTx
+              });
+              throw new Error('rollback hybrid failed tx');
+            },
+            { dialect: 'mongo' }
+          )
+        ).rejects.toThrow('rollback hybrid failed tx');
+        expect(await repo.listByMigrationId({ migrationId: 'hybrid-mig' })).toHaveLength(1);
 
-      const { session: logSession } = createManagedDbSession({
-        dialect: 'mongo',
-        datasource: 'log',
-        nativeTx: {}
-      });
-      await expect(repo.listByMigrationId({ migrationId: '', tx: logSession })).rejects.toThrow(
-        /datasource mismatch/i
-      );
-      await expect(repo.upsertMany({ items: [], tx: logSession })).rejects.toThrow(
-        /datasource mismatch/i
-      );
-      await expect(
-        repo.deleteByDataIds({ migrationId: '', dataIds: [], tx: logSession })
-      ).rejects.toThrow(/datasource mismatch/i);
-    } finally {
-      await harness.close();
-    }
+        // 空输入短路边界同样必须严格校验 OceanBase / log DbSession
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.listByMigrationId({ migrationId: '', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.upsertMany({ items: [], tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.deleteByDataIds({ migrationId: '', dataIds: [], tx: obTx })
+        );
+
+        await expect(
+          runInTransaction(
+            (logSession) => repo.listByMigrationId({ migrationId: '', tx: logSession }),
+            {
+              dialect: 'mongo',
+              datasource: 'log'
+            }
+          )
+        ).rejects.toThrow(/datasource mismatch/i);
+        await expect(
+          runInTransaction((logSession) => repo.upsertMany({ items: [], tx: logSession }), {
+            dialect: 'mongo',
+            datasource: 'log'
+          })
+        ).rejects.toThrow(/datasource mismatch/i);
+        await expect(
+          runInTransaction(
+            (logSession) => repo.deleteByDataIds({ migrationId: '', dataIds: [], tx: logSession }),
+            { dialect: 'mongo', datasource: 'log' }
+          )
+        ).rejects.toThrow(/datasource mismatch/i);
+      }
+    });
   });
 });

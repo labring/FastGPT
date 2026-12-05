@@ -39,7 +39,7 @@ sources:
   - "packages/global/core/app/logs/utils.ts"
   - "packages/service/support/openapi/schema.ts"
   - "packages/service/support/outLink/schema.ts"
-  - "packages/service/support/mcp/schema.ts"
+  - "packages/dal/db/repos/mcpKey/mongo/schema.ts"
   - "packages/service/core/chat/chatSchema.ts"
   - "packages/service/core/app/logs/chatLogsSchema.ts"
   - "packages/global/core/app/logs/constants.ts"

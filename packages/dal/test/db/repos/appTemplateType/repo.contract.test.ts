@@ -4,17 +4,16 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/base';
+import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/session';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
-  createMongoTestHarness
-} from '@fastgpt/dal/db/testing';
+  createMongoTestHarness,
+  runPhase1AHybridVerification
+} from '@fastgpt/dal/testing';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbTransactionRunner } from '@fastgpt/dal/db/types';
 import { AppTemplateTypeRepoToken } from '@fastgpt/dal/db/repos/appTemplateType/repo';
 import {
   AppTemplateTypeCollectionName,
@@ -299,75 +298,63 @@ describe('AppTemplateTypeRepository Phase 1A dialect, legacy schema & contract g
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase/log DbSessions', async () => {
-    const obTxRunner = vi.fn<DbTransactionRunner>(async ({ execute }) =>
-      execute({ engine: 'oceanbase-mock' })
-    );
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [appTemplateTypeMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(AppTemplateTypeRepoToken);
 
-    try {
-      const repo = injectRepo(AppTemplateTypeRepoToken);
-
-      const created = await runInTransaction(
-        async (mongoTx) =>
-          repo.upsert({ typeId: 'hybrid-type', typeName: 'Hybrid Type', tx: mongoTx }),
-        { repos: [AppTemplateTypeRepoToken] }
-      );
-      expect(created.typeId).toBe('hybrid-type');
-      expect(obTxRunner).not.toHaveBeenCalled();
-
-      await expect(
-        runInTransaction(
-          async (mongoTx) => {
-            await repo.deleteByTypeId({ typeId: 'hybrid-type', tx: mongoTx });
-            throw new Error('simulated hybrid rollback');
-          },
+        const created = await runInTransaction(
+          async (mongoTx) =>
+            repo.upsert({ typeId: 'hybrid-type', typeName: 'Hybrid Type', tx: mongoTx }),
           { repos: [AppTemplateTypeRepoToken] }
-        )
-      ).rejects.toThrow('simulated hybrid rollback');
-      expect(await repo.findByTypeId({ typeId: 'hybrid-type' })).not.toBeNull();
-      expect(obTxRunner).not.toHaveBeenCalled();
-
-      const expectRejectsOceanBaseTx = async (
-        fn: (obTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-      ) => {
-        await expect(runInTransaction(fn)).rejects.toThrow(/DbSession dialect mismatch/);
-      };
-
-      await expectRejectsOceanBaseTx((obTx) => repo.list({ tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findByTypeId({ typeId: 'hybrid-type', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.upsert({ typeId: 'ob-reject', typeName: 'OB Reject', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) => repo.updateOrders({ types: [], tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.deleteByTypeId({ typeId: 'hybrid-type', tx: obTx })
-      );
-      expect(obTxRunner).toHaveBeenCalledTimes(5);
-
-      const expectRejectsLogTx = async (
-        fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-      ) => {
-        await expect(runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })).rejects.toThrow(
-          /datasource mismatch/i
         );
-      };
+        expect(created.typeId).toBe('hybrid-type');
+        expect(getOceanBaseTxCalls()).toBe(0);
 
-      await expectRejectsLogTx((logTx) => repo.list({ tx: logTx }));
-      await expectRejectsLogTx((logTx) => repo.findByTypeId({ typeId: 'hybrid-type', tx: logTx }));
-      await expectRejectsLogTx((logTx) =>
-        repo.upsert({ typeId: 'log-reject', typeName: 'Log Reject', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) => repo.updateOrders({ types: [], tx: logTx }));
-      await expectRejectsLogTx((logTx) =>
-        repo.deleteByTypeId({ typeId: 'hybrid-type', tx: logTx })
-      );
-    } finally {
-      await harness.close();
-    }
+        await expect(
+          runInTransaction(
+            async (mongoTx) => {
+              await repo.deleteByTypeId({ typeId: 'hybrid-type', tx: mongoTx });
+              throw new Error('simulated hybrid rollback');
+            },
+            { repos: [AppTemplateTypeRepoToken] }
+          )
+        ).rejects.toThrow('simulated hybrid rollback');
+        expect(await repo.findByTypeId({ typeId: 'hybrid-type' })).not.toBeNull();
+        expect(getOceanBaseTxCalls()).toBe(0);
+
+        await assertRejectsOceanBaseTx((obTx) => repo.list({ tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findByTypeId({ typeId: 'hybrid-type', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.upsert({ typeId: 'ob-reject', typeName: 'OB Reject', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.updateOrders({ types: [], tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.deleteByTypeId({ typeId: 'hybrid-type', tx: obTx })
+        );
+
+        const expectRejectsLogTx = async (
+          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
+        ) => {
+          await expect(
+            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
+          ).rejects.toThrow(/datasource mismatch/i);
+        };
+
+        await expectRejectsLogTx((logTx) => repo.list({ tx: logTx }));
+        await expectRejectsLogTx((logTx) =>
+          repo.findByTypeId({ typeId: 'hybrid-type', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.upsert({ typeId: 'log-reject', typeName: 'Log Reject', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) => repo.updateOrders({ types: [], tx: logTx }));
+        await expectRejectsLogTx((logTx) =>
+          repo.deleteByTypeId({ typeId: 'hybrid-type', tx: logTx })
+        );
+      }
+    });
   });
 });

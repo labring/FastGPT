@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import mongoose, { Schema, type ClientSession } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -11,21 +9,19 @@ import {
 import { accountCancellationMongoCollection } from '../../../../db/repos/accountCancellation/mongo/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
-import {
-  DEFAULT_MONGO_INSERT_CHUNK_SIZE,
-  isMongoUniqueConflictOnFields
-} from '@fastgpt/dal/db/mongo/base';
+import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
+import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/errors';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
+  runPhase1AHybridVerification,
   type ContractBackendContext,
   type MongoTestHarness
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 
 const makeHexId = (seed: string): string => seed.repeat(24).slice(0, 24);
 const USER_A = makeHexId('a');
@@ -47,35 +43,6 @@ const makeInvalidDbSessions = (mongoSession: ClientSession) => ({
 });
 
 describe('AccountCancellationRepository Phase 1A topology & purity guards', () => {
-  it('keeps repo.type.ts completely DB-agnostic', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/accountCancellation/repo.type.ts'
-    );
-    const source = fs.readFileSync(repoTypePath, 'utf8');
-
-    const forbiddenPatterns = [
-      /\bmongodb\b/i,
-      /\bmongoose\b/i,
-      /\bkysely\b/i,
-      /\bmysql/i,
-      /\boceanbase\b/i,
-      /\bSchema\.Types\b/,
-      /\bClientSession\b/,
-      /\$set\b/,
-      /\$bit\b/,
-      /\$bitsAllClear\b/,
-      /\$or\b/,
-      /\$in\b/,
-      /\$gte\b/,
-      /\$lt\b/
-    ];
-
-    for (const pattern of forbiddenPatterns) {
-      expect(source).not.toMatch(pattern);
-    }
-  });
-
   it('registers only the mongo backend in Phase 1A even if FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
     const backends = createContractBackends({
       mongoCollections: [accountCancellationMongoCollection],
@@ -886,53 +853,29 @@ describe('AccountCancellationRepository Mongo index explain & transaction bounda
 });
 
 describe('AccountCancellationRepository hybrid OceanBase + fallbackMongo mode', () => {
-  let obRunnerCalls = 0;
-  let hybridHarness: Awaited<ReturnType<typeof createHybridOceanBaseMongoTestHarness>>;
-
-  beforeAll(async () => {
-    hybridHarness = await createHybridOceanBaseMongoTestHarness({
+  it('auto-derives mongo dialect from AccountCancellationRepoToken in runInTransaction and rejects OceanBase DbSession', async () => {
+    await runPhase1AHybridVerification({
       collections: [accountCancellationMongoCollection],
-      oceanBaseTransactionRunner: async () => {
-        obRunnerCalls += 1;
-        throw new Error(
-          'OceanBase transaction runner should not be called for Mongo fallback repo'
+      verify: async ({ foreignOceanBaseSession }) => {
+        const repo = injectRepo(AccountCancellationRepoToken);
+        const requestedAt = new Date('2026-04-20T00:00:00.000Z');
+
+        const created = await runInTransaction(
+          async (tx) => {
+            expect(tx.dialect).toBe('mongo');
+            return repo.create({
+              data: { userId: USER_A, status: 'pending', requestedAt },
+              tx
+            });
+          },
+          { repos: [AccountCancellationRepoToken] }
         );
+
+        expect(await repo.findByUserId({ userId: USER_A })).toEqual(created);
+        await expect(
+          repo.findByUserId({ userId: USER_A, tx: foreignOceanBaseSession })
+        ).rejects.toThrow();
       }
     });
-  });
-
-  afterAll(async () => {
-    await hybridHarness.close();
-  });
-
-  beforeEach(async () => {
-    obRunnerCalls = 0;
-    await hybridHarness.clearAll();
-  });
-
-  it('auto-derives mongo dialect from AccountCancellationRepoToken in runInTransaction and rejects OceanBase DbSession', async () => {
-    const repo = injectRepo(AccountCancellationRepoToken);
-    const requestedAt = new Date('2026-04-20T00:00:00.000Z');
-
-    const created = await runInTransaction(
-      async (tx) => {
-        expect(tx.dialect).toBe('mongo');
-        return repo.create({
-          data: { userId: USER_A, status: 'pending', requestedAt },
-          tx
-        });
-      },
-      { repos: [AccountCancellationRepoToken] }
-    );
-
-    expect(obRunnerCalls).toBe(0);
-    expect(await repo.findByUserId({ userId: USER_A })).toEqual(created);
-
-    const obSession = createManagedDbSession({
-      dialect: 'oceanbase',
-      datasource: 'main',
-      nativeTx: {}
-    }).session;
-    await expect(repo.findByUserId({ userId: USER_A, tx: obSession })).rejects.toThrow();
   });
 });

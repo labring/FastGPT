@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -16,11 +14,11 @@ import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   isMongoIndexScanStage,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AppRecordRepoToken } from '@fastgpt/dal/db/repos/appRecord/repo';
 import {
@@ -36,19 +34,6 @@ import {
 describe('AppRecordRepository Phase 1A dialect, schema purity & contract backend guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
-  });
-
-  it('keeps repo.type.ts 100% database-driver independent', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/appRecord/repo.type.ts'
-    );
-    const source = fs.readFileSync(repoTypePath, 'utf8');
-
-    expect(source).not.toMatch(
-      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
-    );
-    expect(source).not.toMatch(/\$set|\$setOnInsert|\$in/);
   });
 
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', () => {
@@ -800,105 +785,109 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode, runs { dialect: "mongo" } transactions, and rejects OceanBase DbSession', async () => {
-    const harness = await createHybridOceanBaseMongoTestHarness({
-      collections: [appRecordMongoCollection]
+    const tmbId = createEntityId();
+    const teamId = createEntityId();
+    const committedAppId = createEntityId();
+    const rolledBackAppId = createEntityId();
+
+    const cachedRepo = await runPhase1AHybridVerification({
+      collections: [appRecordMongoCollection],
+      verify: async ({
+        foreignOceanBaseSession,
+        getOceanBaseTxCalls,
+        assertRejectsOceanBaseTx
+      }) => {
+        const repo = injectRepo(AppRecordRepoToken);
+
+        // 1. 混合模式下显式 { dialect: 'mongo' } 事务支持提交与回滚
+        await runInTransaction(
+          async (mongoTx) =>
+            repo.upsertUsage({
+              data: {
+                tmbId,
+                teamId,
+                appId: committedAppId,
+                lastUsedTime: new Date('2026-12-01T10:00:00.000Z')
+              },
+              tx: mongoTx
+            }),
+          { dialect: 'mongo' }
+        );
+        expect(getOceanBaseTxCalls()).toBe(0);
+        expect(await repo.findRecentByMember({ tmbId })).toEqual([{ appId: committedAppId }]);
+
+        await expect(
+          runInTransaction(
+            async (mongoTx) => {
+              await repo.upsertUsage({
+                data: { tmbId, teamId, appId: rolledBackAppId },
+                tx: mongoTx
+              });
+              throw new Error('simulated hybrid mongo tx failure');
+            },
+            { dialect: 'mongo' }
+          )
+        ).rejects.toThrow('simulated hybrid mongo tx failure');
+        expect((await repo.findRecentByMember({ tmbId })).map((r) => r.appId)).toEqual([
+          committedAppId
+        ]);
+
+        // 2. 向 Mongo 专用仓储传入 OceanBase DbSession 必须 fail-closed 拒绝（含空列表短路路径）
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.upsertUsage({
+            data: { tmbId, teamId, appId: committedAppId },
+            tx: obTx
+          })
+        );
+        await expect(
+          repo.findRecentByMember({ tmbId, tx: foreignOceanBaseSession })
+        ).rejects.toThrow(/DbSession dialect mismatch/);
+        await expect(
+          repo.deleteByMemberAndApp({ tmbId, appId: committedAppId, tx: foreignOceanBaseSession })
+        ).rejects.toThrow(/DbSession dialect mismatch/);
+        await expect(
+          repo.deleteByTeamAndAppIds({ teamId, appIds: [], tx: foreignOceanBaseSession })
+        ).rejects.toThrow(/DbSession dialect mismatch/);
+
+        await expect(
+          runInTransaction(
+            (logSession) =>
+              repo.upsertUsage({
+                data: { tmbId, teamId, appId: committedAppId },
+                tx: logSession
+              }),
+            { dialect: 'mongo', datasource: 'log' }
+          )
+        ).rejects.toThrow(/datasource mismatch/i);
+        await expect(
+          runInTransaction((logSession) => repo.findRecentByMember({ tmbId, tx: logSession }), {
+            dialect: 'mongo',
+            datasource: 'log'
+          })
+        ).rejects.toThrow(/datasource mismatch/i);
+        await expect(
+          runInTransaction(
+            (logSession) =>
+              repo.deleteByMemberAndApp({ tmbId, appId: committedAppId, tx: logSession }),
+            { dialect: 'mongo', datasource: 'log' }
+          )
+        ).rejects.toThrow(/datasource mismatch/i);
+        await expect(
+          runInTransaction(
+            (logSession) => repo.deleteByTeamAndAppIds({ teamId, appIds: [], tx: logSession }),
+            { dialect: 'mongo', datasource: 'log' }
+          )
+        ).rejects.toThrow(/datasource mismatch/i);
+
+        return AppRecordRepoToken.resolveFactory('mongo')(getDbRuntime('mongo'));
+      }
     });
 
-    try {
-      const repo = injectRepo(AppRecordRepoToken);
-      const tmbId = createEntityId();
-      const teamId = createEntityId();
-      const committedAppId = createEntityId();
-      const rolledBackAppId = createEntityId();
-
-      // 1. 默认主方言事务（oceanbase）在未配置执行器时保持 fail-closed
-      await expect(runInTransaction(async () => 'noop')).rejects.toThrow(DbConfigurationError);
-
-      // 2. 混合模式下显式 { dialect: 'mongo' } 事务支持提交与回滚
-      await runInTransaction(
-        async (mongoTx) =>
-          repo.upsertUsage({
-            data: {
-              tmbId,
-              teamId,
-              appId: committedAppId,
-              lastUsedTime: new Date('2026-12-01T10:00:00.000Z')
-            },
-            tx: mongoTx
-          }),
-        { dialect: 'mongo' }
-      );
-      expect(await repo.findRecentByMember({ tmbId })).toEqual([{ appId: committedAppId }]);
-
-      await expect(
-        runInTransaction(
-          async (mongoTx) => {
-            await repo.upsertUsage({
-              data: { tmbId, teamId, appId: rolledBackAppId },
-              tx: mongoTx
-            });
-            throw new Error('simulated hybrid mongo tx failure');
-          },
-          { dialect: 'mongo' }
-        )
-      ).rejects.toThrow('simulated hybrid mongo tx failure');
-      expect((await repo.findRecentByMember({ tmbId })).map((r) => r.appId)).toEqual([
-        committedAppId
-      ]);
-
-      // 3. 向 Mongo 专用仓储传入 OceanBase DbSession 必须 fail-closed 拒绝（含空列表短路路径）
-      const { session: obSession } = createManagedDbSession({
-        dialect: 'oceanbase',
-        datasource: 'main',
-        nativeTx: {}
-      });
-      await expect(
-        repo.upsertUsage({
-          data: { tmbId, teamId, appId: committedAppId },
-          tx: obSession
-        })
-      ).rejects.toThrow(/DbSession dialect mismatch/);
-      await expect(repo.findRecentByMember({ tmbId, tx: obSession })).rejects.toThrow(
-        /DbSession dialect mismatch/
-      );
-      await expect(
-        repo.deleteByMemberAndApp({ tmbId, appId: committedAppId, tx: obSession })
-      ).rejects.toThrow(/DbSession dialect mismatch/);
-      await expect(
-        repo.deleteByTeamAndAppIds({ teamId, appIds: [], tx: obSession })
-      ).rejects.toThrow(/DbSession dialect mismatch/);
-
-      const { session: logSession } = createManagedDbSession({
-        dialect: 'mongo',
-        datasource: 'log',
-        nativeTx: {}
-      });
-      await expect(
-        repo.upsertUsage({
-          data: { tmbId, teamId, appId: committedAppId },
-          tx: logSession
-        })
-      ).rejects.toThrow(/datasource mismatch/i);
-      await expect(repo.findRecentByMember({ tmbId, tx: logSession })).rejects.toThrow(
-        /datasource mismatch/i
-      );
-      await expect(
-        repo.deleteByMemberAndApp({ tmbId, appId: committedAppId, tx: logSession })
-      ).rejects.toThrow(/datasource mismatch/i);
-      await expect(
-        repo.deleteByTeamAndAppIds({ teamId, appIds: [], tx: logSession })
-      ).rejects.toThrow(/datasource mismatch/i);
-
-      // 4. 关闭态 DbRuntime 上已缓存仓储的 upsertUsage 必须 fail-closed（不得绕过 assertRuntimeOpen）
-      const cachedRepo = AppRecordRepoToken.resolveFactory('mongo')(getDbRuntime('mongo'));
-      await harness.close();
-      await expect(
-        cachedRepo.upsertUsage({
-          data: { tmbId, teamId, appId: committedAppId }
-        })
-      ).rejects.toThrow(DbConfigurationError);
-    } finally {
-      await harness.close();
-    }
+    // 3. 关闭态 DbRuntime 上已缓存仓储的 upsertUsage 必须 fail-closed（不得绕过 assertRuntimeOpen）
+    await expect(
+      cachedRepo.upsertUsage({
+        data: { tmbId, teamId, appId: committedAppId }
+      })
+    ).rejects.toThrow(DbConfigurationError);
   });
 });

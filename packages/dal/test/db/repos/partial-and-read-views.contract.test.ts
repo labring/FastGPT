@@ -8,7 +8,7 @@ import {
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
-import { createMongoTestHarness, type MongoTestHarness } from '@fastgpt/dal/db/testing';
+import { createMongoTestHarness, type MongoTestHarness } from '@fastgpt/dal/testing';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import { DatasetApiSyncRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionApiSyncRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';

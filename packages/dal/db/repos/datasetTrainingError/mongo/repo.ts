@@ -15,7 +15,8 @@ import {
   datasetDataRebuildSynonymProcessingStatuses,
   datasetDataTrainingStatuses
 } from '@fastgpt/global/core/dataset/data/utils';
-import { MongoRepositoryBase, type MongoReadOpts } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import type { MongoReadOpts } from '../../../mongo/session';
 import { clampQueryLimit, clampQueryOffset } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';

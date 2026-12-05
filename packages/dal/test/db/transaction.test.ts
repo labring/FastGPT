@@ -8,10 +8,10 @@ import {
   isDbTransactionOutcomeUnknownError,
   isDbTransientConflictError
 } from '@fastgpt/dal/db/errors';
-import { createMongoTransactionRunner } from '@fastgpt/dal/db/mongo/base';
 import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
+import { createMongoTransactionRunner } from '@fastgpt/dal/db/mongo/session';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
-import { createMongoTestHarness } from '@fastgpt/dal/db/testing';
+import { createMongoTestHarness } from '@fastgpt/dal/testing';
 import {
   createManagedDbSession,
   onDbSessionDispose,

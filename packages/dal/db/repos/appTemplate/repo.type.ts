@@ -151,19 +151,19 @@ export const UpdateQuickAppTemplatesWriteSchema = z.object({
   )
 });
 
-export type CreateAppTemplateInput = z.infer<typeof CreateAppTemplateWriteSchema> & {
+export type CreateAppTemplateInput = z.input<typeof CreateAppTemplateWriteSchema> & {
   tx?: DbSession;
 };
 
-export type UpsertAppTemplateInput = z.infer<typeof UpsertAppTemplateWriteSchema> & {
+export type UpsertAppTemplateInput = z.input<typeof UpsertAppTemplateWriteSchema> & {
   tx?: DbSession;
 };
 
-export type UpdateAppTemplateOrdersInput = z.infer<typeof UpdateAppTemplateOrdersWriteSchema> & {
+export type UpdateAppTemplateOrdersInput = z.input<typeof UpdateAppTemplateOrdersWriteSchema> & {
   tx?: DbSession;
 };
 
-export type UpdateQuickAppTemplatesInput = z.infer<typeof UpdateQuickAppTemplatesWriteSchema> & {
+export type UpdateQuickAppTemplatesInput = z.input<typeof UpdateQuickAppTemplatesWriteSchema> & {
   tx?: DbSession;
 };
 

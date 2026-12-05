@@ -11,12 +11,15 @@ import {
   withUniqueConflict
 } from '@fastgpt/dal/db/errors';
 import {
+  extractCollidingBulkIndices,
+  isPureMongoDuplicateKeyBulkError
+} from '@fastgpt/dal/db/mongo/errors';
+import { MongoRepositoryBase } from '@fastgpt/dal/db/mongo/base';
+import {
   applyKeysetCursor,
-  isPureMongoDuplicateKeyBulkError,
   MAX_MONGO_INSERT_CHUNK_SIZE,
-  MongoRepositoryBase,
   type MongoUpsertUniqueKey
-} from '@fastgpt/dal/db/mongo/base';
+} from '@fastgpt/dal/db/mongo/query';
 import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import {
@@ -29,7 +32,7 @@ import {
   createMongoTestHarness,
   inspectMongoExplainResult,
   type MongoTestHarness
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 
@@ -203,6 +206,150 @@ class HelperDemoMongoRepo extends MongoRepositoryBase<
       })),
       ...(maxNonTxAttempts !== undefined ? { maxNonTxAttempts } : {}),
       txOpts
+    });
+  }
+
+  public bulkUpsertCollidingOnly({
+    items,
+    retryableCodePrefix,
+    uniqueConflictConstraint,
+    maxNonTxAttempts,
+    tx
+  }: {
+    items: ReadonlyArray<{
+      _id?: string;
+      teamId: string;
+      code: string;
+      label: string;
+      createTime: Date;
+    }>;
+    retryableCodePrefix?: string;
+    uniqueConflictConstraint?: string;
+    maxNonTxAttempts?: number;
+    tx?: DbSession;
+  }) {
+    const txOpts = this.txOpts(tx);
+    return this.bulkUpsertChunked({
+      uniqueKeyFields: ['teamId', 'code'],
+      retryMode: 'collidingOnly',
+      ...(retryableCodePrefix !== undefined
+        ? {
+            canRetryOperation: (op) =>
+              typeof op.filter.code === 'string' && op.filter.code.startsWith(retryableCodePrefix)
+          }
+        : {}),
+      ...(uniqueConflictConstraint !== undefined ? { uniqueConflictConstraint } : {}),
+      operations: items.map((item) => ({
+        filter: { teamId: this.oid(item.teamId), code: item.code },
+        update: {
+          $set: { label: item.label },
+          $setOnInsert: {
+            _id: this.oid(item._id ?? createEntityId()),
+            teamId: this.oid(item.teamId),
+            code: item.code,
+            createTime: item.createTime
+          }
+        }
+      })),
+      ...(maxNonTxAttempts !== undefined ? { maxNonTxAttempts } : {}),
+      txOpts
+    });
+  }
+
+  public findPageWithDiskUse({
+    teamId,
+    offset,
+    limit,
+    allowDiskUse,
+    tx
+  }: {
+    teamId: string;
+    offset?: number;
+    limit?: number;
+    allowDiskUse?: boolean;
+    tx?: DbSession;
+  }) {
+    const readOpts = this.readOpts({ tx });
+    return this.findOffsetPage({
+      filter: { teamId: this.oid(teamId) },
+      projection: HELPER_DEMO_PROJECTION,
+      sort: { createTime: -1, _id: -1 },
+      offset,
+      limit,
+      defaultLimit: 10,
+      maxLimit: 50,
+      allowDiskUse,
+      readOpts
+    });
+  }
+
+  public findByCodesInChunks({
+    teamId,
+    codes,
+    chunkSize,
+    tx
+  }: {
+    teamId: string;
+    codes: readonly string[];
+    chunkSize?: number;
+    tx?: DbSession;
+  }) {
+    const readOpts = this.readOpts({ tx });
+    return this.findManyByInChunks({
+      values: codes,
+      chunkSize,
+      buildFilter: (codeFilter) => ({
+        teamId: this.oid(teamId),
+        code: codeFilter
+      }),
+      projection: HELPER_DEMO_PROJECTION,
+      readOpts
+    });
+  }
+
+  public listAllByCursor({
+    batchSize,
+    tx
+  }: {
+    batchSize?: number;
+    tx?: DbSession;
+  } = {}) {
+    const readOpts = this.readOpts({ tx });
+    return this.findAllByIdCursor({
+      projection: HELPER_DEMO_PROJECTION,
+      batchSize,
+      defaultBatchSize: 2,
+      maxBatchSize: 10,
+      readOpts
+    });
+  }
+
+  public findKeysetDemoPage({
+    teamId,
+    limit,
+    overrideLabel,
+    tx
+  }: {
+    teamId: string;
+    limit?: number;
+    overrideLabel?: string;
+    tx?: DbSession;
+  }) {
+    const readOpts = this.readOpts({ tx });
+    return this.findKeysetPage({
+      filter: { teamId: this.oid(teamId) },
+      projection: HELPER_DEMO_PROJECTION,
+      sort: { _id: 1 },
+      limit,
+      defaultLimit: 10,
+      maxLimit: 50,
+      cursorSchema: z.object({ _id: EntityIdSchema }).transform((doc) => doc._id),
+      ...(overrideLabel !== undefined
+        ? {
+            transformRaw: (raw) => ({ ...raw, label: overrideLabel })
+          }
+        : {}),
+      readOpts
     });
   }
 
@@ -1598,9 +1745,236 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
       })
     ).toBe(false);
   });
+
+  it('supports findOffsetPage(allowDiskUse), findManyByInChunks, findAllByIdCursor, and findKeysetPage', async () => {
+    const teamId = createEntityId();
+    const otherTeamId = createEntityId();
+    const baseTime = new Date('2026-06-01T00:00:00.000Z');
+
+    await repo.insertManyChunked({
+      items: [
+        { teamId, code: 'c1', label: 'l1', createTime: new Date(baseTime.getTime() + 1000) },
+        { teamId, code: 'c2', label: 'l2', createTime: new Date(baseTime.getTime() + 2000) },
+        { teamId, code: 'c3', label: 'l3', createTime: new Date(baseTime.getTime() + 3000) },
+        { teamId, code: 'c4', label: 'l4', createTime: new Date(baseTime.getTime() + 4000) },
+        { teamId: otherTeamId, code: 'other', label: 'other', createTime: baseTime }
+      ]
+    });
+
+    // 1. findOffsetPage with allowDiskUse
+    const page = await repo.findPageWithDiskUse({
+      teamId,
+      offset: 1,
+      limit: 2,
+      allowDiskUse: true
+    });
+    expect(page.total).toBe(4);
+    expect(page.list.map((row) => row.code)).toEqual(['c3', 'c2']);
+
+    // 2. findManyByInChunks (empty early return + multi-chunk + single-element equality)
+    expect(await repo.findByCodesInChunks({ teamId, codes: [] })).toEqual([]);
+    const chunked = await repo.findByCodesInChunks({
+      teamId,
+      codes: ['c1', 'c2', 'c3', 'c4'],
+      chunkSize: 2
+    });
+    expect(chunked.map((row) => row.code).sort()).toEqual(['c1', 'c2', 'c3', 'c4']);
+
+    // 2b. findManyByInChunks handles >150k rows per chunk without spread stack overflow
+    // 保留真实 Mongoose Query 契约，仅替换终端 exec() 返回值，确保 .lean() / .lean().exec() 均有效且无类型强转。
+    const model = repo.exposeModel();
+    const bigRowCount = 160_000;
+    const sampleHydratedDoc = new model({
+      _id: new Types.ObjectId(),
+      teamId: new Types.ObjectId(teamId),
+      code: 'bulk-row',
+      createTime: baseTime
+    });
+    const bigDocs = Array.from({ length: bigRowCount }, () => sampleHydratedDoc);
+    const originalFind = model.find.bind(model);
+    const findSpy = vi.spyOn(model, 'find').mockImplementationOnce((...args) => {
+      const query = originalFind(...args);
+      vi.spyOn(query, 'exec').mockResolvedValueOnce(bigDocs);
+      return query;
+    });
+    try {
+      const parsedBig = await repo.findByCodesInChunks({
+        teamId,
+        codes: ['bulk-row']
+      });
+      expect(parsedBig).toHaveLength(bigRowCount);
+    } finally {
+      findSpy.mockRestore();
+    }
+
+    // 3. findAllByIdCursor (multi-batch _id > lastId unconditional full-table cursor)
+    const allDocs = await repo.listAllByCursor({ batchSize: 2 });
+    expect(allDocs).toHaveLength(5);
+
+    // 4. findKeysetPage (raw tail cursor preserved even when tail doc is skipped by Warn&Skip + transformRaw)
+    const corruptedTailId = createEntityId();
+    await harness.insertRawRow({
+      collection: helperDemoCollection.name,
+      doc: {
+        _id: new Types.ObjectId(corruptedTailId),
+        teamId: new Types.ObjectId(teamId),
+        code: 'c5-corrupted',
+        createTime: 'not-a-valid-date'
+      }
+    });
+    const extraId = createEntityId();
+    await harness.insertRawRow({
+      collection: helperDemoCollection.name,
+      doc: {
+        _id: new Types.ObjectId(extraId),
+        teamId: new Types.ObjectId(teamId),
+        code: 'c6-valid',
+        createTime: new Date(baseTime.getTime() + 6000)
+      }
+    });
+
+    const keysetPage = await repo.findKeysetDemoPage({
+      teamId,
+      limit: 5,
+      overrideLabel: 'transformed'
+    });
+    expect(keysetPage.items).toHaveLength(4);
+    expect(keysetPage.items.every((item) => item.label === 'transformed')).toBe(true);
+    expect(keysetPage.nextCursor).toBe(corruptedTailId);
+  });
+
+  it('supports bulkUpsertChunked collidingOnly mode: retries only colliding indices and preserves uniqueConflictConstraint', async () => {
+    const teamId = createEntityId();
+    const createTime = new Date('2026-06-02T00:00:00.000Z');
+    const items = [
+      { teamId, code: 'ok-1', label: 'v1', createTime },
+      { teamId, code: 'retry-2', label: 'v2', createTime }
+    ];
+
+    const model = repo.exposeModel();
+    const originalBulkWrite = model.bulkWrite.bind(model);
+    const seenBatchLengths: number[] = [];
+    let attempt = 0;
+
+    vi.spyOn(model, 'bulkWrite').mockImplementation((async (ops, options) => {
+      seenBatchLengths.push(ops.length);
+      attempt += 1;
+      if (attempt === 1) {
+        throw {
+          code: 11000,
+          writeErrors: [
+            {
+              index: 1,
+              code: 11000,
+              errmsg:
+                'E11000 duplicate key error collection: test.demo index: fg_demo_helper_team_code dup key: { teamId: 1, code: "retry-2" }'
+            }
+          ]
+        };
+      }
+      return originalBulkWrite(ops, options);
+    }) as typeof model.bulkWrite);
+
+    await repo.bulkUpsertCollidingOnly({
+      items,
+      retryableCodePrefix: 'retry-',
+      uniqueConflictConstraint: 'demo_custom_constraint'
+    });
+    expect(seenBatchLengths).toEqual([2, 1]);
+
+    // Non-retryable colliding op must fail immediately with DbUniqueConflictError + custom constraint
+    vi.restoreAllMocks();
+    vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce({
+      code: 11000,
+      writeErrors: [
+        {
+          index: 0,
+          code: 11000,
+          errmsg:
+            'E11000 duplicate key error collection: test.demo index: fg_demo_helper_team_code dup key: { teamId: 1, code: "ok-1" }'
+        }
+      ]
+    });
+
+    await expect(
+      repo.bulkUpsertCollidingOnly({
+        items,
+        retryableCodePrefix: 'retry-',
+        uniqueConflictConstraint: 'demo_custom_constraint'
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof DbUniqueConflictError && err.constraint === 'demo_custom_constraint'
+    );
+
+    // Real MongoDB non-target unique index collision (_id_ instead of business key teamId+code):
+    // must throw DbUniqueConflictError WITHOUT mislabeling constraint as the target business constraint.
+    vi.restoreAllMocks();
+    const existingId = createEntityId();
+    await repo.insertManyChunked({
+      items: [{ _id: existingId, teamId, code: 'existing-owner', label: 'orig', createTime }]
+    });
+    await expect(
+      repo.bulkUpsertCollidingOnly({
+        items: [{ _id: existingId, teamId, code: 'brand-new-code', label: 'clash', createTime }],
+        retryableCodePrefix: 'brand-',
+        uniqueConflictConstraint: 'demo_custom_constraint'
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof DbUniqueConflictError && err.constraint === undefined
+    );
+    const stillExisting = await repo.findByCodesInChunks({ teamId, codes: ['existing-owner'] });
+    expect(stillExisting).toHaveLength(1);
+    expect(stillExisting[0]?.label).toBe('orig');
+
+    // Invalid maxNonTxAttempts must fail fast before writing in both 'all' and 'collidingOnly' modes (including empty operations)
+    for (const invalidAttempts of [0, -1, 1.5]) {
+      await expect(
+        repo.bulkUpsertByTeamAndCode({ items, maxNonTxAttempts: invalidAttempts })
+      ).rejects.toThrow(RangeError);
+      await expect(
+        repo.bulkUpsertCollidingOnly({ items, maxNonTxAttempts: invalidAttempts })
+      ).rejects.toThrow(RangeError);
+      await expect(
+        repo.bulkUpsertByTeamAndCode({ items: [], maxNonTxAttempts: invalidAttempts })
+      ).rejects.toThrow(RangeError);
+    }
+  });
 });
 
 describe('Mongo bulk error classifiers, dialect-agnostic parse helpers & explain pipeline $sort detection', () => {
+  it('extractCollidingBulkIndices returns sorted unique in-range 11000 indices and null on mixed/out-of-range errors', () => {
+    expect(
+      extractCollidingBulkIndices(
+        {
+          code: 11000,
+          writeErrors: [
+            { index: 2, code: 11000 },
+            { index: 0, code: 11000 },
+            { index: 2, code: 11000 }
+          ]
+        },
+        3
+      )
+    ).toEqual([0, 2]);
+    expect(
+      extractCollidingBulkIndices({ code: 11000, writeErrors: [{ index: 3, code: 11000 }] }, 3)
+    ).toBeNull();
+    expect(
+      extractCollidingBulkIndices(
+        {
+          code: 11000,
+          writeErrors: [
+            { index: 0, code: 11000 },
+            { index: 1, code: 121 }
+          ]
+        },
+        3
+      )
+    ).toBeNull();
+    expect(extractCollidingBulkIndices({ code: 11000 }, 3)).toBeNull();
+  });
+
   it('classifies pure Mongo 11000 bulk errors consistently across cause chains while rejecting writeConcern, OceanBase 1062, and Mongoose validation errors', () => {
     expect(isPureMongoDuplicateKeyBulkError({ code: 11000 })).toBe(true);
     expect(

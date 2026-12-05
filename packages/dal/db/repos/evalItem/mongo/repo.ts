@@ -8,7 +8,8 @@ import {
   type EntityId
 } from '@fastgpt/global/common/string/entityId';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
-import { applyKeysetCursor, buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { applyKeysetCursor, buildEqOrInFilter } from '../../../mongo/query';
 import { DbRecordCorruptedError } from '../../../errors';
 import { clampQueryLimit, clampQueryOffset } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -56,6 +57,10 @@ const EVAL_ITEM_EVAL_ID_ONLY_PROJECTION = {
 const EvalItemEvalIdRowSchema = z.object({
   evalId: EntityIdSchema
 });
+
+const EVAL_ITEM_EXPORT_CURSOR_FROM_DOC_SCHEMA = z
+  .object({ _id: EntityIdSchema })
+  .transform((doc) => doc._id);
 
 const EVAL_ITEM_PROJECTION = {
   _id: 1,
@@ -288,33 +293,23 @@ export class MongoEvalItemRepository
       return { items: [] };
     }
 
-    const safeLimit = clampQueryLimit(limit, {
-      defaultLimit: DEFAULT_EVAL_ITEM_EXPORT_BATCH_LIMIT,
-      maxLimit: MAX_EVAL_ITEM_EXPORT_BATCH_LIMIT
-    });
     const filter = applyKeysetCursor({
       filter: { evalId: evalOid },
       cursor: cursor !== undefined ? { id: cursor } : undefined,
       direction: 'asc'
     });
 
-    const docs = await this.model
-      .find(filter, EVAL_ITEM_EXPORT_PROJECTION, {
-        ...readOpts,
-        sort: { _id: 1 },
-        limit: safeLimit + 1
-      })
-      .lean();
-
-    const hasMore = docs.length > safeLimit;
-    const pageDocs = hasMore ? docs.slice(0, safeLimit) : docs;
-    const items = this.parseList(pageDocs, EvalItemExportReadSchema);
-    const lastRawId = EntityIdSchema.safeParse(pageDocs.at(-1)?._id);
-
-    return {
-      items,
-      ...(hasMore && lastRawId.success ? { nextCursor: lastRawId.data } : {})
-    };
+    return this.findKeysetPage({
+      filter,
+      projection: EVAL_ITEM_EXPORT_PROJECTION,
+      sort: { _id: 1 },
+      limit,
+      defaultLimit: DEFAULT_EVAL_ITEM_EXPORT_BATCH_LIMIT,
+      maxLimit: MAX_EVAL_ITEM_EXPORT_BATCH_LIMIT,
+      cursorSchema: EVAL_ITEM_EXPORT_CURSOR_FROM_DOC_SCHEMA,
+      readSchema: EvalItemExportReadSchema,
+      readOpts
+    });
   }
 
   async getStatsByEvalIds({
@@ -557,9 +552,7 @@ export class MongoEvalItemRepository
   async renewItemLease({
     tx,
     ...input
-  }: RenewEvalItemLeaseWriteInput & {
-    tx?: DbSession;
-  }): Promise<boolean> {
+  }: RenewEvalItemLeaseWriteInput & { tx?: DbSession }): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const parsed = RenewEvalItemLeaseWriteSchema.parse(input);
 

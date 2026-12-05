@@ -18,7 +18,14 @@ export default defineConfig({
       reporter: ['text', 'text-summary', 'html', 'json-summary', 'json'],
       reportOnFailure: true,
       include: ['redis/**/*.ts', 'db/**/*.ts'],
-      exclude: ['**/test/**', '**/*.test.ts', '**/index.ts', 'db/testing.ts', 'db/testing/**'],
+      exclude: [
+        '**/test/**',
+        '**/*.test.ts',
+        '**/index.ts',
+        'testing/**',
+        'db/testing.ts',
+        'db/testing/**'
+      ],
       cleanOnRerun: false
     },
     outputFile: 'test-results.json',

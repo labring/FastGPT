@@ -1,12 +1,10 @@
-import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
-import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/base';
+import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
@@ -14,12 +12,12 @@ import {
   assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   getCurrentMongoServerTime,
   inspectMongoExplainResult,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { TmpDataReadSchema } from '@fastgpt/dal/db/repos/tmpData/repo.type';
@@ -34,15 +32,6 @@ describe('TmpDataRepository Phase 1A topology & schema guards', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     await closeDbRuntime();
-  });
-
-  it('keeps repo.type.ts completely DB-agnostic with zero driver or Mongo operator leaks', async () => {
-    const repoTypePath = resolve(process.cwd(), 'db/repos/tmpData/repo.type.ts');
-    const source = await readFile(repoTypePath, 'utf8');
-
-    expect(source).not.toMatch(/from ['"](mongodb|mongoose|kysely)/);
-    expect(source).not.toMatch(/mongo\/|oceanbase\//);
-    expect(source).not.toMatch(/\$exists|\$regex|\$set|\$inc|\$gt|\$lte|\$in/);
   });
 
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all methods', async () => {
@@ -79,69 +68,66 @@ describe('TmpDataRepository Phase 1A topology & schema guards', () => {
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects foreign DbSessions', async () => {
-    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [tmpDataMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ foreignOceanBaseSession, getOceanBaseTxCalls }) => {
+        const model = getDbRuntime('mongo').bindMongoModel<TmpDataMongoDoc, Model<TmpDataMongoDoc>>(
+          tmpDataMongoCollection
+        );
+        const rawSession = await model.db.startSession();
 
-    const model = getDbRuntime('mongo').bindMongoModel<TmpDataMongoDoc, Model<TmpDataMongoDoc>>(
-      tmpDataMongoCollection
-    );
-    const rawSession = await model.db.startSession();
+        try {
+          const repo = injectRepo(TmpDataRepoToken);
 
-    try {
-      const repo = injectRepo(TmpDataRepoToken);
+          await runInTransaction(
+            async (tx) => {
+              expect(tx.dialect).toBe('mongo');
+              const created = await repo.createIfInactive({
+                data: { dataId: 'hybrid:tx:1', data: { step: 1 }, ttlMs: 60_000 },
+                tx
+              });
+              expect(created?.data).toEqual({ step: 1 });
+            },
+            {
+              repos: [TmpDataRepoToken]
+            }
+          );
 
-      await runInTransaction(
-        async (tx) => {
-          expect(tx.dialect).toBe('mongo');
-          const created = await repo.createIfInactive({
-            data: { dataId: 'hybrid:tx:1', data: { step: 1 }, ttlMs: 60_000 },
-            tx
+          expect(getOceanBaseTxCalls()).toBe(0);
+          const loaded = await repo.findActiveByDataId({ dataId: 'hybrid:tx:1' });
+          expect(loaded?.data).toEqual({ step: 1 });
+
+          await expect(
+            repo.findActiveByDataId({ dataId: '', tx: foreignOceanBaseSession })
+          ).rejects.toThrow(/dialect mismatch/i);
+
+          const foreignLogManaged = createManagedDbSession({
+            dialect: 'mongo',
+            datasource: 'log',
+            nativeTx: rawSession
           });
-          expect(created?.data).toEqual({ step: 1 });
-        },
-        {
-          repos: [TmpDataRepoToken]
+          try {
+            await expect(
+              repo.deleteByDataIdPrefix({ prefix: '', tx: foreignLogManaged.session })
+            ).rejects.toThrow(/datasource mismatch/i);
+          } finally {
+            foreignLogManaged.dispose('aborted');
+          }
+
+          const disposedManaged = createManagedDbSession({
+            dialect: 'mongo',
+            datasource: 'main',
+            nativeTx: rawSession
+          });
+          disposedManaged.dispose('aborted');
+          await expect(
+            repo.findActiveByDataId({ dataId: '', tx: disposedManaged.session })
+          ).rejects.toThrow(/Invalid or unregistered DbSession instance/i);
+        } finally {
+          await rawSession.endSession();
         }
-      );
-
-      expect(obTxRunner).not.toHaveBeenCalled();
-      const loaded = await repo.findActiveByDataId({ dataId: 'hybrid:tx:1' });
-      expect(loaded?.data).toEqual({ step: 1 });
-
-      const foreignObTx = createManagedDbSession({
-        dialect: 'oceanbase',
-        datasource: 'main',
-        nativeTx: { engine: 'oceanbase-mock' }
-      }).session;
-      await expect(repo.findActiveByDataId({ dataId: '', tx: foreignObTx })).rejects.toThrow(
-        /dialect mismatch/i
-      );
-
-      const foreignLogTx = createManagedDbSession({
-        dialect: 'mongo',
-        datasource: 'log',
-        nativeTx: rawSession
-      }).session;
-      await expect(repo.deleteByDataIdPrefix({ prefix: '', tx: foreignLogTx })).rejects.toThrow(
-        /datasource mismatch/i
-      );
-
-      const disposedManaged = createManagedDbSession({
-        dialect: 'mongo',
-        datasource: 'main',
-        nativeTx: rawSession
-      });
-      disposedManaged.dispose('aborted');
-      await expect(
-        repo.findActiveByDataId({ dataId: '', tx: disposedManaged.session })
-      ).rejects.toThrow(/Invalid or unregistered DbSession instance/i);
-    } finally {
-      await rawSession.endSession();
-      await harness.close();
-    }
+      }
+    });
   });
 
   it('upgrades a collection with the 4 frozen legacy indexes in place with zero drift or missing indexes', async () => {

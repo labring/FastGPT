@@ -4,24 +4,20 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MAX_MULTIPART_PART_COUNT } from '@fastgpt/global/common/file/constants';
 import { runTransactionalReadPair } from '@fastgpt/dal/db/base';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import {
-  DbConfigurationError,
-  DbRecordCorruptedError,
-  DbUniqueConflictError
-} from '@fastgpt/dal/db/errors';
-import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/base';
+import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   getCurrentMongoServerTime,
   inspectMongoExplainResult,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { S3UploadSessionRepoToken } from '@fastgpt/dal/db/repos/s3UploadSession/repo';
 import {
@@ -120,68 +116,61 @@ describe('S3UploadSessionRepository Phase 1A dialect, hybrid mode & contract bac
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode, supports repos-inferred tx, and rejects OceanBase or log DbSession', async () => {
-    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [s3UploadSessionMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(S3UploadSessionRepoToken);
+        const now = new Date();
+        const expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
+        const tokenHash = makeTokenHash('hybrid1');
 
-    try {
-      const repo = injectRepo(S3UploadSessionRepoToken);
-      const now = new Date();
-      const expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
-      const tokenHash = makeTokenHash('hybrid1');
-
-      // 混合模式下通过 { repos: [S3UploadSessionRepoToken] } 自动推导 mongo 事务并提交。
-      const created = await runInTransaction(
-        async (mongoTx) =>
-          repo.create({
-            data: {
-              tokenHash,
-              bucketName: 'fastgpt-private',
-              objectKey: 'chat/hybrid-1.txt',
-              maxSize: 4096,
-              uploadPolicy: { defaultContentType: 'text/plain' },
-              metadata: { originFilename: 'hybrid-1.txt', customTag: 'v1' },
-              expiresAt
-            },
-            tx: mongoTx
-          }),
-        { repos: [S3UploadSessionRepoToken] }
-      );
-      expect(obTxRunner).not.toHaveBeenCalled();
-      expect(created.tokenHash).toBe(tokenHash);
-      expect(await repo.findByTokenHash({ tokenHash })).toEqual(created);
-
-      // 混合模式事务异常回滚验证
-      const rollbackHash = makeTokenHash('hybridrollback');
-      await expect(
-        runInTransaction(
-          async (mongoTx) => {
-            await repo.create({
+        // 混合模式下通过 { repos: [S3UploadSessionRepoToken] } 自动推导 mongo 事务并提交。
+        const created = await runInTransaction(
+          async (mongoTx) =>
+            repo.create({
               data: {
-                tokenHash: rollbackHash,
+                tokenHash,
                 bucketName: 'fastgpt-private',
-                objectKey: 'chat/hybrid-rollback.txt',
+                objectKey: 'chat/hybrid-1.txt',
                 maxSize: 4096,
                 uploadPolicy: { defaultContentType: 'text/plain' },
+                metadata: { originFilename: 'hybrid-1.txt', customTag: 'v1' },
                 expiresAt
               },
               tx: mongoTx
-            });
-            throw new Error('simulated hybrid rollback');
-          },
+            }),
           { repos: [S3UploadSessionRepoToken] }
-        )
-      ).rejects.toThrow('simulated hybrid rollback');
-      expect(await repo.findByTokenHash({ tokenHash: rollbackHash })).toBeNull();
-
-      // 主 OceanBase DbSession 传入 Mongo-only 仓储必须在首行校验阶段 fail-closed 拒绝（含空 tokenHash 早退路径）。
-      await runInTransaction(async (obTx) => {
-        await expect(repo.findByTokenHash({ tokenHash: '', tx: obTx })).rejects.toThrow(
-          DbConfigurationError
         );
+        expect(getOceanBaseTxCalls()).toBe(0);
+        expect(created.tokenHash).toBe(tokenHash);
+        expect(await repo.findByTokenHash({ tokenHash })).toEqual(created);
+
+        // 混合模式事务异常回滚验证
+        const rollbackHash = makeTokenHash('hybridrollback');
         await expect(
+          runInTransaction(
+            async (mongoTx) => {
+              await repo.create({
+                data: {
+                  tokenHash: rollbackHash,
+                  bucketName: 'fastgpt-private',
+                  objectKey: 'chat/hybrid-rollback.txt',
+                  maxSize: 4096,
+                  uploadPolicy: { defaultContentType: 'text/plain' },
+                  expiresAt
+                },
+                tx: mongoTx
+              });
+              throw new Error('simulated hybrid rollback');
+            },
+            { repos: [S3UploadSessionRepoToken] }
+          )
+        ).rejects.toThrow('simulated hybrid rollback');
+        expect(await repo.findByTokenHash({ tokenHash: rollbackHash })).toBeNull();
+
+        // 主 OceanBase DbSession 传入 Mongo-only 仓储必须在首行校验阶段 fail-closed 拒绝（含空 tokenHash 早退路径）。
+        await assertRejectsOceanBaseTx((obTx) => repo.findByTokenHash({ tokenHash: '', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
           repo.create({
             data: {
               tokenHash: makeTokenHash('hybridbadtx'),
@@ -193,30 +182,33 @@ describe('S3UploadSessionRepository Phase 1A dialect, hybrid mode & contract bac
             },
             tx: obTx
           })
-        ).rejects.toThrow(/DbSession dialect mismatch/);
-        await expect(repo.markUsed({ tokenHash, usedAt: now, tx: obTx })).rejects.toThrow(
-          /DbSession dialect mismatch/
         );
-        await expect(repo.revoke({ tokenHash, revokedAt: now, tx: obTx })).rejects.toThrow(
-          /DbSession dialect mismatch/
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.markUsed({ tokenHash, usedAt: now, tx: obTx })
         );
-      });
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.revoke({ tokenHash, revokedAt: now, tx: obTx })
+        );
 
-      // 独立 log 数据源 DbSession 传入 main 仓储同样在首行拒绝。
-      const { session: logSession } = createManagedDbSession({
-        dialect: 'mongo',
-        datasource: 'log',
-        nativeTx: {}
-      });
-      await expect(repo.findByTokenHash({ tokenHash: '', tx: logSession })).rejects.toThrow(
-        /datasource mismatch/i
-      );
-      await expect(
-        repo.markMultipartAborted({ tokenHash, abortedAt: now, tx: logSession })
-      ).rejects.toThrow(/datasource mismatch/i);
-    } finally {
-      await harness.close();
-    }
+        // 独立 log 数据源 DbSession 传入 main 仓储同样在首行拒绝。
+        await expect(
+          runInTransaction(
+            (logSession) => repo.findByTokenHash({ tokenHash: '', tx: logSession }),
+            {
+              dialect: 'mongo',
+              datasource: 'log'
+            }
+          )
+        ).rejects.toThrow(/datasource mismatch/i);
+        await expect(
+          runInTransaction(
+            (logSession) =>
+              repo.markMultipartAborted({ tokenHash, abortedAt: now, tx: logSession }),
+            { dialect: 'mongo', datasource: 'log' }
+          )
+        ).rejects.toThrow(/datasource mismatch/i);
+      }
+    });
   });
 });
 

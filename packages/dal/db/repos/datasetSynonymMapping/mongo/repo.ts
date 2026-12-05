@@ -1,6 +1,7 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
-import { MAX_MONGO_INSERT_CHUNK_SIZE, MongoRepositoryBase } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { MAX_MONGO_INSERT_CHUNK_SIZE } from '../../../mongo/query';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -137,7 +138,6 @@ export class MongoDatasetSynonymMappingRepository
       limit,
       defaultLimit: DEFAULT_DATASET_SYNONYM_MAPPING_SEARCH_PAGE_LIMIT,
       maxLimit: MAX_DATASET_SYNONYM_MAPPING_SEARCH_PAGE_LIMIT,
-      tx,
       readOpts
     });
   }

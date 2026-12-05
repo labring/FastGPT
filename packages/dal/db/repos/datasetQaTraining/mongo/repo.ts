@@ -1,5 +1,6 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { buildEqOrInFilter } from '../../../mongo/query';
 import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';

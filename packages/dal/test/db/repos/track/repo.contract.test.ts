@@ -4,20 +4,19 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbTransactionConflictError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
-import { isPureMongoDuplicateKeyBulkError } from '@fastgpt/dal/db/mongo/base';
+import { isPureMongoDuplicateKeyBulkError } from '@fastgpt/dal/db/mongo/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   inspectMongoExplainResult,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbTransactionRunner } from '@fastgpt/dal/db/types';
 import { TrackRepoToken } from '@fastgpt/dal/db/repos/track/repo';
 import {
   TRACK_SHARE_BRAND_EXPOSURE_UNIQUE_CONSTRAINT,
@@ -81,106 +80,93 @@ describe('TrackRepository Phase 1A topology & schema guards', () => {
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects foreign DbSessions', async () => {
-    const onObTxRun = vi.fn<() => void>();
-    const obTxRunner: DbTransactionRunner = async ({ execute }) => {
-      onObTxRun();
-      return execute({ engine: 'oceanbase-mock' });
-    };
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [trackMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ foreignOceanBaseSession }) => {
+        const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
+          trackMongoCollection
+        );
+        const rawSession = await model.db.startSession();
+        try {
+          const repo = injectRepo(TrackRepoToken);
+          const qpmBucket = new Date('2026-11-01T12:00:00.000Z');
 
-    const model = getDbRuntime('mongo').bindMongoModel<TrackMongoDoc, Model<TrackMongoDoc>>(
-      trackMongoCollection
-    );
-    const rawSession = await model.db.startSession();
+          await runInTransaction(
+            async (tx) => {
+              expect(tx.dialect).toBe('mongo');
+              const created = await repo.create({
+                data: {
+                  event: TrackEnum.createApp,
+                  teamId: 'team-hybrid',
+                  tmbId: 'tmb-hybrid',
+                  data: { appId: 'app-1' }
+                },
+                tx
+              });
+              expect(created.teamId).toBe('team-hybrid');
 
-    try {
-      const repo = injectRepo(TrackRepoToken);
-      const qpmBucket = new Date('2026-11-01T12:00:00.000Z');
-
-      await runInTransaction(
-        async (tx) => {
-          expect(tx.dialect).toBe('mongo');
-          const created = await repo.create({
-            data: {
-              event: TrackEnum.createApp,
-              teamId: 'team-hybrid',
-              tmbId: 'tmb-hybrid',
-              data: { appId: 'app-1' }
+              await repo.flushCountBatch({
+                items: [
+                  {
+                    event: TrackEnum.teamChatQPM,
+                    teamId: 'team-hybrid',
+                    count: 15,
+                    createTime: qpmBucket
+                  }
+                ],
+                tx
+              });
             },
-            tx
-          });
-          expect(created.teamId).toBe('team-hybrid');
+            {
+              repos: [TrackRepoToken]
+            }
+          );
 
-          await repo.flushCountBatch({
-            items: [
-              {
-                event: TrackEnum.teamChatQPM,
-                teamId: 'team-hybrid',
-                count: 15,
-                createTime: qpmBucket
-              }
-            ],
-            tx
+          const qpmRows = await repo.listTeamChatQpmCounts({
+            startTime: new Date('2026-11-01T11:00:00.000Z'),
+            useReadReplica: true
           });
-        },
-        {
-          repos: [TrackRepoToken]
+          expect(qpmRows).toEqual([{ qpm: 15, count: 1 }]);
+
+          await expect(
+            repo.create({
+              data: { event: TrackEnum.login, uid: 'u1', data: {} },
+              tx: foreignOceanBaseSession
+            })
+          ).rejects.toThrow(/dialect mismatch/i);
+          await expect(
+            repo.flushCountBatch({ items: [], tx: foreignOceanBaseSession })
+          ).rejects.toThrow(/dialect mismatch/i);
+          await expect(
+            repo.listTeamChatQpmCounts({ startTime: qpmBucket, tx: foreignOceanBaseSession })
+          ).rejects.toThrow(/dialect mismatch/i);
+
+          const foreignLogTx = createManagedDbSession({
+            dialect: 'mongo',
+            datasource: 'log',
+            nativeTx: rawSession
+          }).session;
+          await expect(repo.flushCountBatch({ items: [], tx: foreignLogTx })).rejects.toThrow(
+            /datasource mismatch/i
+          );
+          await expect(
+            repo.listTeamChatQpmCounts({ startTime: qpmBucket, tx: foreignLogTx })
+          ).rejects.toThrow(/datasource mismatch/i);
+
+          const disposedManaged = createManagedDbSession({
+            dialect: 'mongo',
+            datasource: 'main',
+            nativeTx: rawSession
+          });
+          disposedManaged.dispose('aborted');
+          await expect(
+            repo.flushCountBatch({ items: [], tx: disposedManaged.session })
+          ).rejects.toThrow(/Invalid or unregistered DbSession instance/i);
+        } finally {
+          await rawSession.endSession();
         }
-      );
-
-      expect(onObTxRun).not.toHaveBeenCalled();
-      const qpmRows = await repo.listTeamChatQpmCounts({
-        startTime: new Date('2026-11-01T11:00:00.000Z'),
-        useReadReplica: true
-      });
-      expect(qpmRows).toEqual([{ qpm: 15, count: 1 }]);
-
-      const foreignObTx = createManagedDbSession({
-        dialect: 'oceanbase',
-        datasource: 'main',
-        nativeTx: { engine: 'oceanbase-mock' }
-      }).session;
-      await expect(
-        repo.create({
-          data: { event: TrackEnum.login, uid: 'u1', data: {} },
-          tx: foreignObTx
-        })
-      ).rejects.toThrow(/dialect mismatch/i);
-      await expect(repo.flushCountBatch({ items: [], tx: foreignObTx })).rejects.toThrow(
-        /dialect mismatch/i
-      );
-      await expect(
-        repo.listTeamChatQpmCounts({ startTime: qpmBucket, tx: foreignObTx })
-      ).rejects.toThrow(/dialect mismatch/i);
-
-      const foreignLogTx = createManagedDbSession({
-        dialect: 'mongo',
-        datasource: 'log',
-        nativeTx: rawSession
-      }).session;
-      await expect(repo.flushCountBatch({ items: [], tx: foreignLogTx })).rejects.toThrow(
-        /datasource mismatch/i
-      );
-      await expect(
-        repo.listTeamChatQpmCounts({ startTime: qpmBucket, tx: foreignLogTx })
-      ).rejects.toThrow(/datasource mismatch/i);
-
-      const disposedManaged = createManagedDbSession({
-        dialect: 'mongo',
-        datasource: 'main',
-        nativeTx: rawSession
-      });
-      disposedManaged.dispose('aborted');
-      await expect(
-        repo.flushCountBatch({ items: [], tx: disposedManaged.session })
-      ).rejects.toThrow(/Invalid or unregistered DbSession instance/i);
-    } finally {
-      await rawSession.endSession();
-      await harness.close();
-    }
+      }
+    });
   });
 
   it('upgrades a legacy 2-arg tracks model and all 5 frozen indexes in place with zero drift', async () => {

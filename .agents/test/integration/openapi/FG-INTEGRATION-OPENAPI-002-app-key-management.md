@@ -30,7 +30,7 @@ sources:
   - "packages/service/support/permission/auth/openapi.ts"
   - "packages/service/support/openapi/schema.ts"
   - "packages/service/support/openapi/tag/service.ts"
-  - "packages/service/support/user/audit/schema.ts"
+  - "packages/dal/db/repos/teamAudit/mongo/schema.ts"
   - "packages/service/support/user/audit/util.ts"
   - "packages/service/common/http/entry.ts"
   - "packages/service/common/response/index.ts"

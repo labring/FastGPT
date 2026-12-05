@@ -8,7 +8,7 @@ import {
   normalizeOceanBaseTopologyUrls
 } from '@fastgpt/dal/db/oceanbase/runtime';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
-import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
 import { verifyOceanBaseDdlsIdempotent } from '@fastgpt/dal/testing/schemaGuard';
 
 describe('@fastgpt/dal/db/oceanbase runtime, read replica & Kysely observability', () => {

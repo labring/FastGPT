@@ -1,17 +1,11 @@
-import type { AnyBulkWriteOperation, FilterQuery } from 'mongoose';
+import type { FilterQuery } from 'mongoose';
 import z from 'zod';
 import {
   OpsPerfDomainValues,
   OpsPerfGranularityValues,
   type OpsPerfDomain
 } from '@fastgpt/global/common/opsPerf/constants';
-import { DbTransactionConflictError, DbUniqueConflictError } from '../../../errors';
-import {
-  DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS,
-  isPureMongoDuplicateKeyBulkError,
-  MongoRepositoryBase
-} from '../../../mongo/base';
-import { collectMongoErrorChain, getMongoBulkWriteErrors } from '../../../mongo/errors';
+import { MongoRepositoryBase } from '../../../mongo/base';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -43,9 +37,12 @@ const BUCKET_UNIQUE_KEY_FIELDS = ['domain', 'granularity', 'bucketTime', 'dimKey
 
 type ParsedMergeBucketItem = z.output<typeof MergeOpsPerfBucketItemWriteSchema>;
 
-const buildBucketBulkOp = (
+const buildBucketUpsertOp = (
   entry: ParsedMergeBucketItem
-): AnyBulkWriteOperation<OpsPerfBucketMongoDoc> => {
+): {
+  filter: FilterQuery<OpsPerfBucketMongoDoc>;
+  update: Record<string, unknown>;
+} => {
   const inc: Record<string, number> = {
     'total.count': entry.total.count,
     'total.errorCount': entry.total.errorCount,
@@ -75,61 +72,26 @@ const buildBucketBulkOp = (
   }
 
   return {
-    updateOne: {
-      filter: {
+    filter: {
+      domain: entry.domain,
+      granularity: entry.granularity,
+      bucketTime: entry.bucketTime,
+      dimKey: entry.dimKey
+    },
+    update: {
+      $setOnInsert: {
+        schemaVersion: entry.schemaVersion,
         domain: entry.domain,
         granularity: entry.granularity,
         bucketTime: entry.bucketTime,
-        dimKey: entry.dimKey
+        expireAt: entry.expireAt,
+        dimKey: entry.dimKey,
+        dims: entry.dims
       },
-      update: {
-        $setOnInsert: {
-          schemaVersion: entry.schemaVersion,
-          domain: entry.domain,
-          granularity: entry.granularity,
-          bucketTime: entry.bucketTime,
-          expireAt: entry.expireAt,
-          dimKey: entry.dimKey,
-          dims: entry.dims
-        },
-        $inc: inc,
-        $max: max
-      },
-      upsert: true
+      $inc: inc,
+      $max: max
     }
   };
-};
-
-const collectCollidingBulkOps = (
-  error: unknown,
-  currentOps: readonly AnyBulkWriteOperation<OpsPerfBucketMongoDoc>[]
-): AnyBulkWriteOperation<OpsPerfBucketMongoDoc>[] | null => {
-  const indices = new Set<number>();
-  for (const node of collectMongoErrorChain(error)) {
-    const writeErrors = getMongoBulkWriteErrors(node);
-    if (writeErrors === undefined) {
-      continue;
-    }
-    for (const entry of writeErrors) {
-      if (
-        typeof entry !== 'object' ||
-        entry === null ||
-        !('index' in entry) ||
-        typeof entry.index !== 'number' ||
-        !Number.isInteger(entry.index) ||
-        entry.index < 0 ||
-        entry.index >= currentOps.length
-      ) {
-        return null;
-      }
-      indices.add(entry.index);
-    }
-  }
-
-  if (indices.size === 0) {
-    return null;
-  }
-  return Array.from(indices, (idx) => currentOps[idx]!);
 };
 
 /** OpsPerfBucket 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口，路由至 `log` 数据源）。 */
@@ -158,63 +120,13 @@ export class MongoOpsPerfBucketRepository
     }
 
     const parsedItems = items.map((item) => MergeOpsPerfBucketItemWriteSchema.parse(item));
-    const inActiveTx = this.isInActiveTransaction(txOpts);
-
-    for (const chunk of this.chunkBatch(parsedItems)) {
-      const bulkOps = chunk.map(buildBucketBulkOp);
-      if (inActiveTx) {
-        try {
-          await this.model.bulkWrite(bulkOps, {
-            ...txOpts,
-            ordered: true
-          });
-        } catch (error) {
-          if (this.isPureBulkUniqueConflictOnFields({ error, fields: BUCKET_UNIQUE_KEY_FIELDS })) {
-            throw new DbTransactionConflictError(
-              error,
-              `${this.tableName} concurrent bucket upsert conflict inside transaction`
-            );
-          }
-          if (isPureMongoDuplicateKeyBulkError(error)) {
-            throw new DbUniqueConflictError({ table: this.tableName, cause: error });
-          }
-          throw error;
-        }
-        continue;
-      }
-
-      let pendingOps = bulkOps;
-      for (let attempt = 0; attempt < DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS; attempt += 1) {
-        try {
-          await this.model.bulkWrite(pendingOps, {
-            ordered: false,
-            ...txOpts
-          });
-          pendingOps = [];
-          break;
-        } catch (error) {
-          if (this.isPureBulkUniqueConflictOnFields({ error, fields: BUCKET_UNIQUE_KEY_FIELDS })) {
-            const retryOps = collectCollidingBulkOps(error, pendingOps);
-            if (retryOps === null) {
-              throw new DbUniqueConflictError({ table: this.tableName, cause: error });
-            }
-            // 整点首条文档并发 upsert 碰撞：仅对明确归属的冲突下标重试即可转入已有文档原子 $inc / $max。
-            if (attempt + 1 < DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS) {
-              pendingOps = retryOps;
-              continue;
-            }
-            throw new DbTransactionConflictError(
-              error,
-              `${this.tableName} concurrent bucket upsert exceeded retry attempts`
-            );
-          }
-          if (isPureMongoDuplicateKeyBulkError(error)) {
-            throw new DbUniqueConflictError({ table: this.tableName, cause: error });
-          }
-          throw error;
-        }
-      }
-    }
+    // 整点首条文档并发 upsert 碰撞：仅对明确归属的冲突下标重试即可转入已有文档原子 $inc / $max。
+    await this.bulkUpsertChunked({
+      operations: parsedItems.map(buildBucketUpsertOp),
+      uniqueKeyFields: BUCKET_UNIQUE_KEY_FIELDS,
+      retryMode: 'collidingOnly',
+      txOpts
+    });
   }
 
   async findByDomainSince<D extends OpsPerfDomain = OpsPerfDomain>({

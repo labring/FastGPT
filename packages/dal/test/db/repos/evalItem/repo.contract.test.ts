@@ -11,13 +11,12 @@ import {
   assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   inspectMongoExplainResult,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbTransactionRunner } from '@fastgpt/dal/db/types';
 import { EvalItemRepoToken } from '@fastgpt/dal/db/repos/evalItem/repo';
 import {
   DEFAULT_EVAL_ITEM_RETRY,
@@ -1088,128 +1087,114 @@ describe('EvalItemRepository MongoDB legacy upgrade, bidirectional compat, expla
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects OceanBase/log DbSessions', async () => {
-    const obTxRunner = vi.fn<DbTransactionRunner>(async ({ execute }) =>
-      execute({ engine: 'oceanbase-mock' })
-    );
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [evalItemMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(EvalItemRepoToken);
+        const evalId = createEntityId();
 
-    try {
-      const repo = injectRepo(EvalItemRepoToken);
-      const evalId = createEntityId();
-
-      const countInTx = await runInTransaction(
-        async (mongoTx) =>
-          repo.createMany({
-            items: [{ evalId, question: 'Hybrid Q', expectedResponse: 'Hybrid A' }],
-            tx: mongoTx
-          }),
-        { repos: [EvalItemRepoToken] }
-      );
-      expect(countInTx).toBe(1);
-      expect(obTxRunner).not.toHaveBeenCalled();
-
-      await expect(
-        runInTransaction(
-          async (mongoTx) => {
-            await repo.deleteByEvalIds({ evalIds: [evalId], tx: mongoTx });
-            throw new Error('simulated hybrid rollback');
-          },
+        const countInTx = await runInTransaction(
+          async (mongoTx) =>
+            repo.createMany({
+              items: [{ evalId, question: 'Hybrid Q', expectedResponse: 'Hybrid A' }],
+              tx: mongoTx
+            }),
           { repos: [EvalItemRepoToken] }
-        )
-      ).rejects.toThrow('simulated hybrid rollback');
-      expect((await repo.findPageByEvalId({ evalId })).total).toBe(1);
-      expect(obTxRunner).not.toHaveBeenCalled();
-
-      const expectRejectsOceanBaseTx = async (
-        fn: (obTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-      ) => {
-        await expect(runInTransaction(fn)).rejects.toThrow(/DbSession dialect mismatch/);
-      };
-
-      const dummyId = createEntityId();
-      await expectRejectsOceanBaseTx((obTx) => repo.createMany({ items: [], tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) => repo.findById({ id: 'bad-id', tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findPageByEvalId({ evalId: 'bad-id', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findExportBatchByEvalId({ evalId: 'bad-id', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) => repo.getStatsByEvalIds({ evalIds: [], tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.getCompletedAverageScore({ evalId: 'bad-id', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.claimNextRunnableItem({ evalId: 'bad-id', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.renewItemLease({ id: dummyId, claimToken: 't', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.saveItemResponse({ id: dummyId, claimToken: 't', response: 'r', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.completeItem({ id: dummyId, claimToken: 't', score: 1, tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.recordItemRetryError({ id: dummyId, claimToken: 't', errorMessage: 'e', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.failItemPermanently({ id: dummyId, claimToken: 't', errorMessage: 'e', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) => repo.resetForRetry({ id: dummyId, tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.deleteByIdAndEvalId({ id: 'bad-id', evalId, tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) => repo.deleteByEvalIds({ evalIds: [], tx: obTx }));
-      expect(obTxRunner).toHaveBeenCalledTimes(15);
-
-      const expectRejectsLogTx = async (
-        fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-      ) => {
-        await expect(runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })).rejects.toThrow(
-          /datasource mismatch/i
         );
-      };
+        expect(countInTx).toBe(1);
+        expect(getOceanBaseTxCalls()).toBe(0);
 
-      await expectRejectsLogTx((logTx) => repo.createMany({ items: [], tx: logTx }));
-      await expectRejectsLogTx((logTx) => repo.findById({ id: 'bad-id', tx: logTx }));
-      await expectRejectsLogTx((logTx) => repo.findPageByEvalId({ evalId: 'bad-id', tx: logTx }));
-      await expectRejectsLogTx((logTx) =>
-        repo.findExportBatchByEvalId({ evalId: 'bad-id', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) => repo.getStatsByEvalIds({ evalIds: [], tx: logTx }));
-      await expectRejectsLogTx((logTx) =>
-        repo.getCompletedAverageScore({ evalId: 'bad-id', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.claimNextRunnableItem({ evalId: 'bad-id', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.renewItemLease({ id: dummyId, claimToken: 't', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.saveItemResponse({ id: dummyId, claimToken: 't', response: 'r', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.completeItem({ id: dummyId, claimToken: 't', score: 1, tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.recordItemRetryError({ id: dummyId, claimToken: 't', errorMessage: 'e', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.failItemPermanently({ id: dummyId, claimToken: 't', errorMessage: 'e', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) => repo.resetForRetry({ id: dummyId, tx: logTx }));
-      await expectRejectsLogTx((logTx) =>
-        repo.deleteByIdAndEvalId({ id: 'bad-id', evalId, tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) => repo.deleteByEvalIds({ evalIds: [], tx: logTx }));
-    } finally {
-      await harness.close();
-    }
+        await expect(
+          runInTransaction(
+            async (mongoTx) => {
+              await repo.deleteByEvalIds({ evalIds: [evalId], tx: mongoTx });
+              throw new Error('simulated hybrid rollback');
+            },
+            { repos: [EvalItemRepoToken] }
+          )
+        ).rejects.toThrow('simulated hybrid rollback');
+        expect((await repo.findPageByEvalId({ evalId })).total).toBe(1);
+        expect(getOceanBaseTxCalls()).toBe(0);
+
+        const dummyId = createEntityId();
+        await assertRejectsOceanBaseTx((obTx) => repo.createMany({ items: [], tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) => repo.findById({ id: 'bad-id', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findPageByEvalId({ evalId: 'bad-id', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findExportBatchByEvalId({ evalId: 'bad-id', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.getStatsByEvalIds({ evalIds: [], tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.getCompletedAverageScore({ evalId: 'bad-id', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.claimNextRunnableItem({ evalId: 'bad-id', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.renewItemLease({ id: dummyId, claimToken: 't', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.saveItemResponse({ id: dummyId, claimToken: 't', response: 'r', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.completeItem({ id: dummyId, claimToken: 't', score: 1, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.recordItemRetryError({ id: dummyId, claimToken: 't', errorMessage: 'e', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.failItemPermanently({ id: dummyId, claimToken: 't', errorMessage: 'e', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.resetForRetry({ id: dummyId, tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.deleteByIdAndEvalId({ id: 'bad-id', evalId, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.deleteByEvalIds({ evalIds: [], tx: obTx }));
+
+        const expectRejectsLogTx = async (
+          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
+        ) => {
+          await expect(
+            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
+          ).rejects.toThrow(/datasource mismatch/i);
+        };
+
+        await expectRejectsLogTx((logTx) => repo.createMany({ items: [], tx: logTx }));
+        await expectRejectsLogTx((logTx) => repo.findById({ id: 'bad-id', tx: logTx }));
+        await expectRejectsLogTx((logTx) => repo.findPageByEvalId({ evalId: 'bad-id', tx: logTx }));
+        await expectRejectsLogTx((logTx) =>
+          repo.findExportBatchByEvalId({ evalId: 'bad-id', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) => repo.getStatsByEvalIds({ evalIds: [], tx: logTx }));
+        await expectRejectsLogTx((logTx) =>
+          repo.getCompletedAverageScore({ evalId: 'bad-id', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.claimNextRunnableItem({ evalId: 'bad-id', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.renewItemLease({ id: dummyId, claimToken: 't', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.saveItemResponse({ id: dummyId, claimToken: 't', response: 'r', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.completeItem({ id: dummyId, claimToken: 't', score: 1, tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.recordItemRetryError({ id: dummyId, claimToken: 't', errorMessage: 'e', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.failItemPermanently({ id: dummyId, claimToken: 't', errorMessage: 'e', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) => repo.resetForRetry({ id: dummyId, tx: logTx }));
+        await expectRejectsLogTx((logTx) =>
+          repo.deleteByIdAndEvalId({ id: 'bad-id', evalId, tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) => repo.deleteByEvalIds({ evalIds: [], tx: logTx }));
+      }
+    });
   });
 });

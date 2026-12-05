@@ -1,3 +1,20 @@
+import type Redis from 'ioredis';
+
+/** Redis 底层客户端实例类型（上提至 L0 types，消除 `runtime/connection.ts` ↔ `runtime/policy.ts` 类型环）。 */
+export type RedisClient = Redis;
+
+/** Redis 运行时连接角色。 */
+export type RedisConnectionRole = 'command' | 'blocking' | 'queue' | 'worker' | 'subscriber';
+
+/** Redis 连接生命周期状态。 */
+export type RedisConnectionState =
+  | 'connecting'
+  | 'connected'
+  | 'ready'
+  | 'reconnecting'
+  | 'closed'
+  | 'ended';
+
 /** Redis 结构化日志 metadata 的最小约定。 */
 export type RedisLogMetadata = Record<string, unknown>;
 

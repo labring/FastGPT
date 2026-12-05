@@ -13,7 +13,7 @@ import {
   buildWorkerIsolatedDatabaseName,
   createMongoTestHarness,
   type MongoTestHarness
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 
 describe('@fastgpt/dal/db/mongo additive index sync, collMod TTL, safe drops, and read-only inspect', () => {
   let harness: MongoTestHarness;

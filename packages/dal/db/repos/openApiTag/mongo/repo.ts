@@ -1,6 +1,7 @@
 import type { PipelineStage } from 'mongoose';
 import { createEntityId, type EntityId } from '@fastgpt/global/common/string/entityId';
-import { buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { buildEqOrInFilter } from '../../../mongo/query';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {

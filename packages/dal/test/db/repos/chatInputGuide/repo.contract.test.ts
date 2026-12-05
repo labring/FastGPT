@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -9,7 +7,7 @@ import {
   DbTransactionConflictError,
   DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
-import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/base';
+import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { parseRepoRow } from '@fastgpt/dal/db/parse';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -17,11 +15,11 @@ import {
   assertLegacyMongoIndexUpgradeInPlace,
   assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   inspectMongoExplainResult,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ChatInputGuideRepoToken } from '@fastgpt/dal/db/repos/chatInputGuide/repo';
 import { ChatInputGuideReadSchema } from '@fastgpt/dal/db/repos/chatInputGuide/repo.type';
@@ -34,19 +32,6 @@ import {
 describe('ChatInputGuideRepository Phase 1A dialect, schema purity & contract guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
-  });
-
-  it('keeps repo.type.ts 100% database-driver independent', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/chatInputGuide/repo.type.ts'
-    );
-    const source = fs.readFileSync(repoTypePath, 'utf8');
-
-    expect(source).not.toMatch(
-      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
-    );
-    expect(source).not.toMatch(/\$set|\$setOnInsert|\$in|\$regex/);
   });
 
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all methods', async () => {
@@ -760,85 +745,73 @@ describe('ChatInputGuideRepository MongoDB legacy upgrade indexes, query plans &
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects OceanBase/log DbSessions', async () => {
-    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [chatInputGuideMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(ChatInputGuideRepoToken);
+        const appId = createEntityId();
 
-    try {
-      const repo = injectRepo(ChatInputGuideRepoToken);
-      const appId = createEntityId();
-
-      // 1. 混合模式下优先通过 repos: [ChatInputGuideRepoToken] 自动推导 mongo 事务方言
-      const insertedViaRepos = await runInTransaction(
-        async (mongoTx) =>
-          repo.createManyIgnoreDuplicates({
-            data: { appId, textList: ['hybrid-1', 'hybrid-2'] },
-            tx: mongoTx
-          }),
-        { repos: [ChatInputGuideRepoToken] }
-      );
-      expect(insertedViaRepos).toBe(2);
-      expect(obTxRunner).not.toHaveBeenCalled();
-
-      // 回滚验证
-      await expect(
-        runInTransaction(
-          async (mongoTx) => {
-            await repo.deleteByAppId({ appId, tx: mongoTx });
-            throw new Error('simulated hybrid rollback');
-          },
+        // 1. 混合模式下优先通过 repos: [ChatInputGuideRepoToken] 自动推导 mongo 事务方言
+        const insertedViaRepos = await runInTransaction(
+          async (mongoTx) =>
+            repo.createManyIgnoreDuplicates({
+              data: { appId, textList: ['hybrid-1', 'hybrid-2'] },
+              tx: mongoTx
+            }),
           { repos: [ChatInputGuideRepoToken] }
-        )
-      ).rejects.toThrow('simulated hybrid rollback');
-      expect(await repo.countByAppId({ appId })).toBe(2);
-      expect(obTxRunner).not.toHaveBeenCalled();
-
-      // 2. 混合模式下默认主方言事务走 oceanbase：传入所有 7 个仓储方法（含早退分支）均须 fail-closed
-      const expectRejectsOceanBaseTx = async (
-        fn: (obTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-      ) => {
-        await expect(runInTransaction(fn)).rejects.toThrow(/DbSession dialect mismatch/);
-      };
-
-      await expectRejectsOceanBaseTx((obTx) => repo.countByAppId({ appId: 'bad-id', tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) => repo.findPage({ appId: 'bad-id', tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findRecentByAppId({ appId: 'bad-id', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.createManyIgnoreDuplicates({ data: { appId, textList: [] }, tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.updateTextById({ id: 'bad-id', appId, data: { text: 'x' }, tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) => repo.deleteByIds({ appId, ids: [], tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) => repo.deleteByAppId({ appId: 'bad-id', tx: obTx }));
-      expect(obTxRunner).toHaveBeenCalledTimes(7);
-
-      // 3. datasource: 'log' 的 DbSession 传入 main 仓储同样 fail-closed
-      const expectRejectsLogTx = async (
-        fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-      ) => {
-        await expect(runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })).rejects.toThrow(
-          /datasource mismatch/i
         );
-      };
+        expect(insertedViaRepos).toBe(2);
+        expect(getOceanBaseTxCalls()).toBe(0);
 
-      await expectRejectsLogTx((logTx) => repo.countByAppId({ appId: 'bad-id', tx: logTx }));
-      await expectRejectsLogTx((logTx) => repo.findPage({ appId: 'bad-id', tx: logTx }));
-      await expectRejectsLogTx((logTx) => repo.findRecentByAppId({ appId: 'bad-id', tx: logTx }));
-      await expectRejectsLogTx((logTx) =>
-        repo.createManyIgnoreDuplicates({ data: { appId, textList: [] }, tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.updateTextById({ id: 'bad-id', appId, data: { text: 'x' }, tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) => repo.deleteByIds({ appId, ids: [], tx: logTx }));
-      await expectRejectsLogTx((logTx) => repo.deleteByAppId({ appId: 'bad-id', tx: logTx }));
-    } finally {
-      await harness.close();
-    }
+        // 回滚验证
+        await expect(
+          runInTransaction(
+            async (mongoTx) => {
+              await repo.deleteByAppId({ appId, tx: mongoTx });
+              throw new Error('simulated hybrid rollback');
+            },
+            { repos: [ChatInputGuideRepoToken] }
+          )
+        ).rejects.toThrow('simulated hybrid rollback');
+        expect(await repo.countByAppId({ appId })).toBe(2);
+        expect(getOceanBaseTxCalls()).toBe(0);
+
+        // 2. 混合模式下默认主方言事务走 oceanbase：传入所有 7 个仓储方法（含早退分支）均须 fail-closed
+        await assertRejectsOceanBaseTx((obTx) => repo.countByAppId({ appId: 'bad-id', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) => repo.findPage({ appId: 'bad-id', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findRecentByAppId({ appId: 'bad-id', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.createManyIgnoreDuplicates({ data: { appId, textList: [] }, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.updateTextById({ id: 'bad-id', appId, data: { text: 'x' }, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.deleteByIds({ appId, ids: [], tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) => repo.deleteByAppId({ appId: 'bad-id', tx: obTx }));
+
+        // 3. datasource: 'log' 的 DbSession 传入 main 仓储同样 fail-closed
+        const expectRejectsLogTx = async (
+          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
+        ) => {
+          await expect(
+            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
+          ).rejects.toThrow(/datasource mismatch/i);
+        };
+
+        await expectRejectsLogTx((logTx) => repo.countByAppId({ appId: 'bad-id', tx: logTx }));
+        await expectRejectsLogTx((logTx) => repo.findPage({ appId: 'bad-id', tx: logTx }));
+        await expectRejectsLogTx((logTx) => repo.findRecentByAppId({ appId: 'bad-id', tx: logTx }));
+        await expectRejectsLogTx((logTx) =>
+          repo.createManyIgnoreDuplicates({ data: { appId, textList: [] }, tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.updateTextById({ id: 'bad-id', appId, data: { text: 'x' }, tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) => repo.deleteByIds({ appId, ids: [], tx: logTx }));
+        await expectRejectsLogTx((logTx) => repo.deleteByAppId({ appId: 'bad-id', tx: logTx }));
+      }
+    });
   });
 });

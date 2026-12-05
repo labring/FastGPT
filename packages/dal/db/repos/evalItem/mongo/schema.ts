@@ -79,7 +79,6 @@ const EvalItemMongoSchema = new Schema(
 /** EvalItem MongoDB 纯声明式集合定义（零导入副作用，原位冻结存量 `evalId_1_status_1` 索引）。 */
 export const evalItemMongoCollection = defineMongoCollection<EvalItemMongoDoc>({
   name: EvalItemCollectionName,
-  modelName: EvalItemCollectionName,
   datasource: 'main',
   schema: EvalItemMongoSchema,
   indexes: [

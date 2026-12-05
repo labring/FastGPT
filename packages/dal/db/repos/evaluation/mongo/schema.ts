@@ -73,7 +73,6 @@ const EvaluationMongoSchema = new Schema(
 /** Evaluation MongoDB 纯声明式集合定义（零导入副作用，原位冻结存量 `teamId_1` 索引）。 */
 export const evaluationMongoCollection = defineMongoCollection<EvaluationMongoDoc>({
   name: EvaluationCollectionName,
-  modelName: EvaluationCollectionName,
   datasource: 'main',
   schema: EvaluationMongoSchema,
   indexes: [

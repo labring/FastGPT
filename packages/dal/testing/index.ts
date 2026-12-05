@@ -14,24 +14,31 @@ import {
 import { Mongoose, type Model } from 'mongoose';
 import { createPool } from 'mysql2';
 import z from 'zod';
-import { DbConfigurationError } from './errors';
-import { readMongoServerTime } from './mongo/base';
-import type { MongoCollectionDefinition, MongoCollectionIndexDef } from './mongo/collection';
+import { DbConfigurationError } from '../db/errors';
+import type { MongoCollectionDefinition, MongoCollectionIndexDef } from '../db/mongo/collection';
 import {
   syncMongoCollectionIndexes,
   type LiveMongoIndexSpec,
   type MongoIndexSyncReport
-} from './mongo/indexSync';
-import { createMongoRuntimeDeps } from './mongo/runtime';
-import { createOceanBaseRuntimeDeps } from './oceanbase/runtime';
+} from '../db/mongo/indexSync';
+import { createMongoRuntimeDeps, DAL_MANAGED_MONGO_MODEL_SYMBOL } from '../db/mongo/runtime';
+import { readMongoServerTime } from '../db/mongo/session';
+import { createOceanBaseRuntimeDeps } from '../db/oceanbase/runtime';
 import {
   closeDbRuntime,
   configureDbRuntime,
   getConfiguredDbRuntime,
   getDbRuntime,
   type DbRuntime
-} from './runtime';
-import type { DbDatasource, DbDialect, DbLogMode, DbTransactionRunner } from './types';
+} from '../db/runtime';
+import { createManagedDbSession, runInTransaction } from '../db/transaction';
+import type {
+  DbDatasource,
+  DbDialect,
+  DbLogMode,
+  DbSession,
+  DbTransactionRunner
+} from '../db/types';
 
 export type MongoTestHarness = {
   client: Mongoose;
@@ -942,6 +949,105 @@ export const assertPhase1APureOceanBaseFailClosed = async ({
   }
 };
 
+/**
+ * 在 OceanBase 混合模式（主 `oceanbase` + 伴生 `fallbackMongo`）下运行 Phase 1A 拓扑验证：
+ * 自动挂载隔离混合沙盒、统计 OceanBase 事务执行次数、托管跨方言 OceanBase `DbSession` 并在 `finally` 确定性 `dispose`，
+ * 同时提供 `assertRejectsOceanBaseTx` 校验真实 OceanBase 事务会话被 fail-closed 拒绝，并在结束后断言零意外 OB 事务调用。
+ */
+export const runPhase1AHybridVerification = async <T>({
+  collections,
+  logCollections = [],
+  logMode = 'shared',
+  datasource = 'main',
+  uri,
+  verify
+}: {
+  collections: readonly MongoCollectionDefinition<any>[];
+  logCollections?: readonly MongoCollectionDefinition<any>[];
+  logMode?: DbLogMode;
+  datasource?: DbDatasource;
+  uri?: string;
+  verify: (ctx: {
+    harness: MongoTestHarness;
+    foreignOceanBaseSession: DbSession;
+    getOceanBaseTxCalls: () => number;
+    /** 在真实 OceanBase 事务上下文中执行待测调用，断言抛出 `DbSession dialect mismatch` 且将该次预期 OB 事务调用计入豁免计数。 */
+    assertRejectsOceanBaseTx: (
+      action: (obTx: DbSession) => Promise<unknown>,
+      options?: { datasource?: DbDatasource; messagePattern?: RegExp }
+    ) => Promise<void>;
+  }) => Promise<T>;
+}): Promise<T> => {
+  let oceanBaseTxCalls = 0;
+  let expectedOceanBaseTxCalls = 0;
+  const harness = await createHybridOceanBaseMongoTestHarness({
+    collections,
+    logCollections,
+    logMode,
+    uri,
+    oceanBaseTransactionRunner: async ({ execute }) => {
+      oceanBaseTxCalls += 1;
+      return execute({ engine: 'oceanbase-mock' });
+    }
+  });
+
+  const foreignManaged = createManagedDbSession({
+    dialect: 'oceanbase',
+    datasource,
+    nativeTx: { engine: 'oceanbase-mock' }
+  });
+
+  const assertRejectsOceanBaseTx = async (
+    action: (obTx: DbSession) => Promise<unknown>,
+    options?: { datasource?: DbDatasource; messagePattern?: RegExp }
+  ): Promise<void> => {
+    const targetDatasource = options?.datasource ?? datasource;
+    const pattern = options?.messagePattern ?? /DbSession dialect mismatch/i;
+    expectedOceanBaseTxCalls += 1;
+    let caught: unknown;
+    try {
+      await runInTransaction((obTx) => action(obTx), {
+        dialect: 'oceanbase',
+        datasource: targetDatasource
+      });
+    } catch (error) {
+      caught = error;
+    }
+    if (!(caught instanceof DbConfigurationError)) {
+      throw new Error(
+        `Expected DbConfigurationError from foreign OceanBase tx, got ${
+          caught instanceof Error ? `${caught.name}: ${caught.message}` : String(caught)
+        }`
+      );
+    }
+    if (!pattern.test(caught.message)) {
+      throw new Error(
+        `Expected OceanBase tx rejection message "${caught.message}" to match ${String(pattern)}`
+      );
+    }
+  };
+
+  try {
+    const result = await verify({
+      harness,
+      foreignOceanBaseSession: foreignManaged.session,
+      getOceanBaseTxCalls: () => oceanBaseTxCalls,
+      assertRejectsOceanBaseTx
+    });
+
+    if (oceanBaseTxCalls !== expectedOceanBaseTxCalls) {
+      throw new Error(
+        `Expected ${expectedOceanBaseTxCalls} OceanBase transaction runner call(s) in Phase 1A fallback verification, got ${oceanBaseTxCalls}`
+      );
+    }
+
+    return result;
+  } finally {
+    foreignManaged.dispose('aborted');
+    await harness.close();
+  }
+};
+
 /** 读取指定 Mongoose 连接所在 MongoDB 服务端当前时钟（`hello: 1` -> `localTime`）。 */
 export const getMongoServerTime = async (client: Mongoose): Promise<Date> =>
   readMongoServerTime(client.connection);
@@ -1353,8 +1459,6 @@ export const disableTestMongoIndexReadiness = (
     testReadinessStates.delete(client);
   }
 };
-
-const DAL_MANAGED_MONGO_MODEL_SYMBOL = Symbol.for('fastgpt.dal.mongo.managedModel');
 
 /**
  * 清理指定 `Mongoose` 客户端上由 `@fastgpt/dal` `mongoModelBinder` 注册的 Model，

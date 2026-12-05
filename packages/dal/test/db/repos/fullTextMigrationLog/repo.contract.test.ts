@@ -3,7 +3,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
-  DbConfigurationError,
   DbRecordCorruptedError,
   DbUniqueConflictError,
   isDbUniqueConflictError
@@ -13,11 +12,11 @@ import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   inspectMongoExplainResult,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { FullTextMigrationLogRepoToken } from '@fastgpt/dal/db/repos/fullTextMigrationLog/repo';
 import { FullTextMigrationLogDomainReadSchema } from '@fastgpt/dal/db/repos/fullTextMigrationLog/repo.type';
@@ -645,85 +644,94 @@ describe('FullTextMigrationLogRepository legacy upgrade indexes, explain plans &
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos option, and rejects OceanBase/log DbSession', async () => {
-    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [fullTextMigrationLogMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(FullTextMigrationLogRepoToken);
 
-    try {
-      const repo = injectRepo(FullTextMigrationLogRepoToken);
-
-      // 1. 通过 repos 自动推导 mongo 事务方言，不触发 OceanBase 执行器
-      const created = await runInTransaction(
-        async (mongoTx) =>
-          repo.create({
-            data: { migrationId: 'hybrid-mig-1', newEngine: 'milvus', status: 'running' },
-            tx: mongoTx
-          }),
-        { repos: [FullTextMigrationLogRepoToken] }
-      );
-      expect(created.migrationId).toBe('hybrid-mig-1');
-      expect(obTxRunner).not.toHaveBeenCalled();
-
-      await expect(
-        runInTransaction(
-          async (mongoTx) => {
-            await repo.updateByMigrationId({
-              migrationId: 'hybrid-mig-1',
-              data: { status: 'done' },
+        // 1. 通过 repos 自动推导 mongo 事务方言，不触发 OceanBase 执行器
+        const created = await runInTransaction(
+          async (mongoTx) =>
+            repo.create({
+              data: { migrationId: 'hybrid-mig-1', newEngine: 'milvus', status: 'running' },
               tx: mongoTx
-            });
-            throw new Error('rollback hybrid log tx');
-          },
-          { dialect: 'mongo' }
-        )
-      ).rejects.toThrow('rollback hybrid log tx');
-      expect((await repo.findByMigrationId({ migrationId: 'hybrid-mig-1' }))?.status).toBe(
-        'running'
-      );
+            }),
+          { repos: [FullTextMigrationLogRepoToken] }
+        );
+        expect(created.migrationId).toBe('hybrid-mig-1');
+        expect(getOceanBaseTxCalls()).toBe(0);
 
-      // 2. 传入 OceanBase DbSession 或 log 数据源 DbSession 必须 fail-closed 拒绝（含空 migrationId 短路路径）
-      await runInTransaction(async (obTx) => {
-        await expect(repo.findByMigrationId({ migrationId: '', tx: obTx })).rejects.toThrow(
-          DbConfigurationError
-        );
-        await expect(repo.findRunningByEngine({ newEngine: 'milvus', tx: obTx })).rejects.toThrow(
-          DbConfigurationError
-        );
         await expect(
+          runInTransaction(
+            async (mongoTx) => {
+              await repo.updateByMigrationId({
+                migrationId: 'hybrid-mig-1',
+                data: { status: 'done' },
+                tx: mongoTx
+              });
+              throw new Error('rollback hybrid log tx');
+            },
+            { dialect: 'mongo' }
+          )
+        ).rejects.toThrow('rollback hybrid log tx');
+        expect((await repo.findByMigrationId({ migrationId: 'hybrid-mig-1' }))?.status).toBe(
+          'running'
+        );
+
+        // 2. 传入 OceanBase DbSession 或 log 数据源 DbSession 必须 fail-closed 拒绝（含空 migrationId 短路路径）
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findByMigrationId({ migrationId: '', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findRunningByEngine({ newEngine: 'milvus', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
           repo.create({
             data: { migrationId: 'hybrid-ob-fail', newEngine: 'milvus' },
             tx: obTx
           })
-        ).rejects.toThrow(DbConfigurationError);
-        await expect(
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
           repo.updateByMigrationId({ migrationId: '', data: { status: 'done' }, tx: obTx })
-        ).rejects.toThrow(DbConfigurationError);
-      });
+        );
 
-      const { session: logSession } = createManagedDbSession({
-        dialect: 'mongo',
-        datasource: 'log',
-        nativeTx: {}
-      });
-      await expect(repo.findByMigrationId({ migrationId: '', tx: logSession })).rejects.toThrow(
-        /datasource mismatch/i
-      );
-      await expect(
-        repo.findRunningByEngine({ newEngine: 'milvus', tx: logSession })
-      ).rejects.toThrow(/datasource mismatch/i);
-      await expect(
-        repo.create({
-          data: { migrationId: 'hybrid-log-fail', newEngine: 'milvus' },
-          tx: logSession
-        })
-      ).rejects.toThrow(/datasource mismatch/i);
-      await expect(
-        repo.updateByMigrationId({ migrationId: '', data: { status: 'done' }, tx: logSession })
-      ).rejects.toThrow(/datasource mismatch/i);
-    } finally {
-      await harness.close();
-    }
+        await expect(
+          runInTransaction(
+            (logSession) => repo.findByMigrationId({ migrationId: '', tx: logSession }),
+            {
+              dialect: 'mongo',
+              datasource: 'log'
+            }
+          )
+        ).rejects.toThrow(/datasource mismatch/i);
+        await expect(
+          runInTransaction(
+            (logSession) => repo.findRunningByEngine({ newEngine: 'milvus', tx: logSession }),
+            { dialect: 'mongo', datasource: 'log' }
+          )
+        ).rejects.toThrow(/datasource mismatch/i);
+        await expect(
+          runInTransaction(
+            (logSession) =>
+              repo.create({
+                data: { migrationId: 'hybrid-log-fail', newEngine: 'milvus' },
+                tx: logSession
+              }),
+            { dialect: 'mongo', datasource: 'log' }
+          )
+        ).rejects.toThrow(/datasource mismatch/i);
+        await expect(
+          runInTransaction(
+            (logSession) =>
+              repo.updateByMigrationId({
+                migrationId: '',
+                data: { status: 'done' },
+                tx: logSession
+              }),
+            { dialect: 'mongo', datasource: 'log' }
+          )
+        ).rejects.toThrow(/datasource mismatch/i);
+      }
+    });
   });
 });

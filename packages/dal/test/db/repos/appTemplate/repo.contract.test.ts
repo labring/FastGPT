@@ -5,19 +5,18 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/base';
+import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/session';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
-  inspectMongoExplainResult
-} from '@fastgpt/dal/db/testing';
+  inspectMongoExplainResult,
+  runPhase1AHybridVerification
+} from '@fastgpt/dal/testing';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbTransactionRunner } from '@fastgpt/dal/db/types';
 import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import {
   AppTemplateCollectionName,
@@ -583,118 +582,104 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase/log DbSessions', async () => {
-    const obTxRunner = vi.fn<DbTransactionRunner>(async ({ execute }) =>
-      execute({ engine: 'oceanbase-mock' })
-    );
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [appTemplateMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(AppTemplateRepoToken);
 
-    try {
-      const repo = injectRepo(AppTemplateRepoToken);
+        const created = await runInTransaction(
+          async (mongoTx) =>
+            repo.create({
+              templateId: 'commercial-hybrid',
+              name: 'Hybrid Template',
+              tags: ['hybrid-tag'],
+              type: 'advanced',
+              workflow: { nodes: [], edges: [] },
+              tx: mongoTx
+            }),
+          { repos: [AppTemplateRepoToken] }
+        );
+        expect(created.templateId).toBe('commercial-hybrid');
+        expect(getOceanBaseTxCalls()).toBe(0);
 
-      const created = await runInTransaction(
-        async (mongoTx) =>
+        await expect(
+          runInTransaction(
+            async (mongoTx) => {
+              await repo.deleteByTemplateId({ templateId: 'commercial-hybrid', tx: mongoTx });
+              throw new Error('simulated hybrid rollback');
+            },
+            { repos: [AppTemplateRepoToken] }
+          )
+        ).rejects.toThrow('simulated hybrid rollback');
+        expect(await repo.findByTemplateId({ templateId: 'commercial-hybrid' })).not.toBeNull();
+        expect(getOceanBaseTxCalls()).toBe(0);
+
+        await assertRejectsOceanBaseTx((obTx) => repo.listAll({ tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) => repo.listTemplateIds({ tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findByTemplateId({ templateId: 'commercial-hybrid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findMetaByTemplateId({ templateId: 'commercial-hybrid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
           repo.create({
-            templateId: 'commercial-hybrid',
-            name: 'Hybrid Template',
-            tags: ['hybrid-tag'],
+            templateId: 'commercial-ob-reject',
+            name: 'OB Reject',
             type: 'advanced',
             workflow: { nodes: [], edges: [] },
-            tx: mongoTx
-          }),
-        { repos: [AppTemplateRepoToken] }
-      );
-      expect(created.templateId).toBe('commercial-hybrid');
-      expect(obTxRunner).not.toHaveBeenCalled();
-
-      await expect(
-        runInTransaction(
-          async (mongoTx) => {
-            await repo.deleteByTemplateId({ templateId: 'commercial-hybrid', tx: mongoTx });
-            throw new Error('simulated hybrid rollback');
-          },
-          { repos: [AppTemplateRepoToken] }
-        )
-      ).rejects.toThrow('simulated hybrid rollback');
-      expect(await repo.findByTemplateId({ templateId: 'commercial-hybrid' })).not.toBeNull();
-      expect(obTxRunner).not.toHaveBeenCalled();
-
-      const expectRejectsOceanBaseTx = async (
-        fn: (obTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-      ) => {
-        await expect(runInTransaction(fn)).rejects.toThrow(/DbSession dialect mismatch/);
-      };
-
-      await expectRejectsOceanBaseTx((obTx) => repo.listAll({ tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) => repo.listTemplateIds({ tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findByTemplateId({ templateId: 'commercial-hybrid', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findMetaByTemplateId({ templateId: 'commercial-hybrid', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.create({
-          templateId: 'commercial-ob-reject',
-          name: 'OB Reject',
-          type: 'advanced',
-          workflow: { nodes: [], edges: [] },
-          tx: obTx
-        })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.upsertByTemplateId({ templateId: 'commercial-hybrid', isActive: false, tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) => repo.updateOrders({ items: [], tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.updateQuickTemplateFlags({ updates: [], tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.deleteByTemplateId({ templateId: 'commercial-hybrid', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) => repo.deleteByTag({ tag: 'hybrid-tag', tx: obTx }));
-      expect(obTxRunner).toHaveBeenCalledTimes(10);
-
-      const expectRejectsLogTx = async (
-        fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-      ) => {
-        await expect(runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })).rejects.toThrow(
-          /datasource mismatch/i
+            tx: obTx
+          })
         );
-      };
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.upsertByTemplateId({ templateId: 'commercial-hybrid', isActive: false, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.updateOrders({ items: [], tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.updateQuickTemplateFlags({ updates: [], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.deleteByTemplateId({ templateId: 'commercial-hybrid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.deleteByTag({ tag: 'hybrid-tag', tx: obTx }));
 
-      await expectRejectsLogTx((logTx) => repo.listAll({ tx: logTx }));
-      await expectRejectsLogTx((logTx) => repo.listTemplateIds({ tx: logTx }));
-      await expectRejectsLogTx((logTx) =>
-        repo.findByTemplateId({ templateId: 'commercial-hybrid', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.findMetaByTemplateId({ templateId: 'commercial-hybrid', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.create({
-          templateId: 'commercial-log-reject',
-          name: 'Log Reject',
-          type: 'advanced',
-          workflow: { nodes: [], edges: [] },
-          tx: logTx
-        })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.upsertByTemplateId({ templateId: 'commercial-hybrid', isActive: false, tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) => repo.updateOrders({ items: [], tx: logTx }));
-      await expectRejectsLogTx((logTx) =>
-        repo.updateQuickTemplateFlags({ updates: [], tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.deleteByTemplateId({ templateId: 'commercial-hybrid', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) => repo.deleteByTag({ tag: 'hybrid-tag', tx: logTx }));
-    } finally {
-      await harness.close();
-    }
+        const expectRejectsLogTx = async (
+          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
+        ) => {
+          await expect(
+            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
+          ).rejects.toThrow(/datasource mismatch/i);
+        };
+
+        await expectRejectsLogTx((logTx) => repo.listAll({ tx: logTx }));
+        await expectRejectsLogTx((logTx) => repo.listTemplateIds({ tx: logTx }));
+        await expectRejectsLogTx((logTx) =>
+          repo.findByTemplateId({ templateId: 'commercial-hybrid', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.findMetaByTemplateId({ templateId: 'commercial-hybrid', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.create({
+            templateId: 'commercial-log-reject',
+            name: 'Log Reject',
+            type: 'advanced',
+            workflow: { nodes: [], edges: [] },
+            tx: logTx
+          })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.upsertByTemplateId({ templateId: 'commercial-hybrid', isActive: false, tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) => repo.updateOrders({ items: [], tx: logTx }));
+        await expectRejectsLogTx((logTx) =>
+          repo.updateQuickTemplateFlags({ updates: [], tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.deleteByTemplateId({ templateId: 'commercial-hybrid', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) => repo.deleteByTag({ tag: 'hybrid-tag', tx: logTx }));
+      }
+    });
   });
 });

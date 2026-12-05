@@ -18,12 +18,12 @@ import {
   assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   getCurrentMongoServerTime,
   getMongoServerTime,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { OpsPerfBucketRepoToken } from '@fastgpt/dal/db/repos/opsPerfBucket/repo';
 import {
@@ -996,71 +996,65 @@ describe('OpsPerfBucketRepository separate log database, legacy index upgrade, e
   it.each(['shared', 'separate'] as const)(
     'routes to fallbackMongo in OceanBase hybrid mode (%s), runs { dialect: "mongo", datasource: "log" } tx, and rejects OceanBase DbSession',
     async (logMode) => {
-      const harness = await createHybridOceanBaseMongoTestHarness({
+      await runPhase1AHybridVerification({
         collections: logMode === 'shared' ? [opsPerfBucketMongoCollection] : [],
         logCollections: logMode === 'separate' ? [opsPerfBucketMongoCollection] : [],
         logMode,
-        oceanBaseTransactionRunner: async ({ execute }) => execute({ fakeOceanBaseTx: true })
-      });
+        datasource: 'log',
+        verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+          const repo = injectRepo(OpsPerfBucketRepoToken);
+          const hour1 = alignToUtcHour(
+            await getCurrentMongoServerTime(opsPerfBucketMongoCollection)
+          );
+          const entry = {
+            domain: 'dataset.embedding' as const,
+            granularity: '1h' as const,
+            bucketTime: hour1,
+            expireAt: createFutureExpireAt(hour1),
+            dimKey: `hybrid_${logMode}`,
+            dims: { model: 'text-embedding-3-small' },
+            total: { count: 1, errorCount: 0, sumMs: 50, maxMs: 50, hist: {} },
+            stages: {},
+            metrics: {}
+          };
 
-      try {
-        const repo = injectRepo(OpsPerfBucketRepoToken);
-        const hour1 = alignToUtcHour(await getCurrentMongoServerTime(opsPerfBucketMongoCollection));
-        const entry = {
-          domain: 'dataset.embedding' as const,
-          granularity: '1h' as const,
-          bucketTime: hour1,
-          expireAt: createFutureExpireAt(hour1),
-          dimKey: `hybrid_${logMode}`,
-          dims: { model: 'text-embedding-3-small' },
-          total: { count: 1, errorCount: 0, sumMs: 50, maxMs: 50, hist: {} },
-          stages: {},
-          metrics: {}
-        };
-
-        await runInTransaction(
-          async (mongoLogTx) => repo.mergeBucketIncrements({ items: [entry], tx: mongoLogTx }),
-          { dialect: 'mongo', datasource: 'log' }
-        );
-        expect(
-          (await repo.findByDomainSince({ domain: 'dataset.embedding', startTime: hour1 })).map(
-            (b) => b.dimKey
-          )
-        ).toEqual([`hybrid_${logMode}`]);
-
-        await expect(
-          runInTransaction(
-            async (mongoLogTx) => {
-              await repo.mergeBucketIncrements({
-                items: [{ ...entry, dimKey: `hybrid_rb_${logMode}` }],
-                tx: mongoLogTx
-              });
-              throw new Error('simulated hybrid bucket tx failure');
-            },
+          await runInTransaction(
+            async (mongoLogTx) => repo.mergeBucketIncrements({ items: [entry], tx: mongoLogTx }),
             { dialect: 'mongo', datasource: 'log' }
-          )
-        ).rejects.toThrow('simulated hybrid bucket tx failure');
-        expect(
-          (await repo.findByDomainSince({ domain: 'dataset.embedding', startTime: hour1 })).some(
-            (b) => b.dimKey === `hybrid_rb_${logMode}`
-          )
-        ).toBe(false);
+          );
+          expect(getOceanBaseTxCalls()).toBe(0);
+          expect(
+            (await repo.findByDomainSince({ domain: 'dataset.embedding', startTime: hour1 })).map(
+              (b) => b.dimKey
+            )
+          ).toEqual([`hybrid_${logMode}`]);
 
-        await runInTransaction(
-          async (obTx) => {
-            expect(obTx.dialect).toBe('oceanbase');
-            await expect(repo.mergeBucketIncrements({ items: [], tx: obTx })).rejects.toThrow(
-              /DbSession dialect mismatch/
-            );
-            await expect(
-              repo.findByDomainSince({ domain: 'dataset.embedding', startTime: hour1, tx: obTx })
-            ).rejects.toThrow(/DbSession dialect mismatch/);
-          },
-          { datasource: 'log' }
-        );
-      } finally {
-        await harness.close();
-      }
+          await expect(
+            runInTransaction(
+              async (mongoLogTx) => {
+                await repo.mergeBucketIncrements({
+                  items: [{ ...entry, dimKey: `hybrid_rb_${logMode}` }],
+                  tx: mongoLogTx
+                });
+                throw new Error('simulated hybrid bucket tx failure');
+              },
+              { dialect: 'mongo', datasource: 'log' }
+            )
+          ).rejects.toThrow('simulated hybrid bucket tx failure');
+          expect(
+            (await repo.findByDomainSince({ domain: 'dataset.embedding', startTime: hour1 })).some(
+              (b) => b.dimKey === `hybrid_rb_${logMode}`
+            )
+          ).toBe(false);
+
+          await assertRejectsOceanBaseTx((obTx) =>
+            repo.mergeBucketIncrements({ items: [], tx: obTx })
+          );
+          await assertRejectsOceanBaseTx((obTx) =>
+            repo.findByDomainSince({ domain: 'dataset.embedding', startTime: hour1, tx: obTx })
+          );
+        }
+      });
     }
   );
 });

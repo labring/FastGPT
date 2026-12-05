@@ -1,7 +1,7 @@
-import type { Types } from 'mongoose';
+import z from 'zod';
+import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import type { DbRuntime } from '../../../runtime';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { clampQueryLimit } from '../../../parse';
 import {
   AppTemplateTypeReadSchema,
   MAX_APP_TEMPLATE_TYPE_LIST_LIMIT,
@@ -21,6 +21,10 @@ const APP_TEMPLATE_TYPE_PROJECTION = {
   typeOrder: 1
 } as const;
 
+const AppTemplateTypeRawOrderReadSchema = AppTemplateTypeReadSchema.extend({
+  typeOrder: optionalNullToUndefined(z.number())
+});
+
 export class MongoAppTemplateTypeRepository
   extends MongoRepositoryBase<AppTemplateTypeDoc, typeof AppTemplateTypeReadSchema>
   implements AppTemplateTypeRepository
@@ -33,22 +37,6 @@ export class MongoAppTemplateTypeRepository
     });
   }
 
-  private fetchDocsBatch({
-    lastId,
-    readOpts,
-    batchSize
-  }: {
-    lastId?: Types.ObjectId;
-    readOpts: ReturnType<MongoAppTemplateTypeRepository['readOpts']>;
-    batchSize: number;
-  }) {
-    return this.model
-      .find(lastId ? { _id: { $gt: lastId } } : {}, APP_TEMPLATE_TYPE_PROJECTION, readOpts)
-      .sort({ _id: 1 })
-      .limit(batchSize)
-      .lean();
-  }
-
   async list(
     input?: Parameters<AppTemplateTypeRepository['list']>[0]
   ): Promise<AppTemplateTypeRecord[]> {
@@ -56,29 +44,14 @@ export class MongoAppTemplateTypeRepository
       tx: input?.tx,
       useReadReplica: input?.useReadReplica
     });
-    const batchSize = clampQueryLimit(input?.batchSize, {
-      defaultLimit: MAX_APP_TEMPLATE_TYPE_LIST_LIMIT,
-      maxLimit: MAX_APP_TEMPLATE_TYPE_LIST_LIMIT
+    const collected = await this.findAllByIdCursor({
+      projection: APP_TEMPLATE_TYPE_PROJECTION,
+      batchSize: input?.batchSize,
+      defaultBatchSize: MAX_APP_TEMPLATE_TYPE_LIST_LIMIT,
+      maxBatchSize: MAX_APP_TEMPLATE_TYPE_LIST_LIMIT,
+      readSchema: AppTemplateTypeRawOrderReadSchema,
+      readOpts
     });
-    const collected: Awaited<
-      ReturnType<MongoAppTemplateTypeRepository['fetchDocsBatch']>
-    >[number][] = [];
-    let lastId: Types.ObjectId | undefined;
-
-    while (true) {
-      const docs = await this.fetchDocsBatch({ lastId, readOpts, batchSize });
-      if (docs.length === 0) {
-        break;
-      }
-      collected.push(...docs);
-      if (docs.length < batchSize) {
-        break;
-      }
-      lastId = docs[docs.length - 1]?._id;
-      if (!lastId) {
-        break;
-      }
-    }
 
     collected.sort((a, b) => {
       const aOrder =
@@ -92,9 +65,12 @@ export class MongoAppTemplateTypeRepository
       if (aOrder !== bOrder) {
         return aOrder - bOrder;
       }
-      return String(a._id).localeCompare(String(b._id));
+      return a._id.localeCompare(b._id);
     });
-    return this.parseList(collected);
+    return collected.map((row) => ({
+      ...row,
+      typeOrder: row.typeOrder ?? 0
+    }));
   }
 
   async findByTypeId(

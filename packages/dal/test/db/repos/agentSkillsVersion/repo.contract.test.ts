@@ -10,12 +10,11 @@ import {
   assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbTransactionRunner } from '@fastgpt/dal/db/types';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { MAX_AGENT_SKILLS_VERSION_PAGE_LIMIT } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo.type';
 import {
@@ -850,111 +849,99 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects OceanBase/log DbSessions', async () => {
-    const obTxRunner = vi.fn<DbTransactionRunner>(async ({ execute }) =>
-      execute({ engine: 'oceanbase-mock' })
-    );
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [agentSkillsVersionMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(AgentSkillsVersionRepoToken);
+        const skillId = createEntityId();
+        const tmbId = createEntityId();
 
-    try {
-      const repo = injectRepo(AgentSkillsVersionRepoToken);
-      const skillId = createEntityId();
-      const tmbId = createEntityId();
-
-      // 1. 混合模式下通过 repos: [AgentSkillsVersionRepoToken] 自动推导 mongo 事务方言
-      const createdInTx = await runInTransaction(
-        async (mongoTx) =>
-          repo.create({
-            data: {
-              skillId,
-              tmbId,
-              versionName: 'Hybrid Mode Version',
-              storageKey: `agent-skills/t1/${skillId}/hybrid.zip`
-            },
-            tx: mongoTx
-          }),
-        { repos: [AgentSkillsVersionRepoToken] }
-      );
-      expect(createdInTx.versionName).toBe('Hybrid Mode Version');
-      expect(obTxRunner).not.toHaveBeenCalled();
-
-      // 回滚验证
-      await expect(
-        runInTransaction(
-          async (mongoTx) => {
-            await repo.deleteBySkillIds({ skillIds: [skillId], tx: mongoTx });
-            throw new Error('simulated hybrid rollback');
-          },
+        // 1. 混合模式下通过 repos: [AgentSkillsVersionRepoToken] 自动推导 mongo 事务方言
+        const createdInTx = await runInTransaction(
+          async (mongoTx) =>
+            repo.create({
+              data: {
+                skillId,
+                tmbId,
+                versionName: 'Hybrid Mode Version',
+                storageKey: `agent-skills/t1/${skillId}/hybrid.zip`
+              },
+              tx: mongoTx
+            }),
           { repos: [AgentSkillsVersionRepoToken] }
-        )
-      ).rejects.toThrow('simulated hybrid rollback');
-      expect((await repo.findPageBySkillId({ skillId })).total).toBe(1);
-      expect(obTxRunner).not.toHaveBeenCalled();
-
-      // 2. 混合模式下默认主方言事务走 oceanbase：传入所有 6 个仓储方法（含早退分支）均须 fail-closed
-      const expectRejectsOceanBaseTx = async (
-        fn: (obTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-      ) => {
-        await expect(runInTransaction(fn)).rejects.toThrow(/DbSession dialect mismatch/);
-      };
-
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.create({
-          data: { skillId, tmbId, storageKey: 'ob-rejected.zip' },
-          tx: obTx
-        })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findByIdAndSkillId({ id: 'bad-id', skillId, tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) => repo.findStorageByIds({ ids: [], tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findPageBySkillId({ skillId: 'bad-id', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.updateVersionNameByIdAndSkillId({
-          id: 'bad-id',
-          skillId,
-          versionName: 'x',
-          tx: obTx
-        })
-      );
-      await expectRejectsOceanBaseTx((obTx) => repo.deleteBySkillIds({ skillIds: [], tx: obTx }));
-      expect(obTxRunner).toHaveBeenCalledTimes(6);
-
-      // 3. datasource: 'log' 的 DbSession 传入 main 仓储同样 fail-closed
-      const expectRejectsLogTx = async (
-        fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-      ) => {
-        await expect(runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })).rejects.toThrow(
-          /datasource mismatch/i
         );
-      };
+        expect(createdInTx.versionName).toBe('Hybrid Mode Version');
+        expect(getOceanBaseTxCalls()).toBe(0);
 
-      await expectRejectsLogTx((logTx) =>
-        repo.create({
-          data: { skillId, tmbId, storageKey: 'log-rejected.zip' },
-          tx: logTx
-        })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.findByIdAndSkillId({ id: 'bad-id', skillId, tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) => repo.findStorageByIds({ ids: [], tx: logTx }));
-      await expectRejectsLogTx((logTx) => repo.findPageBySkillId({ skillId: 'bad-id', tx: logTx }));
-      await expectRejectsLogTx((logTx) =>
-        repo.updateVersionNameByIdAndSkillId({
-          id: 'bad-id',
-          skillId,
-          versionName: 'x',
-          tx: logTx
-        })
-      );
-      await expectRejectsLogTx((logTx) => repo.deleteBySkillIds({ skillIds: [], tx: logTx }));
-    } finally {
-      await harness.close();
-    }
+        // 回滚验证
+        await expect(
+          runInTransaction(
+            async (mongoTx) => {
+              await repo.deleteBySkillIds({ skillIds: [skillId], tx: mongoTx });
+              throw new Error('simulated hybrid rollback');
+            },
+            { repos: [AgentSkillsVersionRepoToken] }
+          )
+        ).rejects.toThrow('simulated hybrid rollback');
+        expect((await repo.findPageBySkillId({ skillId })).total).toBe(1);
+        expect(getOceanBaseTxCalls()).toBe(0);
+
+        // 2. 混合模式下默认主方言事务走 oceanbase：传入所有 6 个仓储方法（含早退分支）均须 fail-closed
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.create({
+            data: { skillId, tmbId, storageKey: 'ob-rejected.zip' },
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findByIdAndSkillId({ id: 'bad-id', skillId, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.findStorageByIds({ ids: [], tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findPageBySkillId({ skillId: 'bad-id', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.updateVersionNameByIdAndSkillId({
+            id: 'bad-id',
+            skillId,
+            versionName: 'x',
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.deleteBySkillIds({ skillIds: [], tx: obTx }));
+
+        // 3. datasource: 'log' 的 DbSession 传入 main 仓储同样 fail-closed
+        const expectRejectsLogTx = async (
+          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
+        ) => {
+          await expect(
+            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
+          ).rejects.toThrow(/datasource mismatch/i);
+        };
+
+        await expectRejectsLogTx((logTx) =>
+          repo.create({
+            data: { skillId, tmbId, storageKey: 'log-rejected.zip' },
+            tx: logTx
+          })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.findByIdAndSkillId({ id: 'bad-id', skillId, tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) => repo.findStorageByIds({ ids: [], tx: logTx }));
+        await expectRejectsLogTx((logTx) =>
+          repo.findPageBySkillId({ skillId: 'bad-id', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.updateVersionNameByIdAndSkillId({
+            id: 'bad-id',
+            skillId,
+            versionName: 'x',
+            tx: logTx
+          })
+        );
+        await expectRejectsLogTx((logTx) => repo.deleteBySkillIds({ skillIds: [], tx: logTx }));
+      }
+    });
   });
 });

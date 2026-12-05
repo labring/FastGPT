@@ -1,6 +1,7 @@
 import { DatasetCollectionTagTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { FilterQuery } from 'mongoose';
-import { buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { buildEqOrInFilter } from '../../../mongo/query';
 import type { DbRuntime } from '../../../runtime';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import {
@@ -86,10 +87,9 @@ export class MongoDatasetCollectionTagV2Repository
     teamId,
     datasetId,
     tx,
-    useReadReplica,
-    forcePrimary
+    useReadReplica
   }: FindDatasetCollectionTagV2ByIdInput): Promise<DatasetCollectionTagV2Record | null> {
-    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary });
+    const readOpts = this.readOpts({ tx, useReadReplica });
     const tagOid = this.tryOid(id);
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
@@ -111,10 +111,9 @@ export class MongoDatasetCollectionTagV2Repository
     tag,
     excludeId,
     tx,
-    useReadReplica,
-    forcePrimary
+    useReadReplica
   }: FindDatasetCollectionTagV2ByNameInput): Promise<DatasetCollectionTagV2Record | null> {
-    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary });
+    const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
     if (!teamOid || !datasetOid || !tag) return null;
@@ -139,10 +138,9 @@ export class MongoDatasetCollectionTagV2Repository
     teamId,
     datasetId,
     tx,
-    useReadReplica,
-    forcePrimary
+    useReadReplica
   }: FindDatasetCollectionTagV2MigrationCarrierInput): Promise<DatasetCollectionTagV2Record | null> {
-    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary });
+    const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
     if (!teamOid || !datasetOid) return null;
@@ -161,10 +159,9 @@ export class MongoDatasetCollectionTagV2Repository
     teamId,
     datasetId,
     tx,
-    useReadReplica,
-    forcePrimary
+    useReadReplica
   }: ListDatasetCollectionTagsV2ByDatasetInput): Promise<DatasetCollectionTagV2Record[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary });
+    const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
     if (!teamOid || !datasetOid) return [];
@@ -185,46 +182,36 @@ export class MongoDatasetCollectionTagV2Repository
     datasetId,
     tags,
     tx,
-    useReadReplica,
-    forcePrimary
+    useReadReplica
   }: FindDatasetCollectionTagsV2ByNamesInput): Promise<DatasetCollectionTagV2Record[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary });
+    const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
     const uniqueTags = dedupeNonEmptyStrings(tags);
     if (!teamOid || !datasetOid || uniqueTags.length === 0) return [];
 
-    const rows = await this.model
-      .find(
-        {
-          teamId: teamOid,
-          datasetId: datasetOid,
-          tag: buildEqOrInFilter(uniqueTags)
-        },
-        DATASET_COLLECTION_TAG_V2_PROJECTION,
-        readOpts
-      )
-      .lean();
-    return this.parseList(rows);
+    return this.findManyByInChunks({
+      values: uniqueTags,
+      buildFilter: (tagFilter) => ({
+        teamId: teamOid,
+        datasetId: datasetOid,
+        tag: tagFilter
+      }),
+      projection: DATASET_COLLECTION_TAG_V2_PROJECTION,
+      readOpts
+    });
   }
 
-  private buildByIdsFilter({
+  private resolveByIdsScope({
     teamId,
     datasetId,
-    ids,
-    tagType
-  }: Pick<FindDatasetCollectionTagsV2ByIdsInput, 'teamId' | 'datasetId' | 'ids' | 'tagType'>) {
+    ids
+  }: Pick<FindDatasetCollectionTagsV2ByIdsInput, 'teamId' | 'datasetId' | 'ids'>) {
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
     const validIds = this.validUniqueOids(ids);
     if (!teamOid || !datasetOid || validIds.length === 0) return null;
-
-    return {
-      _id: buildEqOrInFilter(validIds),
-      teamId: teamOid,
-      datasetId: datasetOid,
-      ...(tagType ? { tagType } : {})
-    };
+    return { teamOid, datasetOid, validIds };
   }
 
   async findByIds({
@@ -233,17 +220,23 @@ export class MongoDatasetCollectionTagV2Repository
     ids,
     tagType,
     tx,
-    useReadReplica,
-    forcePrimary
+    useReadReplica
   }: FindDatasetCollectionTagsV2ByIdsInput): Promise<DatasetCollectionTagV2Record[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary });
-    const filter = this.buildByIdsFilter({ teamId, datasetId, ids, tagType });
-    if (!filter) return [];
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const scope = this.resolveByIdsScope({ teamId, datasetId, ids });
+    if (!scope) return [];
 
-    const rows = await this.model
-      .find(filter, DATASET_COLLECTION_TAG_V2_PROJECTION, readOpts)
-      .lean();
-    return this.parseList(rows);
+    return this.findManyByInChunks({
+      values: scope.validIds,
+      buildFilter: (idFilter) => ({
+        _id: idFilter,
+        teamId: scope.teamOid,
+        datasetId: scope.datasetOid,
+        ...(tagType ? { tagType } : {})
+      }),
+      projection: DATASET_COLLECTION_TAG_V2_PROJECTION,
+      readOpts
+    });
   }
 
   async findTypesByIds({
@@ -252,17 +245,24 @@ export class MongoDatasetCollectionTagV2Repository
     ids,
     tagType,
     tx,
-    useReadReplica,
-    forcePrimary
+    useReadReplica
   }: FindDatasetCollectionTagsV2ByIdsInput): Promise<DatasetCollectionTagV2TypeRecord[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary });
-    const filter = this.buildByIdsFilter({ teamId, datasetId, ids, tagType });
-    if (!filter) return [];
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const scope = this.resolveByIdsScope({ teamId, datasetId, ids });
+    if (!scope) return [];
 
-    const rows = await this.model
-      .find(filter, DATASET_COLLECTION_TAG_V2_TYPE_PROJECTION, readOpts)
-      .lean();
-    return this.parseList(rows, DatasetCollectionTagV2TypeReadSchema);
+    return this.findManyByInChunks({
+      values: scope.validIds,
+      buildFilter: (idFilter) => ({
+        _id: idFilter,
+        teamId: scope.teamOid,
+        datasetId: scope.datasetOid,
+        ...(tagType ? { tagType } : {})
+      }),
+      projection: DATASET_COLLECTION_TAG_V2_TYPE_PROJECTION,
+      readSchema: DatasetCollectionTagV2TypeReadSchema,
+      readOpts
+    });
   }
 
   async findNamesByDatasetAndIds({
@@ -270,29 +270,27 @@ export class MongoDatasetCollectionTagV2Repository
     datasetId,
     ids,
     tx,
-    useReadReplica,
-    forcePrimary
+    useReadReplica
   }: FindDatasetCollectionTagV2NamesByDatasetAndIdsInput): Promise<
     DatasetCollectionTagV2NameRecord[]
   > {
-    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary });
+    const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = teamId !== undefined ? this.tryOid(teamId) : undefined;
     const datasetOid = this.tryOid(datasetId);
     const validIds = this.validUniqueOids(ids);
     if ((teamId !== undefined && !teamOid) || !datasetOid || validIds.length === 0) return [];
 
-    const rows = await this.model
-      .find(
-        {
-          _id: buildEqOrInFilter(validIds),
-          ...(teamOid ? { teamId: teamOid } : {}),
-          datasetId: datasetOid
-        },
-        DATASET_COLLECTION_TAG_V2_NAME_PROJECTION,
-        readOpts
-      )
-      .lean();
-    return this.parseList(rows, DatasetCollectionTagV2NameReadSchema);
+    return this.findManyByInChunks({
+      values: validIds,
+      buildFilter: (idFilter) => ({
+        _id: idFilter,
+        ...(teamOid ? { teamId: teamOid } : {}),
+        datasetId: datasetOid
+      }),
+      projection: DATASET_COLLECTION_TAG_V2_NAME_PROJECTION,
+      readSchema: DatasetCollectionTagV2NameReadSchema,
+      readOpts
+    });
   }
 
   async findForCollectionFilter({
@@ -301,10 +299,9 @@ export class MongoDatasetCollectionTagV2Repository
     tags,
     includeMigrationCarrier = false,
     tx,
-    useReadReplica,
-    forcePrimary
+    useReadReplica
   }: FindDatasetCollectionTagsV2ForFilterInput): Promise<DatasetCollectionTagV2FilterRecord[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary });
+    const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     const validDatasetOids = this.validUniqueOids(datasetIds);
     const uniqueTags = dedupeNonEmptyStrings(tags);

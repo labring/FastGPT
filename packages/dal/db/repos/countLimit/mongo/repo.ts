@@ -6,11 +6,9 @@ import {
   DbUniqueConflictError,
   isDbUniqueConflictError
 } from '../../../errors';
-import {
-  extractMongoProjectedNow,
-  isMongoUniqueConflictOnFields,
-  MongoRepositoryBase
-} from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { extractMongoProjectedNow } from '../../../mongo/query';
+import { isMongoUniqueConflictOnFields } from '../../../mongo/errors';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';

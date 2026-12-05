@@ -33,11 +33,11 @@ export const UpdateAppTemplateTypeOrdersWriteSchema = z.object({
   )
 });
 
-export type UpsertAppTemplateTypeInput = z.infer<typeof UpsertAppTemplateTypeWriteSchema> & {
+export type UpsertAppTemplateTypeInput = z.input<typeof UpsertAppTemplateTypeWriteSchema> & {
   tx?: DbSession;
 };
 
-export type UpdateAppTemplateTypeOrdersInput = z.infer<
+export type UpdateAppTemplateTypeOrdersInput = z.input<
   typeof UpdateAppTemplateTypeOrdersWriteSchema
 > & {
   tx?: DbSession;

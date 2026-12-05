@@ -52,7 +52,6 @@ export type S3TtlMongoDoc = InferSchemaType<typeof S3TtlMongoSchema>;
 
 export const s3TtlMongoCollection = defineMongoCollection<S3TtlMongoDoc>({
   name: S3TtlCollectionName,
-  modelName: S3TtlCollectionName,
   datasource: 'main',
   schema: S3TtlMongoSchema,
   // 冻结存量非前缀索引（绝不配置 Mongo TTL expireAfterSeconds），并新增 (expiredTime, _id) 托管复合索引以支持同毫秒固定大小游标。
