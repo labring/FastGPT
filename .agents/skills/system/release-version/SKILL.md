@@ -1,11 +1,11 @@
 ---
 name: release-version
-description: 仅在用户明确调用或要求发布 FastGPT 新版本（release）时触发，必须由用户输入目标版本号（如 v4.17.6 或 4.17.6）。负责发布前全项核查（Pro 联动 PR 与子模块对齐、package.json 版本号、伴生镜像兼容性、升级脚本与配置变更、中英文发布文档完整性、CI 状态）、提交并合入版本号 PR、创建 GitHub Release 触发主/商业版镜像构建，以及向 main 提交文档（含 releaseTime）与部署模板 YAML 更新 PR。
+description: 仅在用户明确调用或要求发布 FastGPT 新版本（release）时触发，必须由用户输入目标版本号（如 v4.17.6 或 4.17.6）。负责发布前全项核查（Pro 联动 PR 与子模块对齐、package.json 版本号、伴生镜像兼容性、升级脚本与配置变更、中英文发布文档完整性、CI 状态）、提交并合入版本号 PR、创建含完整功能清单与贡献者清单的 GitHub Release、监听主/商业版镜像构建成功后向 main 提交文档（含 releaseTime）与部署模板 YAML 更新 PR，并在测试环境逐一验证全部部署模板与实际运行链路。
 ---
 
 # FastGPT 版本发布（Release Version）
 
-标准化执行 FastGPT 版本发布全链路：**发布前核查 → 目标分支更新版本号 → 创建 GitHub Release 触发镜像构建 → 向 `main` 提交发布文档与部署模板 PR**。
+标准化执行 FastGPT 版本发布全链路：**发布前核查 → 目标分支更新版本号 → 创建 GitHub Release 并监听镜像构建成功 → 向 `main` 提交发布文档与部署模板 PR → 测试环境全模板部署与实际运行验收**。
 
 **必须由用户明确提供目标版本号。未提供时先询问并等待答复，不得自行推测下一版本号，也不得在存在未解决阻断项时打 tag 或创建 Release。**
 
@@ -122,9 +122,20 @@ $release-version v4.17.6
 4. 向 `labring/FastGPT` 创建 base 为 `${target_branch}` 的 PR（标题 `chore: bump app version to ${pkg_version}`）并 squash 合入，随后清理临时 worktree 与临时分支。
 5. 重新 `git fetch upstream "${target_branch}"`，确认 `upstream/${target_branch}` HEAD 已是该版本号提交。
 
-## 4. 创建 GitHub Release 并确认镜像构建
+## 4. 创建 GitHub Release 并监听镜像构建成功
 
-1. 按第 6 节的 **GitHub Release 模板** 生成发布说明（内容与最终中文版本文档对齐，严禁在「镜像更新」中写成带固定仓库域名的格式）。
+1. 按第 7 节的 **GitHub Release 模板** 生成发布说明：
+   - 前置「升级指南」（含 `### 镜像更新`、`### 重要与配置说明`、`### 升级脚本`）保持精简并链接至完整产品文档；严禁在「镜像更新」中写成带固定仓库域名的格式，也不列出带随机后缀的 `fastgpt-pro`。
+   - **完整写入功能清单**：从版本中文文档完整纳入 `## 🚀 新增`、`## ⚙️ 优化`、`## 🐛 修复`（将文档站相对链接转为 `https://doc.fastgpt.cn/docs/...` 绝对地址）。
+   - **必须附带完整贡献者清单**：通过 GitHub `releases/generate-notes` 接口生成 `## What's Changed`（含 PR 作者 `@` 提及）、`## New Contributors`（首次贡献者 `@` 提及）与 `Full Changelog`：
+     ```bash
+     gh api repos/labring/FastGPT/releases/generate-notes \
+       -f tag_name="${tag_name}" \
+       -f target_commitish="${target_branch}" \
+       -f previous_tag_name="${prev_tag}" \
+       --jq '.body'
+     ```
+     （新次版本如 `v4.18.0` 优先以对应主线前一个正式次版本 tag 如 `v4.17.0` 作为 `previous_tag_name`，以覆盖完整周期内的全部贡献者；若正文与贡献者清单合并后超过 GitHub 125,000 字符上限，可省略末段「🛠️ 代码优化」以保全完整功能清单与贡献者清单。）
 2. 基于 `upstream/${target_branch}` 创建正式 GitHub Release（自动创建并推送 tag `${tag_name}`）：
    ```bash
    gh release create "${tag_name}" \
@@ -134,54 +145,69 @@ $release-version v4.17.6
      --notes-file <notes_file> \
      --latest # 历史维护线改为 --latest=false
    ```
-3. 等待数秒后核查 GitHub Actions 触发情况：
+3. 核查 GitHub Actions 触发情况并**持续监听直至两个镜像构建全部成功**：
    ```bash
    gh run list --repo labring/FastGPT --branch "${tag_name}" --limit 5 \
      --json workflowName,status,conclusion,url
    ```
-   确认 **`Release FastGPT`**（`build-fastgpt.yml`，保持固定 `vX.Y.Z` tag）与 **`Release FastGPT-pro`**（`build-admin.yml`，自动附加随机后缀 `vX.Y.Z-<random>`）两个工作流均已触发运行，并记录各自链接。若任一工作流未触发，立即排查并向用户报告。
+   - 确认 **`Release FastGPT`**（`build-fastgpt.yml`，保持固定 `vX.Y.Z` tag）与 **`Release FastGPT-pro`**（`build-admin.yml`，自动附加随机后缀 `vX.Y.Z-<random>`）均已触发运行。若任一工作流未触发或失败，立即排查并向用户报告，**不得继续提交部署模板 PR**。
+   - 使用定时唤醒（`schedule`，不用 shell `sleep`）持续监听上述两个工作流，**待两个镜像均构建并推送成功后再进入第 5 节提交文档与部署模板 PR**，防止用户在镜像推完前拉取 `main` 模板遇到 `manifest unknown`。
 
 ## 5. 向 `main` 提交发布文档与部署模板 PR
 
-从最新 `upstream/main` 创建独立工作分支（如 `docs/release-${tag_name}`，不要在已存在的业务分支或维护分支上叠加提交）：
+确认第 4 节两个镜像构建工作流均已 `success` 后，从最新 `upstream/main` 创建独立工作分支（如 `docs/release-${tag_name}`，不要在已存在的业务分支或维护分支上叠加提交）：
 
-### 5.1 更新部署模板 YAML（需已获用户确认）
+### 5.1 更新部署模板 YAML 与安装指引（需已获用户确认）
 
 1. 更新对应版本目录的 `deploy/version/<dir>/args.json` 中 `"fastgpt": "${tag_name}"`（若有伴生镜像同步升级，一并更新对应 tag）以及 `deploy/README.md` 版本表。
-2. 在仓库根目录执行生成脚本：
+2. 当 `deploy/version/main/args.json` 切换到新的主稳定次版本（如 `4.17 -> 4.18`）时，同步核查并更新以下版本目录指引，避免安装器文案或文档指向旧版本：
+   - `document/public/deploy/install.sh` 中 `get_version_label` 对 `main` 的展示文案（统一保持如 `当前稳定版 (main)`）；
+   - `document/public/deploy/SKILL.md` 及中英文故障排查 FAQ（`document/content/self-host/troubleshooting/faq.{mdx,en.mdx}`）中各版本目录的对应说明。
+3. 在仓库根目录执行生成脚本：
    ```bash
    node deploy/init.mjs
    ```
-3. **强制防退化检查（必做）**：
+4. **强制防退化检查（必做）**：
    - 检查 `git diff deploy/dev/`：当 `main` 处于下一版本开发阶段（例如 `deploy/dev/` 中的沙箱、OpenSandbox 等镜像版本高于 `deploy/version/main/args.json`）时，`node deploy/init.mjs` 可能将 `deploy/dev/docker-compose*.yml` 意外降级回 `args.json` 版本。**如出现非预期降级，必须执行 `git checkout -- deploy/dev/` 还原 `deploy/dev/`！**
-   - 检查目标部署目录无残留旧主版本号，且每个 `document/public/deploy/docker/<dir>/{cn,global}/docker-compose.*.yml` 仅包含预期镜像版本变更：
+   - 检查目标部署目录无残留旧主版本号，且每个 `document/public/deploy/docker/<dir>/{cn,global}/docker-compose.*.yml` 仅包含预期镜像版本变更，同时运行 `bash -n document/public/deploy/install.sh` 校验安装脚本语法：
      ```bash
      git diff --stat
      git grep -n "${prev_tag}" -- "deploy/version/${dir}" "document/public/deploy/docker/${dir}" || true
+     bash -n document/public/deploy/install.sh
      ```
 
 ### 5.2 定稿中英文发布文档
 
 1. 更新 `document/content/self-host/upgrading/<X-Y>/<XYZ>.mdx` 与 `<XYZ>.en.mdx`：
-   - Frontmatter 中将 `sidebarTag: 开发中` / `sidebarTag: In dev`（或 `upgradeTags` 中的开发状态项）替换为 `releaseTime: 'YYYY-MM-DD'`；
-   - 更新 `description` 以准确概括本版本主要变化；
-   - 按第 6 节标准格式填写或核对 `### 镜像更新` / `### Image updates`；
+   - Frontmatter 中将 `sidebarTag: 开发中` / `sidebarTag: In dev`（或 `upgradeTags` 中的开发状态项）替换为 `releaseTime: 'YYYY-MM-DD'`，并保留/补齐对应的 `upgradeTags`（如中文 `配置变更`/`升级脚本`，英文 `CONFIG`/`MIGRATION`）；
+   - 更新 `description` 以准确概括本版本主要变化，**英文版 `description` 长度须严格控制在 `60–160` 字符之间**（中文 `>= 20` 字符），满足 `document/script/checkNavigation.mjs` 校验规则；
+   - 按第 7 节标准格式填写或核对 `### 镜像更新` / `### Image updates`；
    - 确认同目录 `meta.json` / `meta.en.json` 已包含该版本页且中英文一致。
 2. 正常执行 `git commit` 触发 `lint-staged`（自动运行 `textlint`、`prettier`、`checkDocRefs`、`initDocTime` 等校验；若无 TTY 导致 GPG 签名失败，允许仅加 `-c commit.gpgsign=false`，仍严禁 `--no-verify`）。
 3. 提交后再执行一次 `pnpm -C ./document run initDocTime`；若 `document/data/doc-last-modified.json` 仍有时间戳变化，将其加入并 `git commit --amend --no-edit`，确保文档时间与最终 commit 一致。
 
 ### 5.3 推送并创建新版本 PR（目标 `upstream/main`）
 
-1. 核对 `git diff --stat upstream/main..HEAD` 仅包含本次发布相关的部署文件、中英文版本文档及文档生成元数据，无无关改动。
+1. 核对 `git diff --stat upstream/main..HEAD` 仅包含本次发布相关的部署文件、安装指引、中英文版本文档及文档生成元数据，无无关改动。
 2. 推送至 `origin` 并向 `labring/FastGPT` 的 `main` 创建 PR（标题：`docs: publish ${tag_name} release notes and update deployment templates`）。
 3. PR 描述必须包含：
    - GitHub Release 链接；
-   - 变更摘要（部署模板目录、是否保留 `deploy/dev/`、文档更新项与 `releaseTime`）；
-   - **`Release FastGPT` 与 `Release FastGPT-pro` 构建任务链接，并提醒待两个镜像推送完成后再合入本 PR**（防止用户在镜像构建完成前从 `main` 拉取部署模板时遇到 `manifest unknown`）。除非用户明确要求立即合入，否则保持 PR 处于待合入状态。
+   - 变更摘要（部署模板目录、是否保留 `deploy/dev/`、安装器/FAQ 同步、文档更新项与 `releaseTime`）；
+   - **`Release FastGPT` 与 `Release FastGPT-pro` 已构建成功的任务链接**。除非用户明确要求立即合入，否则保持 PR 待审/待合入状态。
 
-## 6. 标准模板（强约束）
+## 6. 测试环境全模板部署与实际运行验收
 
-### 6.1 镜像更新格式规范
+镜像推仓成功并生成新版本部署模板后，联动调用 `$release-deploy-test` 在测试主机（默认 `unbuntu26-dev`）执行发版后部署验收：
+
+1. **执行与推理模型优先策略**：在具备模型选择权的任务/验证链路中，优先选用 **Gemini 4 Hydrogen (High)**（`gemini4h high` 或可用高推理档位模型）进行验收与对话测试。
+2. **逐一验证全部部署模板**：覆盖 `document/public/deploy/docker/<dir>/` 下的每一个向量库模板（`pg`、`milvus`、`oceanbase`、`seekdb`、`opengauss`、`zilliz`，同步校验 `cn`/`global` 语法与镜像拉取；其中外部托管型 `zilliz` 无本地容器时，未提供远端凭证须至少完成 Compose 语法与除向量库外服务的校验并如实标注受限项）：
+   - 每个可本地拉起的模板均须验证隔离启动、服务健康检查、MongoDB 副本集与对应向量库就绪、核心接口/写入检索与升级任务状态；
+   - 串行切换不同模板时及时清理中间模板产生的隔离容器与卷，避免端口与内存争抢，最后保留主推模板（默认 `pg`）环境供用户复核（遵循 `$release-deploy-test` 绝不自动清理最终保留环境的铁律）。
+3. **实际运行链路 UI 验收与报告交付**：至少对主推模板（并按需扩展至其他关键模板）通过 `ego-browser` 完成中文全链路实际操作验收（登录激活 → 模型配置与连通性测试 → 知识库上传解析与检索 → 应用创建/调试预览/发布 → 独立对话与免登录分享链接验证），生成带截图的离线 HTML 测试报告交付用户。
+
+## 7. 标准模板（强约束）
+
+### 7.1 镜像更新格式规范
 
 由于国内与海外部署使用的镜像仓库域名不同，**禁止**在镜像更新条目中写死 `ghcr.io/...` 完整地址，统一采用与历史版本一致的 `镜像 tag` 格式；同时**不要在发布文档与 GitHub Release 中列出 `fastgpt-pro`（商业版）镜像**（商业版镜像 tag 会附带随机后缀发布）。
 
@@ -203,48 +229,55 @@ $release-version v4.17.6
 - Update the fastgpt-app (FastGPT main service) image tag to vX.Y.Z.
 ```
 
-### 6.2 GitHub Release 正文模板
+### 7.2 GitHub Release 正文模板
 
-按实际涉及项保留章节（无内容的章节直接省略，不写空章节）：
+前置升级指南保持精简并给出文档链接；功能清单与贡献者清单必须完整（无内容的章节可省略）：
 
 ```markdown
 ## 升级指南
+
+> 完整升级说明与配置细节请见：[V X.Y.Z 更新说明](https://doc.fastgpt.cn/docs/self-host/upgrading/<X-Y>/<XYZ>)
 
 ### 镜像更新
 
 - 更新 fastgpt-app（FastGPT 主服务）镜像 tag: vX.Y.Z
 
-### 配置说明
+### 重要与配置说明
 
-（涉及环境变量、代理、端口或运行时前提时填写；无变更时可简述无需新增环境变量或升级脚本）
+（简明列出关键兼容变更、必填环境变量或停机前提；无变更时写明无需新增环境变量或升级脚本）
 
 ### 升级脚本
 
-（仅当存在新增或调整的迁移脚本时保留，明确区分自动执行与手动触发）
+（简明区分自动执行与手动触发清单；无新增脚本时省略）
 
-## 安全修复
+## 🚀 新增
 
-（按需保留）
+（从版本中文文档完整写入，相对链接转为绝对地址）
 
-## 🚀 新增内容
+## ⚙️ 优化
 
-（按需保留）
-
-## ⚡ 优化
-
-（按需保留）
+（从版本中文文档完整写入，相对链接转为绝对地址）
 
 ## 🐛 修复
 
-1. ...
+（从版本中文文档完整写入，相对链接转为绝对地址）
+
+## What's Changed
+
+（由 GitHub `releases/generate-notes` 自动生成，完整保留所有 PR 与 `@author` 提及）
+
+## New Contributors
+
+（由 GitHub `releases/generate-notes` 自动生成，完整保留所有首次贡献者 `@` 提及）
 
 **Full Changelog**: https://github.com/labring/FastGPT/compare/vPREV...vX.Y.Z
 ```
 
-## 7. 交付输出要求
+## 8. 交付输出要求
 
 完成后简洁汇报以下信息：
 
 1. **发布前核查结论**：Pro 联动 PR 与子模块 SHA、伴生镜像与升级脚本核查结果。
-2. **发版产出链接**：版本号 Bump PR、`Release vX.Y.Z` 链接、`Release FastGPT` / `Release FastGPT-pro` 构建链接。
-3. **主干更新 PR**：面向 `main` 的文档与部署模板 PR 链接及改动清单，提示待镜像构建完成后合入。
+2. **发版产出链接**：版本号 Bump PR、`Release vX.Y.Z` 链接、`Release FastGPT` / `Release FastGPT-pro` 已成功的构建链接。
+3. **主干更新 PR**：面向 `main` 的文档与部署模板 PR 链接及改动清单。
+4. **测试环境部署验收**：各部署模板验证结果、实际运行 UI 验收 HTML 报告及保留测试环境访问信息。
