@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { OpenApiDomainDTO, OpenApiRepository } from '@fastgpt/dal/db/repos/openApi/repo.type';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 
@@ -6,7 +7,7 @@ import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 vi.hoisted(() => vi.resetModules());
 
 const fixture = vi.hoisted(() => ({
-  records: [] as Record<string, any>[],
+  records: [] as OpenApiDomainDTO[],
   authorized: true,
   touched: [] as string[]
 }));
@@ -24,22 +25,45 @@ vi.mock('@fastgpt/service/support/permission/user/auth', () => ({
   }
 }));
 vi.mock('@fastgpt/service/support/permission/app/auth', () => ({ authAppByTmbId: vi.fn() }));
-vi.mock('@fastgpt/service/support/openapi/schema', () => ({
-  MongoOpenApi: {
-    countDocuments: async () => fixture.records.length,
-    create: async (input: Record<string, unknown>) => {
-      const record = { ...input, _id: `owned-key-${fixture.records.length}`, usagePoints: 0 };
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  const overrides: Partial<OpenApiRepository> = {
+    countForCreateQuota: async () => fixture.records.length,
+    create: async ({ data }) => {
+      const record: OpenApiDomainDTO = {
+        _id: `owned-key-${fixture.records.length}`,
+        teamId: data.teamId,
+        tmbId: data.tmbId,
+        apiKey: data.apiKey,
+        type: data.type,
+        createTime: data.createTime ?? new Date(),
+        lastUsedTime: data.lastUsedTime,
+        appId: data.appId,
+        tagIds: data.tagIds ?? [],
+        authProxy: data.authProxy ?? false,
+        disabled: data.disabled ?? false,
+        name: data.name ?? 'Api Key',
+        usagePoints: data.usagePoints ?? 0
+      };
       fixture.records.push(record);
       return record;
     },
-    findOne: ({ apiKey }: { apiKey: string }) => ({
-      lean: async () => fixture.records.find((record) => record.apiKey === apiKey) ?? null
-    }),
-    findByIdAndUpdate: async (id: string) => {
+    findByApiKey: async ({ apiKey }) =>
+      fixture.records.find((record) => record.apiKey === apiKey) ?? null,
+    touchLastUsedTime: async ({ id }) => {
       fixture.touched.push(id);
+      return true;
     }
-  }
-}));
+  };
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'OpenApiRepository',
+    overrides
+  });
+});
 vi.mock('@fastgpt/service/core/app/schema', () => ({ MongoApp: {} }));
 vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
   MongoTeam: { exists: vi.fn(async () => ({ _id: 'team-owned' })) }

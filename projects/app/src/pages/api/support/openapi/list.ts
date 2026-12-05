@@ -1,4 +1,6 @@
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import type { OpenApiDomainDTO } from '@fastgpt/dal/db/repos/openApi/repo.type';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
@@ -13,11 +15,7 @@ import {
 } from '@fastgpt/global/openapi/support/openapi/api';
 import type { OpenApiSchema } from '@fastgpt/global/support/openapi/type';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import {
-  getOpenApiTypeFilter,
-  getOpenApiAppIdFilter,
-  resolveApiKeyScope
-} from '@fastgpt/service/support/openapi/utils';
+import { resolveApiKeyScope } from '@fastgpt/service/support/openapi/utils';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { getTeamMemberMap } from '@fastgpt/service/support/user/team/utils';
@@ -82,7 +80,7 @@ const sortOpenApiList = ({
     return String(b._id).localeCompare(String(a._id));
   });
 
-const filterOpenApiListByKeyword = (list: OpenApiSchema[], keyword?: string) => {
+const filterOpenApiListByKeyword = (list: OpenApiDomainDTO[], keyword?: string) => {
   if (!keyword) {
     return list;
   }
@@ -120,22 +118,14 @@ async function handler(
   if (type === ApiKeyTypeEnum.app) {
     await authAppByTmbId({ tmbId, appId: appId!, per: ManagePermissionVal });
   }
-  const findResponse = await MongoOpenApi.find({
+  const rawList = await injectRepo(OpenApiRepoToken).listForManage({
     teamId,
-    ...getOpenApiTypeFilter(type),
-    ...(type === ApiKeyTypeEnum.app ? getOpenApiAppIdFilter([appId!]) : { tmbId }),
-    ...(tags && tags.length > 0
-      ? {
-          tagIds: {
-            $all: tags
-          }
-        }
-      : {})
-  })
-    .sort({ _id: -1 })
-    .lean();
+    type,
+    ...(type === ApiKeyTypeEnum.app ? { appId: appId! } : { tmbId }),
+    tags
+  });
 
-  const openApis = filterOpenApiListByKeyword(findResponse as OpenApiSchema[], keyword);
+  const openApis = filterOpenApiListByKeyword(rawList, keyword);
   const [tagMap, members] = await Promise.all([
     openApiTagService.getTagMap({
       teamId,

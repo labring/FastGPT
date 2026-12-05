@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
+import type { OpenApiRepository } from '@fastgpt/dal/db/repos/openApi/repo.type';
 import type { TeamAuditRepository } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
 
 const mocks = vi.hoisted(() => ({
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   deleteEvaluations: vi.fn(),
   deleteTeamImages: vi.fn(),
   deleteMany: vi.fn(),
+  deleteOpenApiByTeam: vi.fn<OpenApiRepository['deleteByTeam']>(),
   deleteMcpByTeam: vi.fn<McpKeyRepository['deleteByTeam']>(),
   deleteTeamAuditByTeam: vi.fn<TeamAuditRepository['deleteByTeam']>(),
   countApps: vi.fn(),
@@ -51,10 +53,6 @@ vi.mock('@fastgpt/service/core/dataset/schema', () => ({
   MongoDataset: { countDocuments: mocks.countDatasets }
 }));
 
-vi.mock('@fastgpt/service/support/openapi/schema', () => ({
-  MongoOpenApi: { deleteMany: mocks.deleteMany }
-}));
-
 vi.mock('@fastgpt/service/core/chat/setting/schema', () => ({
   MongoChatSetting: { deleteMany: mocks.deleteMany }
 }));
@@ -76,6 +74,9 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   return {
     ...actual,
     injectRepo: (token: Parameters<typeof actual.injectRepo>[0]) => {
+      if (token.name === 'OpenApiRepository') {
+        return { deleteByTeam: mocks.deleteOpenApiByTeam };
+      }
       if (token.name === 'McpKeyRepository') {
         return { deleteByTeam: mocks.deleteMcpByTeam };
       }
@@ -119,6 +120,7 @@ describe('teamDeleteProcessor failure logging', () => {
     mocks.deleteEvaluations.mockResolvedValue(undefined);
     mocks.deleteTeamImages.mockResolvedValue(0);
     mocks.deleteMany.mockResolvedValue(undefined);
+    mocks.deleteOpenApiByTeam.mockResolvedValue(0);
     mocks.deleteMcpByTeam.mockResolvedValue(0);
     mocks.deleteTeamAuditByTeam.mockResolvedValue(0);
     mocks.countApps.mockResolvedValue(1);
@@ -133,6 +135,7 @@ describe('teamDeleteProcessor failure logging', () => {
     );
 
     expect(mocks.deleteTeamImages).toHaveBeenCalledWith({ teamId: 'team-1' });
+    expect(mocks.deleteOpenApiByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.deleteMcpByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.deleteTeamAuditByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.loggerInfo).toHaveBeenCalledWith('Team delete started', { teamId: 'team-1' });

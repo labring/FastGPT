@@ -11,9 +11,9 @@ import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/constants';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
+import { createOpenApiKeys } from '@test/utils/openApiFixture';
 import { TokenName } from '@fastgpt/service/support/permission/auth/common';
 import * as sessionService from '@fastgpt/service/support/user/session';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
@@ -88,7 +88,7 @@ describe('GET /api/support/user/account/whoami', () => {
       type: AppTypeEnum.simple
     });
 
-    await MongoOpenApi.create([
+    await createOpenApiKeys([
       {
         teamId: owner.teamId,
         tmbId: owner.tmbId,
@@ -176,7 +176,7 @@ describe('GET /api/support/user/account/whoami', () => {
       type: AppTypeEnum.simple
     });
 
-    await MongoOpenApi.create([
+    await createOpenApiKeys([
       {
         teamId: owner.teamId,
         tmbId: owner.tmbId,

@@ -1,7 +1,9 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { OpenApiTagRepoToken } from '@fastgpt/dal/db/repos/openApiTag/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { OpenApiTagType } from '@fastgpt/global/openapi/support/openapi/tag';
-import { countPersonalOpenApiKeysByTagIds, unbindTagFromPersonalOpenApis } from '../service';
 import { openApiTagService } from './service';
 
 /** 返回当前成员的 API Key 标签列表，可选统计绑定 Key 数量。 */
@@ -21,14 +23,32 @@ export const listOpenApiTags = ({
   openApiTagService.listTags({
     teamId,
     tmbId,
-    ...(withKeyCount ? { countKeysByTagIds: countPersonalOpenApiKeysByTagIds } : {}),
+    ...(withKeyCount
+      ? {
+          countKeysByTagIds: async ({
+            teamId: queryTeamId,
+            tmbId: queryTmbId,
+            tagIds,
+            tx: countTx
+          }) => {
+            const counts = await injectRepo(OpenApiRepoToken).countPersonalKeysByTagIds({
+              teamId: queryTeamId,
+              tmbId: queryTmbId,
+              tagIds,
+              tx: countTx,
+              useReadReplica
+            });
+            return new Map(counts.map((item) => [item.tagId, item.count]));
+          }
+        }
+      : {}),
     tx,
     useReadReplica
   });
 
 /**
  * 删除当前成员的标签并解绑其名下的个人 API Key。
- * 外部传入 `tx` 时直接复用；未传入时在编排层开启 Mongo 事务，确保删除与解绑原子提交或回滚。
+ * 外部传入 `tx` 时直接复用；未传入时在编排层按涉及仓储开启事务，确保删除与解绑原子提交或回滚。
  */
 export const deleteOpenApiTag = ({
   teamId,
@@ -46,7 +66,19 @@ export const deleteOpenApiTag = ({
       teamId,
       tmbId,
       tagId,
-      unbindFromOpenApis: unbindTagFromPersonalOpenApis,
+      unbindFromOpenApis: async ({
+        teamId: unbindTeamId,
+        tmbId: unbindTmbId,
+        tagId: unbindTagId,
+        tx: unbindTx
+      }) => {
+        await injectRepo(OpenApiRepoToken).unbindTagFromPersonalKeys({
+          teamId: unbindTeamId,
+          tmbId: unbindTmbId,
+          tagId: unbindTagId,
+          tx: unbindTx
+        });
+      },
       tx: activeTx
     });
 
@@ -54,7 +86,7 @@ export const deleteOpenApiTag = ({
     return execute(tx);
   }
 
-  // Phase 1A 仅操作 Mongo-only openApiTag 仓储与存量 MongoOpenApi，显式指定 mongo 方言以兼容混合模式；
-  // Phase 1B 补齐 oceanbase 实现后切回默认主方言事务。
-  return runInTransaction(execute, { dialect: 'mongo' });
+  return runInTransaction(execute, {
+    repos: [OpenApiTagRepoToken, OpenApiRepoToken]
+  });
 };
