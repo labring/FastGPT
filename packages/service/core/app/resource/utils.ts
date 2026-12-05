@@ -53,6 +53,16 @@ const getEntityId = (value: unknown, specificKey?: string) =>
 /** 资源快照统一按 type + id 去重。 */
 export const getAppResourceKey = (resource: AppResource) => `${resource.type}:${resource.id}`;
 
+/** 从应用资源快照读取规范化后的稳定模型 ID。 */
+export const getAppResourceModelIds = (resources: AppResourcesType | undefined): string[] =>
+  Array.isArray(resources)
+    ? resources.flatMap((resource) =>
+        resource?.type === 'model' && typeof resource.id === 'string'
+          ? [normalizeEntityId(resource.id)]
+          : []
+      )
+    : [];
+
 /** 判断资源快照是否声明了指定资源。 */
 export const hasAppResource = ({
   resources,
