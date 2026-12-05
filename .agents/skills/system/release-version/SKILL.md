@@ -31,11 +31,16 @@ $release-version v4.17.6
      ```
    - **维护补丁版**（如 `v4.17.6`）：若远端已存在 `upstream/vX.Y.x`，目标发布分支为 `vX.Y.x`。
    - **新次版本**（如 `v4.18.0`）：若尚无 `upstream/vX.Y.x`，需先向用户确认是从 `upstream/main` 切出新维护分支 `vX.Y.x` 还是直接以 `main` 发布。
-3. **定位上一正式版本**：按语义版本顺序查找低于 `vX.Y.Z` 的最近正式发布 tag `prev_tag`（排除 `alpha` / `beta` / `rc` 等预发布 tag），确认远端尚不存在 `refs/tags/${tag_name}`：
+3. **定位上一正式版本**：在目标发布提交 `upstream/${target_branch}` 的可达历史中，按语义版本筛选严格低于 `vX.Y.Z` 且满足正式版格式（`^v[0-9]+\.[0-9]+\.[0-9]+$`，排除 `alpha` / `beta` / `rc` 等预发布 tag）的最近正式发布 tag 作为唯一基线 `prev_tag`，供第 2 节提交审计、Pro 子模块比对与第 4 节 `releases/generate-notes` 统一复用：
    ```bash
+   prev_tag=$(
+     git tag --merged "upstream/${target_branch}" --sort=-v:refname \
+       | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+       | awk -v cur="${tag_name}" '$0 != cur { print; exit }'
+   )
    git ls-remote --tags upstream "refs/tags/${tag_name}"
    ```
-   若目标 tag 已存在，立即停止并报告，不得覆盖历史 tag。
+   （若目标发布分支已包含更高版本或需与 `deploy/version/<dir>/args.json` 当前线上镜像对比残留旧版本，部署目录残留检索以更新前 `args.json` 的 `tags.fastgpt` 为准；若远端已存在 `refs/tags/${tag_name}`，立即停止并报告，不得覆盖历史 tag。）
 4. **确认部署 YAML 修改授权**：遵守 `AGENTS.md`，修改任何部署相关 `.yml` / `.yaml` 文件前必须获得用户明确确认。若用户发起本次发布时尚未授权修改部署 YAML，在阶段四编辑 `deploy/` 前先向用户确认。
 
 ## 2. 发布前全项核查（Pre-flight Audit）
@@ -126,8 +131,8 @@ $release-version v4.17.6
 
 1. 按第 7 节的 **GitHub Release 模板** 生成发布说明：
    - 前置「升级指南」（含 `### 镜像更新`、`### 重要与配置说明`、`### 升级脚本`）保持精简并链接至完整产品文档；严禁在「镜像更新」中写成带固定仓库域名的格式，也不列出带随机后缀的 `fastgpt-pro`。
-   - **完整写入功能清单**：从版本中文文档完整纳入 `## 🚀 新增`、`## ⚙️ 优化`、`## 🐛 修复`（将文档站相对链接转为 `https://doc.fastgpt.cn/docs/...` 绝对地址）。
-   - **必须附带完整贡献者清单**：通过 GitHub `releases/generate-notes` 接口生成 `## What's Changed`（含 PR 作者 `@` 提及）、`## New Contributors`（首次贡献者 `@` 提及）与 `Full Changelog`：
+   - **完整写入功能清单**：从版本中文文档完整纳入 `## 🚀 新增`、`## ⚙️ 优化`、`## 🔒 安全修复`（若有）与 `## 🐛 修复`（将文档站相对链接转为 `https://doc.fastgpt.cn/docs/...` 绝对地址）。
+   - **必须附带完整贡献者清单**：直接复用第 1 节确定的可达正式版基线 `prev_tag`，通过 GitHub `releases/generate-notes` 接口生成 `## What's Changed`（含 PR 作者 `@` 提及）、`## New Contributors`（首次贡献者 `@` 提及）与 `Full Changelog`：
      ```bash
      gh api repos/labring/FastGPT/releases/generate-notes \
        -f tag_name="${tag_name}" \
@@ -135,7 +140,7 @@ $release-version v4.17.6
        -f previous_tag_name="${prev_tag}" \
        --jq '.body'
      ```
-     （`previous_tag_name` 必须取目标发布分支上**最近一个可达的正式发布 tag**，通过 `git describe --tags --abbrev=0 --match 'v*' "upstream/${target_branch}^"` 确定——例如从 `main` 切出的 `v4.18.0` 应对比主线分叉前最后一个可达 tag `v4.17.3`，而非跨过已发补丁的 `v4.17.0` 或仅存在于 `v4.17.x` 维护分支上的 `v4.17.4`–`v4.17.7`；若正文与贡献者清单合并后超过 GitHub 125,000 字符上限，可省略末段「🛠️ 代码优化」以保全完整功能清单与贡献者清单。）
+     （若正文与贡献者清单合并后超过 GitHub 125,000 字符上限，可省略末段「🛠️ 代码优化」以保全完整功能清单与贡献者清单。）
 2. 基于 `upstream/${target_branch}` 创建正式 GitHub Release（自动创建并推送 tag `${tag_name}`）：
    ```bash
    gh release create "${tag_name}" \
@@ -169,10 +174,10 @@ $release-version v4.17.6
    ```
 4. **强制防退化检查（必做）**：
    - 检查 `git diff deploy/dev/`：当 `main` 处于下一版本开发阶段（例如 `deploy/dev/` 中的沙箱、OpenSandbox 等镜像版本高于 `deploy/version/main/args.json`）时，`node deploy/init.mjs` 可能将 `deploy/dev/docker-compose*.yml` 意外降级回 `args.json` 版本。**如出现非预期降级，必须执行 `git checkout -- deploy/dev/` 还原 `deploy/dev/`！**
-   - 检查目标部署目录无残留旧主版本号，且每个 `document/public/deploy/docker/<dir>/{cn,global}/docker-compose.*.yml` 仅包含预期镜像版本变更，同时运行 `bash -n document/public/deploy/install.sh` 校验安装脚本语法：
+   - 检查目标部署目录无残留更新前主版本号（读取更新前 `deploy/version/<dir>/args.json` 的 `tags.fastgpt` 作为 `prev_deploy_tag`），且每个 `document/public/deploy/docker/<dir>/{cn,global}/docker-compose.*.yml` 仅包含预期镜像版本变更，同时运行 `bash -n document/public/deploy/install.sh` 校验安装脚本语法：
      ```bash
      git diff --stat
-     git grep -n "${prev_tag}" -- "deploy/version/${dir}" "document/public/deploy/docker/${dir}" || true
+     git grep -n "${prev_deploy_tag}" -- "deploy/version/${dir}" "document/public/deploy/docker/${dir}" || true
      bash -n document/public/deploy/install.sh
      ```
 
@@ -202,7 +207,7 @@ $release-version v4.17.6
 1. **执行与推理模型优先策略**：在具备模型选择权的任务/验证链路中，优先选用 **Gemini 4 Hydrogen (High)**（`gemini4h high` 或可用高推理档位模型）进行验收与对话测试。
 2. **逐一验证全部部署模板**：覆盖 `document/public/deploy/docker/<dir>/` 下的每一个向量库模板（`pg`、`milvus`、`oceanbase`、`seekdb`、`opengauss`、`zilliz`，同步校验 `cn`/`global` 语法与镜像拉取；其中外部托管型 `zilliz` 无本地容器时，未提供远端凭证须至少完成 Compose 语法与除向量库外服务的校验并如实标注受限项）：
    - 每个可本地拉起的模板均须验证隔离启动、服务健康检查、MongoDB 副本集与对应向量库就绪、核心接口/写入检索与升级任务状态；
-   - 串行切换不同模板时及时清理中间模板产生的隔离容器与卷，避免端口与内存争抢，最后保留主推模板（默认 `pg`）环境供用户复核（遵循 `$release-deploy-test` 绝不自动清理最终保留环境的铁律）。
+   - 串行切换不同模板时：已验证通过的中间模板可在执行多模板批量验收授权下即时清理其隔离容器与卷以释放固定端口和内存；若某一模板验证失败，应保留失败日志或现场定位根因后再清理；最后保留主推模板（默认 `pg`）环境持续运行供用户复核（遵循 `$release-deploy-test` 绝不自动清理最终保留环境的铁律）。
 3. **实际运行链路 UI 验收与报告交付**：至少对主推模板（并按需扩展至其他关键模板）通过 `ego-browser` 完成中文全链路实际操作验收（登录激活 → 模型配置与连通性测试 → 知识库上传解析与检索 → 应用创建/调试预览/发布 → 独立对话与免登录分享链接验证），生成带截图的离线 HTML 测试报告交付用户。
 
 ## 7. 标准模板（强约束）
@@ -257,6 +262,10 @@ $release-version v4.17.6
 ## ⚙️ 优化
 
 （从版本中文文档完整写入，相对链接转为绝对地址）
+
+## 🔒 安全修复
+
+（可选：若版本中文文档包含独立安全修复章节，完整写入并转换相对链接；无内容时省略）
 
 ## 🐛 修复
 
