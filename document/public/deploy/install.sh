@@ -934,6 +934,8 @@ randomize_compose_credentials() {
     replace_text "'-p', 'mypassword'" "'-p', '$mongo_password'"
     replace_text "'mypassword'," "'$mongo_password',"
     replace_text " mongo -u myusername -p mypassword " " mongo -u myusername -p $mongo_password "
+    replace_text " mongosh --quiet -u myusername -p mypassword " " mongosh --quiet -u myusername -p $mongo_password "
+    replace_text " mongosh -u myusername -p mypassword " " mongosh -u myusername -p $mongo_password "
 
     # Redis 密码需要同时改连接串、启动命令和健康检查。
     replace_text "redis://default:mypassword@fastgpt-redis:6379" "redis://default:$redis_password@fastgpt-redis:6379"
@@ -941,9 +943,11 @@ randomize_compose_credentials() {
     replace_text "'redis-cli', '-a', 'mypassword', 'ping'" "'redis-cli', '-a', '$redis_password', 'ping'"
     replace_text '"redis-cli", "-a", "mypassword", "ping"' "\"redis-cli\", \"-a\", \"$redis_password\", \"ping\""
 
-    # 本地旧版 Compose 可能使用 FastGPT 自带 MinIO。用户名保持 minioadmin 便于识别和登录控制台，只随机化密钥。
+    # 本地旧版 Compose 或 Milvus 自带对象存储：用户名保持 minioadmin 便于识别，只随机化密钥。
     replace_text "STORAGE_SECRET_ACCESS_KEY: minioadmin" "STORAGE_SECRET_ACCESS_KEY: $minio_password"
     replace_text "MINIO_SECRET_KEY: minioadmin" "MINIO_SECRET_KEY: $minio_password"
+    replace_text "RUSTFS_SECRET_KEY: minioadmin" "RUSTFS_SECRET_KEY: $minio_password"
+    replace_text "MINIO_SECRET_ACCESS_KEY: minioadmin" "MINIO_SECRET_ACCESS_KEY: $minio_password"
     replace_text "- MINIO_ROOT_PASSWORD=minioadmin" "- MINIO_ROOT_PASSWORD=$minio_password"
 
     # main 模板使用 FastGPT 自带 RustFS（S3 兼容）。RustFS 官方建议 Access Key 和 Secret Key 都不要保留 rustfsadmin。
