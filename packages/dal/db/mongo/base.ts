@@ -18,6 +18,7 @@ import {
 import { RepositoryBase } from '../base';
 import {
   DbConfigurationError,
+  DbError,
   DbTransactionConflictError,
   DbTransactionOutcomeUnknownError,
   DbUniqueConflictError,
@@ -339,6 +340,12 @@ const isMongoTimeoutError = (error: unknown): boolean =>
       ('codeName' in node && node.codeName === 'MaxTimeMSExpired')
   );
 
+const createMongoTransactionTimeoutError = (timeoutMs: number, phase: string): DbError =>
+  new DbError({
+    message: `MongoDB transaction timed out after ${timeoutMs}ms (${phase})`,
+    code: 'DB_OPERATION_FAILED'
+  });
+
 /** 构建基于 Mongoose 连接的 `DbTransactionRunner`，供应用启动入口注入 `configureDbRuntime`。 */
 export const createMongoTransactionRunner = ({
   getMainClient,
@@ -355,16 +362,29 @@ export const createMongoTransactionRunner = ({
 
     const session = await client.startSession();
     try {
+      const deadline = Date.now() + timeoutMs;
       let txResult!: Awaited<ReturnType<typeof execute>>;
       let executeCompleted = false;
       try {
+        // 不能向 session.withTransaction 传 CSOT timeoutMS：mongodb@6.20.0 的 AbstractCursor.cursorInit
+        // 仅按 cursorOptions.timeoutMS 设置 omitMaxTimeMS，导致事务内任何超过 101 条触发 getMore 的查询
+        // 被注入 maxTimeMS 并被 MongoDB 服务端以 "cannot set maxTimeMS on getMore command for a non-awaitData cursor" 拒绝。
+        // 因此通过 maxCommitTimeMS 约束提交阶段，并在每次回调执行前后显式校验整事务 timeoutMs 截止时间：
+        // - 提交前超期直接抛非 MongoError，驱动立刻 abortTransaction 回滚且不再按默认 120s 空转重试；
+        // - 提交阶段超时由 catch 分支按 executeCompleted === true 归一化为 DbTransactionOutcomeUnknownError。
         await session.withTransaction(
           async () => {
             executeCompleted = false;
+            if (Date.now() >= deadline) {
+              throw createMongoTransactionTimeoutError(timeoutMs, 'before attempt');
+            }
             txResult = await execute(session);
+            if (Date.now() >= deadline) {
+              throw createMongoTransactionTimeoutError(timeoutMs, 'before commit');
+            }
             executeCompleted = true;
           },
-          { timeoutMS: timeoutMs }
+          { maxCommitTimeMS: timeoutMs }
         );
       } catch (error) {
         // 业务回调已执行完毕并在 commitTransaction 阶段超时时，服务端提交结果不可判定，

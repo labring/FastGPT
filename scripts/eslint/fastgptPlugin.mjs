@@ -27,7 +27,7 @@ const getTsParser = () => {
 };
 
 const DAL_PRIVATE_BOUNDARY_MESSAGE =
-  '禁止越界导入 DAL 私有实现（repos/*/mongo|oceanbase|_catalog 或业务层直连 db/mongo|oceanbase），请改用公开的 .../repo 或 .../repo.type。';
+  '禁止越界导入 DAL 私有实现（repos/*/mongo|oceanbase|_catalog|_shared、业务层直连 db/mongo|oceanbase 或生产代码导入 testing/*），请改用公开的 .../repo 或 .../repo.type。';
 
 const NATIVE_TITLE_BLOCKED_ELEMENTS = new Set([
   'Box',

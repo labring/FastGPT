@@ -807,6 +807,42 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         filePath: path.join(REPO_ROOT, 'packages/dal/test/db/demo.test.ts'),
         code: 'type ClientSession = object;\nexport const fake = {} as ClientSession;\n',
         ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'app instrumentation statically importing @fastgpt/dal/testing/schemaGuard',
+        filePath: path.join(REPO_ROOT, 'projects/app/src/instrumentation-node.ts'),
+        code: "import { verifyMongoCollectionsIndexSync } from '@fastgpt/dal/testing/schemaGuard';\nexport const run = () => verifyMongoCollectionsIndexSync;\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'app instrumentation dynamically importing @fastgpt/dal/testing/schemaGuard',
+        filePath: path.join(REPO_ROOT, 'projects/app/src/instrumentation-node.ts'),
+        code: "export const run = async () => import('@fastgpt/dal/testing/schemaGuard');\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'service dynamically requiring @fastgpt/dal/db/testing',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: "export const run = () => require('@fastgpt/dal/db/testing');\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'DAL db production file importing ../testing/schemaGuard via relative path',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/runtime.ts'),
+        code: "import { discoverDalRepoDomains } from '../testing/schemaGuard';\nexport const run = () => discoverDalRepoDomains;\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'DAL db production file importing ./testing via relative path',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/runtime.ts'),
+        code: "export const run = async () => import('./testing');\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'DAL repo implementation importing ../../../../testing/schemaGuard via deep relative path',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: "import { discoverDalRepoDomains } from '../../../../testing/schemaGuard';\nexport const run = () => discoverDalRepoDomains;\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
       }
     ];
 
@@ -841,6 +877,16 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'service combining single tx write with external fetch, chained Model.findOne().session() without tainting Model, lazy Mongoose Query, named thunk factory in map, distinct typed sessions, and race followed by explicit await op',
         filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
         code: 'type ClientSession = object;\ndeclare const getOtherSession: () => ClientSession;\ndeclare const delay: (ms: number) => Promise<void>;\ndeclare const runMongoSessionTasks: <T>(s: ClientSession | undefined, tasks: readonly (() => Promise<T>)[]) => Promise<T[]>;\ndeclare const Model: { findOne: (f?: object) => { session: (s: unknown) => { lean: () => Promise<unknown> }; lean: () => Promise<unknown> } };\ndeclare const write: (o: { id?: string; session?: ClientSession }) => Promise<void>;\ndeclare const fetchMetadata: () => Promise<string>;\nexport const run = async ({ flag, ids, session }: { flag: boolean; ids: string[]; session?: ClientSession }) => {\n  await Model.findOne().session(session).lean();\n  await Promise.all([Model.findOne({ a: 1 }).lean(), Model.findOne({ b: 2 }).lean()]);\n  const combo = Promise.all([write({ session }), fetchMetadata()]);\n  await combo;\n  await write({ session });\n  const racedOp = write({ session });\n  const racedSeparate = Promise.race([racedOp, delay(10)]);\n  await racedSeparate;\n  await racedOp;\n  await write({ session });\n  const otherSession: ClientSession = getOtherSession();\n  await Promise.all([write({ session }), write({ session: otherSession })]);\n  const makeTask = (id: string) => (id ? () => write({ id, session }) : () => Promise.resolve());\n  const namedTasks = ids.map(makeTask);\n  const inlineTasks = ids.map((id) => () => write({ id, session }));\n  await runMongoSessionTasks(session, namedTasks);\n  await runMongoSessionTasks(session, inlineTasks);\n  const lazyQuery = Model.findOne({ c: 3 }).session(session);\n  await write({ session });\n  await lazyQuery.lean();\n  const p = write({ session });\n  if (flag) {\n    await p;\n  } else {\n    await p;\n  }\n  await write({ session });\n};\n'
+      },
+      {
+        name: 'DAL testing helper importing ../db/testing',
+        filePath: path.join(REPO_ROOT, 'packages/dal/testing/schemaGuard.ts'),
+        code: "import { createMongoTestHarness } from '../db/testing';\nexport const run = () => createMongoTestHarness;\n"
+      },
+      {
+        name: 'Pro schema guard test importing @fastgpt/dal/testing/schemaGuard',
+        filePath: path.join(REPO_ROOT, 'pro/admin/test/dal/db/schema-drift-guard.test.ts'),
+        code: "import { verifyMongoCollectionsIndexSync } from '@fastgpt/dal/testing/schemaGuard';\nexport const run = () => verifyMongoCollectionsIndexSync;\n"
       }
     ];
 

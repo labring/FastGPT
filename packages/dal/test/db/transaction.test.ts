@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineRepoToken } from '@fastgpt/dal/db/container';
 import {
   DbConfigurationError,
+  DbError,
   DbTransactionConflictError,
   DbTransactionOutcomeUnknownError,
   isDbTransactionOutcomeUnknownError,
@@ -354,7 +355,10 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
           },
           { timeoutMs: 150 }
         )
-      ).rejects.toMatchObject({ name: 'MongoOperationTimeoutError' });
+      ).rejects.toMatchObject({
+        code: 'DB_OPERATION_FAILED',
+        message: expect.stringContaining('timed out after 150ms')
+      });
 
       expect(Date.now() - startedAt).toBeLessThan(3000);
       expect(await model.countDocuments({ key: 'slow-before-commit' })).toBe(0);
@@ -363,18 +367,106 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     }
   });
 
-  it('normalizes commit-phase MongoOperationTimeoutError to DbTransactionOutcomeUnknownError without replaying', async () => {
+  it('supports multi-batch getMore cursors (>101 docs) inside real MongoDB runInTransaction without CSOT maxTimeMS rejection', async () => {
+    const col = defineMongoCollection({
+      name: 'tx_cursor_getmore_test',
+      modelName: 'tx_cursor_getmore_test_model',
+      schema: new Schema({ key: String, seq: Number }, { versionKey: false })
+    });
+    const harness = await createMongoTestHarness({ collections: [col] });
+    try {
+      const model = harness.client.model(col.modelName, col.schema, col.name);
+      await model.insertMany(
+        Array.from({ length: 250 }, (_, idx) => ({ key: `item-${idx}`, seq: idx }))
+      );
+
+      // 默认初始批大小为 101，250 条文档必然触发 FindCursor.getMore；验证事务内读写与提交完整生效
+      const countInTx = await runInTransaction(
+        async (tx) => {
+          const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as NonNullable<
+            Parameters<typeof model.create>[1]
+          >['session'];
+          const rows = await model
+            .find({}, { _id: 1, key: 1 }, { session })
+            .sort({ _id: 1 })
+            .lean();
+          await model.create([{ key: 'after-getmore', seq: rows.length }], { session });
+          return rows.length;
+        },
+        { timeoutMs: 10_000 }
+      );
+
+      expect(countInTx).toBe(250);
+      expect(await model.countDocuments({ key: 'after-getmore' })).toBe(1);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('stops TransientTransactionError retries once timeoutMs budget is exhausted and normalizes commit-phase timeout to DbTransactionOutcomeUnknownError without replaying', async () => {
     const harness = await createMongoTestHarness({ collections: [] });
     try {
+      // 1. 驱动 TransientTransactionError 重试超过 timeoutMs 后在下一轮尝试前立即中止，不空转 120s
+      let retryAttempts = 0;
+      const retrySession = await harness.client.startSession();
+      vi.spyOn(retrySession, 'withTransaction').mockImplementation(
+        async (fn, opts?: { maxCommitTimeMS?: number }) => {
+          expect(opts).toEqual({ maxCommitTimeMS: 40 });
+          while (true) {
+            try {
+              return await fn(retrySession);
+            } catch (error) {
+              if (error instanceof DbError) {
+                throw error;
+              }
+              // 模拟驱动对 TransientTransactionError 的重跑循环
+              continue;
+            }
+          }
+        }
+      );
+
+      await closeDbRuntime();
+      configureDbRuntime({
+        dialect: 'mongo',
+        mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt_test',
+        transactionRunner: createMongoTransactionRunner({
+          getMainClient: () => ({
+            startSession: async () => retrySession
+          })
+        })
+      });
+
+      await expect(
+        runInTransaction(
+          async () => {
+            retryAttempts += 1;
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            throw Object.assign(new Error('transient conflict'), {
+              errorLabels: ['TransientTransactionError']
+            });
+          },
+          { timeoutMs: 40 }
+        )
+      ).rejects.toMatchObject({
+        code: 'DB_OPERATION_FAILED',
+        message: expect.stringContaining('before attempt')
+      });
+      expect(retryAttempts).toBe(1);
+
+      // 2. commitTransaction 阶段超时（含 MaxTimeMSExpired code 50 与 MongoOperationTimeoutError）
+      //    均归一化为 DbTransactionOutcomeUnknownError 且禁止外层重放
       let attempts = 0;
       const realSession = await harness.client.startSession();
       const endSessionSpy = vi.spyOn(realSession, 'endSession');
       vi.spyOn(realSession, 'withTransaction').mockImplementation(
-        async (fn, opts?: { timeoutMS?: number }) => {
-          expect(opts).toEqual({ timeoutMS: 10_000 });
+        async (fn, opts?: { maxCommitTimeMS?: number }) => {
+          expect(opts).toEqual({ maxCommitTimeMS: 10_000 });
           await fn(realSession);
-          const commitTimeout = new Error('Client-side timeout during commitTransaction');
-          commitTimeout.name = 'MongoOperationTimeoutError';
+          const commitTimeout = Object.assign(new Error('MaxTimeMSExpired during commit'), {
+            code: 50,
+            codeName: 'MaxTimeMSExpired'
+          });
           throw commitTimeout;
         }
       );

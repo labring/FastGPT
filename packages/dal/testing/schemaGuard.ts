@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { sql, type QueryExecutorProvider } from 'kysely';
 import ts from 'typescript';
 import type { MongoCollectionDefinition } from '../db/mongo/collection';
 import {
@@ -172,15 +173,21 @@ export const verifyMongoCollectionsIndexSync = async (
   }
 };
 
-/** 对给定 OceanBase DDL 清单执行实库幂等建表校验（当提供 `uri` 或 `required` 为 true 时）。 */
+/** 对给定 OceanBase DDL 清单执行实库双轮幂等建表校验（当提供 `uri` 或 `required` 为 true 时）。 */
 export const verifyOceanBaseDdlsIdempotent = async ({
   ddls,
   uri,
-  required = false
+  required = false,
+  createHarness = createOceanBaseTestHarness
 }: {
   ddls: readonly string[];
   uri?: string;
   required?: boolean;
+  createHarness?: (options: {
+    uri: string;
+    tables: readonly string[];
+    ddls: readonly string[];
+  }) => Promise<{ db: QueryExecutorProvider; close: () => Promise<void> }>;
 }): Promise<void> => {
   const trimmedUri = uri?.trim() ?? '';
   if (required && trimmedUri.length === 0) {
@@ -189,12 +196,19 @@ export const verifyOceanBaseDdlsIdempotent = async ({
   if (trimmedUri.length === 0 || ddls.length === 0) {
     return;
   }
-  const harness = await createOceanBaseTestHarness({
+  const harness = await createHarness({
     uri: trimmedUri,
     tables: [],
     ddls
   });
-  await harness.close();
+  try {
+    // 在同一隔离库中按原顺序二次执行全部 DDL，验证幂等性（捕获缺少 IF NOT EXISTS 等二次建表报错）。
+    for (const ddl of ddls) {
+      await sql.raw(ddl).execute(harness.db);
+    }
+  } finally {
+    await harness.close();
+  }
 };
 
 /** 扫描给定源码目录下所有 Mongo Schema 文件，返回仍含 `deprecated: true` 索引墓碑的相对路径清单。 */

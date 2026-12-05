@@ -28,8 +28,13 @@ const NORMALIZED_PRIVATE_DAL_REPO_ALIAS_RE =
 const RESOLVED_PRIVATE_DAL_REPO_PATH_RE =
   /(?:^|\/)(packages\/dal|pro\/admin\/src\/dal)\/db\/repos\/(?:(_catalog|_shared)(?:\/|$)|(.+?)\/(?:mongo|oceanbase)(?:\/|$))/;
 const DAL_KERNEL_BACKEND_ALIAS_RE = /^@fastgpt\/dal\/db\/(?:mongo|oceanbase)(?:\/|$)/;
+const DAL_TESTING_ALIAS_RE = /^@fastgpt\/dal\/(?:db\/)?testing(?:\/|\.[cm]?[jt]sx?$|$)/;
+const RESOLVED_DAL_TESTING_PATH_RE =
+  /(?:^|\/)packages\/dal\/(?:db\/)?testing(?:\/|\.[cm]?[jt]sx?$|$)/;
 const AUTHORIZED_DAL_KERNEL_IMPORTER_RE =
   /(?:^|\/)(?:packages\/dal\/|pro\/admin\/(?:src\/dal\/|test\/)|packages\/service\/common\/(?:db|mongo|vectorDB\/mongo)\/|projects\/app\/src\/migration\/|test\/|[^/]+\.test\.tsx?$)/;
+const AUTHORIZED_DAL_TESTING_IMPORTER_RE =
+  /(?:^|\/)(?:packages\/dal\/(?:db\/testing(?:\.[cm]?[jt]sx?)?|testing\/)|test\/|tests\/|scripts\/test\/|[^/]+\.(?:test|spec|typecheck)\.[cm]?[jt]sx?$)/;
 const DAL_REPO_IMPORTER_RE = /(?:^|\/)(packages\/dal|pro\/admin\/src\/dal)\/db\/repos\/(.+)$/;
 const CORE_CONTRACT_TEST_RE = /(?:^|\/)packages\/dal\/test\/db\/repos\//;
 const PRO_CONTRACT_TEST_RE = /(?:^|\/)pro\/admin\/test\/dal\/db\/repos\//;
@@ -113,6 +118,13 @@ export const isBlockedPrivateDalRepoImport = ({ source, importer }) => {
         return true;
       }
       if (
+        DAL_TESTING_ALIAS_RE.test(normalizedAlias) &&
+        cleanImporter !== undefined &&
+        !AUTHORIZED_DAL_TESTING_IMPORTER_RE.test(cleanImporter)
+      ) {
+        return true;
+      }
+      if (
         DAL_KERNEL_BACKEND_ALIAS_RE.test(normalizedAlias) &&
         cleanImporter !== undefined &&
         !AUTHORIZED_DAL_KERNEL_IMPORTER_RE.test(cleanImporter)
@@ -120,6 +132,13 @@ export const isBlockedPrivateDalRepoImport = ({ source, importer }) => {
         return true;
       }
       return false;
+    }
+    if (
+      RESOLVED_DAL_TESTING_PATH_RE.test(normalizedAlias) &&
+      cleanImporter !== undefined &&
+      !AUTHORIZED_DAL_TESTING_IMPORTER_RE.test(cleanImporter)
+    ) {
+      return true;
     }
     return RESOLVED_PRIVATE_DAL_REPO_PATH_RE.test(normalizedAlias);
   }
@@ -140,6 +159,14 @@ export const isBlockedPrivateDalRepoImport = ({ source, importer }) => {
 
   if (resolvedTarget === undefined) {
     return false;
+  }
+
+  if (
+    RESOLVED_DAL_TESTING_PATH_RE.test(resolvedTarget) &&
+    cleanImporter !== undefined &&
+    !AUTHORIZED_DAL_TESTING_IMPORTER_RE.test(cleanImporter)
+  ) {
+    return true;
   }
 
   const targetMatch = resolvedTarget.match(RESOLVED_PRIVATE_DAL_REPO_PATH_RE);

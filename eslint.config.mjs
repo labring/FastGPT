@@ -37,13 +37,6 @@ const DAL_FORBIDDEN_UPSTREAM_IMPORT_PATTERNS = [
   }
 ];
 
-const DAL_TESTING_FORBIDDEN_IN_PROD_PATTERNS = [
-  {
-    group: ['@fastgpt/dal/testing', '@fastgpt/dal/testing/*', '@fastgpt/dal/db/testing'],
-    message: '生产代码严禁导入 @fastgpt/dal 测试基座（testing/* 或 db/testing）。'
-  }
-];
-
 const DAL_REPO_TYPE_FORBIDDEN_DRIVER_PATTERNS = [
   {
     group: [...DAL_REPO_TYPE_FORBIDDEN_DRIVER_IMPORT_GROUPS],
@@ -276,56 +269,11 @@ export default defineConfig([
     }
   },
   {
-    name: 'fastgpt/no-dal-testing-in-production',
-    files: [
-      'packages/service/**/*.{ts,tsx,mts,cts}',
-      'projects/app/src/**/*.{ts,tsx,mts,cts}',
-      'pro/admin/src/**/*.{ts,tsx,mts,cts}'
-    ],
-    ignores: [
-      'pro/admin/src/dal/**',
-      '**/test/**',
-      '**/tests/**',
-      '**/*.test.ts',
-      '**/*.test.tsx',
-      '**/*.spec.ts'
-    ],
-    rules: {
-      'no-restricted-imports': ['error', { patterns: DAL_TESTING_FORBIDDEN_IN_PROD_PATTERNS }]
-    }
-  },
-  {
     name: 'fastgpt/dal-package-purity',
     files: ['packages/dal/**/*.{ts,tsx,mts,cts}', 'pro/admin/src/dal/**/*.{ts,tsx,mts,cts}'],
     rules: {
       'no-console': 'error',
       'no-restricted-imports': ['error', { patterns: DAL_FORBIDDEN_UPSTREAM_IMPORT_PATTERNS }]
-    }
-  },
-  {
-    name: 'fastgpt/dal-prod-no-testing',
-    files: [
-      'packages/dal/db/**/*.{ts,tsx,mts,cts}',
-      'packages/dal/redis/**/*.{ts,tsx,mts,cts}',
-      'pro/admin/src/dal/**/*.{ts,tsx,mts,cts}'
-    ],
-    ignores: [
-      'packages/dal/db/testing.ts',
-      '**/test/**',
-      '**/tests/**',
-      '**/*.test.ts',
-      '**/*.spec.ts'
-    ],
-    rules: {
-      'no-restricted-imports': [
-        'error',
-        {
-          patterns: [
-            ...DAL_FORBIDDEN_UPSTREAM_IMPORT_PATTERNS,
-            ...DAL_TESTING_FORBIDDEN_IN_PROD_PATTERNS
-          ]
-        }
-      ]
     }
   },
   {
@@ -342,7 +290,6 @@ export default defineConfig([
         {
           patterns: [
             ...DAL_FORBIDDEN_UPSTREAM_IMPORT_PATTERNS,
-            ...DAL_TESTING_FORBIDDEN_IN_PROD_PATTERNS,
             ...DAL_REPO_TYPE_FORBIDDEN_DRIVER_PATTERNS
           ]
         }
@@ -433,6 +380,7 @@ export default defineConfig([
     name: 'fastgpt/dal-testing-redlines',
     files: [
       'packages/dal/db/testing.ts',
+      'packages/dal/testing/**/*.{ts,tsx,mts,cts}',
       'packages/dal/test/**/*.{ts,tsx,mts,cts}',
       'pro/admin/test/dal/**/*.{ts,tsx,mts,cts}'
     ],
