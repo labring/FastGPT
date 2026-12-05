@@ -1,4 +1,4 @@
-import { buildChatPublishSourceFilter } from '../../chat/publishSource/utils';
+import { buildChatPublishSourceFilter } from '@fastgpt/global/core/chat/publishSource/utils';
 import { Types } from '../../../common/mongo';
 import type { FilterQuery } from 'mongoose';
 import type { ChatSchemaType } from '@fastgpt/global/core/chat/type';

@@ -2,7 +2,7 @@ import { describe, expect, it, beforeEach } from 'vitest';
 import * as getUsers from '@/pages/api/core/app/logs/getUsers';
 import * as listApi from '@/pages/api/core/app/logs/list';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAppChatLog } from '@fastgpt/service/core/app/logs/chatLogsSchema';
+import { insertAppChatLogDocs, updateOneAppChatLogDoc } from '@test/utils/appChatLogFixture';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
@@ -33,7 +33,7 @@ describe('getUsers API', () => {
   let authUser: any;
 
   const createAppChatLogs = (logs: TestChatLog[], updateTime: Date) =>
-    MongoAppChatLog.create(
+    insertAppChatLogDocs(
       logs.map((log) => ({
         ...log,
         appId: testAppId,
@@ -542,5 +542,41 @@ describe('getUsers API', () => {
     expect(searched.code).toBe(200);
     expect(searched.data.total).toBe(1);
     expect(searched.data.list[0].outLinkUid).toBe('search-target-user');
+  });
+
+  it('includes records with malformed array publishSource.type when filtering unknown source so list matches total', async () => {
+    const now = new Date();
+    await createAppChatLogs(
+      [
+        {
+          chatId: 'malformed-array-source',
+          userId: 'malformed-source-user',
+          source: ChatSourceEnum.api
+        }
+      ],
+      now
+    );
+    await updateOneAppChatLogDoc(
+      { appId: testAppId, chatId: 'malformed-array-source' },
+      { $set: { 'publishSource.type': ['api'] } }
+    );
+
+    const res = await Call<GetLogUsersBody, EmptyQuery, GetLogUsersResponse>(getUsers.default, {
+      auth: authUser,
+      body: {
+        appId: testAppId,
+        dateStart: new Date(now.getTime() - 1000).toISOString(),
+        dateEnd: new Date(now.getTime() + 1000).toISOString(),
+        sources: [ChatSourceEnum.unknown]
+      }
+    });
+
+    expect(res.code).toBe(200);
+    expect(res.data.total).toBe(1);
+    expect(res.data.list).toHaveLength(1);
+    expect(res.data.list[0]).toMatchObject({
+      outLinkUid: 'malformed-source-user',
+      count: 1
+    });
   });
 });

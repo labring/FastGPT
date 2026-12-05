@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoAppChatLog } from '@fastgpt/service/core/app/logs/chatLogsSchema';
+import { getPublishSourceMigrationModel } from '@/migration/tasks/4180/20261104_backfill_chat_publish_source/service';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { backfillChatPublishSource } from '@/migration/tasks/4180/20261104_backfill_chat_publish_source';
 import type { SystemMigrationContext } from '@/migration/registry';
@@ -66,7 +66,7 @@ describe('backfillChatPublishSource', () => {
   it('从两库已扫描断点重试来源枚举错误，未知来源通过完成校验且不计为渠道 ID 缺失', async () => {
     const chat = await seed({ source: '1111', shareId: 'legacy-share' });
     const log = { _id: oid(), teamId: oid(), appId: oid(), source: '网页读取', totalPoints: 4 };
-    await MongoAppChatLog.collection.insertOne(log as any);
+    await getPublishSourceMigrationModel('chatLogs').insertOne(log as any);
     const cursors = {
       chats: { endId: String(chat._id), lastId: String(chat._id), scanned: 1, total: 1 },
       chatLogs: { endId: String(log._id), lastId: String(log._id), scanned: 1 }
@@ -88,7 +88,7 @@ describe('backfillChatPublishSource', () => {
         ...chat,
         publishSource: { type: 'unknown' }
       });
-      expect(await MongoAppChatLog.collection.findOne({ _id: log._id })).toEqual({
+      expect(await getPublishSourceMigrationModel('chatLogs').findOne({ _id: log._id })).toEqual({
         ...log,
         publishSource: { type: 'unknown' }
       });
@@ -152,7 +152,7 @@ describe('backfillChatPublishSource', () => {
     const deleted = await seed({ source: 'share', shareId: 'deleted' });
     const existing = await seed({ publishSource: { type: 'api' }, shareId: 'stale' });
     const logId = oid();
-    await MongoAppChatLog.collection.insertOne({
+    await getPublishSourceMigrationModel('chatLogs').insertOne({
       _id: logId,
       teamId,
       appId,
@@ -166,7 +166,7 @@ describe('backfillChatPublishSource', () => {
     const beforeChats = await MongoChat.collection.find({}).toArray();
     const { context } = createContext();
     const chatWrites = vi.spyOn(MongoChat.collection, 'bulkWrite');
-    const logWrites = vi.spyOn(MongoAppChatLog.collection, 'bulkWrite');
+    const logWrites = vi.spyOn(getPublishSourceMigrationModel('chatLogs'), 'bulkWrite');
     expect(await backfillChatPublishSource(context)).toEqual({
       chats: 6,
       chatLogs: 1,
@@ -207,7 +207,7 @@ describe('backfillChatPublishSource', () => {
       });
     }
     expect((await MongoOutLink.findById(channel._id).lean())?.shareId).toBe('public');
-    expect(await MongoAppChatLog.collection.findOne({ _id: logId })).toMatchObject({
+    expect(await getPublishSourceMigrationModel('chatLogs').findOne({ _id: logId })).toMatchObject({
       publishSource: { type: 'share' },
       sourceName: '历史桶',
       chatItemCount: 3,
@@ -415,7 +415,7 @@ describe('backfillChatPublishSource', () => {
           appId: oid(),
           publishSource: { type: 'share' }
         };
-        await MongoAppChatLog.collection.insertOne(log as any);
+        await getPublishSourceMigrationModel('chatLogs').insertOne(log as any);
         logs.push(log);
       }
       // 上界之后的数据不属于本次迁移，不能被校验或计入结果。
@@ -435,7 +435,9 @@ describe('backfillChatPublishSource', () => {
         await save(value);
       });
       const interruptedCollection =
-        interruption === 'chats' ? MongoChat.collection : MongoAppChatLog.collection;
+        interruption === 'chats'
+          ? MongoChat.collection
+          : getPublishSourceMigrationModel('chatLogs');
       const originalFind = interruptedCollection.find.bind(interruptedCollection);
       const interruptedRead = vi
         .spyOn(interruptedCollection, 'find')
@@ -446,9 +448,9 @@ describe('backfillChatPublishSource', () => {
           return originalFind(...args);
         });
       const chatWrites = vi.spyOn(MongoChat.collection, 'bulkWrite');
-      const logWrites = vi.spyOn(MongoAppChatLog.collection, 'bulkWrite');
+      const logWrites = vi.spyOn(getPublishSourceMigrationModel('chatLogs'), 'bulkWrite');
       const chatCount = vi.spyOn(MongoChat.collection, 'countDocuments');
-      const logCount = vi.spyOn(MongoAppChatLog.collection, 'countDocuments');
+      const logCount = vi.spyOn(getPublishSourceMigrationModel('chatLogs'), 'countDocuments');
       await expect(backfillChatPublishSource(state.context)).rejects.toThrow(
         'connection timed out'
       );
@@ -468,7 +470,7 @@ describe('backfillChatPublishSource', () => {
         SystemMigrationProgressInputSchema.parse(progress);
       });
       const chatReads = vi.spyOn(MongoChat.collection, 'find');
-      const logReads = vi.spyOn(MongoAppChatLog.collection, 'find');
+      const logReads = vi.spyOn(getPublishSourceMigrationModel('chatLogs'), 'find');
       expect(await backfillChatPublishSource(state.context)).toEqual({
         chats: 3,
         chatLogs: 3,

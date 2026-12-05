@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoAppChatLog } from '@fastgpt/service/core/app/logs/chatLogsSchema';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
-import { backfillPublishSourceBatch } from '@/migration/tasks/4180/20261104_backfill_chat_publish_source/service';
+import {
+  backfillPublishSourceBatch,
+  getPublishSourceMigrationModel
+} from '@/migration/tasks/4180/20261104_backfill_chat_publish_source/service';
 
 const oid = () => new Types.ObjectId();
 const seed = async (overrides: Record<string, unknown> = {}) => {
@@ -24,7 +26,8 @@ describe('backfillPublishSourceBatch', () => {
   it.each(['chats', 'chatLogs'] as const)(
     '%s 的历史名称及无效来源统一归为 unknown，保留原值且不推断渠道 ID，重放不改结果',
     async (stage) => {
-      const collection = stage === 'chats' ? MongoChat.collection : MongoAppChatLog.collection;
+      const collection =
+        stage === 'chats' ? MongoChat.collection : getPublishSourceMigrationModel('chatLogs');
       const records = [];
       for (const source of [
         '1111',
@@ -299,9 +302,9 @@ describe('backfillPublishSourceBatch', () => {
       shareId: 'public',
       publishSource: null
     };
-    await MongoAppChatLog.collection.insertOne(log as any);
+    await getPublishSourceMigrationModel('chatLogs').insertOne(log as any);
     const channels = vi.spyOn(MongoOutLink, 'find');
-    const write = vi.spyOn(MongoAppChatLog.collection, 'bulkWrite');
+    const write = vi.spyOn(getPublishSourceMigrationModel('chatLogs'), 'bulkWrite');
     try {
       expect(
         (await backfillPublishSourceBatch({ stage: 'chatLogs', ids: [String(log._id)] })).size
@@ -312,7 +315,7 @@ describe('backfillPublishSourceBatch', () => {
       channels.mockRestore();
       write.mockRestore();
     }
-    expect(await MongoAppChatLog.collection.findOne({ _id: log._id })).toEqual({
+    expect(await getPublishSourceMigrationModel('chatLogs').findOne({ _id: log._id })).toEqual({
       ...log,
       publishSource: { type: 'share' }
     });

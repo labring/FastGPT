@@ -1,7 +1,6 @@
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
-import { Types } from '@fastgpt/service/common/mongo';
+import { Types, connectionLogMongo } from '@fastgpt/service/common/mongo';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoAppChatLog } from '@fastgpt/service/core/app/logs/chatLogsSchema';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { getChatSourceByPublishChannel } from '@fastgpt/global/core/chat/utils';
 import { ChatPublishSourceSchema } from '@fastgpt/global/core/chat/publishSource/type';
@@ -17,7 +16,9 @@ export type PublishSourceMigrationStage = 'chats' | 'chatLogs';
 
 /** 主库与日志库分别扫描，不能用当前 Chat 来源反填历史统计桶。 */
 export const getPublishSourceMigrationModel = (stage: PublishSourceMigrationStage) =>
-  stage === 'chats' ? MongoChat.collection : MongoAppChatLog.collection;
+  stage === 'chats'
+    ? MongoChat.collection
+    : connectionLogMongo.connection.collection('app_chat_logs');
 
 /**
  * 按稳定 ID 批量重读，整批只提交一次带 CAS 条件的 bulkWrite。

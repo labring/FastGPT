@@ -25,8 +25,8 @@ import { MongoChatSetting } from '../chat/setting/schema';
 import { resourcePermissionRepo } from '../../support/permission/repository/resourcePermissionRepo';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { removeImageByPath } from '../../common/file/image/controller';
+import { AppChatLogRepoToken } from '@fastgpt/dal/db/repos/appChatLog/repo';
 import { appLogKeysService } from './logs/logKeysService';
-import { MongoAppChatLog } from './logs/chatLogsSchema';
 import { appRegistrationService } from '../../support/appRegistration/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
@@ -340,7 +340,7 @@ export const deleteAppDataProcessor = async ({
   ] as const) {
     await deleteChatResourcesBySource({ sourceType, sourceId: appId });
   }
-  await MongoAppChatLog.deleteMany({ teamId, appId });
+  await injectRepo(AppChatLogRepoToken).deleteByApp({ teamId: String(teamId), appId });
 
   // 2. 清理外部引用与快捷入口（分享链接、精选应用、快捷应用、MCP Key 关联，兼容旧 MQ 或补偿执行）
   await cleanupAppDirectRefs({ teamId, appIds: [appId] });
