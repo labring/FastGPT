@@ -861,14 +861,11 @@ export class DatasetDataIndexOperation {
       throw error;
     }
 
-    // 集合更新属于写后去抖通知，投递失败已由 MQ 服务记录日志，避免未捕获 rejection 影响主流程。
-    void Promise.resolve(
-      pushCollectionUpdateJob({
-        collectionId: String(sourceData.collectionId),
-        datasetId: String(sourceData.datasetId),
-        teamId: String(sourceData.teamId)
-      })
-    ).catch(() => {});
+    notifyDatasetCollectionUpdate({
+      collectionId: sourceData.collectionId,
+      datasetId: sourceData.datasetId,
+      teamId: sourceData.teamId
+    });
 
     return {
       index: newIndex,
@@ -915,15 +912,33 @@ export class DatasetDataIndexOperation {
       });
     });
 
-    void Promise.resolve(
-      pushCollectionUpdateJob({
-        collectionId: String(data.collectionId),
-        datasetId: String(data.datasetId),
-        teamId: String(data.teamId)
-      })
-    ).catch(() => {});
+    notifyDatasetCollectionUpdate({
+      collectionId: data.collectionId,
+      datasetId: data.datasetId,
+      teamId: data.teamId
+    });
   }
 }
+
+/**
+ * 通知 collection 重新计算统计信息和更新时间（写后去抖通知）。
+ * 投递失败已由 MQ 服务记录日志，这里统一接住异步 rejection，避免冒泡为未捕获异常，同时保留底层可等待、可报错契约。
+ */
+export const notifyDatasetCollectionUpdate = ({
+  collectionId,
+  datasetId,
+  teamId
+}: {
+  collectionId: string;
+  datasetId: string;
+  teamId: string;
+}) => {
+  void pushCollectionUpdateJob({
+    collectionId: String(collectionId),
+    datasetId: String(datasetId),
+    teamId: String(teamId)
+  }).catch(() => {});
+};
 
 /**
  * 创建一条自定义数据索引及其向量记录。

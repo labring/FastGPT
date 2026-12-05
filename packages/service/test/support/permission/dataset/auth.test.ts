@@ -2,6 +2,7 @@ import { IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { Types } from '@fastgpt/service/common/mongo';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDisableApiDatasetSuperAdmin } from '@test/utils/serviceEnv';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
@@ -938,5 +939,30 @@ describe('authDatasetData imageId signing binding', () => {
     ).rejects.toBe(DatasetErrEnum.unAuthDatasetData);
 
     expect(mockCreateGetDatasetFileURL).not.toHaveBeenCalled();
+  });
+
+  it('normalizes ObjectId teamId to string on datasetData', async () => {
+    const teamObjectId = new Types.ObjectId('507f1f77bcf86cd799439014');
+    mockFindDatasetDataById.mockResolvedValue({
+      _id: new Types.ObjectId(dataId),
+      teamId: teamObjectId,
+      collectionId: new Types.ObjectId(collectionId),
+      datasetId: new Types.ObjectId(datasetId),
+      q: 'q',
+      a: 'a',
+      chunkIndex: 0,
+      indexes: [],
+      tmbId: 'tmb-a'
+    });
+
+    const result = await authDatasetData({
+      mockReq,
+      authToken: true,
+      dataId,
+      per: ReadPermissionVal
+    });
+
+    expect(result.datasetData.teamId).toBe(String(teamObjectId));
+    expect(typeof result.datasetData.teamId).toBe('string');
   });
 });

@@ -3,7 +3,6 @@ import {
   settleDatasetTrainingRoundAfterWrite,
   touchDatasetTrainingRound
 } from '@fastgpt/service/core/dataset/training/runtime';
-import { pushCollectionUpdateJob } from '@fastgpt/service/core/dataset/collection/mq';
 import type {
   UpdateDatasetDataPropsType,
   DatasetDataItemType,
@@ -28,6 +27,7 @@ import {
 } from '@fastgpt/global/core/dataset/data/utils';
 import {
   DatasetDataIndexOperation,
+  notifyDatasetCollectionUpdate,
   type DatasetDataIndexDraft
 } from '@/service/core/dataset/data/dataIndex';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
@@ -124,29 +124,6 @@ export class DatasetDataOperation {
 
   constructor(model?: EmbeddingModelDataType) {
     this.indexOperation = new DatasetDataIndexOperation(model);
-  }
-
-  /**
-   * 通知 collection 重新计算统计信息和更新时间。
-   * data/index/vector 任一写操作完成后都应触发一次。
-   */
-  private pushCollectionUpdate({
-    collectionId,
-    datasetId,
-    teamId
-  }: {
-    collectionId: string;
-    datasetId: string;
-    teamId: string;
-  }) {
-    // 集合更新属于写后去抖通知，投递失败已由 MQ 服务记录日志，避免未捕获 rejection 影响主流程。
-    void Promise.resolve(
-      pushCollectionUpdateJob({
-        collectionId: String(collectionId),
-        datasetId: String(datasetId),
-        teamId: String(teamId)
-      })
-    ).catch(() => {});
   }
 
   /** 向量生成后才进入提交边界；互斥校验也保护未经过 TypeScript 的调用方。 */
@@ -329,7 +306,7 @@ export class DatasetDataOperation {
       throw error;
     }
 
-    this.pushCollectionUpdate({
+    notifyDatasetCollectionUpdate({
       collectionId,
       datasetId,
       teamId
@@ -547,7 +524,7 @@ export class DatasetDataOperation {
       idList: deleteVectorIdList
     });
 
-    this.pushCollectionUpdate({
+    notifyDatasetCollectionUpdate({
       collectionId,
       datasetId,
       teamId
@@ -725,7 +702,7 @@ export class DatasetDataOperation {
     });
     // 索引无变化时集合统计与更新时间都不变，无需投递去抖任务。
     if (hasIndexChanges) {
-      this.pushCollectionUpdate({
+      notifyDatasetCollectionUpdate({
         teamId,
         datasetId,
         collectionId
@@ -971,7 +948,7 @@ export class DatasetDataOperation {
       idList: deleteVectorIdList
     });
 
-    this.pushCollectionUpdate({
+    notifyDatasetCollectionUpdate({
       collectionId,
       datasetId,
       teamId
@@ -1022,7 +999,7 @@ export class DatasetDataOperation {
       }
     });
 
-    this.pushCollectionUpdate({
+    notifyDatasetCollectionUpdate({
       collectionId: data.collectionId,
       datasetId: data.datasetId,
       teamId: data.teamId
