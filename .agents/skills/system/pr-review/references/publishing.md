@@ -7,7 +7,7 @@
 1. 核对目标 `owner/repo` 与 PR 编号一致，避免误投个人 fork；报告须基于独立 worktree 的固定主仓/`pro` 提交，未获取 `pro` 只能报 `blocked`。
 2. 重新核实 PR 仍为 open、非 draft，且 `head`、`base` 分支与 `merge-base` 与本次快照一致（base 正常前进但 `merge-base` 不变不算代码变化）。
 3. 查当前发布账号已提交 Review：同一 `commit_id` 已有同快照标记的 `COMMENTED` Review 时直接复用其链接，不重复发布；若仅上次清理未完成，确认其仍为最新报告后只补清理。不将其他账号、旧提交、`PENDING` 或 dismissed Review 当成已发布凭据。
-4. 常规审查结论均提交 `event: "COMMENT"`，不批准、请求修改或合并；仅当命中 [前置规则](pre-rules.md) 明确要求关闭 PR 且当前处于授权远端处置模式时，先发布说明理由的 `COMMENT` Review 再执行 `gh pr close`。正文与行级意见均注明 **AI Review**。
+4. 常规结论均提交 `event: "COMMENT"`，不批准、请求修改或合并；仅当命中 [前置规则](pre-rules.md) 要求关闭且处于授权远端模式时，先确认发布说明 `COMMENT` Review（`verdict: rejected`），再执行 `gh pr close "$PR_NUMBER" --repo "$REPO"`。正文与行级意见均注明 **AI Review**。
 
 ## 发布内容与提交
 
@@ -35,16 +35,6 @@ gh api "repos/$REPO/pulls/$PR_NUMBER/reviews" --method POST --input "$REVIEW_PAY
 ```
 
 仅当返回 `state: COMMENTED`、存在 `submitted_at` 且 `commit_id` 等于固定 head 才算成功。超时或结果不明时先查询同账号同提交同标记核实，禁止盲目重试。
-
-### 命中前置规则直接关闭 PR
-
-当命中 [前置规则](pre-rules.md) 要求直接关闭时（仅限已明确授权远端处置的模式，**本地推前预审模式严禁关闭**）：
-1. **先提交说明 `COMMENT` Review**（按上述格式附标准快照标记与 `<!-- fastgpt-codex-verdict:rejected -->`，在 `## 审查结论` 写明命中的前置硬性规则、受影响文件及基线 `releaseTime`），并确认返回 `state: COMMENTED`；
-2. 再执行关闭命令，并核对 PR 状态已变为 `CLOSED`：
-
-```bash
-gh pr close "$PR_NUMBER" --repo "$REPO"
-```
 
 ## 复审后清理旧自动审查报告
 
