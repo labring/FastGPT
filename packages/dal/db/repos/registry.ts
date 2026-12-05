@@ -1,6 +1,7 @@
 import type { MongoCollectionDefinition } from '../mongo/collection';
 import { accountCancellationMongoCollection } from './accountCancellation/mongo/schema';
 import { agentSkillsVersionMongoCollection } from './agentSkillsVersion/mongo/schema';
+import { appChatLogMongoCollection } from './appChatLog/mongo/schema';
 import { appLogKeysMongoCollection } from './appLogKeys/mongo/schema';
 import { appRecordMongoCollection } from './appRecord/mongo/schema';
 import { appRegistrationMongoCollection } from './appRegistration/mongo/schema';
@@ -41,6 +42,7 @@ import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
 export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[] = [
   accountCancellationMongoCollection,
   agentSkillsVersionMongoCollection,
+  appChatLogMongoCollection,
   appLogKeysMongoCollection,
   appRecordMongoCollection,
   appRegistrationMongoCollection,

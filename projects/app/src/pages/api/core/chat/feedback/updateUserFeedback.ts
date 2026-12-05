@@ -3,8 +3,9 @@ import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppChatLogRepoToken } from '@fastgpt/dal/db/repos/appChatLog/repo';
 import { updateChatFeedbackCount } from '@fastgpt/service/core/chat/controller';
-import { MongoAppChatLog } from '@fastgpt/service/core/app/logs/chatLogsSchema';
 import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -109,22 +110,17 @@ async function handler(req: ApiRequestProps): Promise<UpdateUserFeedbackResponse
         return 0;
       })();
 
-      await MongoAppChatLog.findOneAndUpdate(
-        {
-          teamId: authRes.teamId,
-          appId: resolvedSourceId,
-          chatId
-        },
-        {
-          $inc: {
-            goodFeedbackCount: goodFeedbackDelta,
-            badFeedbackCount: badFeedbackDelta
+      if (goodFeedbackDelta !== 0 || badFeedbackDelta !== 0) {
+        await injectRepo(AppChatLogRepoToken).incrementLatestFeedback({
+          data: {
+            teamId: String(authRes.teamId),
+            appId: String(resolvedSourceId),
+            chatId,
+            goodFeedbackDelta,
+            badFeedbackDelta
           }
-        },
-        {
-          sort: { createTime: -1 }
-        }
-      );
+        });
+      }
     }
   });
 

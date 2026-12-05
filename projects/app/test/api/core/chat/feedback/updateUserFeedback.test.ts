@@ -13,7 +13,11 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoAppChatLog } from '@fastgpt/service/core/app/logs/chatLogsSchema';
+import {
+  findOneAppChatLogDoc,
+  insertAppChatLogDocs,
+  updateOneAppChatLogDoc
+} from '@test/utils/appChatLogFixture';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { afterEach, describe, expect, it, beforeEach, vi } from 'vitest';
@@ -52,18 +56,19 @@ describe('updateUserFeedback api test', () => {
     });
 
     // Create chat log
-    await MongoAppChatLog.create({
-      teamId: testUser.teamId,
-      tmbId: testUser.tmbId,
-      appId,
-      chatId,
-      userId: String(testUser.userId),
-      source: ChatSourceEnum.test,
-      createTime: new Date(),
-      updateTime: new Date(),
-      goodFeedbackCount: 0,
-      badFeedbackCount: 0
-    });
+    await insertAppChatLogDocs([
+      {
+        teamId: testUser.teamId,
+        appId,
+        chatId,
+        userId: String(testUser.userId),
+        source: ChatSourceEnum.test,
+        createTime: new Date(),
+        updateTime: new Date(),
+        goodFeedbackCount: 0,
+        badFeedbackCount: 0
+      }
+    ]);
 
     // Create chat item
     await MongoChatItem.create({
@@ -168,7 +173,7 @@ describe('updateUserFeedback api test', () => {
     expect(updatedChatItem?.userGoodFeedback).toBe('Great answer!');
 
     // Verify chat log was updated
-    const chatLog = await MongoAppChatLog.findOne({
+    const chatLog = await findOneAppChatLogDoc({
       teamId: testUser.teamId,
       appId,
       chatId
@@ -229,7 +234,7 @@ describe('updateUserFeedback api test', () => {
         });
         expect(appItem?.toObject()).not.toHaveProperty('userGoodFeedback');
         expect(appItem?.toObject()).not.toHaveProperty('userBadFeedback');
-        const log = await MongoAppChatLog.findOne({ appId, chatId });
+        const log = await findOneAppChatLogDoc({ appId, chatId });
         expect(log?.goodFeedbackCount).toBe(0);
         expect(log?.badFeedbackCount).toBe(0);
       }
@@ -294,7 +299,7 @@ describe('updateUserFeedback api test', () => {
     expect(updatedChatItem?.userBadFeedback).toBe('Not helpful');
 
     // Verify chat log was updated
-    const chatLog = await MongoAppChatLog.findOne({
+    const chatLog = await findOneAppChatLogDoc({
       teamId: testUser.teamId,
       appId,
       chatId
@@ -307,9 +312,9 @@ describe('updateUserFeedback api test', () => {
   it('should remove good feedback', async () => {
     // First add good feedback
     await MongoChatItem.updateOne({ appId, chatId, dataId }, { userGoodFeedback: 'Great!' });
-    await MongoAppChatLog.updateOne(
+    await updateOneAppChatLogDoc(
       { teamId: testUser.teamId, appId, chatId },
-      { goodFeedbackCount: 1 }
+      { $set: { goodFeedbackCount: 1 } }
     );
 
     const res = await Call<
@@ -339,7 +344,7 @@ describe('updateUserFeedback api test', () => {
     expect(updatedChatItem?.userGoodFeedback).toBeUndefined();
 
     // Verify chat log was updated
-    const chatLog = await MongoAppChatLog.findOne({
+    const chatLog = await findOneAppChatLogDoc({
       teamId: testUser.teamId,
       appId,
       chatId
@@ -351,9 +356,9 @@ describe('updateUserFeedback api test', () => {
   it('should remove bad feedback', async () => {
     // First add bad feedback
     await MongoChatItem.updateOne({ appId, chatId, dataId }, { userBadFeedback: 'Not helpful' });
-    await MongoAppChatLog.updateOne(
+    await updateOneAppChatLogDoc(
       { teamId: testUser.teamId, appId, chatId },
-      { badFeedbackCount: 1 }
+      { $set: { badFeedbackCount: 1 } }
     );
 
     const res = await Call<
@@ -383,7 +388,7 @@ describe('updateUserFeedback api test', () => {
     expect(updatedChatItem?.userBadFeedback).toBeUndefined();
 
     // Verify chat log was updated
-    const chatLog = await MongoAppChatLog.findOne({
+    const chatLog = await findOneAppChatLogDoc({
       teamId: testUser.teamId,
       appId,
       chatId
@@ -395,9 +400,9 @@ describe('updateUserFeedback api test', () => {
   it('should update good feedback', async () => {
     // First add good feedback
     await MongoChatItem.updateOne({ appId, chatId, dataId }, { userGoodFeedback: 'Good' });
-    await MongoAppChatLog.updateOne(
+    await updateOneAppChatLogDoc(
       { teamId: testUser.teamId, appId, chatId },
-      { goodFeedbackCount: 1 }
+      { $set: { goodFeedbackCount: 1 } }
     );
 
     const res = await Call<
@@ -427,7 +432,7 @@ describe('updateUserFeedback api test', () => {
     expect(updatedChatItem?.userGoodFeedback).toBe('Excellent!');
 
     // Verify chat log count remains the same
-    const chatLog = await MongoAppChatLog.findOne({
+    const chatLog = await findOneAppChatLogDoc({
       teamId: testUser.teamId,
       appId,
       chatId
@@ -486,9 +491,9 @@ describe('updateUserFeedback api test', () => {
   it('should switch from good to bad feedback', async () => {
     // First add good feedback
     await MongoChatItem.updateOne({ appId, chatId, dataId }, { userGoodFeedback: 'Good' });
-    await MongoAppChatLog.updateOne(
+    await updateOneAppChatLogDoc(
       { teamId: testUser.teamId, appId, chatId },
-      { goodFeedbackCount: 1 }
+      { $set: { goodFeedbackCount: 1 } }
     );
 
     // Remove good and add bad feedback
@@ -521,7 +526,7 @@ describe('updateUserFeedback api test', () => {
     expect(updatedChatItem?.userBadFeedback).toBe('Actually not good');
 
     // Verify chat log was updated
-    const chatLog = await MongoAppChatLog.findOne({
+    const chatLog = await findOneAppChatLogDoc({
       teamId: testUser.teamId,
       appId,
       chatId

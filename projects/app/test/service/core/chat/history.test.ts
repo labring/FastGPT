@@ -1,4 +1,4 @@
-import { buildChatPublishSourceFilter } from '@fastgpt/service/core/chat/publishSource/utils';
+import { buildChatPublishSourceFilter } from '@fastgpt/global/core/chat/publishSource/utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildChatHistoryMatch, buildClearChatHistoriesMatch } from '@/service/core/chat/history';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';

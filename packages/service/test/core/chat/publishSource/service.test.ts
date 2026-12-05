@@ -12,7 +12,7 @@ import {
   extendChatPublishSources,
   updateChatPublishSource
 } from '@fastgpt/service/core/chat/publishSource/service';
-import { buildChatPublishSourceFilter } from '@fastgpt/service/core/chat/publishSource/utils';
+import { buildChatPublishSourceFilter } from '@fastgpt/global/core/chat/publishSource/utils';
 
 const oid = () => new Types.ObjectId().toString();
 let scope: { teamId: string; tmbId: string; sourceId: string; sourceType: ChatSourceTypeEnum };
