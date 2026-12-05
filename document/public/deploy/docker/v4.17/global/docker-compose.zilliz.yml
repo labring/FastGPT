@@ -534,7 +534,7 @@ volumes:
   fastgpt-mongo:
   fastgpt-redis:
   fastgpt-rustfs:
-  fastgpt-milvus-minio:
+  fastgpt-milvus-rustfs:
   fastgpt-milvus-etcd:
   fastgpt-milvus-data:
   fastgpt-ob-data:

@@ -93,22 +93,29 @@ x-vec-config: &x-vec-config
   MILVUS_TOKEN: none
 
 services:
-  fastgpt-milvus-minio:
-    container_name: fastgpt-milvus-minio
-    image: minio/minio:RELEASE.2023-03-20T20-16-18Z
+  fastgpt-milvus-rustfs:
+    container_name: fastgpt-milvus-rustfs
+    image: rustfs/rustfs:1.0.4
+    security_opt:
+      - no-new-privileges:true
     environment:
-      MINIO_ACCESS_KEY: minioadmin
-      MINIO_SECRET_KEY: minioadmin
+      RUSTFS_ACCESS_KEY: *x-rustfs-access-key
+      RUSTFS_SECRET_KEY: *x-rustfs-secret-key
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: :9000
+      RUSTFS_CONSOLE_ENABLE: 'false'
+      RUSTFS_OBS_LOGGER_LEVEL: error
+      RUSTFS_OBS_LOG_DIRECTORY: /logs
     networks:
       - data
     volumes:
-      - fastgpt-milvus-minio:/minio_data
-    command: minio server /minio_data --console-address ":9001"
+      - fastgpt-milvus-rustfs:/data
     healthcheck:
-      test: ['CMD', 'curl', '-f', 'http://localhost:9000/minio/health/live']
+      test: ['CMD-SHELL', 'curl -fsS http://127.0.0.1:9000/health']
       interval: 30s
-      timeout: 20s
+      timeout: 10s
       retries: 3
+      start_period: 30s
   # milvus
   fastgpt-milvus-etcd:
     container_name: fastgpt-milvus-etcd
@@ -136,7 +143,10 @@ services:
       - seccomp:unconfined
     environment:
       ETCD_ENDPOINTS: fastgpt-milvus-etcd:2379
-      MINIO_ADDRESS: fastgpt-milvus-minio:9000
+      MINIO_ADDRESS: fastgpt-milvus-rustfs:9000
+      MINIO_ACCESS_KEY_ID: *x-rustfs-access-key
+      MINIO_SECRET_ACCESS_KEY: *x-rustfs-secret-key
+      MINIO_REGION: us-east-1
     networks:
       - data
     volumes:
@@ -148,8 +158,10 @@ services:
       timeout: 20s
       retries: 3
     depends_on:
-      - 'fastgpt-milvus-etcd'
-      - 'fastgpt-milvus-minio'
+      fastgpt-milvus-etcd:
+        condition: service_healthy
+      fastgpt-milvus-rustfs:
+        condition: service_healthy
   fastgpt-mongo:
     image: mongo:8.3.17 # x86_64 CPU 需满足 MongoDB 8.x 的指令集要求
     container_name: fastgpt-mongo
@@ -593,7 +605,7 @@ volumes:
   fastgpt-mongo:
   fastgpt-redis:
   fastgpt-rustfs:
-  fastgpt-milvus-minio:
+  fastgpt-milvus-rustfs:
   fastgpt-milvus-etcd:
   fastgpt-milvus-data:
   fastgpt-ob-data:

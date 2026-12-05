@@ -1,8 +1,10 @@
 ---
 title: V4.18.0
-description: FastGPT V4.18.0 release notes
+description: FastGPT V4.18.0 release notes covering instance configuration, document-level training, native vector full-text search, and OpenSandbox.
+releaseTime: '2026-12-05'
 upgradeTags:
-  - In dev
+  - CONFIG
+  - MIGRATION
 ---
 
 import { Alert } from '@/components/docs/Alert';
@@ -39,10 +41,10 @@ import { Alert } from '@/components/docs/Alert';
 
 Do not overwrite an existing deployment directly with the latest template. The list below covers template changes only—adapt them to your deployment, and avoid upgrading databases or storage services unless needed.
 
-- Supports mounting `/app/defaultConfig.json`, which is used only during initial setup when all business configuration domains are empty; subsequent edits to the file do not overwrite database settings. The legacy `config.json` has been completely removed and is no longer read at runtime. Templates include a default `defaultConfig.json` preconfigured with subservice addresses for one-click deployment, which you can customize as needed.
+- Supports mounting `/app/projects/app/defaultConfig.json`, which is used only during initial setup when all business configuration domains are empty; subsequent edits to the file do not overwrite database settings. The legacy `config.json` has been completely removed and is no longer read at runtime. Templates include a default `defaultConfig.json` preconfigured with subservice addresses for one-click deployment, which you can customize as needed.
 - **Compose shutdown grace period**: The default template sets `stop_grace_period: 30s` on `fastgpt-app` so in-flight HTTP requests and Redis and database connections can close cleanly. For existing or custom Compose deployments, add the same setting to `fastgpt-app` and any separately deployed Commercial edition Admin service. Thirty seconds is the maximum wait before forced termination, not a guarantee that longer requests will finish.
 - **Image registry for China Mainland**: FastGPT has stopped publishing images to Alibaba Cloud. China Mainland Docker Compose templates now pull FastGPT, Plugin, Code Sandbox, and Agent Sandbox images from `ghcr.dockerproxy.net/labring/`, and `install.sh` updates the prompt to “China Mainland / Global mirrors.”
-- **Default object storage changed to RustFS**: Default Docker Compose templates replace `fastgpt-minio` with `fastgpt-rustfs` (`rustfs:1.0.4`, single-disk `/data` layout, named volume `fastgpt-rustfs`) and point `STORAGE_S3_ENDPOINT` and `NO_PROXY` to `fastgpt-rustfs`. Existing deployments can keep their current storage; see [MinIO to RustFS migration](/en/self-host/docker_minio_to_rustfs) to switch.
+- **Default object storage changed to RustFS**: Default Docker Compose templates replace `fastgpt-minio` with `fastgpt-rustfs` (`rustfs:1.0.4`, single-disk `/data` layout, named volume `fastgpt-rustfs`) and point `STORAGE_S3_ENDPOINT` and `NO_PROXY` to `fastgpt-rustfs`. Because public `minio/minio` images have been removed, Milvus templates also switch their embedded object store to `fastgpt-milvus-rustfs` (separate named volume `fastgpt-milvus-rustfs`, sharing `x-rustfs-*` credentials). Existing deployments can keep their current MinIO containers and volumes; to switch, follow [MinIO to RustFS migration](/en/self-host/docker_minio_to_rustfs) for FastGPT buckets, and for Milvus back up, copy, and verify Milvus bucket objects during a write pause before cutting over—never mount an existing `fastgpt-milvus-minio` volume directly into RustFS.
 - **Default MongoDB version and initialization**: The `main` Compose templates update the default MongoDB version to `8.3.17` (`x86_64` CPUs must meet MongoDB 8.x instruction set requirements). Replica set initialization and health checks now use `mongosh` to confirm a writable primary is ready before starting dependent services, with improved shutdown signal forwarding.
 - **Default PostgreSQL version and volume mount path**: The `main` Compose templates upgrade the default PG vector store to `pgvector/pgvector:0.8.7-pg18` and switch `fastgpt-aiproxy-pg` to standard `postgres:18.7` (with China Mainland mirrors moved to `docker.m.daocloud.io`). Both services mount their persistent volumes at `/var/lib/postgresql` for the PostgreSQL 18 layout; this applies to new deployments only—do not mount existing PostgreSQL 15 data volumes directly.
 - **Dedicated Plugin database and callback URL**: Docker Compose templates point `fastgpt-plugin`’s `MONGODB_URI` to a separate `fastgpt-plugin` database, explicitly set `MONGO_MAX_LINK=100` to avoid sharing collections with the main database, add `FASTGPT_BASE_URL=http://fastgpt-app:3000`, and depend on `fastgpt-mongo` health. Custom deployments should configure a main service URL reachable from the Plugin container; if `401` errors occur during file upload callbacks, check this address first, update it, recreate the Plugin container, and retry the Tool. Before replacing an existing deployment’s template, preserve its dedicated Plugin database connection, or back up and migrate existing Plugin data before switching databases.
@@ -87,16 +89,16 @@ Do not overwrite an existing deployment directly with the latest template. The l
 
 ### 2. Image updates
 
-- Update the `fastgpt-app` (FastGPT main service) image
-- Update the `fastgpt-plugin` image
-- Update the `fastgpt-code-sandbox` image
-- Update the `aiproxy` image (required for batch model imports from providers or cache billing monitoring)
-- If using PostgreSQL with `pgvector < 0.8.0`, upgrade to a `0.8.0+` image matching your PostgreSQL major version (for example, upgrade existing PG 15 data volumes to `pgvector/pgvector:0.8.7-pg15`—do not switch directly to PG 18), then run `ALTER EXTENSION vector UPDATE;` after startup
+- Update the fastgpt-app (FastGPT main service) image tag to v4.18.0.
+- Update the fastgpt-plugin image tag to v1.3.0.
+- Update the fastgpt-code-sandbox image tag to v5.0.2.
+- Update the aiproxy image tag to v0.8.1 (required for batch model imports from providers or cache billing monitoring).
+- If using PostgreSQL with `pgvector < 0.8.0`, upgrade to a `0.8.0+` image matching your PostgreSQL major version (for example, upgrade existing PG 15 data volumes to `pgvector/pgvector:0.8.7-pg15`—do not switch directly to PG 18), then run `ALTER EXTENSION vector UPDATE;` after startup.
 - If Agent Sandbox is enabled, also update the following companion images:
-  - `fastgpt-agent-sandbox` (including custom derived images)
-  - `fastgpt-agent-sandbox-proxy`
-  - `fastgpt-agent-volume-manager`
-  - `opensandbox/server`, `opensandbox/execd`, `opensandbox/egress`
+  - fastgpt-agent-sandbox (including custom derived images) and fastgpt-agent-sandbox-root image tags to v0.5.0.
+  - fastgpt-agent-sandbox-proxy image tag to v0.5.0.
+  - fastgpt-agent-volume-manager image tag to v0.5.0.
+  - opensandbox/server, opensandbox/execd, and opensandbox/egress image tags to release-1.2.1.
 
 ### 3. Zero-downtime full-text search migration for vector stores
 

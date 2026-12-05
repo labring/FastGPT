@@ -281,7 +281,7 @@ If volume permissions look correct, the host Docker seccomp profile is likely bl
    - **Read-only system layer (`/usr/local/bin/entrypoint.sh`)**: Baked into the image; verifies writable workspace access and launches the IDE Agent daemon.
    - **Ephemeral container layer (`/var/lib/fastgpt-runtime/`)**: Cleared on container recreation or cold restore; holds per-instance credentials, APT mirror markers, startup script hashes, and Skill initialization records.
    - **Persistent `$HOME` volume (`/home/sandbox/`)**: Retains packages, caches, npm/PyPI mirror state (`/home/sandbox/.fastgpt/runtime/state.json`), and workspaces (`/home/sandbox/workspace`, with `/workspace` symlink) while paused; streams `.tar.zst` archives to S3 after inactivity and releases the local volume.
-3. **Additional automation**: Fresh installations with empty settings can seed defaults from `/app/defaultConfig.json`; a 30-minute background task reconciles orphaned containers and unreferenced volumes.
+3. **Additional automation**: Fresh installations with empty settings can seed defaults from `/app/projects/app/defaultConfig.json`; a 30-minute background task reconciles orphaned containers and unreferenced volumes.
 
 ### Key Container Environment Variables (Preconfigured in Compose)
 
