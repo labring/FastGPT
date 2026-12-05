@@ -30,6 +30,17 @@ import { axios, type SafeAxiosRequestConfig } from '../../../../common/api/axios
 import { replaceEditorVariable } from '../utils/replaceEditorVariable';
 import { checkStrOversize, logOversizeString } from '../../../../common/string/replaceVariable';
 import { getWorkflowAppId } from '../utils/source';
+import type { HttpFormFieldType } from '@fastgpt/global/core/workflow/http/type';
+import {
+  buildHttpFormData,
+  encodeHttpFormData,
+  HttpFileReadError,
+  HTTP_MULTIPART_MAX_BYTES
+} from './httpFormData';
+import StreamFormData from 'form-data';
+import type { Readable } from 'node:stream';
+import { runWithHttpAbort } from './httpAbort';
+import { createPollingAbortSignal } from '../../../../common/system/abort';
 import { getErrText, isUserConfigError, UserConfigError } from '@fastgpt/global/common/error/utils';
 import { getSafeHttpErrorLog } from '../../../../common/api/httpError';
 
@@ -75,11 +86,7 @@ export const getWorkflowHttpNodeHttpsAgentConfig = (
   };
 };
 
-type PropsArrType = {
-  key: string;
-  type: string;
-  value: string;
-};
+type PropsArrType = HttpFormFieldType;
 type HttpRequestProps = ModuleDispatchProps<{
   [NodeInputKeyEnum.abandon_httpUrl]: string;
   [NodeInputKeyEnum.headerSecret]?: StoreSecretValueType;
@@ -217,79 +224,131 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
     return acc;
   }, {});
 
-  const requestBody = await (() => {
-    if (httpContentType === ContentTypes.none) return {};
-    try {
-      if (httpContentType === ContentTypes.formData) {
-        if (!Array.isArray(httpFormBody)) return {};
-        const formBody = formatHttpProps(httpFormBody);
-        const formData = new FormData();
-        for (const { key, value } of formBody) {
-          formData.append(key, value);
-        }
-        return formData;
-      }
-      if (httpContentType === ContentTypes.xWwwFormUrlencoded) {
-        if (!Array.isArray(httpFormBody)) return {};
-        const formBody = formatHttpProps(httpFormBody);
-        const urlSearchParams = new URLSearchParams();
-        for (const { key, value } of formBody) {
-          urlSearchParams.append(key, value);
-        }
-        return urlSearchParams;
-      }
-      if (!httpJsonBody) return {};
-      if (httpContentType === ContentTypes.json) {
-        const jsonBody = replaceJsonBodyString(
-          { text: httpJsonBody },
-          {
-            allVariables,
-            runtimeNodesMap
-          }
-        );
-        return json5.parse(jsonBody);
-      }
-
-      // Raw text, xml
-      const rawBody = replaceStringVariables(httpJsonBody);
-      return rawBody.replaceAll(UNDEFINED_SIGN, 'null');
-    } catch (error) {
-      return Promise.reject(
-        new UserConfigError(`Invalid JSON body: ${httpJsonBody}`, undefined, { cause: error })
-      );
-    }
-  })();
-
-  // Just show
-  const formattedRequestBody: Record<string, any> = (() => {
-    if (requestBody instanceof FormData || requestBody instanceof URLSearchParams) {
-      return Object.fromEntries(requestBody);
-    } else if (typeof requestBody === 'string') {
-      try {
-        return json5.parse(requestBody);
-      } catch {
-        return { content: requestBody };
-      }
-    } else if (typeof requestBody === 'object' && requestBody !== null) {
-      return requestBody;
-    }
-    return {};
-  })();
+  const hasFileFields =
+    httpContentType === ContentTypes.formData &&
+    Array.isArray(httpFormBody) &&
+    httpFormBody.some((field) => field.type === 'file' && replaceStringVariables(field.key));
+  const controller = new AbortController();
+  // 复用主干停止信号；旧调用方仅提供同步检查时，由公共桥接负责轮询与清理。
+  const { signal: stopSignal, cleanup: cleanupStopSignal } = hasFileFields
+    ? createPollingAbortSignal(workflowContext)
+    : { signal: workflowContext.stopSignal, cleanup: () => {} };
+  const fileRequestSignal = stopSignal
+    ? AbortSignal.any([controller.signal, stopSignal])
+    : controller.signal;
+  const timeoutTimer = hasFileFields
+    ? setTimeout(
+        () => controller.abort(new UserConfigError('HTTP file request timed out')),
+        httpTimeout * 1000
+      )
+    : undefined;
+  let cleanupMultipart: (() => void) | undefined;
+  let requestPrepared = false;
+  let formattedRequestBody: Record<string, any> = {};
 
   try {
     if (isWorkflowStopping(workflowContext)) {
       return {};
     }
+    if (hasFileFields) {
+      fileRequestSignal.throwIfAborted();
+      if (!['POST', 'PUT', 'PATCH'].includes(httpMethod)) {
+        throw new UserConfigError('HTTP file fields require POST, PUT or PATCH');
+      }
+    }
+    const requestBody = await (async () => {
+      if (httpContentType === ContentTypes.none) return {};
+      try {
+        if (httpContentType === ContentTypes.formData) {
+          if (!Array.isArray(httpFormBody)) return {};
+          const formBody = formatHttpProps(httpFormBody);
+          const { formData, body, cleanup } = await buildHttpFormData({
+            fields: formBody,
+            signal: fileRequestSignal
+          });
+          cleanupMultipart = cleanup;
+          formattedRequestBody = body;
+          return formData;
+        }
+        if (httpContentType === ContentTypes.xWwwFormUrlencoded) {
+          if (!Array.isArray(httpFormBody)) return {};
+          const formBody = formatHttpProps(httpFormBody);
+          const urlSearchParams = new URLSearchParams();
+          for (const { key, value } of formBody) {
+            urlSearchParams.append(key, value);
+          }
+          return urlSearchParams;
+        }
+        if (!httpJsonBody) return {};
+        if (httpContentType === ContentTypes.json) {
+          const jsonBody = replaceJsonBodyString(
+            { text: httpJsonBody },
+            {
+              allVariables,
+              runtimeNodesMap
+            }
+          );
+          return json5.parse(jsonBody);
+        }
+
+        // Raw text, xml
+        const rawBody = replaceStringVariables(httpJsonBody);
+        return rawBody.replaceAll(UNDEFINED_SIGN, 'null');
+      } catch (error) {
+        if (hasFileFields) throw error;
+        return Promise.reject(
+          new UserConfigError(`Invalid JSON body: ${httpJsonBody}`, undefined, { cause: error })
+        );
+      }
+    })();
+
+    // Just show
+    formattedRequestBody = (() => {
+      if (requestBody instanceof StreamFormData || requestBody instanceof FormData)
+        return formattedRequestBody;
+      if (requestBody instanceof URLSearchParams) {
+        return Object.fromEntries(requestBody);
+      } else if (typeof requestBody === 'string') {
+        try {
+          return json5.parse(requestBody);
+        } catch {
+          return { content: requestBody };
+        }
+      } else if (typeof requestBody === 'object' && requestBody !== null) {
+        return requestBody;
+      }
+      return {};
+    })();
+
+    if (hasFileFields) {
+      fileRequestSignal.throwIfAborted();
+    }
     // 只转换请求边界的失败，避免将后续输出处理中的内部异常一起降级。
-    const { formatResponse, rawResponse } = await fetchData({
-      method: httpMethod,
-      url: requestUrl,
-      headers: { ...sensitiveHeaders, ...publicHeaders },
-      body: requestBody,
-      params,
-      timeout: httpTimeout,
-      signal: workflowContext.stopSignal
-    }).catch((error: unknown) => {
+    requestPrepared = true;
+    const sendRequest = () =>
+      fetchData({
+        method: httpMethod,
+        url: requestUrl,
+        headers: { ...sensitiveHeaders, ...publicHeaders },
+        body: requestBody,
+        params,
+        timeout: httpTimeout,
+        signal: hasFileFields ? fileRequestSignal : stopSignal
+      });
+    const { formatResponse, rawResponse } = await (
+      hasFileFields ? runWithHttpAbort(sendRequest, fileRequestSignal) : sendRequest()
+    ).catch((error: unknown) => {
+      if (hasFileFields) {
+        if (fileRequestSignal.aborted) throw fileRequestSignal.reason;
+        // Axios 会重新包装请求流错误；恢复附件来源/配额错误的原始分类。
+        const seen = new Set<unknown>();
+        let cause = error;
+        while (cause && typeof cause === 'object' && !seen.has(cause)) {
+          if (cause instanceof HttpFileReadError || cause instanceof UserConfigError) throw cause;
+          seen.add(cause);
+          cause = 'cause' in cause ? cause.cause : undefined;
+        }
+      }
       throw new UserConfigError(getErrText(error), undefined, { cause: error });
     });
     if (isWorkflowStopping(workflowContext)) {
@@ -347,6 +406,8 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
     if (isWorkflowStopping(workflowContext)) {
       return {};
     }
+    // 文本/JSON 的准备阶段错误沿用上游由外层 dispatcher 分类的路径。
+    if (!hasFileFields && !requestPrepared) throw error;
     // 分类包装不改变 HTTP 输出字段，摘要仍从原始异常提取状态码、响应体等信息。
     const httpError =
       error instanceof UserConfigError && Object.hasOwn(error, 'cause') ? error.cause : error;
@@ -377,6 +438,10 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
         httpErrorResult: errObj
       }
     });
+  } finally {
+    cleanupMultipart?.();
+    cleanupStopSignal();
+    clearTimeout(timeoutTimer);
   }
 };
 
@@ -596,13 +661,26 @@ async function fetchData({
   method: string;
   url: string;
   headers: Record<string, any>;
-  body: Record<string, any> | string;
+  body: Record<string, any> | string | Readable;
   params: Record<string, any>;
   timeout: number;
   signal?: AbortSignal;
 }) {
-  if (await isInternalAddress(url)) {
+  signal?.throwIfAborted();
+  const blocked = await isInternalAddress(url);
+  // DNS 预检本身不可取消；迟到返回后仍需阻止进入 Axios，且不能跳过原有 SSRF 校验。
+  signal?.throwIfAborted();
+  if (blocked) {
     return Promise.reject(PRIVATE_URL_TEXT);
+  }
+
+  // 文件请求由 Axios 按实际 FormData 生成 boundary 和长度，旧的手填头不能覆盖它们。
+  const requestHeaders = { ...headers };
+  if (body instanceof StreamFormData) {
+    for (const key of Object.keys(requestHeaders)) {
+      if (['content-type', 'content-length'].includes(key.toLowerCase()))
+        delete requestHeaders[key];
+    }
   }
 
   // 都认为是用户的请求，强制 SSRF 检查
@@ -610,13 +688,20 @@ async function fetchData({
     method,
     maxContentLength: getServiceRequestMaxContentLength(),
     url,
-    headers: {
-      ...headers
-    },
+    headers:
+      body instanceof StreamFormData ? { ...requestHeaders, ...body.getHeaders() } : requestHeaders,
     timeout: timeout * 1000,
-    params: params,
-    data: ['POST', 'PUT', 'PATCH'].includes(method) ? body : undefined,
     signal,
+    // 流不可重放；拒绝自动重定向，避免 307/308 重发已消费的附件流或跟随库缓存整批内容。
+    ...(body instanceof StreamFormData
+      ? { maxBodyLength: HTTP_MULTIPART_MAX_BYTES, maxRedirects: 0 }
+      : {}),
+    params: params,
+    data: ['POST', 'PUT', 'PATCH'].includes(method)
+      ? body instanceof StreamFormData
+        ? encodeHttpFormData(body)
+        : body
+      : undefined,
     ...getWorkflowHttpNodeHttpsAgentConfig(url)
   });
 
