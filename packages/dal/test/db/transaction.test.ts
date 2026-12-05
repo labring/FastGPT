@@ -1,4 +1,4 @@
-import { Schema } from 'mongoose';
+import { type ClientSession, Mongoose, Schema } from 'mongoose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineRepoToken } from '@fastgpt/dal/db/container';
 import {
@@ -329,6 +329,41 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     await expect(
       runInTransaction(async () => 'bad-retries', { maxConflictRetries: -1 })
     ).rejects.toThrow(DbConfigurationError);
+
+    // Phase 1A：路由到 OceanBase 的事务若显式请求非默认一致性/持久性选项必须 fail-closed，避免被静默忽略；
+    // 通过 repos 自动路由到 fallbackMongo 的 Mongo-only 仓储仍可正常使用
+    obRunner.mockClear();
+    mongoRunner.mockClear();
+    await expect(
+      runInTransaction(async () => 'ob-snapshot', { readConsistency: 'snapshot' })
+    ).rejects.toThrow(DbConfigurationError);
+    await expect(
+      runInTransaction(async () => 'ob-majority', { writeDurability: 'majority' })
+    ).rejects.toThrow(DbConfigurationError);
+    expect(obRunner).not.toHaveBeenCalled();
+
+    await expect(
+      runInTransaction(async (tx) => tx.dialect, {
+        repos: [dualRepoToken],
+        readConsistency: 'default',
+        writeDurability: 'default'
+      })
+    ).resolves.toBe('oceanbase');
+    expect(obRunner).toHaveBeenCalledTimes(1);
+
+    await expect(
+      runInTransaction(async (tx) => tx.dialect, {
+        repos: [mongoRepoToken],
+        readConsistency: 'snapshot',
+        writeDurability: 'majority'
+      })
+    ).resolves.toBe('mongo');
+    expect(mongoRunner).toHaveBeenCalledWith(
+      expect.objectContaining({
+        readConsistency: 'snapshot',
+        writeDurability: 'majority'
+      })
+    );
   });
 
   it('enforces Mongo transaction timeoutMs across pre-commit operations and aborts slow writes on a real replica set', async () => {
@@ -426,7 +461,7 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
         schema: new Schema({ key: { type: String, required: true } }, { versionKey: false }),
         indexes: []
       });
-      const model = client.model(col.modelName, col.schema, col.name);
+      const model = client.model(col.modelName ?? col.name, col.schema, col.name);
       // 预建集合，避免事务内首次隐式建表干扰 failCommand
       await model.createCollection();
 
@@ -522,6 +557,81 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
           .command({ killSessions: openedSessionIds })
           .catch(() => undefined);
       }
+      await client.connection.dropDatabase().catch(() => undefined);
+      await client.disconnect().catch(() => undefined);
+      await replSet?.stop();
+    }
+  }, 30_000);
+
+  it('forwards writeDurability=majority and readConsistency=snapshot onto MongoDB wire commands even on a w:1 connection', async () => {
+    const externalUri = process.env.FASTGPT_TEST_MONGODB_URI?.trim() ?? '';
+    let replSet: { getUri: (dbName?: string) => string; stop: () => Promise<boolean> } | undefined;
+    if (externalUri.length === 0) {
+      const { MongoMemoryReplSet } = await import('mongodb-memory-server');
+      replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    }
+
+    const client = new Mongoose();
+    const dbName = `fg_tx_consistency_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+    const uri = externalUri.length > 0 ? externalUri : replSet!.getUri();
+    const startedCommands: Array<{ commandName: string; command: Record<string, unknown> }> = [];
+
+    try {
+      await client.connect(uri, { dbName, maxPoolSize: 4, w: 1, monitorCommands: true });
+      const col = defineMongoCollection<{ key: string }>({
+        name: 'tx_consistency_items',
+        datasource: 'main',
+        schema: new Schema({ key: { type: String, required: true } }, { versionKey: false }),
+        indexes: []
+      });
+      const model = client.model(col.modelName ?? col.name, col.schema, col.name);
+      await model.createCollection();
+
+      await closeDbRuntime();
+      configureDbRuntime({
+        dialect: 'mongo',
+        mainWriteUrl: uri,
+        transactionRunner: createMongoTransactionRunner({
+          getMainClient: () => client
+        })
+      });
+
+      const nativeClient = client.connection.getClient();
+      const listener = (event: { commandName: string; command: Record<string, unknown> }) => {
+        startedCommands.push({ commandName: event.commandName, command: event.command });
+      };
+      nativeClient.on('commandStarted', listener);
+      try {
+        await runInTransaction(
+          async (tx) => {
+            const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as ClientSession;
+            await model.create([{ key: 'durable-write' }], { session });
+          },
+          { writeDurability: 'majority' }
+        );
+
+        const foundCount = await runInTransaction(
+          async (tx) => {
+            const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as ClientSession;
+            const rows = await model.find({}, { _id: 1, key: 1 }, { session }).lean();
+            return rows.length;
+          },
+          { readConsistency: 'snapshot' }
+        );
+        expect(foundCount).toBe(1);
+      } finally {
+        nativeClient.off('commandStarted', listener);
+      }
+
+      const commitCmd = startedCommands.find((entry) => entry.commandName === 'commitTransaction');
+      expect(commitCmd?.command.writeConcern).toMatchObject({ w: 'majority' });
+
+      const snapshotFindCmd = startedCommands.find(
+        (entry) => entry.commandName === 'find' && entry.command.find === 'tx_consistency_items'
+      );
+      expect(snapshotFindCmd?.command.readConcern).toMatchObject({ level: 'snapshot' });
+    } finally {
+      await closeDbRuntime();
       await client.connection.dropDatabase().catch(() => undefined);
       await client.disconnect().catch(() => undefined);
       await replSet?.stop();

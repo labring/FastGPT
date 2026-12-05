@@ -1,3 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
+import { isPlainRecord, toPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   resolveDomainEffectiveConfig,
   SYSTEM_INSTANCE_CONFIG_DOMAINS,
@@ -8,7 +11,6 @@ import {
   readMigrationDomainConfig,
   resolveAgentSandboxProxyFromEnv
 } from './validation';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import {
   decryptDomainSecrets,
   encryptDomainSecrets
@@ -99,9 +101,6 @@ export const deprecatedOverridePaths: Partial<
   ]
 };
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 /**
  * 按路径删除嵌套字段；删除后若父对象变空则一并移除，避免留下空覆盖块。
  * 返回是否发生了删除。
@@ -116,7 +115,7 @@ const removeDeepPath = (target: Record<string, unknown>, path: readonly string[]
   }
 
   const child = target[head];
-  if (!isPlainObject(child)) return false;
+  if (!isPlainRecord(child)) return false;
 
   const removed = removeDeepPath(child, rest);
   if (removed && Object.keys(child).length === 0) {
@@ -131,12 +130,12 @@ export const hasDeprecatedOverrides = (
   overrides: unknown
 ): boolean => {
   const paths = deprecatedOverridePaths[domain];
-  if (!paths || !isPlainObject(overrides)) return false;
+  if (!paths || !isPlainRecord(overrides)) return false;
 
   return paths.some((path) => {
     let cursor: unknown = overrides;
     for (const segment of path) {
-      if (!isPlainObject(cursor) || !(segment in cursor)) return false;
+      if (!isPlainRecord(cursor) || !(segment in cursor)) return false;
       cursor = cursor[segment];
     }
     return true;
@@ -204,8 +203,8 @@ export const stripDeprecatedOverrides = (
   overrides: unknown
 ): { overrides: Record<string, unknown>; removedFieldCount: number } => {
   const paths = deprecatedOverridePaths[domain];
-  if (!paths || !isPlainObject(overrides)) {
-    return { overrides: isPlainObject(overrides) ? overrides : {}, removedFieldCount: 0 };
+  if (!paths || !isPlainRecord(overrides)) {
+    return { overrides: toPlainRecord(overrides), removedFieldCount: 0 };
   }
 
   const clone = structuredClone(overrides);
@@ -229,10 +228,9 @@ export const cleanupInstanceConfigDeprecatedFields = async ({
 }: {
   logger: SystemMigrationLogger;
 }) => {
-  // 早期文档可能以域名字符串作为 _id，原生读取才能保留真实 BSON 身份用于 CAS。
-  const docs = await MongoSystemInstanceConfig.collection
-    .find({}, { readPreference: 'primary' })
-    .toArray();
+  const instanceConfigRepo = injectRepo(SystemInstanceConfigRepoToken);
+  // 早期文档可能以域名字符串作为 _id，原始读取才能保留真实主键身份用于 CAS。
+  const docs = await instanceConfigRepo.listRawDocuments();
 
   const updatedDomains: SystemInstanceConfigDomainKey[] = [];
   let removedFieldCount = 0;
@@ -249,7 +247,7 @@ export const cleanupInstanceConfigDeprecatedFields = async ({
   }) => {
     const decoded = decryptDomainSecrets(domain, rawOverrides);
     const legacySandbox =
-      domain === 'subservice' && isPlainObject(decoded) && isPlainObject(decoded.agentSandbox)
+      domain === 'subservice' && isPlainRecord(decoded) && isPlainRecord(decoded.agentSandbox)
         ? decoded.agentSandbox
         : undefined;
     const legacySandboxProvider =
@@ -257,7 +255,7 @@ export const cleanupInstanceConfigDeprecatedFields = async ({
         ? legacySandbox.provider
         : undefined;
     const hasExplicitEnabledOverride =
-      Boolean(legacySandbox) && Object.hasOwn(legacySandbox!, 'enabled');
+      legacySandbox !== undefined && Object.hasOwn(legacySandbox, 'enabled');
     const explicitPaths = Array.isArray(rawExplicitDefaultPaths) ? rawExplicitDefaultPaths : [];
     const hasExplicitEnabledDefaultMarker = explicitPaths.includes('agentSandbox.enabled');
 
@@ -270,24 +268,26 @@ export const cleanupInstanceConfigDeprecatedFields = async ({
         legacySandboxProvider === 'opensandbox' &&
         !hasExplicitEnabledOverride &&
         !hasExplicitEnabledDefaultMarker &&
-        isPlainObject(strippedBase.agentSandbox)
+        isPlainRecord(strippedBase.agentSandbox)
       ) {
         const candidate = structuredClone(strippedBase);
-        const candidateSandbox = candidate.agentSandbox as Record<string, unknown>;
-        candidateSandbox.enabled = true;
-        const hasClearedProxyLeaf = Object.keys(agentSandboxProxyEnvKeys).some((key) =>
-          explicitPaths.includes(`agentSandbox.proxy.${key}`)
-        );
-        // Stage 4 rehomeAgentSandboxProxy 尚未执行且管理员未显式清空代理时，若 DB 尚未落盘 proxy（或剔除旧 proxy.httpUrl 后已为空）
-        // 且环境变量已具备完整代理配置，先一并合并通过终审校验。
-        if (
-          (!isPlainObject(candidateSandbox.proxy) ||
-            Object.keys(candidateSandbox.proxy).length === 0) &&
-          !hasClearedProxyLeaf
-        ) {
-          const envProxy = resolveAgentSandboxProxyFromEnv(process.env);
-          if (envProxy) {
-            candidateSandbox.proxy = envProxy;
+        const candidateSandbox = candidate.agentSandbox;
+        if (isPlainRecord(candidateSandbox)) {
+          candidateSandbox.enabled = true;
+          const hasClearedProxyLeaf = Object.keys(agentSandboxProxyEnvKeys).some((key) =>
+            explicitPaths.includes(`agentSandbox.proxy.${key}`)
+          );
+          // Stage 4 rehomeAgentSandboxProxy 尚未执行且管理员未显式清空代理时，若 DB 尚未落盘 proxy（或剔除旧 proxy.httpUrl 后已为空）
+          // 且环境变量已具备完整代理配置，先一并合并通过终审校验。
+          if (
+            (!isPlainRecord(candidateSandbox.proxy) ||
+              Object.keys(candidateSandbox.proxy).length === 0) &&
+            !hasClearedProxyLeaf
+          ) {
+            const envProxy = resolveAgentSandboxProxyFromEnv(process.env);
+            if (envProxy) {
+              candidateSandbox.proxy = envProxy;
+            }
           }
         }
         try {
@@ -317,7 +317,7 @@ export const cleanupInstanceConfigDeprecatedFields = async ({
   };
 
   for (const doc of docs) {
-    const domain = ((doc as any).domain ?? doc._id) as SystemInstanceConfigDomainKey;
+    const domain = (doc.domain ?? doc._id) as SystemInstanceConfigDomainKey;
     if (!SYSTEM_INSTANCE_CONFIG_DOMAINS.includes(domain)) continue;
 
     const { overrides, removedOverrides, explicitDefaultPaths, removed } = cleanDomainDoc({
@@ -338,38 +338,32 @@ export const cleanupInstanceConfigDeprecatedFields = async ({
       );
     }
 
-    const updated = await MongoSystemInstanceConfig.collection.findOneAndUpdate(
-      { _id: doc._id, revision: doc.revision },
-      {
-        $set: {
-          ...(removedOverrides > 0
-            ? {
-                overrides: encryptDomainSecrets({
-                  domain,
-                  data: overrides,
-                  previousStored: doc.overrides
-                })
-              }
-            : {}),
-          ...(explicitDefaultPaths !== undefined ? { explicitDefaultPaths } : {}),
-          updatedAt: new Date()
-        },
-        $inc: { revision: 1 }
-      },
-      { returnDocument: 'after' }
-    );
+    const updated = await instanceConfigRepo.updateRawByCas({
+      data: {
+        id: doc._id,
+        expectedRevision: doc.revision,
+        matchMissingRevision: doc.revision === undefined,
+        ...(removedOverrides > 0
+          ? {
+              setOverrides: encryptDomainSecrets({
+                domain,
+                data: overrides,
+                previousStored: doc.overrides
+              })
+            }
+          : {}),
+        ...(explicitDefaultPaths !== undefined ? { explicitDefaultPaths } : {})
+      }
+    });
 
     // revision 被并发修改：基于最新文档重试一次清理，而不是跳过写回。
     // 跳过会让 verify 判定残留并抛错，blockStartup + 失败持锁会持续阻塞启动。
-    if (!updated) {
+    if (updated.matchedCount === 0) {
       logger.warn('Instance config cleanup hit concurrent revision, retrying with latest doc', {
         domain,
         revision: doc.revision
       });
-      const latest = await MongoSystemInstanceConfig.collection.findOne(
-        { _id: doc._id },
-        { readPreference: 'primary' }
-      );
+      const latest = await instanceConfigRepo.findRawById({ id: doc._id });
       const retry = latest
         ? cleanDomainDoc({
             domain,
@@ -388,29 +382,26 @@ export const cleanupInstanceConfigDeprecatedFields = async ({
             }`
           );
         }
-        const retried = await MongoSystemInstanceConfig.collection.findOneAndUpdate(
-          { _id: doc._id, revision: latest!.revision },
-          {
-            $set: {
-              ...(retry.removedOverrides > 0
-                ? {
-                    overrides: encryptDomainSecrets({
-                      domain,
-                      data: retry.overrides,
-                      previousStored: latest!.overrides
-                    })
-                  }
-                : {}),
-              ...(retry.explicitDefaultPaths !== undefined
-                ? { explicitDefaultPaths: retry.explicitDefaultPaths }
-                : {}),
-              updatedAt: new Date()
-            },
-            $inc: { revision: 1 }
-          },
-          { returnDocument: 'after' }
-        );
-        if (!retried) {
+        const retried = await instanceConfigRepo.updateRawByCas({
+          data: {
+            id: doc._id,
+            expectedRevision: latest!.revision,
+            matchMissingRevision: latest!.revision === undefined,
+            ...(retry.removedOverrides > 0
+              ? {
+                  setOverrides: encryptDomainSecrets({
+                    domain,
+                    data: retry.overrides,
+                    previousStored: latest!.overrides
+                  })
+                }
+              : {}),
+            ...(retry.explicitDefaultPaths !== undefined
+              ? { explicitDefaultPaths: retry.explicitDefaultPaths }
+              : {})
+          }
+        });
+        if (retried.matchedCount === 0) {
           // 二次冲突说明存在持续并发写入，抛错上报异常而不是静默留下残留
           throw new Error(
             `Instance config cleanup for domain "${domain}" keeps conflicting with concurrent writes`
@@ -439,13 +430,13 @@ export const cleanupInstanceConfigDeprecatedFields = async ({
  * 完成校验：确认不存在残留废弃字段，且每个 Domain 都能按新 Schema 解析出生效配置。
  */
 export const verifyInstanceConfigDeprecatedFields = async () => {
-  const docs = await MongoSystemInstanceConfig.find({}).lean();
+  const docs = await injectRepo(SystemInstanceConfigRepoToken).listRawDocuments();
 
   const remainingDocuments: SystemInstanceConfigDomainKey[] = [];
   const invalidDomains: SystemInstanceConfigDomainKey[] = [];
 
   for (const doc of docs) {
-    const domain = ((doc as any).domain ?? doc._id) as SystemInstanceConfigDomainKey;
+    const domain = (doc.domain ?? doc._id) as SystemInstanceConfigDomainKey;
     if (!SYSTEM_INSTANCE_CONFIG_DOMAINS.includes(domain)) continue;
 
     if (

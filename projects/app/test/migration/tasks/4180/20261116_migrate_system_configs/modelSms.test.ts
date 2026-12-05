@@ -1,24 +1,25 @@
+import { toPlainRecord as asRecord } from '@fastgpt/global/common/system/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import { getSystemInstanceConfigCollection } from '@test/utils/systemInstanceConfigFixture';
 import { buildLegacyProOverrides } from '@/migration/tasks/4180/20261116_migrate_system_configs/service';
 import {
   backfillModelDeprecationSms,
   verifyModelDeprecationSms
 } from '@/migration/tasks/4180/20261116_migrate_system_configs/backfill';
-
-const collection = MongoSystemInstanceConfig.collection;
+const getCollection = () => getSystemInstanceConfigCollection();
 const assertActive = vi.fn().mockResolvedValue(undefined);
 const run = () => backfillModelDeprecationSms({ assertActive });
-const read = () => collection.findOne({ domain: 'auth' });
+const read = () => getCollection().findOne({ domain: 'auth' });
 const seedLegacy = (sms: Record<string, unknown>) =>
   MongoSystemConfigs.create({ type: 'fastgptPro', value: { auth: { sms } } });
 
 beforeEach(async () => {
   assertActive.mockReset().mockResolvedValue(undefined);
-  await collection.insertOne({
+  await getSystemInstanceConfigCollection().insertOne({
     domain: 'auth',
     revision: 4,
     overrides: { loginProviders: { sms: { login: { zh: 'LOGIN_ID' } } } },
@@ -57,14 +58,18 @@ describe('backfillModelDeprecationSms', () => {
   it('falls back to the historical English template only when Chinese is absent', async () => {
     await seedLegacy({ MODEL_DEPRECATION: '', MODEL_DEPRECATION_EN: 'EN_ID' });
     await run();
-    expect((await read())?.overrides.loginProviders.sms.modelDeprecation.zh).toBe('EN_ID');
+    expect(
+      asRecord(
+        asRecord(asRecord(asRecord((await read())?.overrides).loginProviders).sms).modelDeprecation
+      ).zh
+    ).toBe('EN_ID');
   });
 
   it.each(['admin value', 'explicit clear'] as const)(
     'preserves an existing %s and does not write',
     async (setting) => {
       await seedLegacy({ MODEL_DEPRECATION: 'LEGACY_ID' });
-      await collection.updateOne(
+      await getCollection().updateOne(
         { domain: 'auth' },
         setting === 'admin value'
           ? { $set: { 'overrides.loginProviders.sms.modelDeprecation.zh': 'ADMIN_ID' } }
@@ -87,7 +92,7 @@ describe('backfillModelDeprecationSms', () => {
   it('retries a concurrent administrator save without overwriting it', async () => {
     await seedLegacy({ MODEL_DEPRECATION: 'LEGACY_ID' });
     assertActive.mockImplementationOnce(async () => {
-      await collection.updateOne(
+      await getCollection().updateOne(
         { domain: 'auth' },
         {
           $set: { 'overrides.loginProviders.sms.modelDeprecation.zh': 'ADMIN_ID' },
@@ -96,7 +101,11 @@ describe('backfillModelDeprecationSms', () => {
       );
     });
     expect(await run()).toEqual({ updatedDocuments: 0 });
-    expect((await read())?.overrides.loginProviders.sms.modelDeprecation.zh).toBe('ADMIN_ID');
+    expect(
+      asRecord(
+        asRecord(asRecord(asRecord((await read())?.overrides).loginProviders).sms).modelDeprecation
+      ).zh
+    ).toBe('ADMIN_ID');
     await verifyModelDeprecationSms();
   });
 
@@ -104,9 +113,13 @@ describe('backfillModelDeprecationSms', () => {
     const value = 'x'.repeat(2001);
     await seedLegacy({ MODEL_DEPRECATION: value });
     await run();
-    expect((await read())?.overrides.loginProviders.sms.modelDeprecation.zh).toBe(value);
+    expect(
+      asRecord(
+        asRecord(asRecord(asRecord((await read())?.overrides).loginProviders).sms).modelDeprecation
+      ).zh
+    ).toBe(value);
     await verifyModelDeprecationSms();
-    await collection.updateOne({ domain: 'auth' }, { $set: { overrides: {} } });
+    await getCollection().updateOne({ domain: 'auth' }, { $set: { overrides: {} } });
     await MongoSystemConfigs.deleteMany({ type: 'fastgptPro' });
     await seedLegacy({ MODEL_DEPRECATION: 'LEGACY_ID' });
     const before = await read();
@@ -118,13 +131,16 @@ describe('backfillModelDeprecationSms', () => {
   it('backfills legacy SMS templates in hybrid OceanBase mode with fallbackMongo', async () => {
     await seedLegacy({ MODEL_DEPRECATION: 'HYBRID_ZH_ID' });
     await closeDbRuntime();
-    configureDbRuntime({
+    configureDalRuntime({
       dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-      fallbackMongo: { mainWriteUrl: process.env.MONGODB_URI! }
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
     });
     expect(await run()).toEqual({ updatedDocuments: 1 });
-    expect((await read())?.overrides.loginProviders.sms.modelDeprecation.zh).toBe('HYBRID_ZH_ID');
+    expect(
+      asRecord(
+        asRecord(asRecord(asRecord((await read())?.overrides).loginProviders).sms).modelDeprecation
+      ).zh
+    ).toBe('HYBRID_ZH_ID');
     await verifyModelDeprecationSms();
   });
 
@@ -137,10 +153,13 @@ describe('backfillModelDeprecationSms', () => {
     });
     const findOneSpy = vi.spyOn(MongoSystemConfigs, 'findOne');
     try {
-      expect(await run()).toEqual({ updatedDocuments: 0 });
-      await expect(verifyModelDeprecationSms()).resolves.toBeUndefined();
+      // Phase 1A 中 SystemInstanceConfig 仅提供 Mongo 实现；纯 OceanBase 模式保持 fail-closed 且不触发旧 Mongo 查询。
+      await expect(run()).rejects.toThrow(DbConfigurationError);
+      await expect(verifyModelDeprecationSms()).rejects.toThrow(DbConfigurationError);
       expect(findOneSpy).not.toHaveBeenCalled();
-      expect((await read())?.overrides.loginProviders.sms.modelDeprecation).toBeUndefined();
+      expect(
+        asRecord(asRecord(asRecord((await read())?.overrides).loginProviders).sms).modelDeprecation
+      ).toBeUndefined();
     } finally {
       findOneSpy.mockRestore();
     }

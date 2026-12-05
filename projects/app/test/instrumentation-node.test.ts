@@ -123,7 +123,7 @@ import * as mongoInit from '@fastgpt/service/common/mongo/init';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { registerNodeInstrumentation } from '@/instrumentation-node';
 import { MongoSystemMigrationState } from '@/migration/mongoSchema';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import { getSystemInstanceConfigCollection } from '@test/utils/systemInstanceConfigFixture';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { FastGPTPluginClient } from '@fastgpt/global/sdk/fastgpt-plugin';
 
@@ -164,7 +164,7 @@ describe('registerNodeInstrumentation', () => {
       }
     ]);
     // 开发期已有部分实例域；统一配置迁移必须在业务启动前清理残留并补齐全部域。
-    await MongoSystemInstanceConfig.collection.insertOne({
+    await getSystemInstanceConfigCollection().insertOne({
       domain: 'subservice',
       schemaVersion: 1,
       revision: 1,
@@ -390,7 +390,7 @@ describe('registerNodeInstrumentation', () => {
         status: SystemMigrationStatusEnum.succeeded
       }
     ]);
-    await MongoSystemInstanceConfig.collection.insertOne({
+    await getSystemInstanceConfigCollection().insertOne({
       domain: 'subservice',
       schemaVersion: 1,
       revision: 6,

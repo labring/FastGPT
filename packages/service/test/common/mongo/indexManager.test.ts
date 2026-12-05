@@ -1,5 +1,4 @@
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -64,8 +63,12 @@ const legacyDefinition = {
 
 describe('runtime configuration scope indexes', () => {
   it('uses the domain unique index for the Pro ENV scope alongside business domains', async () => {
+    const systemInstanceConfigCollection = coreMongoCollections.find(
+      (item) => item.name === 'system_instance_configs'
+    );
+    expect(systemInstanceConfigCollection).toBeDefined();
     const model = createModel({
-      schema: MongoSystemInstanceConfig.schema,
+      schema: systemInstanceConfigCollection!.schema,
       prefix: 'InstanceScopeIndexes'
     });
     await model.createIndexes();
@@ -77,7 +80,7 @@ describe('runtime configuration scope indexes', () => {
       code: 11000
     });
     expect(await model.countDocuments()).toBe(2);
-    expect(getSchemaDeprecatedMongoIndexes(MongoSystemInstanceConfig.schema)).toEqual([]);
+    expect(getSchemaDeprecatedMongoIndexes(systemInstanceConfigCollection!.schema)).toEqual([]);
   });
   it('removes only the deprecated legacy scope index via explicit cleanup and retains migration source records', async () => {
     const model = createModel({ schema: MongoSystemConfigs.schema, prefix: 'RuntimeScopeIndexes' });

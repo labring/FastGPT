@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
+import {
+  clearSystemInstanceConfigCollection,
+  findOneSystemInstanceConfigDoc,
+  getSystemInstanceConfigCollection,
+  withSystemInstanceConfigRepoOverride
+} from '@test/utils/systemInstanceConfigFixture';
 import {
   backfillExternalFileCheck,
   verifyExternalFileCheck
@@ -15,12 +20,19 @@ import {
 import { resolveDomainEffectiveConfig } from '@fastgpt/global/common/system/config/schema';
 import { readLegacyInstanceConfigEnv } from '@/migration/tasks/4180/20261116_migrate_system_configs/env';
 
-const collection = MongoSystemInstanceConfig.collection;
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  const { createSystemInstanceConfigContainerMock } =
+    await import('@test/utils/systemInstanceConfigFixture');
+  return createSystemInstanceConfigContainerMock(actual);
+});
+
+const getCollection = () => getSystemInstanceConfigCollection();
 const run = () => backfillExternalFileCheck({ assertActive: async () => {} });
 
 describe('external file check backfill with MongoDB', () => {
   beforeEach(async () => {
-    await MongoSystemInstanceConfig.deleteMany({});
+    await clearSystemInstanceConfigCollection();
   });
 
   afterEach(() => {
@@ -46,7 +58,7 @@ describe('external file check backfill with MongoDB', () => {
       // 初始迁移已同步写入 checkExternalFile，回填任务应幂等跳过。
       expect(await run()).toEqual({ updatedDocuments: 0 });
       await expect(verifyExternalFileCheck()).resolves.toBeUndefined();
-      const document = await MongoSystemInstanceConfig.findOne({ domain: 'security' }).lean();
+      const document = await findOneSystemInstanceConfigDoc({ domain: 'security' });
       const effective = resolveDomainEffectiveConfig({
         domain: 'security',
         overrides: document?.overrides
@@ -79,7 +91,7 @@ describe('external file check backfill with MongoDB', () => {
       logger: { info: () => {}, warn: () => {}, error: () => {} }
     });
 
-    const document = await MongoSystemInstanceConfig.findOne({ domain: 'security' }).lean();
+    const document = await findOneSystemInstanceConfigDoc({ domain: 'security' });
     expect(document?.overrides).toMatchObject({ fileUrlWhitelist: ['cdn.example.com'] });
     expect(document?.overrides).not.toHaveProperty('checkExternalFile');
     expect(document?.explicitDefaultPaths).toContain('checkExternalFile');
@@ -108,7 +120,7 @@ describe('external file check backfill with MongoDB', () => {
       },
       logger
     });
-    const before = await MongoSystemInstanceConfig.findOne({ domain: 'security' }).lean();
+    const before = await findOneSystemInstanceConfigDoc({ domain: 'security' });
     const inspection = await inspectInstanceConfigMigration();
     expect(inspection.pendingBackfillPaths).not.toContain('security.checkExternalFile');
     const result = await applyInstanceConfigMigration({
@@ -116,7 +128,7 @@ describe('external file check backfill with MongoDB', () => {
       explicitDefaultPaths: inspection.explicitDefaultPaths,
       logger
     });
-    const after = await MongoSystemInstanceConfig.findOne({ domain: 'security' }).lean();
+    const after = await findOneSystemInstanceConfigDoc({ domain: 'security' });
 
     expect(after?.overrides).toMatchObject({ checkExternalFile: true });
     expect(after?.explicitDefaultPaths).not.toContain('checkExternalFile');
@@ -132,7 +144,7 @@ describe('external file check backfill with MongoDB', () => {
     });
     const initial = await inspectInstanceConfigMigration();
     await applyInstanceConfigMigration({ overrides: initial.overrides, logger });
-    const before = await MongoSystemInstanceConfig.findOne({ domain: 'security' }).lean();
+    const before = await findOneSystemInstanceConfigDoc({ domain: 'security' });
     const inspection = await inspectInstanceConfigMigration();
     expect(inspection.pendingBackfillPaths).toContain('security.checkExternalFile');
 
@@ -141,9 +153,9 @@ describe('external file check backfill with MongoDB', () => {
       explicitDefaultPaths: inspection.explicitDefaultPaths,
       logger
     });
-    const after = await MongoSystemInstanceConfig.findOne({ domain: 'security' }).lean();
+    const after = await findOneSystemInstanceConfigDoc({ domain: 'security' });
     expect(after?.explicitDefaultPaths).toContain('checkExternalFile');
-    expect(after?.revision).toBe(before!.revision + 1);
+    expect(after?.revision).toBe((before?.revision ?? 0) + 1);
     expect(result.backfilledDomains).toContain('security');
     expect(result.backfilledPaths).toContain('security.checkExternalFile');
     expect(result.migratedCount).toBe(1);
@@ -155,17 +167,17 @@ describe('external file check backfill with MongoDB', () => {
       explicitDefaultPaths: nextInspection.explicitDefaultPaths,
       logger
     });
-    const final = await MongoSystemInstanceConfig.findOne({ domain: 'security' }).lean();
+    const final = await findOneSystemInstanceConfigDoc({ domain: 'security' });
     expect(rerun.migratedCount).toBe(0);
     expect(final?.revision).toBe(after?.revision);
   });
 
   it('treats missing overrides as empty and safely reruns', async () => {
-    await collection.insertOne({ _id: 'security', revision: 2 } as any);
+    await getCollection().insertOne({ _id: 'security', revision: 2 });
 
     expect(await run()).toEqual({ updatedDocuments: 1 });
     await verifyExternalFileCheck();
-    expect(await collection.findOne({ _id: 'security' } as any)).toMatchObject({
+    expect(await getCollection().findOne({ _id: 'security' })).toMatchObject({
       revision: 3,
       overrides: { checkExternalFile: false }
     });
@@ -175,11 +187,11 @@ describe('external file check backfill with MongoDB', () => {
   it.each([{ overrides: null }, { overrides: 'legacy-invalid' }, { overrides: [] }])(
     'preserves a damaged root for repair without attempting a nested backfill: %j',
     async ({ overrides }) => {
-      await collection.insertOne({ _id: 'security', revision: 2, overrides } as any);
+      await getCollection().insertOne({ _id: 'security', revision: 2, overrides });
 
       expect(await run()).toEqual({ updatedDocuments: 0 });
       await verifyExternalFileCheck();
-      expect(await collection.findOne({ _id: 'security' } as any)).toMatchObject({
+      expect(await getCollection().findOne({ _id: 'security' })).toMatchObject({
         revision: 2,
         overrides
       });
@@ -187,16 +199,16 @@ describe('external file check backfill with MongoDB', () => {
   );
 
   it('keeps an explicitly pruned false despite a nonempty legacy allowlist', async () => {
-    await collection.insertOne({
+    await getCollection().insertOne({
       _id: 'security',
       revision: 2,
       overrides: { fileUrlWhitelist: ['cdn.example.com'] },
       explicitDefaultPaths: ['checkExternalFile']
-    } as any);
+    });
 
     expect(await run()).toEqual({ updatedDocuments: 0 });
     await expect(verifyExternalFileCheck()).resolves.toBeUndefined();
-    expect(await collection.findOne({ _id: 'security' } as any)).toMatchObject({
+    expect(await getCollection().findOne({ _id: 'security' })).toMatchObject({
       revision: 2,
       overrides: { fileUrlWhitelist: ['cdn.example.com'] },
       explicitDefaultPaths: ['checkExternalFile']
@@ -204,34 +216,36 @@ describe('external file check backfill with MongoDB', () => {
   });
 
   it('honors a concurrent explicit false rather than overwriting it with the old allowlist', async () => {
-    await collection.insertOne({
+    await getCollection().insertOne({
       _id: 'security',
       revision: 2,
       overrides: { fileUrlWhitelist: ['cdn.example.com'] }
-    } as any);
-    const update = collection.updateOne.bind(collection);
-    const spy = vi.spyOn(collection, 'updateOne').mockImplementationOnce((async (
-      filter: any,
-      value: any,
-      options: any
-    ) => {
-      await update({ _id: 'security' } as any, {
-        $set: { 'overrides.checkExternalFile': false },
-        $inc: { revision: 1 }
-      });
-      return update(filter, value, options);
-    }) as any);
-
-    try {
-      expect(await run()).toEqual({ updatedDocuments: 0 });
-      expect(spy).toHaveBeenCalledOnce();
-      await expect(verifyExternalFileCheck()).resolves.toBeUndefined();
-      expect(await collection.findOne({ _id: 'security' } as any)).toMatchObject({
-        revision: 3,
-        overrides: { fileUrlWhitelist: ['cdn.example.com'], checkExternalFile: false }
-      });
-    } finally {
-      spy.mockRestore();
-    }
+    });
+    let calledCount = 0;
+    await withSystemInstanceConfigRepoOverride({
+      method: 'updateRawByCas',
+      override: async (params, original) => {
+        calledCount += 1;
+        if (calledCount === 1) {
+          await getCollection().updateOne(
+            { _id: 'security' },
+            {
+              $set: { 'overrides.checkExternalFile': false },
+              $inc: { revision: 1 }
+            }
+          );
+        }
+        return original(params);
+      },
+      run: async () => {
+        expect(await run()).toEqual({ updatedDocuments: 0 });
+      }
+    });
+    expect(calledCount).toBe(1);
+    await expect(verifyExternalFileCheck()).resolves.toBeUndefined();
+    expect(await getCollection().findOne({ _id: 'security' })).toMatchObject({
+      revision: 3,
+      overrides: { fileUrlWhitelist: ['cdn.example.com'], checkExternalFile: false }
+    });
   });
 });

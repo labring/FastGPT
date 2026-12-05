@@ -1,5 +1,6 @@
+import { toPlainRecord as asRecord } from '@fastgpt/global/common/system/utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import { getSystemInstanceConfigCollection } from '@test/utils/systemInstanceConfigFixture';
 import {
   rehomeHttpRuntimePolicies,
   verifyHttpRuntimePolicyMigration
@@ -7,16 +8,15 @@ import {
 
 // 迁移的两域原子性必须使用远端副本集事务验证，不能沿用全局的无事务替身。
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
-
-const collection = MongoSystemInstanceConfig.collection;
+const getCollection = () => getSystemInstanceConfigCollection();
 const assertActive = vi.fn().mockResolvedValue(undefined);
 const run = (legacyEnv: Record<string, string | undefined> = {}) =>
   rehomeHttpRuntimePolicies({ assertActive, legacyEnv });
-const read = (domain: 'security' | 'resource') => collection.findOne({ domain });
+const read = (domain: 'security' | 'resource') => getCollection().findOne({ domain });
 
 beforeEach(async () => {
   assertActive.mockReset().mockResolvedValue(undefined);
-  await collection.insertMany([
+  await getSystemInstanceConfigCollection().insertMany([
     { domain: 'security', revision: 4, overrides: { csrfEnabled: true }, explicitDefaultPaths: [] },
     {
       domain: 'resource',
@@ -48,29 +48,29 @@ describe('rehomeHttpRuntimePolicies', () => {
     expect(
       await run({ AUTH_COOKIE_SECURE: 'true', SERVICE_AXIOS_MAX_CONTENT_LENGTH: 'invalid-secret' })
     ).toEqual({ updatedDocuments: 0 });
-    expect((await read('security'))?.overrides.authCookieSecure).toBe(false);
-    expect((await read('resource'))?.overrides.serviceAxiosMaxContentLength).toBe(20);
+    expect(asRecord((await read('security'))?.overrides).authCookieSecure).toBe(false);
+    expect(asRecord((await read('resource'))?.overrides).serviceAxiosMaxContentLength).toBe(20);
     await verifyHttpRuntimePolicyMigration();
   });
 
   it('preserves the legacy zero-byte limit', async () => {
     await run({ SERVICE_AXIOS_MAX_CONTENT_LENGTH: '0' });
-    expect((await read('resource'))?.overrides.serviceAxiosMaxContentLength).toBe(0);
+    expect(asRecord((await read('resource'))?.overrides).serviceAxiosMaxContentLength).toBe(0);
   });
 
   it('respects existing overrides and explicit defaults without parsing obsolete ENV', async () => {
-    await collection.updateOne(
+    await getCollection().updateOne(
       { domain: 'security' },
       { $set: { explicitDefaultPaths: ['authCookieSecure'] } }
     );
-    await collection.updateOne(
+    await getCollection().updateOne(
       { domain: 'resource' },
       { $set: { 'overrides.serviceAxiosMaxContentLength': 50 } }
     );
     expect(await run({ SERVICE_AXIOS_MAX_CONTENT_LENGTH: 'invalid-secret' })).toEqual({
       updatedDocuments: 0
     });
-    expect((await read('resource'))?.overrides.serviceAxiosMaxContentLength).toBe(50);
+    expect(asRecord((await read('resource'))?.overrides).serviceAxiosMaxContentLength).toBe(50);
     await verifyHttpRuntimePolicyMigration();
   });
 
@@ -78,15 +78,17 @@ describe('rehomeHttpRuntimePolicies', () => {
     'keeps invalid input and commits both policy domains: %s',
     async (value) => {
       await run({ AUTH_COOKIE_SECURE: 'true', SERVICE_AXIOS_MAX_CONTENT_LENGTH: value });
-      expect((await read('resource'))?.overrides.serviceAxiosMaxContentLength).toBe(value);
-      expect((await read('security'))?.overrides.authCookieSecure).toBe(true);
+      expect(asRecord((await read('resource'))?.overrides).serviceAxiosMaxContentLength).toBe(
+        value
+      );
+      expect(asRecord((await read('security'))?.overrides).authCookieSecure).toBe(true);
       await verifyHttpRuntimePolicyMigration();
     }
   );
 
   it('rolls back the other domain on a revision conflict, then preserves the admin change', async () => {
     assertActive.mockImplementationOnce(async () => {
-      await collection.updateOne(
+      await getCollection().updateOne(
         { domain: 'resource' },
         { $set: { 'overrides.serviceAxiosMaxContentLength': 60 }, $inc: { revision: 1 } }
       );
@@ -113,10 +115,14 @@ describe('rehomeHttpRuntimePolicies', () => {
   });
 
   it('rejects a missing domain or corrupt metadata without partial writes', async () => {
-    await collection.deleteOne({ domain: 'resource' });
+    await getCollection().deleteOne({ domain: 'resource' });
     await expect(run()).rejects.toThrow('Missing HTTP policy configuration domain');
     expect((await read('security'))?.revision).toBe(4);
-    await collection.insertOne({ domain: 'resource', revision: 1, explicitDefaultPaths: [123] });
+    await getCollection().insertOne({
+      domain: 'resource',
+      revision: 1,
+      explicitDefaultPaths: [123]
+    });
     await expect(run()).rejects.toThrow('Invalid HTTP policy explicit-default metadata');
     expect((await read('security'))?.revision).toBe(4);
   });

@@ -5,7 +5,10 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import {
+  clearSystemInstanceConfigCollection,
+  seedSystemInstanceConfigDocs
+} from '@test/utils/systemInstanceConfigFixture';
 
 const { S3BaseBucket } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/buckets/base')
@@ -40,7 +43,7 @@ describe('S3 TTL cleanup', () => {
 
   afterEach(async () => {
     global.s3BucketMap = originalS3BucketMap;
-    await MongoSystemInstanceConfig.deleteMany({ domain: 'site' });
+    await clearSystemInstanceConfigCollection({ domain: 'site' });
     vi.restoreAllMocks();
   });
 
@@ -116,7 +119,7 @@ describe('S3 TTL cleanup', () => {
 
   it('keeps an expired avatar TTL when the latest site config references it', async () => {
     const avatarKey = 'avatar/team-1/referenced.png';
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'site',
       revision: 1,
       overrides: { favicon: `${imageBaseUrl}${avatarKey}` },
@@ -143,7 +146,7 @@ describe('S3 TTL cleanup', () => {
 
   it('submits an expired avatar when the latest site config no longer references it', async () => {
     const avatarKey = 'avatar/team-1/unreferenced.png';
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'site',
       revision: 1,
       overrides: { favicon: `${imageBaseUrl}avatar/team-1/other.png` },

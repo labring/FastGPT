@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import {
+  countSystemInstanceConfigDocs,
+  findOneSystemInstanceConfigDoc,
+  getSystemInstanceConfigCollection,
+  seedSystemInstanceConfigDocs,
+  withSystemInstanceConfigRepoOverride
+} from '@test/utils/systemInstanceConfigFixture';
 import {
   countTeamAuditDocs,
   findOneTeamAuditDoc,
@@ -25,6 +31,13 @@ const mocks = vi.hoisted(() => ({
   syncSiteAvatarLifecycle: vi.fn(),
   copyForSiteReference: vi.fn(async ({ avatar }: { avatar: string }) => avatar)
 }));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  const { createSystemInstanceConfigContainerMock } =
+    await import('@test/utils/systemInstanceConfigFixture');
+  return createSystemInstanceConfigContainerMock(actual);
+});
 
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
 vi.mock('@fastgpt/service/support/permission/user/auth', () => ({
@@ -110,7 +123,7 @@ describe('instance config update API', () => {
     for (const path of ['agentSandbox.proxy.secret', 'agentSandbox.opensandbox.apiKey']) {
       expect(config.effectiveConfig).toHaveProperty(path, { isSecret: true });
     }
-    const stored = await MongoSystemInstanceConfig.findOne({ domain: 'subservice' }).lean();
+    const stored = await findOneSystemInstanceConfigDoc({ domain: 'subservice' });
     expect(stored?.overrides).toHaveProperty(
       'agentSandbox.proxy.secret.secret',
       expect.any(String)
@@ -123,24 +136,33 @@ describe('instance config update API', () => {
   });
 
   it('returns the committed revision without waiting for reload or a post-commit read', async () => {
-    const originalFindOne = MongoSystemInstanceConfig.findOne.bind(MongoSystemInstanceConfig);
     let reads = 0;
-    // site 旧值读取和事务内预读各一次；提交后的查询故障不能影响成功结果。
-    const readSpy = vi.spyOn(MongoSystemInstanceConfig, 'findOne').mockImplementation((...args) => {
-      reads += 1;
-      if (reads > 2) throw new Error('Post-commit read unavailable');
-      return originalFindOne(...args);
-    });
-    // 写入链路不应自行加载全量运行时快照。
-    const reloadSpy = vi.spyOn(MongoSystemInstanceConfig, 'find').mockImplementation(() => {
-      throw new Error('Snapshot reload unavailable');
-    });
+    const reloadSpy = vi.fn();
 
-    const response = await callUpdate({
-      body: {
-        items: [{ domain: 'site', expectedRevision: 0, overrides: { name: 'Committed name' } }]
-      }
-    } as any);
+    const response = await withSystemInstanceConfigRepoOverride({
+      method: 'findByDomain',
+      override: async (params, original) => {
+        reads += 1;
+        if (reads > 2) throw new Error('Post-commit read unavailable');
+        return original(params);
+      },
+      run: () =>
+        withSystemInstanceConfigRepoOverride({
+          method: 'findAllScopes',
+          override: async () => {
+            reloadSpy();
+            throw new Error('Snapshot reload unavailable');
+          },
+          run: () =>
+            callUpdate({
+              body: {
+                items: [
+                  { domain: 'site', expectedRevision: 0, overrides: { name: 'Committed name' } }
+                ]
+              }
+            } as any)
+        })
+    });
 
     expect(response.results[0]).toMatchObject({
       domain: 'site',
@@ -155,8 +177,7 @@ describe('instance config update API', () => {
         tx: expect.anything()
       })
     );
-    readSpy.mockRestore();
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean()).toMatchObject({
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'site' })).toMatchObject({
       revision: 1,
       overrides: { name: 'Committed name' }
     });
@@ -187,7 +208,7 @@ describe('instance config update API', () => {
       } as any)
     ).rejects.toThrow('TTL write failed');
 
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean()).toBeNull();
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'site' })).toBeNull();
     expect(mocks.initSystemConfig).not.toHaveBeenCalled();
   });
 
@@ -236,12 +257,12 @@ describe('instance config update API', () => {
         }
       } as any)
     ).rejects.toThrow();
-    expect(await MongoSystemInstanceConfig.countDocuments({ domain: 'proEnv' })).toBe(0);
+    expect(await countSystemInstanceConfigDocs({ domain: 'proEnv' })).toBe(0);
     expect(mocks.initSystemConfig).not.toHaveBeenCalled();
   });
 
   it('does not start avatar cleanup when a stale revision rejects the save', async () => {
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'site',
       revision: 1,
       overrides: { favicon: '/api/system/img/avatar/team/current.png' },
@@ -263,7 +284,7 @@ describe('instance config update API', () => {
     ).rejects.toMatchObject({ statusCode: 409 });
 
     expect(mocks.syncSiteAvatarLifecycle).not.toHaveBeenCalled();
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean()).toMatchObject({
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'site' })).toMatchObject({
       revision: 1,
       overrides: { favicon: '/api/system/img/avatar/team/current.png' }
     });
@@ -284,7 +305,7 @@ describe('instance config update API', () => {
       ).rejects.toBeInstanceOf(ApiRequestInputParseError);
 
       expect(mocks.copyForSiteReference).not.toHaveBeenCalled();
-      expect(await MongoSystemInstanceConfig.findOne({ domain: 'site' })).toBeNull();
+      expect(await findOneSystemInstanceConfigDoc({ domain: 'site' })).toBeNull();
     }
   );
 
@@ -292,7 +313,7 @@ describe('instance config update API', () => {
     const previousAvatar = '/api/system/img/avatar/team/current.png';
     const nextAvatar = '/api/system/img/avatar/team/next.png';
     const copiedAvatar = '/api/system/img/avatar/site/file/copied-next.png';
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'site',
       revision: 1,
       overrides: { favicon: previousAvatar },
@@ -314,7 +335,7 @@ describe('instance config update API', () => {
 
     expect(mocks.copyForSiteReference).toHaveBeenCalledWith({ avatar: nextAvatar });
     expect(response.results[0].overrides.favicon).toBe(copiedAvatar);
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean()).toMatchObject({
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'site' })).toMatchObject({
       revision: 2,
       overrides: { favicon: copiedAvatar }
     });
@@ -339,7 +360,7 @@ describe('instance config update API', () => {
     });
     expect(firstResult).not.toHaveProperty('secretKeys');
     expect(firstResult).not.toHaveProperty('configuredSecretKeys');
-    const stored = await MongoSystemInstanceConfig.findOne({ domain: 'providers' }).lean();
+    const stored = await findOneSystemInstanceConfigDoc({ domain: 'providers' });
     const storedOverrides = stored?.overrides as
       | { documentParse?: { customPdf?: { key?: { secret: string } } } }
       | undefined;
@@ -356,7 +377,7 @@ describe('instance config update API', () => {
     } as any);
     expect(second.results[0].revision).toBe(2);
     expect(
-      (await MongoSystemInstanceConfig.findOne({ domain: 'providers' }).lean())?.overrides
+      (await findOneSystemInstanceConfigDoc({ domain: 'providers' }))?.overrides
     ).toMatchObject({ documentParse: { customPdf: { key: firstCipher } } });
 
     const replaced = await callUpdate({
@@ -388,7 +409,7 @@ describe('instance config update API', () => {
     } as any);
     expect(cleared.results[0].effectiveConfig).toHaveProperty('documentParse.customPdf.key', '');
     expect(
-      (await MongoSystemInstanceConfig.findOne({ domain: 'providers' }).lean())?.overrides
+      (await findOneSystemInstanceConfigDoc({ domain: 'providers' }))?.overrides
     ).not.toHaveProperty('documentParse.customPdf.key');
 
     await vi.waitFor(async () => {
@@ -426,7 +447,7 @@ describe('instance config update API', () => {
         }
       })
     ).rejects.toBeInstanceOf(ApiRequestInputParseError);
-    expect(await MongoSystemInstanceConfig.countDocuments({ domain: 'providers' })).toBe(0);
+    expect(await countSystemInstanceConfigDocs({ domain: 'providers' })).toBe(0);
   });
 
   it('accepts a preservation marker for an unconfigured secret without storing the marker', async () => {
@@ -442,7 +463,7 @@ describe('instance config update API', () => {
       }
     });
     expect(result.results[0].effectiveConfig).toHaveProperty('documentParse.customPdf.key', '');
-    const stored = await MongoSystemInstanceConfig.findOne({ domain: 'providers' }).lean();
+    const stored = await findOneSystemInstanceConfigDoc({ domain: 'providers' });
     expect(stored?.overrides).not.toHaveProperty('documentParse.customPdf.key');
     expect(stored?.explicitDefaultPaths ?? []).not.toContain('documentParse.customPdf.key');
   });
@@ -459,7 +480,7 @@ describe('instance config update API', () => {
     } as any);
 
     expect(response.results[0]).toMatchObject({ domain: 'auth', revision: 1 });
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'auth' }).lean()).toMatchObject({
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'auth' })).toMatchObject({
       revision: 1,
       overrides: { passwordExpiredMonth: 2 }
     });
@@ -478,7 +499,7 @@ describe('instance config update API', () => {
           body: { items: [{ domain: 'site', expectedRevision: 0, overrides }] }
         } as any)
       ).rejects.toMatchObject({ statusCode: 403 });
-      expect(await MongoSystemInstanceConfig.countDocuments({ domain: 'site' })).toBe(0);
+      expect(await countSystemInstanceConfigDocs({ domain: 'site' })).toBe(0);
       expect(mocks.copyForSiteReference).not.toHaveBeenCalled();
       expect(mocks.initSystemConfig).not.toHaveBeenCalled();
       expect(mocks.syncSiteAvatarLifecycle).not.toHaveBeenCalled();
@@ -498,7 +519,7 @@ describe('instance config update API', () => {
         body: { items: [{ domain: 'feature', expectedRevision: 0, overrides }] }
       } as any)
     ).rejects.toMatchObject({ statusCode: 403 });
-    expect(await MongoSystemInstanceConfig.countDocuments({ domain: 'feature' })).toBe(0);
+    expect(await countSystemInstanceConfigDocs({ domain: 'feature' })).toBe(0);
     expect(mocks.initSystemConfig).not.toHaveBeenCalled();
   });
 
@@ -526,7 +547,7 @@ describe('instance config update API', () => {
         }
       } as any)
     ).rejects.toThrow('Edition boundary violation');
-    expect((await MongoSystemInstanceConfig.findOne({ domain: 'auth' }).lean())?.revision).toBe(1);
+    expect((await findOneSystemInstanceConfigDoc({ domain: 'auth' }))?.revision).toBe(1);
     await vi.waitFor(async () => {
       expect(
         await countTeamAuditDocs({
@@ -547,7 +568,7 @@ describe('instance config update API', () => {
         callUpdate({ body: { items: [{ domain, expectedRevision: 0, overrides }] } })
       ).rejects.toMatchObject({ statusCode: 403 });
     }
-    expect(await MongoSystemInstanceConfig.countDocuments({})).toBe(0);
+    expect(await countSystemInstanceConfigDocs({})).toBe(0);
     expect(mocks.initSystemConfig).not.toHaveBeenCalled();
   });
 
@@ -569,7 +590,7 @@ describe('instance config update API', () => {
         } as any)
       ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('TEAM_MODE') });
       expect(mocks.copyForSiteReference).not.toHaveBeenCalled();
-      expect(await MongoSystemInstanceConfig.countDocuments({})).toBe(0);
+      expect(await countSystemInstanceConfigDocs({})).toBe(0);
     }
   );
 
@@ -650,12 +671,10 @@ describe('instance config update API', () => {
 
     expect(updated.results[0].revision).toBe(1);
     expect(mocks.initSystemConfig).toHaveBeenLastCalledWith();
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'performance' }).lean()).toMatchObject(
-      {
-        revision: 1,
-        overrides: { chat: { maxQpm: 3000 }, tracking: { retentionHours: 48 } }
-      }
-    );
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'performance' })).toMatchObject({
+      revision: 1,
+      overrides: { chat: { maxQpm: 3000 }, tracking: { retentionHours: 48 } }
+    });
   });
 
   it('requires explicitly replacing or clearing stored document parse credentials when their target URL changes', async () => {
@@ -757,9 +776,7 @@ describe('instance config update API', () => {
         return true;
       });
     }
-    expect(
-      (await MongoSystemInstanceConfig.findOne({ domain: 'providers' }).lean())?.revision
-    ).toBe(2);
+    expect((await findOneSystemInstanceConfigDoc({ domain: 'providers' }))?.revision).toBe(2);
 
     // 4. 改地址同时显式替换或清空对应密钥时允许保存
     const updated = await callUpdate({
@@ -819,12 +836,10 @@ describe('instance config update API', () => {
       ).rejects.toBeInstanceOf(ApiRequestInputParseError);
     }
 
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'performance' }).lean()).toMatchObject(
-      {
-        revision: 1,
-        overrides: { tracking: { retentionHours: 48 } }
-      }
-    );
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'performance' })).toMatchObject({
+      revision: 1,
+      overrides: { tracking: { retentionHours: 48 } }
+    });
   });
 
   it.each([
@@ -834,7 +849,7 @@ describe('instance config update API', () => {
     'clamps untouched legacy retentionHours=$legacyHours to $clampedHours on partial performance save while rejecting explicit out-of-range submits',
     async ({ legacyHours, clampedHours }) => {
       // 模拟升级前库中可能残留的越界旧值（如 0 或 1440）。
-      await MongoSystemInstanceConfig.collection.insertOne({
+      await getSystemInstanceConfigCollection().insertOne({
         domain: 'performance',
         schemaVersion: 1,
         revision: 3,
@@ -875,9 +890,7 @@ describe('instance config update API', () => {
           }
         })
       ).rejects.toBeInstanceOf(ApiRequestInputParseError);
-      expect(
-        await MongoSystemInstanceConfig.findOne({ domain: 'performance' }).lean()
-      ).toMatchObject({
+      expect(await findOneSystemInstanceConfigDoc({ domain: 'performance' })).toMatchObject({
         revision: 4,
         overrides: { chat: { maxQpm: 2500 }, tracking: { retentionHours: clampedHours } }
       });

@@ -1,5 +1,11 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbTransactionConflictError, isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { readMigrationDomainConfig, readMigrationConfigValue } from './validation';
 import { SystemConfigsTypeEnum } from '@fastgpt/global/common/system/config/constants';
+import { isPlainRecord, toPlainRecord } from '@fastgpt/global/common/system/utils';
 import { SYSTEM_INSTANCE_CONFIG_SCHEMA_VERSION } from '@fastgpt/global/common/system/config/schema';
 import {
   ActivityAdConfigSchema,
@@ -11,16 +17,15 @@ import { SubPlanInputSchema } from '@fastgpt/global/support/wallet/sub/type';
 import { hasLegacyMongoSource } from '@fastgpt/service/common/db/dialect';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import {
   decryptDomainSecrets,
   encryptDomainSecrets
 } from '@fastgpt/service/common/system/systemInstanceConfig/secrets';
 import {
-  MongoTransactionConflictError,
-  mongoSessionRun
+  bridgeClientSessionToDbSession,
+  bridgeDbSessionToClientSession
 } from '@fastgpt/service/common/mongo/sessionRun';
-import type { ClientSession, Types } from '@fastgpt/service/common/mongo';
+import type { ClientSession } from '@fastgpt/service/common/mongo';
 import type { z } from 'zod';
 
 const logger = getLogger(LogCategories.SYSTEM.UPGRADE);
@@ -196,40 +201,43 @@ const withoutExplicitDefaults = ({
 };
 
 /** 为一次事务准备全部校验后的确定性补缺，终验使用同一规则检测遗漏。 */
-const prepareScopeMigration = async (session?: ClientSession) => {
-  type RawScopeDoc = {
-    _id: Types.ObjectId | string;
-    domain: string;
-    revision?: number;
-    overrides?: Record<string, unknown>;
-    explicitDefaultPaths?: unknown;
-  };
-  // 早期文档可能以域名字符串作 _id，原生读取才能保留真实 BSON 身份用于后续 CAS 更新。
-  const targets = await MongoSystemInstanceConfig.collection
-    .find<RawScopeDoc>(
-      { domain: { $in: [...STANDALONE_SCOPES, 'commercial', 'operations', 'proEnv'] } },
-      { session }
-    )
-    .toArray();
-  // 开发期间已写入的旧 scope 不再属于新模型枚举，直接读取原始集合。
-  const legacyInstances = await MongoSystemInstanceConfig.collection
-    .find({ domain: { $in: [...MERGED_SCOPES] } }, { session })
-    .toArray();
+const prepareScopeMigration = async (tx?: DbSession) => {
+  const instanceConfigRepo = injectRepo(SystemInstanceConfigRepoToken);
+  // 早期文档可能以域名字符串作 _id，原始读取才能保留真实主键身份用于后续 CAS 更新。
+  const targets = await instanceConfigRepo.listRawDocuments({
+    domains: [...STANDALONE_SCOPES, 'commercial', 'operations', 'proEnv'],
+    tx
+  });
+  // 开发期间已写入的旧 scope 不再属于新模型枚举，直接读取原始文档。
+  const legacyInstances = await instanceConfigRepo.listRawDocuments({
+    domains: [...MERGED_SCOPES],
+    tx
+  });
   // 商业域与模型探测均含密钥，校验和合并前先恢复业务值。
   const targetByDomain = new Map(
-    targets.map((doc) => [
-      doc.domain,
-      {
-        ...doc,
-        overrides:
-          doc.domain === 'commercial' || doc.domain === 'modelStatusProbe'
-            ? decryptDomainSecrets(doc.domain, doc.overrides)
-            : doc.overrides
-      }
-    ])
+    targets
+      .filter((doc): doc is typeof doc & { domain: string } => typeof doc.domain === 'string')
+      .map((doc) => [
+        doc.domain,
+        {
+          ...doc,
+          overrides:
+            doc.domain === 'commercial' || doc.domain === 'modelStatusProbe'
+              ? decryptDomainSecrets(doc.domain, doc.overrides)
+              : doc.overrides
+        }
+      ])
   );
-  const storedOverridesByDomain = new Map(targets.map((doc) => [doc.domain, doc.overrides]));
-  const legacyByDomain = new Map(legacyInstances.map((doc) => [doc.domain, doc]));
+  const storedOverridesByDomain = new Map(
+    targets
+      .filter((doc): doc is typeof doc & { domain: string } => typeof doc.domain === 'string')
+      .map((doc) => [doc.domain, doc.overrides])
+  );
+  const legacyByDomain = new Map(
+    legacyInstances
+      .filter((doc): doc is typeof doc & { domain: string } => typeof doc.domain === 'string')
+      .map((doc) => [doc.domain, doc])
+  );
   const getMarkers = (value: unknown, domain: string): string[] => {
     if (value === undefined) return [];
     if (!Array.isArray(value) || value.some((path) => typeof path !== 'string' || path === '')) {
@@ -253,7 +261,7 @@ const prepareScopeMigration = async (session?: ClientSession) => {
     const target = targetByDomain.get(domain);
     if (!MERGED_SCOPES.some((item) => item === scope)) return target !== undefined;
     if (!target) return false;
-    const overrides = target.overrides as Record<string, unknown>;
+    const overrides = toPlainRecord(target.overrides);
     return (
       Object.hasOwn(overrides, scope) ||
       getMarkers(target.explicitDefaultPaths, domain).includes(scope)
@@ -262,11 +270,12 @@ const prepareScopeMigration = async (session?: ClientSession) => {
 
   const missing = LEGACY_SCOPES.filter((scope) => !isSatisfied(scope));
   const legacyDomains = missing.filter((scope) => !legacyByDomain.has(scope));
-  const { sources, present } = await readLegacyScopeSources({ domains: legacyDomains, session });
-  const pending = new Map<
-    TargetScope,
-    { overrides: Record<string, unknown>; explicitDefaultPaths: string[] }
-  >();
+  const legacySession = bridgeDbSessionToClientSession(tx, 'main');
+  const { sources, present } = await readLegacyScopeSources({
+    domains: legacyDomains,
+    session: legacySession
+  });
+  const pending = new Map<TargetScope, { overrides: unknown; explicitDefaultPaths: string[] }>();
 
   for (const scope of missing) {
     const oldInstance = legacyByDomain.get(scope);
@@ -289,7 +298,9 @@ const prepareScopeMigration = async (session?: ClientSession) => {
     const domain = getTargetDomain(scope);
     const existing = targetByDomain.get(domain);
     const previous = pending.get(domain);
-    const overrides = previous?.overrides ?? { ...(existing?.overrides ?? {}) };
+    const overrides = isPlainRecord(previous?.overrides)
+      ? previous.overrides
+      : { ...toPlainRecord(existing?.overrides) };
     const explicitDefaultPaths =
       previous?.explicitDefaultPaths ?? getMarkers(existing?.explicitDefaultPaths, domain);
 
@@ -303,7 +314,7 @@ const prepareScopeMigration = async (session?: ClientSession) => {
       if (!markers.includes(scope)) overrides[scope] = retained ?? {};
       pending.set(domain, { overrides, explicitDefaultPaths: markers });
     } else {
-      pending.set(domain, { overrides: value as Record<string, unknown>, explicitDefaultPaths });
+      pending.set(domain, { overrides: value, explicitDefaultPaths });
     }
   }
 
@@ -319,67 +330,58 @@ const prepareScopeMigration = async (session?: ClientSession) => {
  * 独立调用先创建 domain 唯一索引；传入事务时索引必须由调用方在事务前创建。
  */
 export const migrateLegacyConfigScopes = async (session?: ClientSession) => {
-  const migrate = async (session: ClientSession) => {
+  const instanceConfigRepo = injectRepo(SystemInstanceConfigRepoToken);
+  const migrate = async (tx: DbSession) => {
     const { targets, storedOverridesByDomain, legacyInstances, pending } =
-      await prepareScopeMigration(session);
+      await prepareScopeMigration(tx);
 
     for (const [domain, { overrides, explicitDefaultPaths }] of pending) {
       const target = targets.get(domain);
       const now = new Date();
       if (target) {
-        // 开发期早期文档可能以域名字符串作 _id，走原生集合更新避免 Mongoose 将 _id 强制转为 ObjectId。
-        const result = await MongoSystemInstanceConfig.collection.updateOne(
-          { _id: target._id as Types.ObjectId, domain, revision: target.revision },
-          {
-            $set: {
-              overrides:
-                domain === 'commercial' || domain === 'modelStatusProbe'
-                  ? encryptDomainSecrets({
-                      domain,
-                      data: overrides,
-                      previousStored: storedOverridesByDomain.get(domain)
-                    })
-                  : overrides,
-              explicitDefaultPaths,
-              updatedBy: { actor: 'migration' },
-              updatedAt: now
-            },
-            $inc: { revision: 1 }
+        const result = await instanceConfigRepo.updateRawByCas({
+          data: {
+            id: target._id,
+            domain,
+            expectedRevision: target.revision,
+            matchMissingRevision: target.revision === undefined,
+            setOverrides:
+              domain === 'commercial' || domain === 'modelStatusProbe'
+                ? encryptDomainSecrets({
+                    domain,
+                    data: overrides,
+                    previousStored: storedOverridesByDomain.get(domain)
+                  })
+                : overrides,
+            explicitDefaultPaths,
+            updatedBy: { actor: 'migration' },
+            updatedAt: now
           },
-          { session }
-        );
-        if (result.matchedCount !== 1) throw new MongoTransactionConflictError(domain);
+          tx
+        });
+        if (result.matchedCount !== 1) throw new DbTransactionConflictError(domain);
       } else {
         try {
-          const result = await MongoSystemInstanceConfig.updateOne(
-            { domain },
-            {
-              $setOnInsert: {
-                domain,
-                overrides:
-                  domain === 'commercial' || domain === 'modelStatusProbe'
-                    ? encryptDomainSecrets({ domain, data: overrides })
-                    : overrides,
-                revision: 1,
-                schemaVersion: SYSTEM_INSTANCE_CONFIG_SCHEMA_VERSION,
-                explicitDefaultPaths,
-                updatedBy: { actor: 'migration' },
-                createdAt: now,
-                updatedAt: now
-              }
+          const result = await instanceConfigRepo.upsertRawDomainIfMissing({
+            data: {
+              domain,
+              overrides:
+                domain === 'commercial' || domain === 'modelStatusProbe'
+                  ? encryptDomainSecrets({ domain, data: overrides })
+                  : overrides,
+              revision: 1,
+              schemaVersion: SYSTEM_INSTANCE_CONFIG_SCHEMA_VERSION,
+              explicitDefaultPaths,
+              updatedBy: { actor: 'migration' },
+              createdAt: now,
+              updatedAt: now
             },
-            {
-              upsert: true,
-              session,
-              timestamps: false,
-              runValidators: false,
-              setDefaultsOnInsert: false
-            }
-          );
-          if (result.upsertedCount !== 1) throw new MongoTransactionConflictError(domain);
+            tx
+          });
+          if (!result.upserted) throw new DbTransactionConflictError(domain);
         } catch (error) {
-          if ((error as { code?: number }).code === 11000) {
-            throw new MongoTransactionConflictError(domain);
+          if (isDbUniqueConflictError(error)) {
+            throw new DbTransactionConflictError(domain);
           }
           throw error;
         }
@@ -388,33 +390,32 @@ export const migrateLegacyConfigScopes = async (session?: ClientSession) => {
 
     // 旧文档仅在对应配置已被承接或被更高优先级目标覆盖后删除；原始 systemconfigs 永远保留。
     for (const legacy of legacyInstances) {
-      const deleted = await MongoSystemInstanceConfig.collection.deleteOne(
-        { _id: legacy._id, domain: legacy.domain, revision: legacy.revision },
-        { session }
-      );
-      if (deleted.deletedCount !== 1) throw new MongoTransactionConflictError(legacy.domain);
+      if (!legacy.domain) continue;
+      const deletedCount = await instanceConfigRepo.deleteRawByCas({
+        id: legacy._id,
+        domain: legacy.domain,
+        expectedRevision: legacy.revision,
+        matchMissingRevision: legacy.revision === undefined,
+        tx
+      });
+      if (deletedCount !== 1) throw new DbTransactionConflictError(legacy.domain);
     }
-    const remaining = await prepareScopeMigration(session);
+    const remaining = await prepareScopeMigration(tx);
     if (remaining.pending.size > 0 || remaining.legacyInstances.length > 0) {
       throw new Error('Configuration scope migration incomplete after write');
     }
   };
-  if (session) return migrate(session);
-  await MongoSystemInstanceConfig.createIndexes();
-  return mongoSessionRun(migrate);
+  const externalTx = bridgeClientSessionToDbSession(session, 'main');
+  if (externalTx) return migrate(externalTx);
+  await instanceConfigRepo.ensureDomainUniqueIndex();
+  return runInTransaction(migrate, { repos: [SystemInstanceConfigRepoToken] });
 };
 
 /** 验证目标 Schema、旧源承接与开发期 scope 清理，不以自动填充的默认值冒充迁移完成。 */
 export const verifyLegacyConfigScopes = async () => {
-  const indexes = await MongoSystemInstanceConfig.collection.indexes();
-  const hasUniqueDomainIndex = indexes.some(
-    (index) =>
-      index.unique === true &&
-      Object.keys(index.key).length === 1 &&
-      index.key.domain === 1 &&
-      !index.partialFilterExpression &&
-      !index.sparse
-  );
+  const hasUniqueDomainIndex = await injectRepo(
+    SystemInstanceConfigRepoToken
+  ).hasDomainUniqueIndex();
   if (!hasUniqueDomainIndex) throw new Error('Configuration scope unique domain index missing');
   const { pending, legacyInstances } = await prepareScopeMigration();
   if (legacyInstances.length > 0 || pending.size > 0) {

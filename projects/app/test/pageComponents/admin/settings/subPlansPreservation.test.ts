@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { SystemConfigsTypeEnum } from '@fastgpt/global/common/system/config/constants';
 import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import { findOneSystemInstanceConfigDoc } from '@test/utils/systemInstanceConfigFixture';
 import { markDomainSecrets } from '@fastgpt/global/common/system/config/permission';
 
 const mocks = vi.hoisted(() => ({
@@ -310,7 +310,7 @@ describe('pay settings subPlans preservation', () => {
     expect('subPlans' in mocks.posts[0]).toBe(false);
     expect(await readLatestSubPlans()).toEqual(storedSubPlans);
     // 支付配置本身仍照常保存
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'commercial' }).lean()).toMatchObject({
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'commercial' })).toMatchObject({
       overrides: { payment: { bank: { description: bankDescription } } }
     });
   });

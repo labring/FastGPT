@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
 import {
   SYSTEM_INSTANCE_CONFIG_DOMAINS,
   type SystemInstanceConfigDomainKey
 } from '@fastgpt/global/common/system/config/schema';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import { toPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   decryptDomainSecrets,
   encryptDomainSecrets
@@ -29,8 +31,8 @@ export const encryptStoredConfigSecrets = async ({
 }: {
   assertActive: () => Promise<void>;
 }) => {
-  const collection = MongoSystemInstanceConfig.collection;
-  const documents = await collection.find({}, { readPreference: 'primary' }).toArray();
+  const instanceConfigRepo = injectRepo(SystemInstanceConfigRepoToken);
+  const documents = await instanceConfigRepo.listRawDocuments();
 
   for (const document of documents) {
     const domain = getDocumentDomain(document);
@@ -52,19 +54,20 @@ export const encryptStoredConfigSecrets = async ({
       }
 
       await assertActive();
-      const result = await collection.updateOne(
-        { _id: current._id, revision: current.revision },
-        {
-          $set: { overrides: encrypted, updatedAt: new Date(), updatedBy: { actor: 'migration' } },
-          $inc: { revision: 1 }
+      const result = await instanceConfigRepo.updateRawByCas({
+        data: {
+          id: current._id,
+          expectedRevision: current.revision,
+          setOverrides: toPlainRecord(encrypted),
+          updatedBy: { actor: 'migration' }
         }
-      );
+      });
       if (result.modifiedCount === 1) {
         completed = true;
         break;
       }
 
-      const latest = await collection.findOne({ _id: current._id }, { readPreference: 'primary' });
+      const latest = await instanceConfigRepo.findRawById({ id: current._id });
       if (!latest) {
         // 后续全局终验会检查域是否缺失，无需覆盖并发删除。
         completed = true;
@@ -83,9 +86,7 @@ export const encryptStoredConfigSecrets = async ({
 
 /** 终验拒绝仍可加密的非空明文密钥；损坏旧凭据保留并告警，供管理员替换。 */
 export const verifyStoredConfigSecrets = async () => {
-  const documents = await MongoSystemInstanceConfig.collection
-    .find({}, { readPreference: 'primary' })
-    .toArray();
+  const documents = await injectRepo(SystemInstanceConfigRepoToken).listRawDocuments();
   for (const document of documents) {
     const domain = getDocumentDomain(document);
     if (!domain) continue;

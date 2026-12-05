@@ -1,19 +1,37 @@
 import { describe, expect, it } from 'vitest';
-import { MongoSystemInstanceConfig } from '../../../../common/system/systemInstanceConfig/schema';
+import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
+import { validateSystemInstanceConfigOverrides } from '../../../../common/system/systemInstanceConfig/validation';
 
-describe('MongoSystemInstanceConfig schema', () => {
+const systemInstanceConfigCollection = coreMongoCollections.find(
+  (collection) => collection.name === 'system_instance_configs'
+);
+
+if (!systemInstanceConfigCollection) {
+  throw new Error('system_instance_configs collection missing from coreMongoCollections');
+}
+
+const SystemInstanceConfigSchemaTestModel =
+  connectionMongo.models.SystemInstanceConfigSchemaValidationTest ??
+  connectionMongo.model(
+    'SystemInstanceConfigSchemaValidationTest',
+    systemInstanceConfigCollection.schema,
+    systemInstanceConfigCollection.name
+  );
+
+describe('systemInstanceConfig DAL schema & service overrides validation', () => {
   it('uses the system instance config collection', () => {
-    expect(MongoSystemInstanceConfig.collection.name).toBe('system_instance_configs');
+    expect(systemInstanceConfigCollection.name).toBe('system_instance_configs');
   });
 
   it('uses domain-keyed documents with sparse overrides', () => {
-    expect(MongoSystemInstanceConfig.schema.path('domain')?.options.immutable).toBe(true);
-    expect(MongoSystemInstanceConfig.schema.path('overrides')).toBeDefined();
-    expect(MongoSystemInstanceConfig.schema.path('revision')).toBeDefined();
+    expect(systemInstanceConfigCollection.schema.path('domain')?.options.immutable).toBe(true);
+    expect(systemInstanceConfigCollection.schema.path('overrides')).toBeDefined();
+    expect(systemInstanceConfigCollection.schema.path('revision')).toBeDefined();
   });
 
   it('validates a valid sparse overrides payload for a domain', () => {
-    const document = new MongoSystemInstanceConfig({
+    const document = new SystemInstanceConfigSchemaTestModel({
       domain: 'site',
       overrides: {
         name: 'FastGPT'
@@ -21,34 +39,40 @@ describe('MongoSystemInstanceConfig schema', () => {
     });
 
     expect(document.validateSync()).toBeUndefined();
+    expect(() =>
+      validateSystemInstanceConfigOverrides({
+        domain: 'site',
+        overrides: { name: 'FastGPT' }
+      })
+    ).not.toThrow();
   });
 
   it('rejects overrides containing unknown fields for the domain', () => {
-    const document = new MongoSystemInstanceConfig({
-      domain: 'site',
-      overrides: {
-        unknownSiteField: 'invalid'
-      }
-    });
-
-    expect(document.validateSync()?.errors.overrides).toBeDefined();
+    expect(() =>
+      validateSystemInstanceConfigOverrides({
+        domain: 'site',
+        overrides: {
+          unknownSiteField: 'invalid'
+        }
+      })
+    ).toThrow('unknownSiteField');
   });
 
   it('rejects overrides that violate cross-field constraints on effective config', () => {
-    const document = new MongoSystemInstanceConfig({
-      domain: 'performance',
-      overrides: {
-        workflow: {
-          maxLoopTimes: 5 // parallelMaxConcurrency default is 10 > 5!
+    expect(() =>
+      validateSystemInstanceConfigOverrides({
+        domain: 'performance',
+        overrides: {
+          workflow: {
+            maxLoopTimes: 5 // parallelMaxConcurrency default is 10 > 5!
+          }
         }
-      }
-    });
-
-    expect(document.validateSync()?.errors.overrides).toBeDefined();
+      })
+    ).toThrow('parallelMaxConcurrency cannot exceed maxLoopTimes');
   });
 
   it('rejects a document with a non-domain identifier', () => {
-    const document = new MongoSystemInstanceConfig({
+    const document = new SystemInstanceConfigSchemaTestModel({
       domain: 'not-a-valid-domain',
       overrides: {}
     });

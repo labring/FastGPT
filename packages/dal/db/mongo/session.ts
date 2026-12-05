@@ -109,28 +109,32 @@ export const createMongoTransactionRunner = ({
   getMainClient: () => MongoSessionStarter;
   getLogClient?: () => MongoSessionStarter | undefined;
 }): DbTransactionRunner => {
-  return async ({ datasource, timeoutMs, execute }) => {
+  return async ({ datasource, timeoutMs, readConsistency, writeDurability, execute }) => {
     const client = datasource === 'main' ? getMainClient() : getLogClient?.();
     if (client === undefined) {
       throw new DbConfigurationError('Separate log Mongo client is not configured');
     }
+
+    const txOptions: NonNullable<Parameters<ClientSession['withTransaction']>[1]> = {
+      timeoutMS: timeoutMs,
+      readPreference: 'primary',
+      ...(readConsistency === 'snapshot' ? { readConcern: { level: 'snapshot' } } : {}),
+      ...(writeDurability === 'majority' ? { writeConcern: { w: 'majority' } } : {})
+    };
 
     const session = await client.startSession();
     try {
       let txResult!: Awaited<ReturnType<typeof execute>>;
       let executeCompleted = false;
       try {
-        await session.withTransaction(
-          async () => {
-            if ('timeoutContext' in session) {
-              guardCsotGetMoreOnTimeoutContext(session.timeoutContext);
-            }
-            executeCompleted = false;
-            txResult = await execute(session);
-            executeCompleted = true;
-          },
-          { timeoutMS: timeoutMs }
-        );
+        await session.withTransaction(async () => {
+          if ('timeoutContext' in session) {
+            guardCsotGetMoreOnTimeoutContext(session.timeoutContext);
+          }
+          executeCompleted = false;
+          txResult = await execute(session);
+          executeCompleted = true;
+        }, txOptions);
       } catch (error) {
         // 业务回调已执行完毕并在 commitTransaction 阶段超时时，服务端提交结果不可判定，
         // 强制归一化为 DbTransactionOutcomeUnknownError 以禁止外层盲目重放。

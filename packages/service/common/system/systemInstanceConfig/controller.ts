@@ -6,9 +6,7 @@ import {
   resolveSomarkBaseUrl
 } from '@fastgpt/global/common/system/config/schemas/providers';
 import {
-  SYSTEM_INSTANCE_CONFIG_SCOPES,
   type SystemInstanceConfigDomainKey,
-  type SystemInstanceConfigScopeKey,
   type SystemInstanceConfigDomainMap,
   getDomainDefaultConfig,
   parseDomainOverrides,
@@ -35,11 +33,14 @@ import type {
   DeepPartial,
   SystemInstanceConfigUpdatedByType
 } from '@fastgpt/global/common/system/config/type';
-import { MongoSystemInstanceConfig } from './schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { SubPlanInputSchema, type SubPlanType } from '@fastgpt/global/support/wallet/sub/type';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../mongo/sessionRun';
+import { bridgeClientSessionToDbSession } from '../../mongo/sessionRun';
 import { ZodError } from 'zod';
 import { ApiRequestInputParseError } from '../../zod/requestParseError';
 import { serviceEnv } from '../../../env';
@@ -47,6 +48,7 @@ import { logInstanceConfigRead } from '../migrationCoverageLog';
 import { ApiHttpError } from '../../http/apiError';
 import type { ClientSession } from '../../mongo';
 import { decryptDomainSecrets, encryptDomainSecrets } from './secrets';
+import { validateSystemInstanceConfigOverrides } from './validation';
 
 export type GetDomainConfigResult<T extends SystemInstanceConfigDomainKey> = {
   domain: T;
@@ -264,7 +266,7 @@ const mergeSubmittedOverrides = <T extends SystemInstanceConfigDomainKey>({
 export const getDomainConfig = async <T extends SystemInstanceConfigDomainKey>(
   domain: T
 ): Promise<GetDomainConfigResult<T>> => {
-  const doc = await MongoSystemInstanceConfig.findOne({ domain }).lean();
+  const doc = await injectRepo(SystemInstanceConfigRepoToken).findByDomain({ domain });
 
   const revision = doc?.revision ?? 0;
   const overrides = decryptDomainSecrets(domain, doc ? doc.overrides : {}) as DeepPartial<
@@ -518,6 +520,9 @@ export const batchUpdateDomainConfigs = async (
     });
   };
 
+  const instanceConfigRepo = injectRepo(SystemInstanceConfigRepoToken);
+  const externalTx = bridgeClientSessionToDbSession(session, 'main');
+
   // 套餐输入在进入事务前完成归一化：非法形状直接拒绝，避免半写状态与脏数据落库。
   // subPlans 来自 API body 透传（z.record 不校验内容），ZodError 包装为请求入参
   // 错误让入口层降级为 400，Admin 能定位具体字段而不是收到 500 原始 issues
@@ -550,9 +555,7 @@ export const batchUpdateDomainConfigs = async (
     if (domain === 'commercial' && Object.hasOwn(submittedOverrides, 'subPlans')) {
       throw new ApiHttpError(400, 'Use the dedicated subPlans input with subPlansExpectedRevision');
     }
-    const existing = await MongoSystemInstanceConfig.findOne({ domain })
-      .session(session ?? null)
-      .lean();
+    const existing = await instanceConfigRepo.findByDomain({ domain, tx: externalTx });
     const currentRevision = existing?.revision ?? 0;
     if (currentRevision !== expectedRevision) {
       throw new ApiHttpError(
@@ -588,11 +591,13 @@ export const batchUpdateDomainConfigs = async (
       throw error;
     }
 
+    const existingOverridesRecord = isRecord(existing?.overrides) ? existing.overrides : undefined;
+
     // 已弃用开关只能延续既有 true 或关闭；默认/已关闭实例不能通过旧客户端或手工请求重新开启。
     if (
       domain === 'feature' &&
       submittedOverrides.showOpenaiAccount === true &&
-      existing?.overrides?.showOpenaiAccount !== true
+      existingOverridesRecord?.showOpenaiAccount !== true
     ) {
       throw new ApiHttpError(
         400,
@@ -605,7 +610,8 @@ export const batchUpdateDomainConfigs = async (
       domain === 'auth' &&
       Array.isArray(submittedOverrides.fastLogin) &&
       submittedOverrides.fastLogin.length > 0 &&
-      (!Array.isArray(existing?.overrides?.fastLogin) || existing.overrides.fastLogin.length === 0)
+      (!Array.isArray(existingOverridesRecord?.fastLogin) ||
+        existingOverridesRecord.fastLogin.length === 0)
     ) {
       throw new ApiHttpError(
         400,
@@ -618,8 +624,8 @@ export const batchUpdateDomainConfigs = async (
       domain === 'providers' &&
       Array.isArray(submittedOverrides.externalProviderWorkflowVariables) &&
       submittedOverrides.externalProviderWorkflowVariables.length > 0 &&
-      (!Array.isArray(existing?.overrides?.externalProviderWorkflowVariables) ||
-        existing.overrides.externalProviderWorkflowVariables.length === 0)
+      (!Array.isArray(existingOverridesRecord?.externalProviderWorkflowVariables) ||
+        existingOverridesRecord.externalProviderWorkflowVariables.length === 0)
     ) {
       throw new ApiHttpError(
         400,
@@ -629,7 +635,7 @@ export const batchUpdateDomainConfigs = async (
 
     const existingDecryptedOverrides = normalizeSubserviceLimits(
       domain,
-      decryptDomainSecrets(domain, existing?.overrides ?? {})
+      decryptDomainSecrets(domain, existingOverridesRecord ?? {})
     );
     // 合并前仅归一化库中可能残留的历史越界 retentionHours（如旧版 0 或 1440），
     // 避免同域局部保存被旧值阻断；显式提交非法值已在上方提交边界严格拒绝。
@@ -714,17 +720,19 @@ export const batchUpdateDomainConfigs = async (
 
     const defaultValues = getDomainDefaultConfig(domain);
     const cleanOverrides = pruneDefaultOverrides(parsedOverrides, defaultValues) ?? {};
+    const storedOverrides = encryptDomainSecrets({
+      domain,
+      data: cleanOverrides,
+      previousStored: existing?.overrides
+    });
+    validateSystemInstanceConfigOverrides({ domain, overrides: storedOverrides });
 
     return {
       domain,
       existing,
       expectedRevision,
       cleanOverrides,
-      storedOverrides: encryptDomainSecrets({
-        domain,
-        data: cleanOverrides,
-        previousStored: existing?.overrides
-      }),
+      storedOverrides,
       effectiveConfig,
       syntheticCommercial: hasSyntheticCommercialItem && domain === 'commercial',
       explicitDefaultPaths: resolveExplicitDefaultPaths({
@@ -734,50 +742,48 @@ export const batchUpdateDomainConfigs = async (
       })
     };
   };
-  // 外层事务需读到自身先前的写入；同一 session 内顺序预读，避免事务内并行查询。
+  // 外层事务需读到自身先前的写入；同一事务内顺序预读，避免事务内并行查询。
   const preparedItems: Awaited<ReturnType<typeof prepareItem>>[] = [];
   for (const item of resolvedItems) {
     preparedItems.push(await prepareItem(item));
   }
 
-  // 2. 事务执行阶段：在同一个 session 中执行所有文档的新建、带 revision 限制的更新以及套餐写入
-  const write = async (session: ClientSession) => {
-    // 事务回调可能由 driver 重试；每次重新收集，避免返回已回滚尝试的 revision 或时间。
+  // 2. 事务执行阶段：在同一个事务中执行所有文档的新建、带 revision 限制的更新以及套餐写入
+  const write = async (writeTx: DbSession) => {
+    // 事务回调可能由重试器重跑；每次重新收集，避免返回已回滚尝试的 revision 或时间。
     const results: GetDomainConfigResult<SystemInstanceConfigDomainKey>[] = [];
 
     for (const item of preparedItems) {
       let updatedDoc;
       if (!item.existing) {
-        const newDoc = new MongoSystemInstanceConfig({
-          domain: item.domain,
-          revision: 1,
-          overrides: item.storedOverrides,
-          explicitDefaultPaths: item.explicitDefaultPaths,
-          updatedBy: actor
-        });
         try {
-          await newDoc.save({ session });
+          updatedDoc = await instanceConfigRepo.createDomainConfig({
+            data: {
+              domain: item.domain,
+              revision: 1,
+              overrides: item.storedOverrides,
+              explicitDefaultPaths: item.explicitDefaultPaths,
+              updatedBy: actor
+            },
+            tx: writeTx
+          });
         } catch (error) {
-          if ((error as { code?: number })?.code === 11000) {
+          if (isDbUniqueConflictError(error)) {
             throw new ApiHttpError(409, 'Revision conflict: document was concurrently created');
           }
           throw error;
         }
-        updatedDoc = newDoc.toObject();
       } else {
-        updatedDoc = await MongoSystemInstanceConfig.findOneAndUpdate(
-          { domain: item.domain, revision: item.expectedRevision },
-          {
-            $set: {
-              overrides: item.storedOverrides,
-              explicitDefaultPaths: item.explicitDefaultPaths,
-              updatedBy: actor,
-              updatedAt: new Date()
-            },
-            $inc: { revision: 1 }
+        updatedDoc = await instanceConfigRepo.updateDomainByRevisionCas({
+          data: {
+            domain: item.domain,
+            expectedRevision: item.expectedRevision,
+            overrides: item.storedOverrides,
+            explicitDefaultPaths: item.explicitDefaultPaths,
+            updatedBy: actor
           },
-          { session, new: true, runValidators: false }
-        ).lean();
+          tx: writeTx
+        });
 
         if (!updatedDoc) {
           throw new ApiHttpError(
@@ -799,15 +805,15 @@ export const batchUpdateDomainConfigs = async (
       }
     }
     if (afterWrite) {
-      const tx = bridgeClientSessionToDbSession(session, 'main');
-      if (tx) {
-        await afterWrite({ results, tx });
-      }
+      await afterWrite({ results, tx: writeTx });
     }
     return results;
   };
-  if (session) return write(session);
-  return mongoSessionRun(write, { readPreference: 'primary', writeConcern: { w: 'majority' } });
+  if (externalTx) return write(externalTx);
+  return runInTransaction(write, {
+    repos: [SystemInstanceConfigRepoToken],
+    writeDurability: 'majority'
+  });
 };
 
 /**
@@ -818,35 +824,27 @@ export const batchUpdateDomainConfigs = async (
  * 只按「Schema 默认值 + 数据库 overrides」合成，不再拼接 ENV；旧 ENV 只在首次迁移时写入。
  */
 export const getSystemInstanceConfigSnapshot = async ({
-  readPreference = 'primary'
+  readPreference: _readPreference = 'primary'
 }: { readPreference?: 'primary' } = {}): Promise<{
   snapshot: SystemInstanceConfig;
   versionTag: string;
 }> => {
   // 跨域保存使用事务；读取也使用短 snapshot 事务，避免游标跨批次拼出不同提交的配置。
-  const docs = await mongoSessionRun(
-    (session) =>
-      MongoSystemInstanceConfig.find({ domain: { $in: SYSTEM_INSTANCE_CONFIG_SCOPES } })
-        .read(readPreference)
-        .session(session)
-        .lean(),
-    { readConcern: { level: 'snapshot' }, readPreference: 'primary' }
+  const docs = await runInTransaction(
+    (tx) => injectRepo(SystemInstanceConfigRepoToken).findAllScopes({ tx }),
+    { repos: [SystemInstanceConfigRepoToken], readConsistency: 'snapshot' }
   );
 
   const versionTag =
     docs
       // 同 revision 删除重建也是新配置；与轮询元数据一样纳入文档身份，避免前端缓存标识不变。
-      .map((d) => `${(d as any).domain ?? d._id}:${d._id}:${d.revision ?? 0}`)
+      .map((d) => `${d.domain}:${d._id}:${d.revision}`)
       .sort()
       .join(';') || '0';
 
   const domainOverridesMap: Record<string, unknown> = {};
   for (const doc of docs) {
-    const domainKey = String(doc.domain ?? doc._id);
-    domainOverridesMap[domainKey] = decryptDomainSecrets(
-      domainKey as SystemInstanceConfigScopeKey,
-      doc.overrides
-    );
+    domainOverridesMap[doc.domain] = decryptDomainSecrets(doc.domain, doc.overrides);
   }
 
   const snapshot = resolveSystemInstanceConfig(domainOverridesMap, { strict: false });

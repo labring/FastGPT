@@ -67,10 +67,18 @@ export type DialectAwareRepoToken = {
   readonly supportsDialect: (dialect: DbDialect) => boolean;
 };
 
+/** 事务读一致性级别：`'snapshot'` 在支持的引擎上启用一致性快照隔离。 */
+export type DbTransactionReadConsistency = 'default' | 'snapshot';
+
+/** 事务写持久性级别：`'majority'` 要求多数节点确认提交，防止故障切主回滚已确认写入。 */
+export type DbTransactionWriteDurability = 'default' | 'majority';
+
 /** 底层驱动事务执行器签名，由 Mongo / OceanBase 适配层在初始化 Runtime 时注入。 */
 export type DbTransactionRunner = <T>(params: {
   datasource: DbDatasource;
   timeoutMs: number;
+  readConsistency?: DbTransactionReadConsistency;
+  writeDurability?: DbTransactionWriteDurability;
   execute: (nativeTx: unknown) => Promise<T>;
 }) => Promise<T>;
 
