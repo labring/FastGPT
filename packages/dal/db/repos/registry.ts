@@ -29,6 +29,7 @@ import { opsPerfEventMongoCollection } from './opsPerfEvent/mongo/schema';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
 import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
 import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
+import { teamAuditMongoCollection } from './teamAudit/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
 import { tmpDataMongoCollection } from './tmpData/mongo/schema';
@@ -66,6 +67,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   s3DownloadAliasMongoCollection,
   s3TtlMongoCollection,
   s3UploadSessionMongoCollection,
+  teamAuditMongoCollection,
   teamInstalledPluginMongoCollection,
   timerLockMongoCollection,
   tmpDataMongoCollection,

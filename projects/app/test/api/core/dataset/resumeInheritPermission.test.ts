@@ -7,7 +7,7 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
-import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
+import { clearTeamAuditCollection, findOneTeamAuditDoc } from '@test/utils/teamAuditFixture';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -17,7 +17,7 @@ vi.unmock('@fastgpt/service/support/user/audit/util');
 
 describe('resume dataset inherit permission api', () => {
   beforeEach(async () => {
-    await MongoTeamAudit.deleteMany({});
+    await clearTeamAuditCollection();
   });
 
   it('restores inheritance for a root dataset and persists the flag', async () => {
@@ -41,10 +41,10 @@ describe('resume dataset inherit permission api', () => {
     });
 
     await vi.waitFor(async () => {
-      const audit = await MongoTeamAudit.findOne({
+      const audit = await findOneTeamAuditDoc({
         teamId: users.owner.teamId,
         event: AuditEventEnum.RESUME_INHERIT_PERMISSION
-      }).lean();
+      });
       expect(audit?.metadata).toEqual({ targetResource: 'resume-dataset' });
     });
   });
@@ -159,10 +159,10 @@ describe('resume dataset inherit permission api', () => {
 
     await vi.waitFor(
       async () => {
-        const audit = await MongoTeamAudit.findOne({
+        const audit = await findOneTeamAuditDoc({
           teamId: root.teamId,
           event: AuditEventEnum.RESUME_INHERIT_PERMISSION
-        }).lean();
+        });
         expect(audit).not.toBeNull();
         expect(audit?.tmbId).toBeDefined();
         expect(audit?.resources).toEqual([

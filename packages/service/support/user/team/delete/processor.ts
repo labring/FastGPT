@@ -14,10 +14,10 @@ import { MongoTeamMember } from '../teamMemberSchema';
 import { MongoTeam } from '../teamSchema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
 import { MongoChatSetting } from '../../../../core/chat/setting/schema';
 import { MongoChatFavouriteApp } from '../../../../core/chat/favouriteApp/schema';
 import { MongoDiscountCoupon } from '../../../wallet/discountCoupon/schema';
-import { MongoTeamAudit } from '../../audit/schema';
 import { deleteTeamAllDatasets } from '../../../../core/dataset/delete/processor';
 import { onDelAllApp } from './utils';
 import { deleteEvaluationsByTeamId } from '../../../../core/app/evaluation/delete';
@@ -83,9 +83,7 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       // 删除 MCP
       await injectRepo(McpKeyRepoToken).deleteByTeam({ teamId });
       // 审计日志
-      await MongoTeamAudit.deleteMany({
-        teamId
-      });
+      await injectRepo(TeamAuditRepoToken).deleteByTeam({ teamId });
 
       // 5. 删除财务相关
       // 删除优惠券

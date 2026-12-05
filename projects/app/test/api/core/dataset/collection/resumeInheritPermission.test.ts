@@ -4,7 +4,11 @@ import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/consta
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
+import {
+  clearTeamAuditCollection,
+  countTeamAuditDocs,
+  findOneTeamAuditDoc
+} from '@test/utils/teamAuditFixture';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -40,11 +44,11 @@ describe('resume collection inherit permission api', () => {
     await expect(MongoDatasetCollection.findById(collection._id).lean()).resolves.toMatchObject({
       inheritPermission: false
     });
-    await expect(MongoTeamAudit.countDocuments({ teamId: users.owner.teamId })).resolves.toBe(0);
+    await expect(countTeamAuditDocs({ teamId: users.owner.teamId })).resolves.toBe(0);
   });
 
   beforeEach(async () => {
-    await MongoTeamAudit.deleteMany({});
+    await clearTeamAuditCollection();
   });
 
   it('writes the dedicated collection event without a generic inheritance event', async () => {
@@ -78,10 +82,10 @@ describe('resume collection inherit permission api', () => {
 
     await vi.waitFor(
       async () => {
-        const audit = await MongoTeamAudit.findOne({
+        const audit = await findOneTeamAuditDoc({
           teamId: users.owner.teamId,
           event: DatasetAuditEventEnum.DATASET_COLLECTION_PERMISSION_INHERITANCE_RESUME
-        }).lean();
+        });
         expect(audit).not.toBeNull();
         expect(audit?.resources).toEqual([
           {
@@ -96,7 +100,7 @@ describe('resume collection inherit permission api', () => {
           parentResource: 'audit-dataset'
         });
         await expect(
-          MongoTeamAudit.countDocuments({
+          countTeamAuditDocs({
             teamId: users.owner.teamId,
             event: AuditEventEnum.RESUME_INHERIT_PERMISSION
           })
@@ -181,10 +185,10 @@ describe('resume collection inherit permission api', () => {
 
     await vi.waitFor(
       async () => {
-        const audit = await MongoTeamAudit.findOne({
+        const audit = await findOneTeamAuditDoc({
           teamId: users.owner.teamId,
           event: DatasetAuditEventEnum.DATASET_COLLECTION_PERMISSION_INHERITANCE_RESUME
-        }).lean();
+        });
         expect(audit?.resources).toEqual([
           {
             type: 'collection',
