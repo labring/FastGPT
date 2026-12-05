@@ -1,8 +1,10 @@
 ---
 title: V4.18.0
-description: FastGPT V4.18.0 更新说明
+description: FastGPT V4.18.0 更新说明，包含实例配置中心、文档级训练队列、向量库原生全文检索、OpenSandbox 沙盒与多项能力升级。
+releaseTime: '2026-12-05'
 upgradeTags:
-  - 开发中
+  - 配置变更
+  - 升级脚本
 ---
 
 import { Alert } from '@/components/docs/Alert';
@@ -87,16 +89,16 @@ import { Alert } from '@/components/docs/Alert';
 
 ### 2. 镜像更新
 
-- 更新 `fastgpt-app`（FastGPT 主服务）镜像
-- 更新 `fastgpt-plugin` 镜像
-- 更新 `fastgpt-code-sandbox` 镜像
-- 更新 `aiproxy` 镜像（使用渠道批量导入模型或缓存计费监控统计时）
+- 更新 fastgpt-app（FastGPT 主服务）镜像 tag: v4.18.0
+- 更新 fastgpt-plugin 镜像 tag: v1.3.0
+- 更新 fastgpt-code-sandbox 镜像 tag: v5.0.2
+- 更新 aiproxy 镜像 tag: v0.8.1（使用渠道批量导入模型或缓存计费监控统计时）
 - 使用 PostgreSQL 向量库且 `pgvector < 0.8.0` 时，升级至 `0.8.0+` 对应大版本镜像（如已有 PG 15 数据卷可升至 `pgvector/pgvector:0.8.7-pg15`，勿直接切 PG 18），启动后执行 `ALTER EXTENSION vector UPDATE;`
 - 启用 Agent 沙盒时，需同步更新以下配套镜像：
-  - `fastgpt-agent-sandbox`（含自定义派生镜像）
-  - `fastgpt-agent-sandbox-proxy`
-  - `fastgpt-agent-volume-manager`
-  - `opensandbox/server`、`opensandbox/execd`、`opensandbox/egress`
+  - fastgpt-agent-sandbox（含自定义派生镜像）、fastgpt-agent-sandbox-root 镜像 tag: v0.5.0
+  - fastgpt-agent-sandbox-proxy 镜像 tag: v0.5.0
+  - fastgpt-agent-volume-manager 镜像 tag: v0.5.0
+  - opensandbox/server、opensandbox/execd、opensandbox/egress 镜像 tag: release-1.2.1
 
 ### 3. 向量库全文检索无感迁移
 

@@ -76,7 +76,7 @@ x-agent-sandbox-config: &x-agent-sandbox-config
   AGENT_SANDBOX_OPENSANDBOX_BASEURL: http://fastgpt-opensandbox-server:8090
   AGENT_SANDBOX_OPENSANDBOX_API_KEY: fastgpt-opensandbox-api-key
   AGENT_SANDBOX_OPENSANDBOX_RUNTIME: docker
-  AGENT_SANDBOX_OPENSANDBOX_IMAGE: ghcr.io/labring/fastgpt-agent-sandbox:v0.4.0
+  AGENT_SANDBOX_OPENSANDBOX_IMAGE: ghcr.io/labring/fastgpt-agent-sandbox:v0.5.0
   AGENT_SANDBOX_OPENSANDBOX_USE_SERVER_PROXY: true
   AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_URL: http://fastgpt-volume-manager:3000
   AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_TOKEN: *x-volume-manager-auth-token
@@ -233,7 +233,7 @@ services:
 
   fastgpt-app:
     container_name: fastgpt-app
-    image: ghcr.io/labring/fastgpt:v4.17.6
+    image: ghcr.io/labring/fastgpt:v4.18.0
     # 为在途 HTTP 请求和 Redis/数据库连接清理预留停机时间。
     stop_grace_period: 30s
     ports:
@@ -322,7 +322,7 @@ services:
       TEXTIN_SECRET_CODE:
   fastgpt-code-sandbox:
     container_name: fastgpt-code-sandbox
-    image: ghcr.io/labring/fastgpt-code-sandbox:v5.0.0
+    image: ghcr.io/labring/fastgpt-code-sandbox:v5.0.2
     networks:
       - codesandbox
     restart: always
@@ -375,7 +375,7 @@ services:
       timeout: 20s
       retries: 3
   fastgpt-plugin:
-    image: ghcr.io/labring/fastgpt-plugin:v1.2.0
+    image: ghcr.io/labring/fastgpt-plugin:v1.3.0
     container_name: fastgpt-plugin
     restart: always
     networks:
@@ -407,7 +407,7 @@ services:
 
   # OpenSandbox Server 和 Volume Manager 仅需在 app 内网中访问。
   fastgpt-opensandbox-server:
-    image: opensandbox/server:release-1.2.0
+    image: opensandbox/server:release-1.2.1
     container_name: fastgpt-opensandbox-server
     restart: always
     networks:
@@ -436,7 +436,7 @@ services:
       retries: 5
 
   fastgpt-volume-manager:
-    image: ghcr.io/labring/fastgpt-agent-volume-manager:v0.4.0
+    image: ghcr.io/labring/fastgpt-agent-volume-manager:v0.5.0
     container_name: fastgpt-volume-manager
     restart: always
     networks:
@@ -463,21 +463,21 @@ services:
 
   # 仅用于预拉取运行时镜像，不会随 docker compose up 启动。
   opensandbox-agent-sandbox-image:
-    image: ghcr.io/labring/fastgpt-agent-sandbox:v0.4.0
+    image: ghcr.io/labring/fastgpt-agent-sandbox:v0.5.0
     profiles:
       - prepull
   opensandbox-execd-image:
-    image: opensandbox/execd:release-1.2.0
+    image: opensandbox/execd:release-1.2.1
     profiles:
       - prepull
   opensandbox-egress-image:
-    image: opensandbox/egress:release-1.2.0
+    image: opensandbox/egress:release-1.2.1
     profiles:
       - prepull
 
   # 浏览器访问 Agent Sandbox 的鉴权代理，生产环境应通过独立域名反向代理 3006 端口。
   fastgpt-agent-sandbox-proxy:
-    image: ghcr.io/labring/fastgpt-agent-sandbox-proxy:v0.4.0
+    image: ghcr.io/labring/fastgpt-agent-sandbox-proxy:v0.5.0
     container_name: fastgpt-agent-sandbox-proxy
     restart: always
     networks:
@@ -494,7 +494,7 @@ services:
 
   # AI Proxy
   fastgpt-aiproxy:
-    image: ghcr.io/labring/aiproxy:v0.7.7
+    image: ghcr.io/labring/aiproxy:v0.8.1
     container_name: fastgpt-aiproxy
     restart: unless-stopped
     depends_on:
@@ -574,10 +574,10 @@ configs:
 
       [runtime]
       type = "docker"
-      execd_image = "opensandbox/execd:release-1.2.0"
+      execd_image = "opensandbox/execd:release-1.2.1"
 
       [egress]
-      image = "opensandbox/egress:release-1.2.0"
+      image = "opensandbox/egress:release-1.2.1"
 
       [docker]
       network_mode = "bridge"
