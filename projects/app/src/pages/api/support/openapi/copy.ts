@@ -19,13 +19,6 @@ import {
 import { OpenApiErrEnum } from '@fastgpt/global/common/error/code/openapi';
 import { resolveApiKeyScope } from '@fastgpt/service/support/openapi/utils';
 
-type MongooseGetterDocument = {
-  get: (path: 'apiKey', type?: unknown, options?: { getters?: boolean }) => unknown;
-};
-
-const hasDocumentGet = (value: unknown): value is MongooseGetterDocument =>
-  typeof value === 'object' && value !== null && 'get' in value && typeof value.get === 'function';
-
 async function handler(req: ApiRequestProps<CopyApiKeyBodyType>): Promise<CopyApiKeyResponseType> {
   const { id } = parseApiInput({
     req,
@@ -70,11 +63,7 @@ async function handler(req: ApiRequestProps<CopyApiKeyBodyType>): Promise<CopyAp
     }
   });
 
-  const apiKey = hasDocumentGet(openapi)
-    ? openapi.get('apiKey', null, { getters: false })
-    : openapi.apiKey;
-
-  return CopyApiKeyResponseSchema.parse(apiKey);
+  return CopyApiKeyResponseSchema.parse(openapi.apiKey);
 }
 
 export default NextAPI(handler);

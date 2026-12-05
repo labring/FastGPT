@@ -2,7 +2,8 @@ import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import type { ApiKeyHealthResponseType } from '@fastgpt/global/openapi/support/openapi/api';
 import { ApiKeyHealthResponseSchema } from '@fastgpt/global/openapi/support/openapi/api';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { getAppByApiKey } from '@fastgpt/service/support/openapi/auth';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
@@ -28,7 +29,11 @@ export async function handler(req: ApiRequestProps): Promise<ApiKeyHealthRespons
     authAppApiKey: true
   });
   if (certificate.apiKeyType === ApiKeyTypeEnum.app) await getAppByApiKey(certificate);
-  const apiKeyDoc = await MongoOpenApi.findById(certificate.apiKeyId).lean();
+  const apiKeyDoc = certificate.apiKeyId
+    ? await injectRepo(OpenApiRepoToken).findById({
+        id: certificate.apiKeyId
+      })
+    : null;
 
   if (!apiKeyDoc) {
     return Promise.reject('APIKey invalid');
@@ -37,7 +42,7 @@ export async function handler(req: ApiRequestProps): Promise<ApiKeyHealthRespons
   return ApiKeyHealthResponseSchema.parse({
     valid: true,
     type: certificate.apiKeyType,
-    usagePoints: apiKeyDoc.usagePoints ?? 0,
+    usagePoints: apiKeyDoc.usagePoints,
     maxUsagePoints: apiKeyDoc.limit?.maxUsagePoints ?? -1,
     appId: certificate.boundAppId
   });

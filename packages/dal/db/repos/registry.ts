@@ -23,6 +23,7 @@ import { llmRequestRecordMongoCollection } from './llmRequestRecord/mongo/schema
 import { mcpKeyMongoCollection } from './mcpKey/mongo/schema';
 import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/mongo/schema';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
+import { openApiMongoCollection } from './openApi/mongo/schema';
 import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
 import { opsPerfBucketMongoCollection } from './opsPerfBucket/mongo/schema';
 import { opsPerfEventMongoCollection } from './opsPerfEvent/mongo/schema';
@@ -61,6 +62,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   mcpKeyMongoCollection,
   modelStatusProbeRecordMongoCollection,
   moderationRecordMongoCollection,
+  openApiMongoCollection,
   openApiTagMongoCollection,
   opsPerfBucketMongoCollection,
   opsPerfEventMongoCollection,

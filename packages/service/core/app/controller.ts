@@ -17,9 +17,7 @@ import { storeSecretValue } from '../../common/secret/utils';
 import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { removeEvaluationJob } from './evaluation/mq';
 import { MongoOutLink } from '../../support/outLink/schema';
-import { MongoOpenApi } from '../../support/openapi/schema';
-import { getOpenApiTypeFilter, getOpenApiAppIdFilter } from '../../support/openapi/utils';
-import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { MongoAppVersion } from './version/schema';
 import { chatInputGuideService } from '../chat/inputGuide/service';
 import { MongoChatFavouriteApp } from '../chat/favouriteApp/schema';
@@ -384,21 +382,21 @@ export const cleanupAppDirectRefs = async ({
 }) => {
   if (appIds.length === 0) return;
 
+  const normalizedTeamId = String(teamId);
+  const normalizedAppIds = appIds.map((id) => String(id));
+  const tx = bridgeClientSessionToDbSession(session, 'main');
   // 应用凭证随绑定应用删除，不能解除绑定后提升为个人凭证。
-  await MongoOpenApi.deleteMany(
-    { teamId, ...getOpenApiTypeFilter(ApiKeyTypeEnum.app), ...getOpenApiAppIdFilter(appIds) },
-    { session }
-  );
+  await injectRepo(OpenApiRepoToken).deleteAppKeysByApps({
+    teamId: normalizedTeamId,
+    appIds: normalizedAppIds,
+    tx
+  });
   // 个人 Key 的历史 appId 只是默认目标；删除应用时解除默认值，保留凭证及其他资源权限。
-  await MongoOpenApi.updateMany(
-    {
-      teamId,
-      ...getOpenApiTypeFilter(ApiKeyTypeEnum.personal),
-      ...getOpenApiAppIdFilter(appIds)
-    },
-    { $unset: { appId: '', appName: '' } },
-    { session }
-  );
+  await injectRepo(OpenApiRepoToken).unsetDefaultAppByApps({
+    teamId: normalizedTeamId,
+    appIds: normalizedAppIds,
+    tx
+  });
   // 删除分享链接
   await MongoOutLink.deleteMany({ teamId, appId: { $in: appIds } }, { session });
   // 删除精选应用记录
@@ -411,9 +409,9 @@ export const cleanupAppDirectRefs = async ({
   );
   // 从 MCP key apps 数组中移除对应应用
   await injectRepo(McpKeyRepoToken).removeAppsFromTeam({
-    teamId,
-    appIds,
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    teamId: normalizedTeamId,
+    appIds: normalizedAppIds,
+    tx
   });
 };
 

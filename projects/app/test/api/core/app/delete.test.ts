@@ -14,6 +14,7 @@ import { getRootUser, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppLogKeysRepoToken } from '@fastgpt/dal/db/repos/appLogKeys/repo';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { AppLogKeysEnum } from '@fastgpt/global/core/app/logs/constants';
 import updateLogKeys from '@/pages/api/core/app/logs/updateLogKeys';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
@@ -23,8 +24,8 @@ import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import { countOpenApiDocs } from '@test/utils/openApiFixture';
 import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
 import { MongoChatFavouriteApp } from '@fastgpt/service/core/chat/favouriteApp/schema';
 import { MongoChatSetting } from '@fastgpt/service/core/chat/setting/schema';
@@ -727,13 +728,15 @@ describe('App Delete Data Cleanup Verification', () => {
     });
 
     // 5. 创建 OpenAPI 配置
-    await MongoOpenApi.create({
-      type: ApiKeyTypeEnum.app,
-      appId: appId,
-      teamId: teamId,
-      tmbId: rootUser.tmbId,
-      apiKey: `test_api_${timestamp}`,
-      limit: 1000
+    await injectRepo(OpenApiRepoToken).create({
+      data: {
+        type: ApiKeyTypeEnum.app,
+        appId: String(appId),
+        teamId: String(teamId),
+        tmbId: String(rootUser.tmbId),
+        apiKey: `test_api_${timestamp}`,
+        limit: { maxUsagePoints: 1000 }
+      }
     });
 
     // 6. 创建应用版本
@@ -794,7 +797,7 @@ describe('App Delete Data Cleanup Verification', () => {
     expect(await MongoChatItem.countDocuments({ appId })).toBeGreaterThan(0);
     expect(await MongoChatItemResponse.countDocuments({ appId })).toBeGreaterThan(0);
     expect(await MongoOutLink.countDocuments({ appId })).toBeGreaterThan(0);
-    expect(await MongoOpenApi.countDocuments({ appId })).toBeGreaterThan(0);
+    expect(await countOpenApiDocs({ appId })).toBeGreaterThan(0);
     expect(await MongoAppVersion.countDocuments({ appId })).toBeGreaterThan(0);
     expect(await chatInputGuideService.countTotal({ appId: String(appId) })).toBeGreaterThan(0);
     expect(await MongoChatFavouriteApp.countDocuments({ teamId, appId })).toBeGreaterThan(0);
@@ -827,7 +830,7 @@ describe('App Delete Data Cleanup Verification', () => {
 
     // 验证应用配置数据被删除
     expect(await MongoOutLink.countDocuments({ appId })).toBe(0);
-    expect(await MongoOpenApi.countDocuments({ appId })).toBe(0);
+    expect(await countOpenApiDocs({ appId })).toBe(0);
     expect(await MongoAppVersion.countDocuments({ appId })).toBe(0);
     expect(await chatInputGuideService.countTotal({ appId: String(appId) })).toBe(0);
 
@@ -863,7 +866,11 @@ describe('App Delete Data Cleanup Verification', () => {
       await MongoChatItem.deleteMany({ appId }, { session });
       await MongoChatItemResponse.deleteMany({ appId }, { session });
       await MongoOutLink.deleteMany({ appId }, { session });
-      await MongoOpenApi.deleteMany({ appId }, { session });
+      await injectRepo(OpenApiRepoToken).deleteAppKeysByApps({
+        teamId: String(teamId),
+        appIds: [String(appId)],
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
       await MongoAppVersion.deleteMany({ appId }, { session });
       await chatInputGuideService.deleteByAppId({
         appId: String(appId),

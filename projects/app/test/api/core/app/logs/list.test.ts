@@ -1,5 +1,5 @@
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import exportLogs from '@/pages/api/core/app/logs/exportLogs';
 import { AppLogKeysEnum } from '@fastgpt/global/core/app/logs/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -169,12 +169,14 @@ describe('logs list API - errorFilter', () => {
   });
 
   it('扩展渠道当前名、兼容旧名，来源筛选与CSV使用最新分类', async () => {
-    const key = await MongoOpenApi.create({
-      type: ApiKeyTypeEnum.personal,
-      teamId: testTeamId,
-      tmbId: testTmbId,
-      apiKey: 'logs-source-key',
-      name: '当前名称'
+    const key = await injectRepo(OpenApiRepoToken).create({
+      data: {
+        type: ApiKeyTypeEnum.personal,
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        apiKey: 'logs-source-key',
+        name: '当前名称'
+      }
     });
     const now = new Date();
     await MongoChat.create(

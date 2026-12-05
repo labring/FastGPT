@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
+import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
 import { backfillOpenApiKeyType } from '@/migration/tasks/4180/20261104_backfill_openapi_key_type';
 import { backfillOpenApiKeyTypeRecord } from '@/migration/tasks/4180/20261104_backfill_openapi_key_type/service';
 import type { SystemMigrationContext } from '@/migration/registry';
@@ -8,6 +7,30 @@ import type {
   SystemMigrationFailedRecord,
   SystemMigrationFailureInput
 } from '@fastgpt/global/migration/schema';
+import {
+  OPEN_API_COLLECTION_NAME,
+  countOpenApiDocs,
+  getOpenApiCollection,
+  insertRawOpenApiDoc
+} from '@test/utils/openApiFixture';
+
+const createCollectionUpdateOneSpy = () => {
+  const collection = connectionMongo.connection.collection(OPEN_API_COLLECTION_NAME);
+  const realUpdateOne = collection.updateOne.bind(collection);
+  const collectionSpy = vi
+    .spyOn(connectionMongo.connection, 'collection')
+    .mockReturnValue(collection);
+  const updateOneSpy = vi.spyOn(collection, 'updateOne');
+  return {
+    collection,
+    realUpdateOne,
+    updateOneSpy,
+    restore: () => {
+      updateOneSpy.mockRestore();
+      collectionSpy.mockRestore();
+    }
+  };
+};
 vi.mock('@/migration/constants', () => ({ systemMigrationBatchSize: 2 }));
 /** 仅模拟升级框架的持久恢复状态；业务记录读写使用真实隔离 Mongo。 */
 const createContext = () => {
@@ -37,24 +60,20 @@ const createContext = () => {
   return { context, failures: () => failures };
 };
 
-const seed = async (overrides: Record<string, unknown> = {}) => {
-  const record = {
-    _id: new Types.ObjectId(),
+const seed = async (overrides: Record<string, unknown> = {}) =>
+  insertRawOpenApiDoc({
     teamId: new Types.ObjectId(),
     tmbId: new Types.ObjectId(),
     apiKey: 'fixture-secret',
     ...overrides
-  };
-  await MongoOpenApi.collection.insertOne(record as any);
-  return record;
-};
+  });
 describe('backfillOpenApiKeyType', () => {
   it('validates binding structure after backfill and preserves repaired explicit application keys', async () => {
     const key = await seed({ appId: new Types.ObjectId().toString() });
     const state = createContext();
     state.context.reportProgress.mockImplementation(async ({ key: stage, status }) => {
       if (stage === 'validation' && status === 'running') {
-        await MongoOpenApi.collection.updateOne(
+        await getOpenApiCollection().updateOne(
           { _id: key._id },
           { $set: { type: 'app', appId: [key.appId] } }
         );
@@ -65,9 +84,9 @@ describe('backfillOpenApiKeyType', () => {
       expect.objectContaining({ stageKey: 'validation', data: { id: String(key._id) } })
     ]);
     state.context.reportProgress.mockReset();
-    await MongoOpenApi.collection.updateOne({ _id: key._id }, { $set: { appId: key.appId } });
+    await getOpenApiCollection().updateOne({ _id: key._id }, { $set: { appId: key.appId } });
     await expect(backfillOpenApiKeyType(state.context)).resolves.toEqual({ keys: 1 });
-    expect(await MongoOpenApi.collection.findOne({ _id: key._id })).toMatchObject({
+    expect(await getOpenApiCollection().findOne({ _id: key._id })).toMatchObject({
       type: 'app',
       appId: new Types.ObjectId(key.appId)
     });
@@ -78,7 +97,7 @@ describe('backfillOpenApiKeyType', () => {
     const state = createContext();
     state.context.reportProgress.mockImplementation(async ({ key: stage, status }) => {
       if (stage === 'validation' && status === 'running')
-        await MongoOpenApi.collection.updateOne({ _id: key._id }, { $set: { type: null } });
+        await getOpenApiCollection().updateOne({ _id: key._id }, { $set: { type: null } });
     });
     await expect(backfillOpenApiKeyType(state.context)).rejects.toThrow('incomplete');
     expect(state.failures()).toEqual([
@@ -89,9 +108,9 @@ describe('backfillOpenApiKeyType', () => {
       status: 'succeeded'
     });
     state.context.reportProgress.mockReset();
-    await MongoOpenApi.collection.updateOne({ _id: key._id }, { $unset: { type: 1 } });
+    await getOpenApiCollection().updateOne({ _id: key._id }, { $unset: { type: 1 } });
     expect(await backfillOpenApiKeyType(state.context)).toEqual({ keys: 1 });
-    expect((await MongoOpenApi.collection.findOne({ _id: key._id }))?.type).toBe('personal');
+    expect((await getOpenApiCollection().findOne({ _id: key._id }))?.type).toBe('personal');
     expect(state.failures()).toEqual([]);
   });
   it('normalizes IDs for every key type while preserving all other fields; replay is idempotent', async () => {
@@ -117,21 +136,21 @@ describe('backfillOpenApiKeyType', () => {
     const { context } = createContext();
     expect(await backfillOpenApiKeyType(context)).toEqual({ keys: records.length });
     for (const raw of records) {
-      const after = await MongoOpenApi.collection.findOne({ _id: raw._id });
+      const after = await getOpenApiCollection().findOne({ _id: raw._id });
       expect(after).toEqual({
         ...raw,
         type: raw.type ?? 'personal',
         ...(raw.appId ? { appId: new Types.ObjectId(String(raw.appId)) } : {})
       });
     }
-    const update = vi.spyOn(MongoOpenApi.collection, 'updateOne');
+    const { updateOneSpy: update, restore } = createCollectionUpdateOneSpy();
     try {
       expect(await backfillOpenApiKeyType(createContext().context)).toEqual({
         keys: records.length
       });
       expect(update).not.toHaveBeenCalled();
     } finally {
-      update.mockRestore();
+      restore();
     }
   });
   it('rescans the original range when resuming an old type-only checkpoint', async () => {
@@ -143,7 +162,7 @@ describe('backfillOpenApiKeyType', () => {
       scanned: 1
     });
     expect(await backfillOpenApiKeyType(state.context)).toEqual({ keys: 1 });
-    expect((await MongoOpenApi.collection.findOne({ _id: key._id }))?.appId).toEqual(
+    expect((await getOpenApiCollection().findOne({ _id: key._id }))?.appId).toEqual(
       new Types.ObjectId(key.appId)
     );
     expect(state.context.saveCheckpoint).toHaveBeenLastCalledWith({
@@ -158,7 +177,7 @@ describe('backfillOpenApiKeyType', () => {
     const state = createContext();
     state.context.reportProgress.mockImplementation(async ({ key: stage, status }) => {
       if (stage === 'validation' && status === 'running') {
-        await MongoOpenApi.collection.updateOne(
+        await getOpenApiCollection().updateOne(
           { _id: key._id },
           { $set: { appId: String(key.appId) } }
         );
@@ -170,7 +189,7 @@ describe('backfillOpenApiKeyType', () => {
     ]);
     state.context.reportProgress.mockReset();
     await expect(backfillOpenApiKeyType(state.context)).resolves.toEqual({ keys: 1 });
-    expect((await MongoOpenApi.collection.findOne({ _id: key._id }))?.appId).toEqual(key.appId);
+    expect((await getOpenApiCollection().findOne({ _id: key._id }))?.appId).toEqual(key.appId);
     expect(state.failures()).toEqual([]);
   });
   it('replays writes committed before a checkpoint crash and retries repaired failures before the saved cursor', async () => {
@@ -189,10 +208,10 @@ describe('backfillOpenApiKeyType', () => {
       expect.objectContaining({ data: { id: String(bad._id) }, stageKey: 'keys' })
     ]);
     expect(JSON.stringify(state.failures())).not.toContain('fixture-secret');
-    await MongoOpenApi.collection.updateOne({ _id: bad._id }, { $set: { appId: '' } });
+    await getOpenApiCollection().updateOne({ _id: bad._id }, { $set: { appId: '' } });
     expect(await backfillOpenApiKeyType(state.context)).toEqual({ keys: 3 });
     expect(state.failures()).toEqual([]);
-    expect(await MongoOpenApi.countDocuments({ type: 'personal' })).toBe(3);
+    expect(await countOpenApiDocs({ type: 'personal' })).toBe(3);
   });
 });
 
@@ -208,17 +227,21 @@ describe('backfillOpenApiKeyTypeRecord', () => {
     ]) {
       const key = await seed(raw);
       await expect(backfillOpenApiKeyTypeRecord(String(key._id))).rejects.toThrow();
-      expect(await MongoOpenApi.collection.findOne({ _id: key._id })).toEqual(key);
+      expect(await getOpenApiCollection().findOne({ _id: key._id })).toEqual(key);
     }
   });
   it('CAS miss re-reads the changed binding and never overwrites a concurrent explicit type', async () => {
     const key = await seed();
     const changedAppId = new Types.ObjectId();
-    const collection = MongoOpenApi.collection;
-    const update = collection.updateOne.bind(collection);
-    const spy = vi.spyOn(collection, 'updateOne').mockImplementationOnce(async (...args: any[]) => {
+    const {
+      collection,
+      realUpdateOne: update,
+      updateOneSpy: spy,
+      restore
+    } = createCollectionUpdateOneSpy();
+    spy.mockImplementationOnce(async (...args: Parameters<typeof update>) => {
       await update({ _id: key._id }, { $set: { appId: String(changedAppId), type: 'app' } });
-      return await update(...(args as Parameters<typeof update>));
+      return await update(...args);
     });
     try {
       await backfillOpenApiKeyTypeRecord(String(key._id));
@@ -227,50 +250,60 @@ describe('backfillOpenApiKeyTypeRecord', () => {
         appId: changedAppId
       });
     } finally {
-      spy.mockRestore();
+      restore();
     }
   });
   it('re-reads explicit bindings on CAS miss and keeps the newer application target', async () => {
     const key = await seed({ type: 'app', appId: new Types.ObjectId().toString() });
     const changedAppId = new Types.ObjectId();
-    const collection = MongoOpenApi.collection;
-    const update = collection.updateOne.bind(collection);
-    const spy = vi.spyOn(collection, 'updateOne').mockImplementationOnce(async (...args: any[]) => {
+    const {
+      collection,
+      realUpdateOne: update,
+      updateOneSpy: spy,
+      restore
+    } = createCollectionUpdateOneSpy();
+    spy.mockImplementationOnce(async (...args: Parameters<typeof update>) => {
       await update({ _id: key._id }, { $set: { appId: changedAppId } });
-      return update(...(args as Parameters<typeof update>));
+      return update(...args);
     });
     try {
       await backfillOpenApiKeyTypeRecord(String(key._id));
       expect((await collection.findOne({ _id: key._id }))?.appId).toEqual(changedAppId);
     } finally {
-      spy.mockRestore();
+      restore();
     }
   });
   it('does not recreate a key deleted during normalization', async () => {
     const key = await seed({ type: 'personal', appId: new Types.ObjectId().toString() });
-    const collection = MongoOpenApi.collection;
-    const update = collection.updateOne.bind(collection);
-    const spy = vi.spyOn(collection, 'updateOne').mockImplementationOnce(async (...args: any[]) => {
+    const {
+      collection,
+      realUpdateOne: update,
+      updateOneSpy: spy,
+      restore
+    } = createCollectionUpdateOneSpy();
+    spy.mockImplementationOnce(async (...args: Parameters<typeof update>) => {
       await collection.deleteOne({ _id: key._id });
-      return update(...(args as Parameters<typeof update>));
+      return update(...args);
     });
     try {
       await backfillOpenApiKeyTypeRecord(String(key._id));
       expect(await collection.findOne({ _id: key._id })).toBeNull();
     } finally {
-      spy.mockRestore();
+      restore();
     }
   });
   it('stops after three CAS misses without overwriting the source record', async () => {
     const key = await seed({ type: 'app', appId: new Types.ObjectId().toString() });
-    const collection = MongoOpenApi.collection;
-    const update = collection.updateOne.bind(collection);
+    const {
+      collection,
+      realUpdateOne: update,
+      updateOneSpy: spy,
+      restore
+    } = createCollectionUpdateOneSpy();
     const missingId = new Types.ObjectId();
-    const spy = vi
-      .spyOn(collection, 'updateOne')
-      .mockImplementation(async (...args: any[]) =>
-        update({ ...args[0], _id: missingId }, args[1])
-      );
+    spy.mockImplementation(async (...args: Parameters<typeof update>) =>
+      update({ ...args[0], _id: missingId }, args[1])
+    );
     try {
       await expect(backfillOpenApiKeyTypeRecord(String(key._id))).rejects.toThrow(
         'changed repeatedly'
@@ -278,7 +311,7 @@ describe('backfillOpenApiKeyTypeRecord', () => {
       expect(spy).toHaveBeenCalledTimes(3);
       expect(await collection.findOne({ _id: key._id })).toEqual(key);
     } finally {
-      spy.mockRestore();
+      restore();
     }
   });
 });

@@ -1,6 +1,7 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { withTeamLock } from '@fastgpt/service/support/user/lock';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import type { ApiRequestProps } from '@fastgpt/next/type';
@@ -27,10 +28,6 @@ import {
   type CreateApiKeyResponseType
 } from '@fastgpt/global/openapi/support/openapi/api';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import {
-  getOpenApiTypeFilter,
-  getOpenApiAppIdFilter
-} from '@fastgpt/service/support/openapi/utils';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { AppTypeList } from '@fastgpt/global/core/app/constants';
@@ -71,12 +68,11 @@ export async function handler(
       boundAppResource = buildAppAuditResource(app);
     }
 
-    const count = await MongoOpenApi.countDocuments({
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    const count = await openApiRepo.countForCreateQuota({
       teamId,
-      ...getOpenApiTypeFilter(type),
-      ...(type === ApiKeyTypeEnum.app
-        ? getOpenApiAppIdFilter([boundAppId!])
-        : { tmbId, disabled: { $ne: true } })
+      type,
+      ...(type === ApiKeyTypeEnum.app ? { appId: boundAppId! } : { tmbId, excludeDisabled: true })
     });
 
     // 应用固定按每个应用 100 个计数，与成员个人密钥的实例配置额度互不占用。
@@ -107,16 +103,18 @@ export async function handler(
         })
       : [];
 
-    const key = await MongoOpenApi.create({
-      teamId,
-      tmbId,
-      type,
-      ...(boundAppId ? { appId: boundAppId } : {}),
-      apiKey,
-      authProxy,
-      name,
-      tagIds,
-      limit
+    const key = await openApiRepo.create({
+      data: {
+        teamId,
+        tmbId,
+        type,
+        ...(boundAppId ? { appId: boundAppId } : {}),
+        apiKey,
+        authProxy,
+        name,
+        tagIds,
+        ...(limit ? { limit } : {})
+      }
     });
 
     (async () => {

@@ -1,6 +1,7 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { updateApiKeyUsedTime } from './tools';
-import { MongoOpenApi } from './schema';
 import type { OpenApiSchema } from '@fastgpt/global/support/openapi/type';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { isProVersion } from '../../common/system/constants';
@@ -39,7 +40,7 @@ export function resolveOpenApiCredential(rawCredential: string) {
 }
 
 /** 校验商业版 API Key 的有效期和用量额度；缺省或 -1 表示不限，0 表示无可用额度，达到或超过上限即拒绝。 */
-export function assertOpenApiLimit(openApi: OpenApiSchema) {
+export function assertOpenApiLimit(openApi: Pick<OpenApiSchema, 'usagePoints' | 'limit'>) {
   if (openApi.limit?.expiredTime && new Date(openApi.limit.expiredTime).getTime() < Date.now()) {
     throw new UserError('API Key is expired');
   }
@@ -67,7 +68,7 @@ export async function authOpenApiKey({
     }
 
     const { apikey: realApiKey, parsedAppId } = resolveOpenApiCredential(apikey);
-    const openApi = await MongoOpenApi.findOne({ apiKey: realApiKey }).lean();
+    const openApi = await injectRepo(OpenApiRepoToken).findByApiKey({ apiKey: realApiKey });
     if (!openApi || openApi.disabled) {
       return Promise.reject(ERROR_ENUM.unAuthApiKey);
     }

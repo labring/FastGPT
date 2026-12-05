@@ -3,7 +3,6 @@ import { type TeamDeleteJobData } from './index';
 import { imageService } from '../../../../common/file/image/service';
 import { MongoApp } from '../../../../core/app/schema';
 import { MongoDataset } from '../../../../core/dataset/schema';
-import { MongoOpenApi } from '../../../openapi/schema';
 import { MongoGroupMemberModel } from '../../../permission/memberGroup/groupMemberSchema';
 import { MongoMemberGroupModel } from '../../../permission/memberGroup/memberGroupSchema';
 import { MongoOrgMemberModel } from '../../../permission/org/orgMemberSchema';
@@ -14,6 +13,7 @@ import { MongoTeamMember } from '../teamMemberSchema';
 import { MongoTeam } from '../teamSchema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
 import { MongoChatSetting } from '../../../../core/chat/setting/schema';
 import { MongoChatFavouriteApp } from '../../../../core/chat/favouriteApp/schema';
@@ -73,9 +73,7 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
 
       // 4. 删除独立资源
       // 删除 API key
-      await MongoOpenApi.deleteMany({
-        teamId
-      });
+      await injectRepo(OpenApiRepoToken).deleteByTeam({ teamId });
       // 分享链接直接绑定团队；不能只依赖 app delete 队列清理，避免队列延迟期间继续可访问。
       await MongoOutLink.deleteMany({
         teamId

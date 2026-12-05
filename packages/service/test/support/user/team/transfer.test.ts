@@ -28,8 +28,8 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { MongoGroupMemberModel } from '@fastgpt/service/support/permission/memberGroup/groupMemberSchema';
 import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
@@ -59,13 +59,15 @@ const createTeamHelpers = (teamId: string) => ({
     type = DatasetCollectionTypeEnum.virtual
   ) => MongoDatasetCollection.create({ teamId, tmbId, datasetId, name, type }),
   key: (tmbId: string, type: ApiKeyTypeEnum, name: string, appId?: unknown) =>
-    MongoOpenApi.create({
-      teamId,
-      tmbId,
-      type,
-      name,
-      ...(appId ? { appId } : {}),
-      apiKey: `fg-${name.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}-${Math.random()}`
+    injectRepo(OpenApiRepoToken).create({
+      data: {
+        teamId,
+        tmbId,
+        type,
+        name,
+        ...(appId ? { appId: String(appId) } : {}),
+        apiKey: `fg-${name.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}-${Math.random()}`
+      }
     })
 });
 
@@ -317,11 +319,12 @@ describe('transferTeamMemberResources', () => {
     expect(await ownerOf(MongoDatasetCollection, managedCol._id)).toBe(leaving.tmbId);
     expect(await ownerOf(MongoAgentSkills, ownedSkill._id)).toBe(target.tmbId);
 
-    const personalAfter = await MongoOpenApi.findById(personalKey._id).lean();
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    const personalAfter = await openApiRepo.findById({ id: personalKey._id });
     expect(personalAfter?.disabled).toBe(true);
-    expect(String(personalAfter?.tmbId)).toBe(leaving.tmbId);
-    expect(await ownerOf(MongoOpenApi, ownAppKey._id)).toBe(target.tmbId);
-    expect(await ownerOf(MongoOpenApi, otherAppKey._id)).toBe(owner.tmbId);
+    expect(personalAfter?.tmbId).toBe(leaving.tmbId);
+    expect((await openApiRepo.findById({ id: ownAppKey._id }))?.tmbId).toBe(target.tmbId);
+    expect((await openApiRepo.findById({ id: otherAppKey._id }))?.tmbId).toBe(owner.tmbId);
 
     // 离职者仅保留外部托管集合 ACL；接收人 ACL 按规则合并或跳过。
     const remaining = await MongoResourcePermission.find({ teamId, tmbId: leaving.tmbId }).lean();
@@ -401,8 +404,9 @@ describe('transferTeamMemberResources', () => {
       })
     ).toBeNull();
     expect(await MongoResourcePermission.countDocuments({ teamId, tmbId: leaving.tmbId })).toBe(0);
-    expect((await MongoOpenApi.findById(personalKey._id).lean())?.disabled).toBe(true);
-    expect(await ownerOf(MongoOpenApi, otherAppKey._id)).toBe(other.tmbId);
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    expect((await openApiRepo.findById({ id: personalKey._id }))?.disabled).toBe(true);
+    expect((await openApiRepo.findById({ id: otherAppKey._id }))?.tmbId).toBe(other.tmbId);
   });
 
   it('rejects self-transfer (case-insensitive), inactive target, and cross-team target without mutating data', async () => {
@@ -451,7 +455,9 @@ describe('transferTeamMemberResources', () => {
       ).rejects.toBe(TeamErrEnum.userNotActive);
     }
     expect(await ownerOf(MongoApp, app._id)).toBe(leaving.tmbId);
-    expect((await MongoOpenApi.findById(personalKey._id).lean())?.disabled).toBe(false);
+    expect((await injectRepo(OpenApiRepoToken).findById({ id: personalKey._id }))?.disabled).toBe(
+      false
+    );
     expect(await mcpKeyRepo.findById({ id: mcpKey._id })).not.toBeNull();
   });
 

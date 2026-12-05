@@ -1,5 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import v1 from '@/pages/api/v1/chat/completions';
@@ -60,12 +61,14 @@ describe.each([
       chatConfig: {}
     });
     appId = String(app._id);
-    const key = await MongoOpenApi.create({
-      type: ApiKeyTypeEnum.personal,
-      teamId: team._id,
-      tmbId: member._id,
-      apiKey: 'identity-test-key',
-      name: 'Identity key'
+    const key = await injectRepo(OpenApiRepoToken).create({
+      data: {
+        type: ApiKeyTypeEnum.personal,
+        teamId: String(team._id),
+        tmbId: String(member._id),
+        apiKey: 'identity-test-key',
+        name: 'Identity key'
+      }
     });
     auth = {
       userId: String(user._id),

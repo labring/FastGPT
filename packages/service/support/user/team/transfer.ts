@@ -21,7 +21,7 @@ import {
   lockDatasetCollectionPermissionMeta,
   transferMemberDatasets
 } from '../../../core/dataset/mongo/datasetTransfer';
-import { disablePersonalApiKeys } from '../../openapi/mongo/apiKeyTransfer';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { transferAppApiKeys } from '../../openapi/service';
 import { transferMemberOutLinks } from '../../outLink/mongo/outLinkTransfer';
 import {
@@ -209,7 +209,9 @@ export async function transferTeamMemberResources({
       fromTmbIds: [sourceTmbId],
       tx: activeTx
     });
-    const disabledPersonalApiKeyCount = await disablePersonalApiKeys({
+    const disabledPersonalApiKeyCount = await injectRepo(
+      OpenApiRepoToken
+    ).disablePersonalKeysByMembers({
       teamId: normalizedTeamId,
       tmbIds: [sourceTmbId],
       tx: activeTx

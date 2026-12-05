@@ -9,8 +9,9 @@ import { TeamAppCreateRoleVal } from '@fastgpt/global/support/permission/user/co
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { Types } from '@fastgpt/service/common/mongo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import * as sessionService from '@fastgpt/service/support/user/session';
@@ -222,17 +223,20 @@ describe('getWhoamiDetail', () => {
   it('returns personal API Key details with masked secret, permissions, and quota calculations', async () => {
     const { owner } = await getFakeUsers(1);
     const expiredAt = new Date('2027-01-01T00:00:00.000Z');
-    const keyDoc = await MongoOpenApi.create({
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      type: ApiKeyTypeEnum.personal,
-      apiKey: 'fastgpt-personal-secret-1234',
-      name: 'Personal CI',
-      authProxy: true,
-      usagePoints: 300,
-      limit: {
-        expiredTime: expiredAt,
-        maxUsagePoints: 1000
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    const keyDoc = await openApiRepo.create({
+      data: {
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        type: ApiKeyTypeEnum.personal,
+        apiKey: 'fastgpt-personal-secret-1234',
+        name: 'Personal CI',
+        authProxy: true,
+        usagePoints: 300,
+        limit: {
+          expiredTime: expiredAt,
+          maxUsagePoints: 1000
+        }
       }
     });
 
@@ -279,10 +283,17 @@ describe('getWhoamiDetail', () => {
     });
 
     // 超额与零上限场景均需正确截断或保留 0，不能回落为 null。
-    await MongoOpenApi.updateOne(
-      { _id: keyDoc._id },
-      { $set: { usagePoints: 1250, limit: { maxUsagePoints: 1000 } } }
-    );
+    await openApiRepo.incrementUsagePointsByApiKey({
+      apiKey: 'fastgpt-personal-secret-1234',
+      delta: 950
+    });
+    await openApiRepo.updateById({
+      id: keyDoc._id,
+      teamId: owner.teamId,
+      data: {
+        limit: { maxUsagePoints: 1000 }
+      }
+    });
     const overUsed = await getWhoamiDetail({
       certificate: {
         userId: owner.userId,
@@ -336,14 +347,16 @@ describe('getWhoamiDetail', () => {
       name: 'Support Bot',
       type: AppTypeEnum.simple
     });
-    const appKey = await MongoOpenApi.create({
-      teamId: owner.teamId,
-      tmbId: member.tmbId,
-      type: ApiKeyTypeEnum.app,
-      appId: String(app._id),
-      apiKey: 'fastgpt-app-secret-9876',
-      name: 'App Public Key',
-      authProxy: true
+    const appKey = await injectRepo(OpenApiRepoToken).create({
+      data: {
+        teamId: owner.teamId,
+        tmbId: member.tmbId,
+        type: ApiKeyTypeEnum.app,
+        appId: String(app._id),
+        apiKey: 'fastgpt-app-secret-9876',
+        name: 'App Public Key',
+        authProxy: true
+      }
     });
 
     // 应用 Key 创建者离职后，应用绑定 Key 仍可正常查询且不暴露成员权限。

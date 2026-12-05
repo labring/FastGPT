@@ -1,14 +1,17 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import type { ApiKeyAuditParams } from '@fastgpt/global/support/openapi/schema';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
-import { type ClientSession, Types } from '../../common/mongo';
-import { bridgeDbSessionToClientSession } from '../../common/mongo/sessionRun';
+import { type ClientSession } from '../../common/mongo';
+import {
+  bridgeClientSessionToDbSession,
+  bridgeDbSessionToClientSession
+} from '../../common/mongo/sessionRun';
 import { MongoApp } from '../../core/app/schema';
 import { MongoTeamMember } from '../user/team/teamMemberSchema';
-import { MongoOpenApi } from './schema';
-import { getOpenApiTypeFilter, getOpenApiAppIdFilter } from './utils';
 import { addAuditLog } from '../user/audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import {
@@ -39,26 +42,31 @@ export const transferAppApiKeys = async ({
   session?: ClientSession;
   tx?: DbSession;
 }): Promise<ApiKeyAuditParams[]> => {
-  if (!fromTmbIds.length || appIds?.length === 0) return [];
+  if (tx !== undefined && session !== undefined && bridgeDbSessionToClientSession(tx) !== session) {
+    throw new Error('Conflicting transaction session and tx passed to transferAppApiKeys');
+  }
   const activeSession = session ?? bridgeDbSessionToClientSession(tx);
+  const activeTx = tx ?? (session ? bridgeClientSessionToDbSession(session, 'main') : undefined);
+  if (!fromTmbIds.length || appIds?.length === 0) return [];
   const normalizedFromTmbIds = fromTmbIds.map((id) => normalizeEntityId(String(id)));
-  const keys = await MongoOpenApi.find(
-    {
-      teamId,
-      ...getOpenApiTypeFilter(ApiKeyTypeEnum.app),
-      tmbId: { $in: normalizedFromTmbIds },
-      ...(appIds ? getOpenApiAppIdFilter(appIds) : {})
-    },
-    '_id name appId tmbId',
-    activeSession ? { session: activeSession } : undefined
-  ).lean();
+  const openApiRepo = injectRepo(OpenApiRepoToken);
+  const keys = await openApiRepo.findAppKeysForTransfer({
+    teamId,
+    tmbIds: normalizedFromTmbIds,
+    appIds,
+    tx: activeTx
+  });
   if (keys.length === 0) return [];
 
-  const apps = await MongoApp.find(
-    { teamId, _id: { $in: keys.map((key) => key.appId) }, deleteTime: null },
-    '_id tmbId',
-    activeSession ? { session: activeSession } : undefined
-  ).lean();
+  const targetAppIds = keys.map((key) => key.appId).filter((id): id is string => Boolean(id));
+  const apps =
+    targetAppIds.length > 0
+      ? await MongoApp.find(
+          { teamId, _id: { $in: targetAppIds }, deleteTime: null },
+          '_id tmbId',
+          activeSession ? { session: activeSession } : undefined
+        ).lean()
+      : [];
   const appMap = new Map(
     apps.map((app) => [normalizeEntityId(String(app._id)), normalizeEntityId(String(app.tmbId))])
   );
@@ -82,22 +90,27 @@ export const transferAppApiKeys = async ({
   const ownerIds = new Set(owners.map((owner) => normalizeEntityId(String(owner._id))));
   const changes: ApiKeyAuditParams[] = [];
   for (const key of keys) {
-    const appId = normalizeEntityId(String(key.appId));
-    const nextOwner = appMap.get(appId);
-    if (!nextOwner || !ownerIds.has(nextOwner)) throw new Error('Application Key owner is invalid');
-    if (nextOwner === normalizeEntityId(String(key.tmbId))) continue;
-    const result = await MongoOpenApi.updateOne(
-      { _id: key._id, teamId, tmbId: key.tmbId, ...getOpenApiAppIdFilter([appId]) },
-      { $set: { tmbId: nextOwner } },
-      activeSession ? { session: activeSession } : undefined
-    );
-    if (result.matchedCount !== 1) throw new Error('Application Key ownership changed');
+    const appId = key.appId;
+    const nextOwner = appId ? appMap.get(appId) : undefined;
+    if (!appId || !nextOwner || !ownerIds.has(nextOwner)) {
+      throw new Error('Application Key owner is invalid');
+    }
+    if (nextOwner === key.tmbId) continue;
+    const updated = await openApiRepo.transferAppKeyOwner({
+      id: key._id,
+      teamId,
+      expectedTmbId: key.tmbId,
+      expectedAppId: appId,
+      nextTmbId: nextOwner,
+      tx: activeTx
+    });
+    if (!updated) throw new Error('Application Key ownership changed');
     changes.push({
-      keyId: normalizeEntityId(String(key._id)),
+      keyId: key._id,
       keyName: key.name,
       keyType: ApiKeyTypeEnum.app,
       appId,
-      fromTmbId: normalizeEntityId(String(key.tmbId)),
+      fromTmbId: key.tmbId,
       toTmbId: nextOwner
     });
   }
@@ -154,92 +167,4 @@ export const auditAppApiKeyTransfers = async ({
       params
     });
   }
-};
-
-/** 统计指定成员个人 API Key 中每个标签的绑定数量。 */
-export const countPersonalOpenApiKeysByTagIds = async ({
-  teamId,
-  tmbId,
-  tagIds,
-  tx
-}: {
-  teamId: string;
-  tmbId: string;
-  tagIds: string[];
-  tx?: DbSession;
-}): Promise<Map<string, number>> => {
-  const session = bridgeDbSessionToClientSession(tx);
-  if (tagIds.length === 0 || !isValidEntityId(teamId) || !isValidEntityId(tmbId)) {
-    return new Map();
-  }
-
-  const validTagIds = Array.from(new Set(tagIds.filter(isValidEntityId)));
-  if (validTagIds.length === 0) {
-    return new Map();
-  }
-
-  const tagObjectIds = validTagIds.map((id) => new Types.ObjectId(id));
-  const aggregate = MongoOpenApi.aggregate<{
-    _id: (typeof tagObjectIds)[number];
-    keyCount: number;
-  }>([
-    {
-      $match: {
-        ...getOpenApiTypeFilter(ApiKeyTypeEnum.personal),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        tagIds: { $in: tagObjectIds }
-      }
-    },
-    { $unwind: '$tagIds' },
-    {
-      $match: {
-        tagIds: { $in: tagObjectIds }
-      }
-    },
-    {
-      $group: {
-        _id: '$tagIds',
-        keyCount: { $sum: 1 }
-      }
-    }
-  ]);
-  if (session !== undefined) {
-    aggregate.session(session);
-  }
-
-  const keyCountAgg = await aggregate;
-  return new Map(keyCountAgg.map((item) => [String(item._id ?? ''), item.keyCount]));
-};
-
-/** 从指定成员的个人 API Key 中解绑已删除标签。 */
-export const unbindTagFromPersonalOpenApis = async ({
-  teamId,
-  tmbId,
-  tagId,
-  tx
-}: {
-  teamId: string;
-  tmbId: string;
-  tagId: string;
-  tx?: DbSession;
-}): Promise<void> => {
-  const session = bridgeDbSessionToClientSession(tx);
-  if (!isValidEntityId(tagId) || !isValidEntityId(teamId) || !isValidEntityId(tmbId)) {
-    return;
-  }
-
-  await MongoOpenApi.updateMany(
-    {
-      ...getOpenApiTypeFilter(ApiKeyTypeEnum.personal),
-      teamId,
-      tmbId
-    },
-    {
-      $pull: {
-        tagIds: new Types.ObjectId(tagId)
-      }
-    },
-    session !== undefined ? { session } : {}
-  );
 };

@@ -1,31 +1,50 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import type { OpenApiRepository } from '@fastgpt/dal/db/repos/openApi/repo.type';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
-import {
-  countPersonalOpenApiKeysByTagIds,
-  unbindTagFromPersonalOpenApis
-} from '@fastgpt/service/support/openapi/service';
 import {
   deleteOpenApiTag,
   listOpenApiTags
 } from '@fastgpt/service/support/openapi/tag/orchestration';
 import { openApiTagService } from '@fastgpt/service/support/openapi/tag/service';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { findOneOpenApiDoc } from '@test/utils/openApiFixture';
+
+const { openApiRepoOverrides } = vi.hoisted(
+  (): {
+    openApiRepoOverrides: Partial<Pick<OpenApiRepository, 'unbindTagFromPersonalKeys'>>;
+  } => ({ openApiRepoOverrides: {} })
+);
 
 // 验证真实 mongoSessionRun 与 bridgeClientSessionToDbSession 协作，取消全局 sessionRun mock。
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'OpenApiRepository',
+    overrides: openApiRepoOverrides
+  });
+});
 
 const { bridgeClientSessionToDbSession, mongoSessionRun } =
   await import('@fastgpt/service/common/mongo/sessionRun');
 
 describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
   afterEach(async () => {
+    resetDalRepoOverrides(openApiRepoOverrides);
     await closeDbRuntime();
     configureDalRuntime({ dialect: 'mongo' });
   });
@@ -34,7 +53,7 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
     const teamId = createEntityId();
     const tmbId = createEntityId();
 
-    // 1. 存量 mongoSessionRun + bridgeClientSessionToDbSession 贯通 OpenApiTagService 与 MongoOpenApi
+    // 1. 存量 mongoSessionRun + bridgeClientSessionToDbSession 贯通 OpenApiTagService 与 OpenApiRepoToken
     const created = await mongoSessionRun(async (session) => {
       const tx = bridgeClientSessionToDbSession(session);
       const tag = await openApiTagService.createTag({
@@ -43,19 +62,17 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
         name: 'Bridged Tag',
         tx
       });
-      await MongoOpenApi.create(
-        [
-          {
-            type: ApiKeyTypeEnum.personal,
-            teamId,
-            tmbId,
-            apiKey: 'fastgpt-bridged-key',
-            name: 'bridged key',
-            tagIds: [tag._id]
-          }
-        ],
-        { session }
-      );
+      await injectRepo(OpenApiRepoToken).create({
+        data: {
+          type: ApiKeyTypeEnum.personal,
+          teamId,
+          tmbId,
+          apiKey: 'fastgpt-bridged-key',
+          name: 'bridged key',
+          tagIds: [tag._id]
+        },
+        tx
+      });
       return tag;
     });
 
@@ -63,7 +80,7 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
     expect(listed).toHaveLength(1);
     expect(listed[0]?.keyCount).toBe(1);
 
-    // 2. 切换至混合模式（主 oceanbase + 伴生 fallbackMongo），验证默认无 tx 时编排层自动开启 { dialect: 'mongo' } 事务，解绑失败回滚且不触发 OB runner
+    // 2. 切换至混合模式（主 oceanbase + 伴生 fallbackMongo），验证默认无 tx 时编排层自动开启 { repos } 事务，解绑失败回滚且不触发 OB runner
     await closeDbRuntime();
     const mockOb = createMockOceanBaseKysely(() => ({ rows: [], numAffectedRows: BigInt(1) }));
     const obTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
@@ -75,17 +92,20 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
     expect(getDbRuntime().dialect).toBe('oceanbase');
     expect(getDbRuntime('mongo').dialect).toBe('mongo');
 
-    const unbindSpy = vi
-      .spyOn(MongoOpenApi, 'updateMany')
-      .mockRejectedValueOnce(new Error('simulated unbind failure'));
-    await expect(
-      deleteOpenApiTag({
-        teamId,
-        tmbId,
-        tagId: created._id
-      })
-    ).rejects.toThrow('simulated unbind failure');
-    unbindSpy.mockRestore();
+    openApiRepoOverrides.unbindTagFromPersonalKeys = async () => {
+      throw new Error('simulated unbind failure');
+    };
+    try {
+      await expect(
+        deleteOpenApiTag({
+          teamId,
+          tmbId,
+          tagId: created._id
+        })
+      ).rejects.toThrow('simulated unbind failure');
+    } finally {
+      resetDalRepoOverrides(openApiRepoOverrides);
+    }
     expect(obTxSpy).not.toHaveBeenCalled();
 
     // 回滚后标签与绑定均保留
@@ -109,7 +129,7 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
 
     expect((await listOpenApiTags({ teamId, tmbId, withKeyCount: true }))[0]?.keyCount).toBe(1);
 
-    // 3. 混合模式下传入 OceanBase tx 给 OpenApiTagService 与协作函数即使遇空输入/非法 ID 也必须 fail-closed
+    // 3. 混合模式下传入 OceanBase tx 给 OpenApiTagService 与 OpenApiRepository 即使遇空输入/非法 ID 也必须 fail-closed
     await expect(
       runInTransaction(async (obTx) =>
         openApiTagService.createTag({
@@ -140,9 +160,10 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
         })
       )
     ).rejects.toThrow(DbConfigurationError);
+    const openApiRepo = injectRepo(OpenApiRepoToken);
     await expect(
       runInTransaction(async (obTx) =>
-        countPersonalOpenApiKeysByTagIds({
+        openApiRepo.countPersonalKeysByTagIds({
           teamId: 'bad',
           tmbId: 'bad',
           tagIds: [],
@@ -152,7 +173,7 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
     ).rejects.toThrow(DbConfigurationError);
     await expect(
       runInTransaction(async (obTx) =>
-        unbindTagFromPersonalOpenApis({
+        openApiRepo.unbindTagFromPersonalKeys({
           teamId: 'bad',
           tmbId: 'bad',
           tagId: 'bad',
@@ -184,7 +205,7 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
     expect(obTxSpy).toHaveBeenCalledTimes(5);
 
     expect(await openApiTagService.listTags({ teamId, tmbId })).toEqual([]);
-    const keyAfterDelete = await MongoOpenApi.findOne({ name: 'bridged key' }).lean();
+    const keyAfterDelete = await findOneOpenApiDoc({ name: 'bridged key' });
     expect(keyAfterDelete?.tagIds ?? []).toHaveLength(0);
   });
 });

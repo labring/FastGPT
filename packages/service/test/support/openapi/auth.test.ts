@@ -1,20 +1,28 @@
 import { setTestProLicense } from '../../utils/instanceConfig';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/constants';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { Types } from 'mongoose';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import type { OpenApiSchema } from '@fastgpt/global/support/openapi/type';
+import {
+  clearOpenApiCollection,
+  createOpenApiKey,
+  createOpenApiKeys,
+  insertRawOpenApiDoc,
+  OPEN_API_COLLECTION_NAME
+} from '@test/utils/openApiFixture';
 
 import {
   assertOpenApiLimit,
@@ -79,10 +87,13 @@ describe('openapi auth', () => {
   let updateApiKeyUsedTimeSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {
+    vi.restoreAllMocks();
     vi.clearAllMocks();
-    updateApiKeyUsedTimeSpy = vi.spyOn(MongoOpenApi, 'findByIdAndUpdate');
     setTestProLicense(true);
-    await MongoOpenApi.deleteMany({});
+    await clearOpenApiCollection();
+    await injectRepo(OpenApiRepoToken).findByApiKey({ apiKey: '' });
+    const openApiModel = connectionMongo.connection.models[OPEN_API_COLLECTION_NAME];
+    updateApiKeyUsedTimeSpy = vi.spyOn(openApiModel, 'updateOne');
     const owner = await MongoUser.findOneAndUpdate(
       { username: 'openapi-auth-default-owner' },
       { $setOnInsert: { username: 'openapi-auth-default-owner', password: 'password' } },
@@ -117,7 +128,7 @@ describe('openapi auth', () => {
   });
 
   it('系统 APIKey 鉴权返回真实 key 和空兼容 appId', async () => {
-    const openApi = await MongoOpenApi.create(teamApiKey);
+    const openApi = await createOpenApiKey(teamApiKey);
 
     const result = await authOpenApiKey({
       apikey: 'fastgpt-team'
@@ -136,13 +147,14 @@ describe('openapi auth', () => {
       sourceName: 'team key'
     });
     expect(updateApiKeyUsedTimeSpy).toHaveBeenCalledTimes(1);
-    expect(String(updateApiKeyUsedTimeSpy.mock.calls[0][0])).toBe(String(openApi._id));
+    expect(updateApiKeyUsedTimeSpy.mock.calls[0]?.[0]).toEqual({
+      _id: new Types.ObjectId(openApi._id)
+    });
   });
 
   it('历史带默认应用的 Key 仍按个人凭证鉴权，不获得强绑定授权', async () => {
     // 用原始集合模拟旧版缺少 type 的记录，保留历史数据兼容验证。
-    const openApi = new MongoOpenApi(legacyAppApiKey);
-    await MongoOpenApi.collection.insertOne(openApi.toObject({ getters: false }));
+    const openApi = await insertRawOpenApiDoc(legacyAppApiKey);
 
     await expect(
       authOpenApiKey({ apikey: 'fastgpt-app', authApiKey: false, authAppApiKey: true })
@@ -171,7 +183,7 @@ describe('openapi auth', () => {
       userId: user._id,
       status: 'active'
     });
-    await MongoOpenApi.create({
+    await createOpenApiKey({
       ...teamApiKey,
       teamId: String(team._id),
       tmbId: String(member._id)
@@ -218,7 +230,7 @@ describe('openapi auth', () => {
         status: 'active'
       });
       const apiKey = `fastgpt-member-cancellation-${status}`;
-      await MongoOpenApi.create({
+      await createOpenApiKey({
         ...teamApiKey,
         apiKey,
         teamId: String(team._id),
@@ -258,7 +270,7 @@ describe('openapi auth', () => {
         status: 'active'
       });
       const apiKey = `fastgpt-owner-cancellation-${status}`;
-      await MongoOpenApi.create({
+      await createOpenApiKey({
         ...teamApiKey,
         apiKey,
         teamId: String(team._id),
@@ -278,17 +290,19 @@ describe('openapi auth', () => {
   );
 
   it('Bearer apiKey-appId 仍把限额和 lastUsedTime 更新到真实 key', async () => {
-    const openApi = await MongoOpenApi.create(teamApiKey);
+    const openApi = await createOpenApiKey(teamApiKey);
 
     await authOpenApiKey({
       apikey: `fastgpt-team-${parsedAppId}`
     });
 
-    expect(String(updateApiKeyUsedTimeSpy.mock.calls[0][0])).toBe(String(openApi._id));
+    expect(updateApiKeyUsedTimeSpy.mock.calls[0]?.[0]).toEqual({
+      _id: new Types.ObjectId(openApi._id)
+    });
   });
 
   it('authApiKey=false 时拒绝且不消耗额度', async () => {
-    await MongoOpenApi.create(teamApiKey);
+    await createOpenApiKey(teamApiKey);
 
     await expect(
       authOpenApiKey({
@@ -301,7 +315,7 @@ describe('openapi auth', () => {
   });
 
   it('完整 key 不存在时拒绝且不消耗额度', async () => {
-    await MongoOpenApi.create(teamApiKey);
+    await createOpenApiKey(teamApiKey);
 
     await expect(
       parseHeaderCert({
@@ -318,7 +332,7 @@ describe('openapi auth', () => {
   });
 
   it('商业版拒绝已过期的 API Key', async () => {
-    await MongoOpenApi.create({
+    await createOpenApiKey({
       ...teamApiKey,
       apiKey: 'fastgpt-expired',
       limit: {
@@ -335,7 +349,7 @@ describe('openapi auth', () => {
   });
 
   it('商业版拒绝超过用量额度的 API Key', async () => {
-    await MongoOpenApi.create({
+    await createOpenApiKey({
       ...teamApiKey,
       apiKey: 'fastgpt-over-usage',
       usagePoints: 2,
@@ -353,7 +367,7 @@ describe('openapi auth', () => {
 
   it('社区版保持历史行为，不执行商业版 API Key 限额校验', async () => {
     setTestProLicense(false);
-    await MongoOpenApi.create({
+    await createOpenApiKey({
       ...teamApiKey,
       apiKey: 'fastgpt-community-expired',
       limit: {
@@ -375,7 +389,7 @@ describe('openapi auth', () => {
     const member = await MongoTeamMember.create({ teamId: team._id, userId: user._id, status });
     const personalKey = `fastgpt-personal-${status}`;
     const appKey = `fastgpt-app-${status}`;
-    await MongoOpenApi.create([
+    await createOpenApiKeys([
       {
         ...teamApiKey,
         apiKey: personalKey,
@@ -428,7 +442,7 @@ describe('openapi auth', () => {
   );
 
   it('返回 APIKey 是否开启 authProxy', async () => {
-    await MongoOpenApi.create({
+    await createOpenApiKey({
       ...teamApiKey,
       apiKey: 'fastgpt-team-auth-proxy',
       authProxy: true
@@ -441,7 +455,7 @@ describe('openapi auth', () => {
     async (isPlus) => {
       setTestProLicense(isPlus);
       const apikey = `fastgpt-disabled-${isPlus}`;
-      await MongoOpenApi.create({ ...teamApiKey, apiKey: apikey, disabled: true });
+      await createOpenApiKey({ ...teamApiKey, apiKey: apikey, disabled: true });
 
       await expect(authOpenApiKey({ apikey })).rejects.toBe(ERROR_ENUM.unAuthApiKey);
       await expect(authBearer(apikey)).rejects.toBe(ERROR_ENUM.unAuthApiKey);
