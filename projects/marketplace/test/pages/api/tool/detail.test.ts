@@ -63,6 +63,9 @@ vi.mock('@/service/mongo/models/tool', () => ({
   MarketplaceToolIndexZodSchema: { parse: (value: unknown) => value },
   MarketplaceToolManifestZodSchema: { parse: (value: unknown) => value }
 }));
+vi.mock('@/service/mongo/models/versionLock', () => ({
+  MongoMarketplaceVersionLock: {}
+}));
 vi.mock('@/service/downloadCount', () => downloadMocks);
 vi.mock('@/service/logger', () => ({
   LogCategories: { MODULE: { API: 'api' } },

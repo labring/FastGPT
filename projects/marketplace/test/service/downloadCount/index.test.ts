@@ -1,0 +1,257 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const aggregateMock = vi.hoisted(() => vi.fn());
+
+vi.mock('../../../src/service/mongo/models/download', () => ({
+  MongoDownloadCount: {
+    aggregate: aggregateMock,
+    bulkWrite: vi.fn()
+  }
+}));
+
+vi.mock('../../../src/service/logger', () => ({
+  LogCategories: {
+    MODULE: {
+      DOWNLOAD: 'download'
+    }
+  },
+  getLogger: () => ({
+    info: vi.fn(),
+    error: vi.fn()
+  })
+}));
+
+describe('downloadCount admin stats helpers', () => {
+  beforeEach(() => {
+    aggregateMock.mockReset();
+  });
+
+  it('fills contiguous UTC day buckets with zero defaults', async () => {
+    const { buildDailyDownloadSeries } = await import('../../../src/service/downloadCount');
+
+    const series = buildDailyDownloadSeries({
+      countByDate: new Map([
+        ['2026-05-01', 4],
+        ['2026-05-03', 9]
+      ]),
+      days: 4,
+      now: new Date('2026-05-03T15:30:00.000Z')
+    });
+
+    expect(series).toEqual([
+      { date: '2026-04-30', count: 0 },
+      { date: '2026-05-01', count: 4 },
+      { date: '2026-05-02', count: 0 },
+      { date: '2026-05-03', count: 9 }
+    ]);
+  });
+
+  it('aggregates marketplace-wide and per-plugin download stats with fixed 30d window and consistent legacy type matching', async () => {
+    aggregateMock
+      .mockResolvedValueOnce([
+        { _id: { type: 'tool', toolId: 'tool-a' }, total: 100, last7d: 12, last30d: 40 },
+        { _id: { type: 'moderation', toolId: 'mod-a' }, total: 25, last7d: 3, last30d: 10 }
+      ])
+      .mockResolvedValueOnce([
+        { _id: '2026-05-02', count: 7 },
+        { _id: '2026-05-03', count: 8 }
+      ]);
+
+    const { getAdminDownloadStats } = await import('../../../src/service/downloadCount');
+    const { getPluginDownloadStatKey } = await import('../../../src/global/admin/utils');
+    const now = new Date('2026-05-03T10:00:00.000Z');
+    const result = await getAdminDownloadStats({
+      days: 3,
+      now
+    });
+
+    expect(result.totalDownloads).toBe(125);
+    expect(result.downloads7d).toBe(15);
+    expect(result.downloads30d).toBe(50);
+    expect(
+      result.byPlugin.get(getPluginDownloadStatKey({ type: 'tool', pluginId: 'tool-a' }))
+    ).toEqual({
+      total: 100,
+      last7d: 12,
+      last30d: 40
+    });
+    expect(result.dailyDownloads).toEqual([
+      { date: '2026-05-01', count: 0 },
+      { date: '2026-05-02', count: 7 },
+      { date: '2026-05-03', count: 8 }
+    ]);
+
+    expect(aggregateMock).toHaveBeenCalledTimes(2);
+    const [summaryPipeline] = aggregateMock.mock.calls[0] ?? [];
+    const [dailyPipeline] = aggregateMock.mock.calls[1] ?? [];
+
+    const expectedValidMatch = {
+      toolId: { $type: 'string', $regex: '^[^/]' },
+      $or: [{ type: { $in: ['tool', 'moderation'] } }, { type: { $exists: false } }, { type: null }]
+    };
+
+    expect(summaryPipeline).toEqual([
+      { $match: expectedValidMatch },
+      {
+        $group: {
+          _id: {
+            type: { $ifNull: ['$type', 'tool'] },
+            toolId: { $arrayElemAt: [{ $split: ['$toolId', '/'] }, 0] }
+          },
+          total: { $sum: '$downloadCount' },
+          last7d: {
+            $sum: {
+              $cond: [
+                { $gte: ['$time', new Date('2026-04-27T00:00:00.000Z')] },
+                '$downloadCount',
+                0
+              ]
+            }
+          },
+          last30d: {
+            $sum: {
+              $cond: [
+                { $gte: ['$time', new Date('2026-04-04T00:00:00.000Z')] },
+                '$downloadCount',
+                0
+              ]
+            }
+          }
+        }
+      }
+    ]);
+
+    expect(dailyPipeline).toEqual([
+      {
+        $match: {
+          ...expectedValidMatch,
+          time: { $gte: new Date('2026-05-01T00:00:00.000Z') }
+        }
+      },
+      {
+        $group: {
+          _id: { $dateToString: { format: '%Y-%m-%d', date: '$time' } },
+          count: { $sum: '$downloadCount' }
+        }
+      }
+    ]);
+  });
+
+  it('returns per-plugin download summary and daily series with fixed 30d window and legacy tool fallback', async () => {
+    aggregateMock
+      .mockResolvedValueOnce([{ _id: null, total: 55, last7d: 6, last30d: 21 }])
+      .mockResolvedValueOnce([{ _id: '2026-05-03', count: 6 }]);
+
+    const { getPluginDownloadStats } = await import('../../../src/service/downloadCount');
+    const result = await getPluginDownloadStats({
+      pluginId: 'tool-a',
+      type: 'tool',
+      days: 2,
+      now: new Date('2026-05-03T12:00:00.000Z')
+    });
+
+    expect(result).toEqual({
+      total: 55,
+      last7d: 6,
+      last30d: 21,
+      daily: [
+        { date: '2026-05-02', count: 0 },
+        { date: '2026-05-03', count: 6 }
+      ]
+    });
+
+    const [summaryPipeline] = aggregateMock.mock.calls[0] ?? [];
+    const [dailyPipeline] = aggregateMock.mock.calls[1] ?? [];
+
+    expect(summaryPipeline).toEqual([
+      {
+        $match: {
+          toolId: { $regex: '^tool-a(?:/|$)' },
+          $or: [{ type: 'tool' }, { type: { $exists: false } }, { type: null }]
+        }
+      },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: '$downloadCount' },
+          last7d: {
+            $sum: {
+              $cond: [
+                { $gte: ['$time', new Date('2026-04-27T00:00:00.000Z')] },
+                '$downloadCount',
+                0
+              ]
+            }
+          },
+          last30d: {
+            $sum: {
+              $cond: [
+                { $gte: ['$time', new Date('2026-04-04T00:00:00.000Z')] },
+                '$downloadCount',
+                0
+              ]
+            }
+          }
+        }
+      }
+    ]);
+
+    expect(dailyPipeline).toEqual([
+      {
+        $match: {
+          toolId: { $regex: '^tool-a(?:/|$)' },
+          $or: [{ type: 'tool' }, { type: { $exists: false } }, { type: null }],
+          time: { $gte: new Date('2026-05-02T00:00:00.000Z') }
+        }
+      },
+      {
+        $group: {
+          _id: { $dateToString: { format: '%Y-%m-%d', date: '$time' } },
+          count: { $sum: '$downloadCount' }
+        }
+      }
+    ]);
+  });
+
+  it('escapes regex metacharacters and matches parent/child toolIds without matching sibling prefixes', async () => {
+    aggregateMock.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+
+    const { getPluginDownloadStats } = await import('../../../src/service/downloadCount');
+    await getPluginDownloadStats({
+      pluginId: 'tool.v1+beta',
+      type: 'tool',
+      days: 3,
+      now: new Date('2026-05-03T12:00:00.000Z')
+    });
+
+    const [summaryPipeline] = aggregateMock.mock.calls[0] ?? [];
+    const regexPattern = summaryPipeline[0].$match.toolId.$regex as string;
+    expect(regexPattern).toBe('^tool\\.v1\\+beta(?:/|$)');
+
+    const matcher = new RegExp(regexPattern);
+    expect(matcher.test('tool.v1+beta')).toBe(true);
+    expect(matcher.test('tool.v1+beta/child-search')).toBe(true);
+    expect(matcher.test('tool.v1+beta2')).toBe(false);
+    expect(matcher.test('toolXv1+beta')).toBe(false);
+  });
+
+  it('matches moderation plugins strictly by type without legacy missing-type records', async () => {
+    aggregateMock.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+
+    const { getPluginDownloadStats } = await import('../../../src/service/downloadCount');
+    await getPluginDownloadStats({
+      pluginId: 'mod-a',
+      type: 'moderation',
+      days: 5,
+      now: new Date('2026-05-03T12:00:00.000Z')
+    });
+
+    const [summaryPipeline] = aggregateMock.mock.calls[0] ?? [];
+    expect(summaryPipeline[0]).toEqual({
+      $match: {
+        type: 'moderation',
+        toolId: { $regex: '^mod-a(?:/|$)' }
+      }
+    });
+  });
+});

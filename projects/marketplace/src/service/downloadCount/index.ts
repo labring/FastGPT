@@ -1,6 +1,12 @@
 import { MongoDownloadCount } from '../mongo/models/download';
 import type { pluginTypeEnum } from '../mongo/models/download';
 import type z from 'zod';
+import type {
+  AdminDownloadDailyPoint,
+  AdminPluginDownloadsDetail,
+  AdminPluginType
+} from '@/global/admin/type';
+import { getPluginDownloadStatKey } from '@/global/admin/utils';
 import { getLogger, LogCategories } from '../logger';
 
 const logger = getLogger(LogCategories.MODULE.DOWNLOAD);
@@ -136,4 +142,274 @@ export const getDownloadCounts = async () => {
   });
 
   return resultMap;
+};
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SUPPORTED_PLUGIN_TYPES: readonly AdminPluginType[] = ['tool', 'moderation'];
+
+const getUtcDayStart = (date: Date) =>
+  new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+
+const formatUtcDateKey = (date: Date) => date.toISOString().slice(0, 10);
+
+const buildDownloadWindows = ({ days = 30, now = new Date() }: { days?: number; now?: Date }) => {
+  const safeDays = Math.max(1, Math.floor(days));
+  const todayUtc = getUtcDayStart(now);
+  return {
+    safeDays,
+    since7d: new Date(todayUtc.getTime() - 6 * DAY_MS),
+    // 近 30 天口径固定为 30 个 UTC 自然日，不随趋势图 days 参数漂移。
+    since30d: new Date(todayUtc.getTime() - 29 * DAY_MS),
+    sinceDaily: new Date(todayUtc.getTime() - (safeDays - 1) * DAY_MS)
+  };
+};
+
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// 兼容历史缺失 type 字段的记录（在仅支持 tool 时期写入），同时排除空串与 `/` 开头的异常 ID，
+// 避免全站汇总、单插件归并与日趋势过滤口径不一致。
+const buildAdminValidRecordMatch = () => ({
+  toolId: { $type: 'string', $regex: '^[^/]' },
+  $or: [
+    { type: { $in: [...SUPPORTED_PLUGIN_TYPES] } },
+    { type: { $exists: false } },
+    { type: null }
+  ]
+});
+
+// 工具集子工具下载计数按 `parentId/childId` 写入，按单插件汇总与日趋势时需统一归并父插件及其子工具。
+const buildPluginRecordMatch = ({
+  pluginId,
+  type
+}: {
+  pluginId: string;
+  type: AdminPluginType;
+}) => {
+  const toolIdMatch = { $regex: `^${escapeRegExp(pluginId)}(?:/|$)` };
+  return type === 'tool'
+    ? {
+        toolId: toolIdMatch,
+        $or: [{ type: 'tool' }, { type: { $exists: false } }, { type: null }]
+      }
+    : {
+        type,
+        toolId: toolIdMatch
+      };
+};
+
+const aggregateDailyCounts = async ({
+  match,
+  sinceDaily
+}: {
+  match: Record<string, unknown>;
+  sinceDaily: Date;
+}): Promise<Map<string, number>> => {
+  const dailyRows = await MongoDownloadCount.aggregate<{
+    _id: string;
+    count: number;
+  }>([
+    {
+      $match: {
+        ...match,
+        time: { $gte: sinceDaily }
+      }
+    },
+    {
+      $group: {
+        _id: { $dateToString: { format: '%Y-%m-%d', date: '$time' } },
+        count: { $sum: '$downloadCount' }
+      }
+    }
+  ]);
+
+  const dailyCountMap = new Map<string, number>();
+  for (const row of dailyRows) {
+    if (!row._id) continue;
+    dailyCountMap.set(row._id, Number(row.count) || 0);
+  }
+  return dailyCountMap;
+};
+
+export type PluginDownloadStat = {
+  total: number;
+  last7d: number;
+  last30d: number;
+};
+
+export type AdminDownloadStatsResult = {
+  byPlugin: Map<string, PluginDownloadStat>;
+  totalDownloads: number;
+  downloads7d: number;
+  downloads30d: number;
+  dailyDownloads: AdminDownloadDailyPoint[];
+};
+
+/**
+ * 将按日聚合的稀疏下载计数补齐为连续 N 天的 UTC 日期序列（缺省补 0）。
+ */
+export const buildDailyDownloadSeries = ({
+  countByDate,
+  days = 30,
+  now = new Date()
+}: {
+  countByDate: Map<string, number>;
+  days?: number;
+  now?: Date;
+}): AdminDownloadDailyPoint[] => {
+  const safeDays = Math.max(1, Math.floor(days));
+  const todayUtc = getUtcDayStart(now);
+  const points: AdminDownloadDailyPoint[] = [];
+
+  for (let offset = safeDays - 1; offset >= 0; offset--) {
+    const day = new Date(todayUtc.getTime() - offset * DAY_MS);
+    const key = formatUtcDateKey(day);
+    points.push({
+      date: key,
+      count: countByDate.get(key) ?? 0
+    });
+  }
+
+  return points;
+};
+
+/**
+ * 汇总管理台所需的全量插件下载指标（按 type+toolId 分组及近 N 天全局日趋势）。
+ */
+export const getAdminDownloadStats = async ({
+  days = 30,
+  now = new Date()
+}: {
+  days?: number;
+  now?: Date;
+} = {}): Promise<AdminDownloadStatsResult> => {
+  const { safeDays, since7d, since30d, sinceDaily } = buildDownloadWindows({ days, now });
+  const baseMatch = buildAdminValidRecordMatch();
+
+  const [perPluginRows, dailyCountMap] = await Promise.all([
+    MongoDownloadCount.aggregate<{
+      _id: { type: AdminPluginType; toolId: string };
+      total: number;
+      last7d: number;
+      last30d: number;
+    }>([
+      {
+        $match: baseMatch
+      },
+      {
+        $group: {
+          _id: {
+            type: { $ifNull: ['$type', 'tool'] },
+            // 将 `parentId/childId` 子工具下载记录统一归并到父插件维度。
+            toolId: { $arrayElemAt: [{ $split: ['$toolId', '/'] }, 0] }
+          },
+          total: { $sum: '$downloadCount' },
+          last7d: {
+            $sum: {
+              $cond: [{ $gte: ['$time', since7d] }, '$downloadCount', 0]
+            }
+          },
+          last30d: {
+            $sum: {
+              $cond: [{ $gte: ['$time', since30d] }, '$downloadCount', 0]
+            }
+          }
+        }
+      }
+    ]),
+    aggregateDailyCounts({ match: baseMatch, sinceDaily })
+  ]);
+
+  const byPlugin = new Map<string, PluginDownloadStat>();
+  let totalDownloads = 0;
+  let downloads7d = 0;
+  let downloads30d = 0;
+
+  for (const row of perPluginRows) {
+    if (!row._id?.toolId || !row._id?.type) continue;
+    const total = Number(row.total) || 0;
+    const last7d = Number(row.last7d) || 0;
+    const last30d = Number(row.last30d) || 0;
+
+    byPlugin.set(getPluginDownloadStatKey({ type: row._id.type, pluginId: row._id.toolId }), {
+      total,
+      last7d,
+      last30d
+    });
+    totalDownloads += total;
+    downloads7d += last7d;
+    downloads30d += last30d;
+  }
+
+  return {
+    byPlugin,
+    totalDownloads,
+    downloads7d,
+    downloads30d,
+    dailyDownloads: buildDailyDownloadSeries({
+      countByDate: dailyCountMap,
+      days: safeDays,
+      now
+    })
+  };
+};
+
+/**
+ * 查询单个插件的累计、近 7 天、近 30 天及按日下载趋势。
+ */
+export const getPluginDownloadStats = async ({
+  pluginId,
+  type,
+  days = 30,
+  now = new Date()
+}: {
+  pluginId: string;
+  type: AdminPluginType;
+  days?: number;
+  now?: Date;
+}): Promise<AdminPluginDownloadsDetail> => {
+  const { safeDays, since7d, since30d, sinceDaily } = buildDownloadWindows({ days, now });
+  const pluginMatch = buildPluginRecordMatch({ pluginId, type });
+
+  const [summaryRows, dailyCountMap] = await Promise.all([
+    MongoDownloadCount.aggregate<{
+      _id: null;
+      total: number;
+      last7d: number;
+      last30d: number;
+    }>([
+      {
+        $match: pluginMatch
+      },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: '$downloadCount' },
+          last7d: {
+            $sum: {
+              $cond: [{ $gte: ['$time', since7d] }, '$downloadCount', 0]
+            }
+          },
+          last30d: {
+            $sum: {
+              $cond: [{ $gte: ['$time', since30d] }, '$downloadCount', 0]
+            }
+          }
+        }
+      }
+    ]),
+    aggregateDailyCounts({ match: pluginMatch, sinceDaily })
+  ]);
+
+  const summary = summaryRows[0];
+
+  return {
+    total: Number(summary?.total) || 0,
+    last7d: Number(summary?.last7d) || 0,
+    last30d: Number(summary?.last30d) || 0,
+    daily: buildDailyDownloadSeries({
+      countByDate: dailyCountMap,
+      days: safeDays,
+      now
+    })
+  };
 };
