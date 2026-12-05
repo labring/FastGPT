@@ -135,7 +135,7 @@ $release-version v4.17.6
        -f previous_tag_name="${prev_tag}" \
        --jq '.body'
      ```
-     （新次版本如 `v4.18.0` 优先以对应主线前一个正式次版本 tag 如 `v4.17.0` 作为 `previous_tag_name`，以覆盖完整周期内的全部贡献者；若正文与贡献者清单合并后超过 GitHub 125,000 字符上限，可省略末段「🛠️ 代码优化」以保全完整功能清单与贡献者清单。）
+     （`previous_tag_name` 必须取目标发布分支上**最近一个可达的正式发布 tag**，通过 `git describe --tags --abbrev=0 --match 'v*' "upstream/${target_branch}^"` 确定——例如从 `main` 切出的 `v4.18.0` 应对比主线分叉前最后一个可达 tag `v4.17.3`，而非跨过已发补丁的 `v4.17.0` 或仅存在于 `v4.17.x` 维护分支上的 `v4.17.4`–`v4.17.7`；若正文与贡献者清单合并后超过 GitHub 125,000 字符上限，可省略末段「🛠️ 代码优化」以保全完整功能清单与贡献者清单。）
 2. 基于 `upstream/${target_branch}` 创建正式 GitHub Release（自动创建并推送 tag `${tag_name}`）：
    ```bash
    gh release create "${tag_name}" \
