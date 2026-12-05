@@ -4,7 +4,7 @@ import {
   DbTransactionOutcomeUnknownError,
   isDbTransactionOutcomeUnknownError
 } from '@fastgpt/dal/db/errors';
-import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/base';
+import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/session';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbDatasource, DbSession } from '@fastgpt/dal/db/types';
 import { getLogger, LogCategories } from '../logger';

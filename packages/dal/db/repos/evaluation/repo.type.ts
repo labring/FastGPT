@@ -6,7 +6,7 @@ import {
 } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { PersistedDateSchema } from '../../parse';
-import type { DbSession } from '../../types';
+import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 评测任务列表默认每页条数。 */
 export const DEFAULT_EVALUATION_PAGE_LIMIT = 20;
@@ -81,7 +81,7 @@ export const CreateEvaluationWriteSchema = z.object({
   dispatchPending: z.boolean().optional(),
   dispatchDigest: z.string().min(1).optional()
 });
-export type CreateEvaluationWriteInput = z.infer<typeof CreateEvaluationWriteSchema>;
+export type CreateEvaluationWriteInput = z.input<typeof CreateEvaluationWriteSchema>;
 
 /** 完成评测任务并落盘总分与完成时间的写契约。 */
 export const CompleteEvaluationWriteSchema = z.object({
@@ -89,67 +89,61 @@ export const CompleteEvaluationWriteSchema = z.object({
   score: z.number().finite(),
   finishTime: PersistedDateSchema.optional()
 });
-export type CompleteEvaluationWriteInput = z.infer<typeof CompleteEvaluationWriteSchema>;
+export type CompleteEvaluationWriteInput = z.input<typeof CompleteEvaluationWriteSchema>;
 
 /** 设置评测任务错误信息的写契约。 */
 export const SetEvaluationErrorWriteSchema = z.object({
   id: EntityIdStringSchema,
   errorMessage: z.string().min(1)
 });
-export type SetEvaluationErrorWriteInput = z.infer<typeof SetEvaluationErrorWriteSchema>;
+export type SetEvaluationErrorWriteInput = z.input<typeof SetEvaluationErrorWriteSchema>;
 
 export type EvaluationRepository = {
-  create: (params: CreateEvaluationWriteInput & { tx?: DbSession }) => Promise<EvaluationDTO>;
-  findById: (params: {
-    id: string;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }) => Promise<EvaluationDTO | null>;
-  findAuthByIdAndTeamId: (params: {
-    id: string;
-    teamId: string;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }) => Promise<EvaluationAuthDTO | null>;
-  findPage: (params: {
-    teamId: string;
-    tmbId?: string;
-    searchKey?: string;
-    offset?: number;
-    limit?: number;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }) => Promise<{ total: number; list: EvaluationListItemDTO[] }>;
-  hasRunningByTeamId: (params: {
-    teamId: string;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }) => Promise<boolean>;
-  findPendingDispatchByTeamId: (params: {
-    teamId: string;
-    tx?: DbSession;
-  }) => Promise<EvaluationDTO | null>;
-  markDispatched: (params: { id: string; tx?: DbSession }) => Promise<boolean>;
-  findPausedIdsByTeamId: (params: {
-    teamId: string;
-    errorMessage: string;
-    limit?: number;
-    tx?: DbSession;
-  }) => Promise<EntityId[]>;
-  findIdsByTeamAndAppIds: (params: {
-    teamId: string;
-    appIds: readonly string[];
-    tx?: DbSession;
-  }) => Promise<EntityId[]>;
-  findIdsBatchByTeamId: (params: {
-    teamId: string;
-    afterId?: string;
-    limit?: number;
-    tx?: DbSession;
-  }) => Promise<{ ids: EntityId[]; nextCursor?: EntityId }>;
-  setErrorMessage: (params: SetEvaluationErrorWriteInput & { tx?: DbSession }) => Promise<boolean>;
-  clearErrorMessage: (params: { id: string; tx?: DbSession }) => Promise<boolean>;
-  complete: (params: CompleteEvaluationWriteInput & { tx?: DbSession }) => Promise<boolean>;
-  deleteById: (params: { id: string; tx?: DbSession }) => Promise<number>;
-  deleteByTeamId: (params: { teamId: string; tx?: DbSession }) => Promise<number>;
+  create: (params: CreateEvaluationWriteInput & DbWriteOptions) => Promise<EvaluationDTO>;
+  findById: (params: { id: string } & DbReadOptions) => Promise<EvaluationDTO | null>;
+  findAuthByIdAndTeamId: (
+    params: {
+      id: string;
+      teamId: string;
+    } & DbReadOptions
+  ) => Promise<EvaluationAuthDTO | null>;
+  findPage: (
+    params: {
+      teamId: string;
+      tmbId?: string;
+      searchKey?: string;
+      offset?: number;
+      limit?: number;
+    } & DbReadOptions
+  ) => Promise<{ total: number; list: EvaluationListItemDTO[] }>;
+  hasRunningByTeamId: (params: { teamId: string } & DbReadOptions) => Promise<boolean>;
+  findPendingDispatchByTeamId: (
+    params: { teamId: string } & DbWriteOptions
+  ) => Promise<EvaluationDTO | null>;
+  markDispatched: (params: { id: string } & DbWriteOptions) => Promise<boolean>;
+  findPausedIdsByTeamId: (
+    params: {
+      teamId: string;
+      errorMessage: string;
+      limit?: number;
+    } & DbWriteOptions
+  ) => Promise<EntityId[]>;
+  findIdsByTeamAndAppIds: (
+    params: {
+      teamId: string;
+      appIds: readonly string[];
+    } & DbWriteOptions
+  ) => Promise<EntityId[]>;
+  findIdsBatchByTeamId: (
+    params: {
+      teamId: string;
+      afterId?: string;
+      limit?: number;
+    } & DbWriteOptions
+  ) => Promise<{ ids: EntityId[]; nextCursor?: EntityId }>;
+  setErrorMessage: (params: SetEvaluationErrorWriteInput & DbWriteOptions) => Promise<boolean>;
+  clearErrorMessage: (params: { id: string } & DbWriteOptions) => Promise<boolean>;
+  complete: (params: CompleteEvaluationWriteInput & DbWriteOptions) => Promise<boolean>;
+  deleteById: (params: { id: string } & DbWriteOptions) => Promise<number>;
+  deleteByTeamId: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
 };

@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -17,11 +15,11 @@ import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   isMongoIndexScanStage,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelStatusProbeRecordRepoToken } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo';
 import {
@@ -36,18 +34,6 @@ import {
 describe('ModelStatusProbeRecordRepository Phase 1A dialect, schema purity & contract backend guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
-  });
-
-  it('keeps repo.type.ts 100% database-driver independent', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/modelStatusProbeRecord/repo.type.ts'
-    );
-    const source = fs.readFileSync(repoTypePath, 'utf8');
-
-    expect(source).not.toMatch(
-      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
-    );
   });
 
   it('enforces strict WriteSchema constraints without default requestEndedAt and uses shared PersistedDateSchema', () => {
@@ -927,133 +913,120 @@ describe('ModelStatusProbeRecordRepository MongoDB upgrade sync, explain plans, 
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase or log-datasource transactions', async () => {
-    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [modelStatusProbeRecordMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(ModelStatusProbeRecordRepoToken);
+        const now = new Date();
 
-    try {
-      const repo = injectRepo(ModelStatusProbeRecordRepoToken);
-      const now = new Date();
+        const committed = await runInTransaction(
+          async (mongoTx) =>
+            repo.create({
+              data: {
+                modelId: 'hybrid-model',
+                name: 'Hybrid Model',
+                model: 'gpt-5',
+                provider: 'OpenAI',
+                type: ModelTypeEnum.llm,
+                status: ModelStatusProbeStatusEnum.green,
+                latencyMs: 88,
+                attempts: 1,
+                requestStartedAt: now,
+                requestEndedAt: now
+              },
+              tx: mongoTx
+            }),
+          { dialect: 'mongo' }
+        );
 
-      const committed = await runInTransaction(
-        async (mongoTx) =>
+        expect(getOceanBaseTxCalls()).toBe(0);
+        expect(await repo.findLatestStatusByModelId({ modelId: 'hybrid-model' })).toEqual({
+          _id: committed._id,
+          status: committed.status
+        });
+
+        // 混合模式下默认事务为 oceanbase 方言：全部 4 个方法（含空输入早退分支）在真实 runInTransaction 下必须 fail-closed 拒绝
+        await assertRejectsOceanBaseTx((obTx) =>
           repo.create({
             data: {
-              modelId: 'hybrid-model',
-              name: 'Hybrid Model',
+              modelId: 'ob-mismatch',
+              name: 'OB Mismatch',
               model: 'gpt-5',
               provider: 'OpenAI',
               type: ModelTypeEnum.llm,
               status: ModelStatusProbeStatusEnum.green,
-              latencyMs: 88,
               attempts: 1,
               requestStartedAt: now,
               requestEndedAt: now
             },
-            tx: mongoTx
-          }),
-        { dialect: 'mongo' }
-      );
-
-      expect(obTxRunner).not.toHaveBeenCalled();
-      expect(await repo.findLatestStatusByModelId({ modelId: 'hybrid-model' })).toEqual({
-        _id: committed._id,
-        status: committed.status
-      });
-
-      // 混合模式下默认事务为 oceanbase 方言：全部 4 个方法（含空输入早退分支）在真实 runInTransaction 下必须 fail-closed 拒绝
-      const expectRejectsOceanBaseTx = async (
-        fn: (obTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-      ) => {
-        await expect(runInTransaction(fn)).rejects.toThrow(/dialect mismatch/i);
-      };
-
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.create({
-          data: {
-            modelId: 'ob-mismatch',
-            name: 'OB Mismatch',
-            model: 'gpt-5',
-            provider: 'OpenAI',
-            type: ModelTypeEnum.llm,
-            status: ModelStatusProbeStatusEnum.green,
-            attempts: 1,
-            requestStartedAt: now,
-            requestEndedAt: now
-          },
-          tx: obTx
-        })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findLatestStatusByModelId({ modelId: 'hybrid-model', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findLatestStatusByModelId({ modelId: '', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findByModelIdsSince({ modelIds: ['hybrid-model'], since: now, tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findByModelIdsSince({ modelIds: [], since: now, tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.deleteByModelIds({ modelIds: ['hybrid-model'], tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) => repo.deleteByModelIds({ modelIds: [], tx: obTx }));
-      expect(obTxRunner).toHaveBeenCalledTimes(7);
-
-      // 真实 log 数据源事务（shared 模式下绑定真实 ClientSession 且逻辑数据源为 'log'）传入主库仓储同样必须 fail-closed
-      const expectRejectsLogTx = async (
-        fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-      ) => {
-        await expect(runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })).rejects.toThrow(
-          /datasource mismatch/i
+            tx: obTx
+          })
         );
-      };
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findLatestStatusByModelId({ modelId: 'hybrid-model', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findLatestStatusByModelId({ modelId: '', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findByModelIdsSince({ modelIds: ['hybrid-model'], since: now, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findByModelIdsSince({ modelIds: [], since: now, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.deleteByModelIds({ modelIds: ['hybrid-model'], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.deleteByModelIds({ modelIds: [], tx: obTx }));
 
-      await expectRejectsLogTx((logTx) =>
-        repo.create({
-          data: {
-            modelId: 'log-mismatch',
-            name: 'Log Mismatch',
-            model: 'gpt-5',
-            provider: 'OpenAI',
-            type: ModelTypeEnum.llm,
-            status: ModelStatusProbeStatusEnum.green,
-            attempts: 1,
-            requestStartedAt: now,
-            requestEndedAt: now
-          },
-          tx: logTx
-        })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.findLatestStatusByModelId({ modelId: '', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.findByModelIdsSince({ modelIds: [], since: now, tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) => repo.deleteByModelIds({ modelIds: [], tx: logTx }));
+        // 真实 log 数据源事务（shared 模式下绑定真实 ClientSession 且逻辑数据源为 'log'）传入主库仓储同样必须 fail-closed
+        const expectRejectsLogTx = async (
+          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
+        ) => {
+          await expect(
+            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
+          ).rejects.toThrow(/datasource mismatch/i);
+        };
 
-      // 混合模式 { dialect: 'mongo' } 回滚同样完整生效，且不会触发 OceanBase runner
-      await expect(
-        runInTransaction(
-          async (mongoTx) => {
-            await repo.deleteByModelIds({ modelIds: ['hybrid-model'], tx: mongoTx });
-            throw new Error('abort hybrid mongo tx');
-          },
-          { dialect: 'mongo' }
-        )
-      ).rejects.toThrow('abort hybrid mongo tx');
-      expect(obTxRunner).toHaveBeenCalledTimes(7);
-      expect(await repo.findLatestStatusByModelId({ modelId: 'hybrid-model' })).toEqual({
-        _id: committed._id,
-        status: committed.status
-      });
-    } finally {
-      await harness.close();
-    }
+        await expectRejectsLogTx((logTx) =>
+          repo.create({
+            data: {
+              modelId: 'log-mismatch',
+              name: 'Log Mismatch',
+              model: 'gpt-5',
+              provider: 'OpenAI',
+              type: ModelTypeEnum.llm,
+              status: ModelStatusProbeStatusEnum.green,
+              attempts: 1,
+              requestStartedAt: now,
+              requestEndedAt: now
+            },
+            tx: logTx
+          })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.findLatestStatusByModelId({ modelId: '', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.findByModelIdsSince({ modelIds: [], since: now, tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) => repo.deleteByModelIds({ modelIds: [], tx: logTx }));
+
+        // 混合模式 { dialect: 'mongo' } 回滚同样完整生效，且不会触发 OceanBase runner
+        await expect(
+          runInTransaction(
+            async (mongoTx) => {
+              await repo.deleteByModelIds({ modelIds: ['hybrid-model'], tx: mongoTx });
+              throw new Error('abort hybrid mongo tx');
+            },
+            { dialect: 'mongo' }
+          )
+        ).rejects.toThrow('abort hybrid mongo tx');
+        expect(await repo.findLatestStatusByModelId({ modelId: 'hybrid-model' })).toEqual({
+          _id: committed._id,
+          status: committed.status
+        });
+      }
+    });
   });
 });

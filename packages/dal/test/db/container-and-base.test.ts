@@ -4,12 +4,9 @@ import z from 'zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { defineRepoToken, injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
-import {
-  MongoRepositoryBase,
-  extractMongoBsonBinary,
-  extractMongoProjectedNow,
-  isMongoUniqueConflictOnFields
-} from '@fastgpt/dal/db/mongo/base';
+import { MongoRepositoryBase } from '@fastgpt/dal/db/mongo/base';
+import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/errors';
+import { extractMongoBsonBinary, extractMongoProjectedNow } from '@fastgpt/dal/db/mongo/query';
 import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
 import { OceanBaseRepositoryBase } from '@fastgpt/dal/db/oceanbase/base';
 import {
@@ -30,7 +27,7 @@ import {
   getCurrentMongoServerTime,
   getMongoServerTime,
   isMongoIndexScanStage
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 

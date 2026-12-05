@@ -1,5 +1,6 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { MongoRepositoryBase, type MongoTxOpts } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import type { MongoTxOpts } from '../../../mongo/session';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {

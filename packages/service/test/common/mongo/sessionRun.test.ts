@@ -1,5 +1,5 @@
 import { DbConfigurationError, DbTransactionConflictError } from '@fastgpt/dal/db/errors';
-import { createMongoTransactionRunner, unwrapMongoSession } from '@fastgpt/dal/db/mongo/base';
+import { createMongoTransactionRunner, unwrapMongoSession } from '@fastgpt/dal/db/mongo/session';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';

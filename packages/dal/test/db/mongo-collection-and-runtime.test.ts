@@ -6,7 +6,7 @@ import { MongoRepositoryBase } from '@fastgpt/dal/db/mongo/base';
 import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime, type DbRuntime } from '@fastgpt/dal/db/runtime';
-import { clearTestDalMongoModels, createMongoTestHarness } from '@fastgpt/dal/db/testing';
+import { clearTestDalMongoModels, createMongoTestHarness } from '@fastgpt/dal/testing';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 

@@ -14,13 +14,13 @@ import {
   assertLegacyMongoIndexUpgradeInPlace,
   collectMongoWinningPlanStages,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   getCurrentMongoServerTime,
   getMongoServerTime,
   isMongoIndexScanStage,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { CountLimitRepoToken } from '@fastgpt/dal/db/repos/countLimit/repo';
 import {
@@ -1403,38 +1403,36 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
   });
 
   it('routes CountLimitRepoToken through companion fallbackMongo in hybrid mode and rejects oceanbase tx', async () => {
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [countLimitMongoCollection],
-      oceanBaseTransactionRunner: async ({ execute }) => execute({ mockOceanBaseTx: true })
-    });
-    try {
-      const repo = injectRepo(CountLimitRepoToken);
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(CountLimitRepoToken);
 
-      const incremented = await runInTransaction(
-        (tx) =>
-          repo.tryIncrement({
-            data: {
-              type: 'notice:30PercentPoints',
-              key: 'hybrid-mongo-tx-key',
-              delta: 1,
-              maxCount: 3,
-              ttlMs: COUNT_LIMIT_TTL_MS
-            },
-            tx
-          }),
-        { dialect: 'mongo' }
-      );
-      expect(incremented?.key).toBe('hybrid-mongo-tx-key');
-      expect(
-        await repo.findByTypeAndKey({
-          type: 'notice:30PercentPoints',
-          key: 'hybrid-mongo-tx-key'
-        })
-      ).toEqual(incremented);
+        const incremented = await runInTransaction(
+          (tx) =>
+            repo.tryIncrement({
+              data: {
+                type: 'notice:30PercentPoints',
+                key: 'hybrid-mongo-tx-key',
+                delta: 1,
+                maxCount: 3,
+                ttlMs: COUNT_LIMIT_TTL_MS
+              },
+              tx
+            }),
+          { dialect: 'mongo' }
+        );
+        expect(getOceanBaseTxCalls()).toBe(0);
+        expect(incremented?.key).toBe('hybrid-mongo-tx-key');
+        expect(
+          await repo.findByTypeAndKey({
+            type: 'notice:30PercentPoints',
+            key: 'hybrid-mongo-tx-key'
+          })
+        ).toEqual(incremented);
 
-      // 混合模式下默认主事务为 oceanbase，传入 Mongo-only 仓储必须 fail-closed 报错
-      await expect(
-        runInTransaction((tx) =>
+        // 混合模式下默认主事务为 oceanbase，传入 Mongo-only 仓储必须 fail-closed 报错
+        await assertRejectsOceanBaseTx((tx) =>
           repo.tryIncrement({
             data: {
               type: 'notice:30PercentPoints',
@@ -1445,10 +1443,8 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
             },
             tx
           })
-        )
-      ).rejects.toThrow(DbConfigurationError);
-    } finally {
-      await harness.close();
-    }
+        );
+      }
+    });
   });
 });

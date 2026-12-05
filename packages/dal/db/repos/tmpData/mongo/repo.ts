@@ -1,9 +1,10 @@
-import { type FilterQuery } from 'mongoose';
+import type { FilterQuery } from 'mongoose';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { DbTransactionConflictError, isDbUniqueConflictError } from '../../../errors';
-import { MongoRepositoryBase, buildEqOrInFilter } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { buildEqOrInFilter } from '../../../mongo/query';
 import {
   matchesUniqueConflictTarget,
   resolveUniqueIndexNamesForFields

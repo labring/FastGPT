@@ -1,3 +1,4 @@
+import { isDbUniqueConflictError } from '../errors';
 import { deriveMongoIndexName, type MongoCollectionDefinition } from './collection';
 
 export const isNonNullObject = (value: unknown): value is object =>
@@ -270,4 +271,104 @@ export const resolveUniqueIndexNamesForFields = <TDoc>(
     }
   }
   return indexNames;
+};
+
+/**
+ * 判断单文档 MongoDB 唯一索引冲突的 `keyPattern` 是否与目标唯一键精确匹配
+ * （用于区分唯一键竞争与 `_id_` 等其他唯一索引冲突）。缺失索引元信息时默认保守返回 `true`。
+ */
+export const isMongoUniqueConflictOnFields = ({
+  error,
+  fields,
+  indexNames,
+  fallbackWhenUnknown = true
+}: {
+  error: unknown;
+  fields: readonly string[];
+  indexNames?: readonly string[];
+  fallbackWhenUnknown?: boolean;
+}): boolean => {
+  if (fields.length === 0 || !isDbUniqueConflictError(error)) {
+    return false;
+  }
+  return matchesUniqueConflictTarget({
+    error,
+    fields,
+    indexNames,
+    fallbackWhenUnknown
+  });
+};
+
+/**
+ * 仅当批量写入异常完全由 MongoDB 唯一索引冲突（11000）引起，且因果链中不含写关注错误、
+ * Mongoose 预校验错误（`mongoose.validationErrors` / `results`）或非 11000 错误时返回 `true`。
+ */
+export const isPureMongoDuplicateKeyBulkError = (error: unknown): boolean => {
+  const chain = collectMongoErrorChain(error);
+  if (chain.length === 0) {
+    return false;
+  }
+
+  let hasMongoDuplicateKey = false;
+  for (const node of chain) {
+    if (hasNodeWriteConcernError(node) || hasNodeMongooseValidationError(node)) {
+      return false;
+    }
+    if ('code' in node && node.code !== undefined && node.code !== 11000) {
+      return false;
+    }
+    const writeErrors = getMongoBulkWriteErrors(node);
+    if (writeErrors !== undefined) {
+      if (!writeErrors.every((entry) => getMongoWriteErrorCode(entry) === 11000)) {
+        return false;
+      }
+      hasMongoDuplicateKey = true;
+    }
+    if ('code' in node && node.code === 11000) {
+      hasMongoDuplicateKey = true;
+    }
+  }
+
+  return hasMongoDuplicateKey;
+};
+
+/**
+ * 从批量写入异常因果链中提取合法、去重且升序的冲突操作下标列表；
+ * 若任意 `writeErrors` 项缺失合法下标或越界（`< 0` / `>= batchLength`）返回 `null`（fail-closed），
+ * 防止在 `$inc` 等非幂等操作下盲目全片重试导致重复累加。
+ */
+export const extractCollidingBulkIndices = (
+  error: unknown,
+  batchLength: number
+): number[] | null => {
+  if (!Number.isInteger(batchLength) || batchLength <= 0) {
+    return null;
+  }
+
+  const indices = new Set<number>();
+  for (const node of collectMongoErrorChain(error)) {
+    const writeErrors = getMongoBulkWriteErrors(node);
+    if (writeErrors === undefined) {
+      continue;
+    }
+    for (const entry of writeErrors) {
+      if (
+        !isNonNullObject(entry) ||
+        getMongoWriteErrorCode(entry) !== 11000 ||
+        !('index' in entry) ||
+        typeof entry.index !== 'number' ||
+        !Number.isInteger(entry.index) ||
+        entry.index < 0 ||
+        entry.index >= batchLength
+      ) {
+        return null;
+      }
+      indices.add(entry.index);
+    }
+  }
+
+  if (indices.size === 0) {
+    return null;
+  }
+  return Array.from(indices).sort((a, b) => a - b);
 };

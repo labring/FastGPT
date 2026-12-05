@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -9,12 +7,12 @@ import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   inspectMongoExplainResult,
+  runPhase1AHybridVerification,
   type ContractBackendContext,
   type MongoTestHarness
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DatasetSynonymMappingRepoToken } from '@fastgpt/dal/db/repos/datasetSynonymMapping/repo';
 import type { CreateDatasetSynonymMappingWriteInput } from '@fastgpt/dal/db/repos/datasetSynonymMapping/repo.type';
@@ -93,17 +91,6 @@ describe('DatasetSynonymMappingRepository Phase 1A dialect, schema purity & inde
     await closeDbRuntime();
   });
 
-  it('keeps repo.type.ts 100% database-driver independent', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/datasetSynonymMapping/repo.type.ts'
-    );
-    const source = fs.readFileSync(repoTypePath, 'utf8');
-
-    expect(source).not.toMatch(/from\s+['"](mongoose|mongodb|kysely|mysql2)/);
-    expect(source).not.toContain('Schema.Types.ObjectId');
-  });
-
   it('fails closed in pure OceanBase dialect without fallbackMongo', async () => {
     await assertPhase1APureOceanBaseFailClosed({
       expectedMessagePattern: /DatasetSynonymMappingRepo|Phase 1A|not yet implemented/i,
@@ -132,56 +119,45 @@ describe('DatasetSynonymMappingRepository Phase 1A dialect, schema purity & inde
   });
 
   it('supports hybrid OceanBase + fallbackMongo reads/writes and rejects cross-dialect sessions', async () => {
-    const obTxRunner = vi.fn(
-      async ({ execute }: { execute: (nativeTx: unknown) => Promise<unknown> }) =>
-        execute({ obTx: 'mock' })
-    );
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [datasetSynonymMappingMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(DatasetSynonymMappingRepoToken);
+        const teamId = createEntityId();
+        const datasetId = createEntityId();
+        const synonymFileId = createEntityId();
+
+        const inserted = await repo.createMany({
+          items: [
+            makeMappingItem({
+              teamId,
+              datasetId,
+              synonymFileId,
+              fileVersion: 1,
+              index: 1
+            })
+          ]
+        });
+        expect(inserted).toBe(1);
+
+        const pageInMongoTx = await runInTransaction(
+          async (mongoTx) =>
+            repo.searchPage({
+              teamId,
+              datasetId,
+              fileVersion: 1,
+              tx: mongoTx
+            }),
+          { dialect: 'mongo' }
+        );
+        expect(pageInMongoTx.total).toBe(1);
+        expect(getOceanBaseTxCalls()).toBe(0);
+
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.listByVersion({ teamId, datasetId, fileVersion: 1, tx: obTx })
+        );
+      }
     });
-
-    try {
-      const repo = injectRepo(DatasetSynonymMappingRepoToken);
-      const teamId = createEntityId();
-      const datasetId = createEntityId();
-      const synonymFileId = createEntityId();
-
-      const inserted = await repo.createMany({
-        items: [
-          makeMappingItem({
-            teamId,
-            datasetId,
-            synonymFileId,
-            fileVersion: 1,
-            index: 1
-          })
-        ]
-      });
-      expect(inserted).toBe(1);
-
-      const pageInMongoTx = await runInTransaction(
-        async (mongoTx) =>
-          repo.searchPage({
-            teamId,
-            datasetId,
-            fileVersion: 1,
-            tx: mongoTx
-          }),
-        { dialect: 'mongo' }
-      );
-      expect(pageInMongoTx.total).toBe(1);
-
-      await expect(
-        runInTransaction(
-          async (obTx) => repo.listByVersion({ teamId, datasetId, fileVersion: 1, tx: obTx }),
-          { dialect: 'oceanbase' }
-        )
-      ).rejects.toThrow(DbConfigurationError);
-      expect(obTxRunner).toHaveBeenCalledTimes(1);
-    } finally {
-      await harness.close();
-    }
   });
 
   it('upgrades all 4 legacy unnamed MongoDB indexes with zero missingIndexes and zero optionDriftWarnings', async () => {

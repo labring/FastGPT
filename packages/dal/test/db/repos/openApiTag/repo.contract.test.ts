@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -15,11 +13,11 @@ import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   isMongoIndexScanStage,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { OpenApiTagRepoToken } from '@fastgpt/dal/db/repos/openApiTag/repo';
 import {
@@ -36,18 +34,6 @@ import {
 describe('OpenApiTagRepository Phase 1A dialect, schema purity & contract backend guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
-  });
-
-  it('keeps repo.type.ts 100% database-driver independent', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/openApiTag/repo.type.ts'
-    );
-    const source = fs.readFileSync(repoTypePath, 'utf8');
-
-    expect(source).not.toMatch(
-      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
-    );
   });
 
   it('enforces strict write schemas and rejects non-Date persisted timestamps', () => {
@@ -1170,189 +1156,178 @@ describe('OpenApiTagRepository MongoDB upgrade index sync, query plans & hybrid 
   });
 
   it('routes OpenApiTagRepoToken to fallbackMongo in hybrid OceanBase mode, runs mongo tx, and rejects oceanbase tx', async () => {
-    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [openApiTagMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(OpenApiTagRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
 
-    try {
-      const repo = injectRepo(OpenApiTagRepoToken);
-      const teamId = createEntityId();
-      const tmbId = createEntityId();
+        // 1. 混合模式下显式 { dialect: 'mongo' } 事务提交与回滚正常执行，且不会触发 OceanBase runner
+        const committed = await runInTransaction(
+          async (mongoTx) =>
+            repo.create({
+              data: {
+                teamId,
+                tmbId,
+                name: 'Hybrid Mongo Tx',
+                normalizedName: 'hybrid mongo tx'
+              },
+              tx: mongoTx
+            }),
+          { dialect: 'mongo' }
+        );
+        expect(getOceanBaseTxCalls()).toBe(0);
+        expect(await repo.findByIdForMember({ id: committed._id, teamId, tmbId })).toEqual(
+          committed
+        );
 
-      // 1. 混合模式下显式 { dialect: 'mongo' } 事务提交与回滚正常执行，且不会触发 OceanBase runner
-      const committed = await runInTransaction(
-        async (mongoTx) =>
+        await expect(
+          runInTransaction(
+            async (mongoTx) => {
+              await repo.create({
+                data: {
+                  teamId,
+                  tmbId,
+                  name: 'Hybrid Mongo Rollback',
+                  normalizedName: 'hybrid mongo rollback'
+                },
+                tx: mongoTx
+              });
+              throw new Error('simulated hybrid mongo abort');
+            },
+            { dialect: 'mongo' }
+          )
+        ).rejects.toThrow('simulated hybrid mongo abort');
+        expect(getOceanBaseTxCalls()).toBe(0);
+        expect(
+          await repo.existsByNormalizedName({
+            teamId,
+            tmbId,
+            normalizedName: 'hybrid mongo rollback'
+          })
+        ).toBe(false);
+
+        // 2. 混合模式下默认主事务走 oceanbase：真实 runInTransaction(obTx) 传入全部 9 个仓储方法（含非法 ID / 空数组早退分支）均必须 fail-closed
+        await assertRejectsOceanBaseTx((obTx) =>
           repo.create({
             data: {
               teamId,
               tmbId,
-              name: 'Hybrid Mongo Tx',
-              normalizedName: 'hybrid mongo tx'
+              name: 'Should Reject OB Tx',
+              normalizedName: 'should reject ob tx'
             },
-            tx: mongoTx
-          }),
-        { dialect: 'mongo' }
-      );
-      expect(obTxRunner).not.toHaveBeenCalled();
-      expect(await repo.findByIdForMember({ id: committed._id, teamId, tmbId })).toEqual(committed);
-
-      await expect(
-        runInTransaction(
-          async (mongoTx) => {
-            await repo.create({
-              data: {
-                teamId,
-                tmbId,
-                name: 'Hybrid Mongo Rollback',
-                normalizedName: 'hybrid mongo rollback'
-              },
-              tx: mongoTx
-            });
-            throw new Error('simulated hybrid mongo abort');
-          },
-          { dialect: 'mongo' }
-        )
-      ).rejects.toThrow('simulated hybrid mongo abort');
-      expect(obTxRunner).not.toHaveBeenCalled();
-      expect(
-        await repo.existsByNormalizedName({
-          teamId,
-          tmbId,
-          normalizedName: 'hybrid mongo rollback'
-        })
-      ).toBe(false);
-
-      // 2. 混合模式下默认主事务走 oceanbase：真实 runInTransaction(obTx) 传入全部 9 个仓储方法（含非法 ID / 空数组早退分支）均必须 fail-closed
-      const expectRejectsOceanBaseTx = async (
-        fn: (obTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-      ) => {
-        await expect(runInTransaction(fn)).rejects.toThrow(/DbSession dialect mismatch/);
-      };
-
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.create({
-          data: {
-            teamId,
-            tmbId,
-            name: 'Should Reject OB Tx',
-            normalizedName: 'should reject ob tx'
-          },
-          tx: obTx
-        })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findByIdForMember({ id: committed._id, teamId, tmbId, tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findByIdForMember({ id: 'bad-id', teamId, tmbId, tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.existsByNormalizedName({
-          teamId,
-          tmbId,
-          normalizedName: 'hybrid mongo tx',
-          tx: obTx
-        })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.existsByNormalizedName({
-          teamId: 'bad-team',
-          tmbId,
-          normalizedName: 'x',
-          tx: obTx
-        })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findFirstOrderByMember({ teamId, tmbId, tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findFirstOrderByMember({ teamId: 'bad-team', tmbId, tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) => repo.findByMember({ teamId, tmbId, tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findByMember({ teamId: 'bad-team', tmbId, tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findByIdsForMember({ teamId, tmbId, tagIds: [committed._id], tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findByIdsForMember({ teamId, tmbId, tagIds: [], tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findExistingIdsForMember({ teamId, tmbId, tagIds: [committed._id], tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findExistingIdsForMember({ teamId, tmbId, tagIds: [], tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.updateByIdForMember({
-          id: committed._id,
-          teamId,
-          tmbId,
-          data: { order: 1 },
-          tx: obTx
-        })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.updateByIdForMember({
-          id: 'bad-id',
-          teamId,
-          tmbId,
-          data: { order: 1 },
-          tx: obTx
-        })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.deleteByIdForMember({ id: committed._id, teamId, tmbId, tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.deleteByIdForMember({ id: 'bad-id', teamId, tmbId, tx: obTx })
-      );
-      expect(obTxRunner).toHaveBeenCalledTimes(17);
-
-      // 3. 真实 log 数据源事务传入 main 集合仓储（含早退路径）同样必须 fail-closed
-      const expectRejectsLogTx = async (
-        fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-      ) => {
-        await expect(runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })).rejects.toThrow(
-          /datasource mismatch/i
+            tx: obTx
+          })
         );
-      };
-
-      await expectRejectsLogTx((logTx) =>
-        repo.create({
-          data: {
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findByIdForMember({ id: committed._id, teamId, tmbId, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findByIdForMember({ id: 'bad-id', teamId, tmbId, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.existsByNormalizedName({
             teamId,
             tmbId,
-            name: 'Should Reject Log Tx',
-            normalizedName: 'should reject log tx'
-          },
-          tx: logTx
-        })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.findByIdForMember({ id: 'bad-id', teamId, tmbId, tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.findByIdsForMember({ teamId, tmbId, tagIds: [], tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.updateByIdForMember({
-          id: 'bad-id',
-          teamId,
-          tmbId,
-          data: { order: 1 },
-          tx: logTx
-        })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.deleteByIdForMember({ id: 'bad-id', teamId, tmbId, tx: logTx })
-      );
-      expect(obTxRunner).toHaveBeenCalledTimes(17);
-    } finally {
-      await harness.close();
-    }
+            normalizedName: 'hybrid mongo tx',
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.existsByNormalizedName({
+            teamId: 'bad-team',
+            tmbId,
+            normalizedName: 'x',
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findFirstOrderByMember({ teamId, tmbId, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findFirstOrderByMember({ teamId: 'bad-team', tmbId, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.findByMember({ teamId, tmbId, tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findByMember({ teamId: 'bad-team', tmbId, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findByIdsForMember({ teamId, tmbId, tagIds: [committed._id], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findByIdsForMember({ teamId, tmbId, tagIds: [], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findExistingIdsForMember({ teamId, tmbId, tagIds: [committed._id], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findExistingIdsForMember({ teamId, tmbId, tagIds: [], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.updateByIdForMember({
+            id: committed._id,
+            teamId,
+            tmbId,
+            data: { order: 1 },
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.updateByIdForMember({
+            id: 'bad-id',
+            teamId,
+            tmbId,
+            data: { order: 1 },
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.deleteByIdForMember({ id: committed._id, teamId, tmbId, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.deleteByIdForMember({ id: 'bad-id', teamId, tmbId, tx: obTx })
+        );
+
+        // 3. 真实 log 数据源事务传入 main 集合仓储（含早退路径）同样必须 fail-closed
+        const expectRejectsLogTx = async (
+          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
+        ) => {
+          await expect(
+            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
+          ).rejects.toThrow(/datasource mismatch/i);
+        };
+
+        await expectRejectsLogTx((logTx) =>
+          repo.create({
+            data: {
+              teamId,
+              tmbId,
+              name: 'Should Reject Log Tx',
+              normalizedName: 'should reject log tx'
+            },
+            tx: logTx
+          })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.findByIdForMember({ id: 'bad-id', teamId, tmbId, tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.findByIdsForMember({ teamId, tmbId, tagIds: [], tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.updateByIdForMember({
+            id: 'bad-id',
+            teamId,
+            tmbId,
+            data: { order: 1 },
+            tx: logTx
+          })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.deleteByIdForMember({ id: 'bad-id', teamId, tmbId, tx: logTx })
+        );
+      }
+    });
   });
 });

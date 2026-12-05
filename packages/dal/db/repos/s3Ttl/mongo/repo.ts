@@ -1,6 +1,8 @@
-import type { Types } from 'mongoose';
-import { MongoRepositoryBase, applyKeysetCursor, buildEqOrInFilter } from '../../../mongo/base';
-import { clampQueryLimit, dedupeNonEmptyStrings } from '../../../parse';
+import z from 'zod';
+import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { applyKeysetCursor } from '../../../mongo/query';
+import { dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -23,7 +25,6 @@ import {
   type S3MultipartUploadKeyInput,
   type S3TtlDomainDTO,
   type S3TtlExpiredBatchResult,
-  type S3TtlExpiredCursor,
   type S3TtlIdParams,
   type S3TtlKeyInput,
   type S3TtlRepository
@@ -38,9 +39,19 @@ const S3_TTL_PROJECTION = {
   multipart: 1
 } as const;
 
-type S3TtlLeanRow = S3TtlMongoDoc & {
-  _id: Types.ObjectId;
-};
+const S3_TTL_PENDING_KEY_SCHEMA = z.object({
+  minioKey: z.string()
+});
+
+const S3_TTL_EXPIRED_CURSOR_FROM_DOC_SCHEMA = z
+  .object({
+    _id: EntityIdSchema,
+    expiredTime: PersistedDateSchema
+  })
+  .transform((doc) => ({
+    expiredTime: doc.expiredTime,
+    id: doc._id
+  }));
 
 export class MongoS3TtlRepository
   extends MongoRepositoryBase<S3TtlMongoDoc, typeof S3TtlDomainSchema>
@@ -179,7 +190,6 @@ export class MongoS3TtlRepository
   }: FindExpiredS3TtlInput & { tx?: DbSession } = {}): Promise<S3TtlExpiredBatchResult> {
     const readOpts = this.readOpts({ tx });
     const parsed = FindExpiredS3TtlInputSchema.parse(input);
-    const safeLimit = clampQueryLimit(parsed.limit, { defaultLimit: 500, maxLimit: 1000 });
     const serverTime = parsed.before ?? (await this.getServerTime());
 
     // 严格对齐托管复合索引 fg_s3_ttls_expired_time_id（{ expiredTime: 1, _id: 1 }），
@@ -197,28 +207,21 @@ export class MongoS3TtlRepository
       direction: 'asc'
     });
 
-    const docs = await this.model
-      .find(filter, S3_TTL_PROJECTION, { ...readOpts, sort: { expiredTime: 1, _id: 1 } })
-      .limit(safeLimit + 1)
-      .lean<S3TtlLeanRow[]>();
-
-    const hasMore = docs.length > safeLimit;
-    const pageDocs = hasMore ? docs.slice(0, safeLimit) : docs;
-    const items = this.parseList(pageDocs);
-    const lastDoc = pageDocs.at(-1);
-
-    const nextCursor: S3TtlExpiredCursor | undefined =
-      hasMore && lastDoc
-        ? {
-            expiredTime: new Date(lastDoc.expiredTime),
-            id: String(lastDoc._id)
-          }
-        : undefined;
+    const page = await this.findKeysetPage({
+      filter,
+      projection: S3_TTL_PROJECTION,
+      sort: { expiredTime: 1, _id: 1 },
+      limit: parsed.limit,
+      defaultLimit: 500,
+      maxLimit: 1000,
+      cursorSchema: S3_TTL_EXPIRED_CURSOR_FROM_DOC_SCHEMA,
+      readOpts
+    });
 
     return {
-      items,
+      items: page.items,
       serverTime,
-      ...(nextCursor !== undefined ? { nextCursor } : {})
+      ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {})
     };
   }
 
@@ -233,25 +236,18 @@ export class MongoS3TtlRepository
       return [];
     }
 
-    // 按批分片顺序查询，避免大批量 key 触发单条超大 $in 且保持活跃事务会话下严格串行。
-    const pendingKeys: string[] = [];
-    for (const keyChunk of this.chunkBatch(keys)) {
-      const rows = await this.model
-        .find(
-          {
-            bucketName: parsed.bucketName,
-            minioKey: buildEqOrInFilter(keyChunk)
-          },
-          { _id: 0, minioKey: 1 },
-          readOpts
-        )
-        .lean<Array<{ minioKey: string }>>();
-      for (const row of rows) {
-        pendingKeys.push(row.minioKey);
-      }
-    }
+    const rows = await this.findManyByInChunks({
+      values: keys,
+      buildFilter: (minioKeyFilter) => ({
+        bucketName: parsed.bucketName,
+        minioKey: minioKeyFilter
+      }),
+      projection: { _id: 0, minioKey: 1 },
+      readSchema: S3_TTL_PENDING_KEY_SCHEMA,
+      readOpts
+    });
 
-    return dedupeNonEmptyStrings(pendingKeys);
+    return dedupeNonEmptyStrings(rows.map((row) => row.minioKey));
   }
 
   async deleteById({ id, tx }: S3TtlIdParams): Promise<number> {

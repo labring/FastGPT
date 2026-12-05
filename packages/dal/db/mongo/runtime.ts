@@ -8,7 +8,7 @@ import type {
   MongoCollectionDescriptor,
   MongoModelBinder
 } from '../types';
-import { createMongoTransactionRunner } from './base';
+import { createMongoTransactionRunner } from './session';
 import type { MongoCollectionDefinition } from './collection';
 
 type GlobalMongoHandles = typeof globalThis & {
@@ -47,7 +47,8 @@ export const getSharedMongoLogConnection = (): Mongoose => {
 
 const instrumentedSchemas = new WeakSet<Schema>();
 const modelTimingStorage = new AsyncLocalStorage<{ startedAt: number; operation: string }>();
-const DAL_MANAGED_MONGO_MODEL_SYMBOL = Symbol.for('fastgpt.dal.mongo.managedModel');
+/** 标记由 `@fastgpt/dal` `mongoModelBinder` 注册的 Mongoose Model（供 `testing` 清理复用，单一事实源）。 */
+export const DAL_MANAGED_MONGO_MODEL_SYMBOL = Symbol.for('fastgpt.dal.mongo.managedModel');
 
 const TIMED_MONGO_OPERATIONS = [
   /^find/,

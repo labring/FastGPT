@@ -6,7 +6,8 @@ import {
   DbUniqueConflictError,
   isDbUniqueConflictError
 } from '../../../errors';
-import { isMongoUniqueConflictOnFields, MongoRepositoryBase } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { isMongoUniqueConflictOnFields } from '../../../mongo/errors';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {

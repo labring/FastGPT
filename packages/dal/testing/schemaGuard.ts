@@ -8,7 +8,7 @@ import {
   type MongoIndexInspectReport,
   type MongoIndexSyncReport
 } from '../db/mongo/indexSync';
-import { createMongoTestHarness, createOceanBaseTestHarness } from '../db/testing';
+import { createMongoTestHarness, createOceanBaseTestHarness } from './index';
 
 /** 动态发现 `db/repos/` 下所有仓储域目录（含嵌套子仓储），跳过 `_catalog`/`_shared`/`mongo`/`oceanbase`。 */
 export const discoverDalRepoDomains = (reposRoot: string, prefix = ''): string[] => {

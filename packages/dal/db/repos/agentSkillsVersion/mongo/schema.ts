@@ -89,7 +89,6 @@ const AgentSkillsVersionMongoSchema = new Schema(
 /** AgentSkillsVersion MongoDB 纯声明式集合定义（零导入副作用，原位冻结存量复合索引）。 */
 export const agentSkillsVersionMongoCollection = defineMongoCollection<AgentSkillsVersionMongoDoc>({
   name: AgentSkillsVersionCollectionName,
-  modelName: AgentSkillsVersionCollectionName,
   datasource: 'main',
   schema: AgentSkillsVersionMongoSchema,
   // 原位冻结存量非前缀复合索引 `skillId_1_createdAt_-1__id_-1`（用于按 skillId 查询、清理及按创建时间排序分页）。

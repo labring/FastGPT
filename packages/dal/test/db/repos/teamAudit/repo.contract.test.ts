@@ -33,13 +33,13 @@ import {
   assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   getCurrentMongoServerTime,
   getMongoServerTime,
   inspectMongoExplainResult,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
 import {
@@ -1219,58 +1219,48 @@ describe('TeamAuditRepository separate log database, legacy index upgrade, expla
   it.each(['shared', 'separate'] as const)(
     'routes to fallbackMongo in OceanBase hybrid mode (%s), runs { repos: [TeamAuditRepoToken] } tx, and rejects OceanBase DbSession',
     async (logMode) => {
-      const harness = await createHybridOceanBaseMongoTestHarness({
+      await runPhase1AHybridVerification({
         collections: logMode === 'shared' ? [teamAuditMongoCollection] : [],
         logCollections: logMode === 'separate' ? [teamAuditMongoCollection] : [],
         logMode,
-        oceanBaseTransactionRunner: async ({ execute }) => execute({ fakeOceanBaseTx: true })
-      });
+        datasource: 'log',
+        verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+          const repo = injectRepo(TeamAuditRepoToken);
+          const now = await getCurrentMongoServerTime(teamAuditMongoCollection);
+          const teamId = createEntityId();
+          const tmbId = createEntityId();
 
-      try {
-        const repo = injectRepo(TeamAuditRepoToken);
-        const now = await getCurrentMongoServerTime(teamAuditMongoCollection);
-        const teamId = createEntityId();
-        const tmbId = createEntityId();
-
-        await runInTransaction(
-          async (mongoLogTx) =>
-            repo.create({
-              data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.LOGIN },
-              tx: mongoLogTx
-            }),
-          { dialect: 'mongo', datasource: 'log' }
-        );
-        expect(await repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now })).toBe(1);
-
-        await expect(
-          runInTransaction(
-            async (mongoLogTx) => {
-              await repo.create({
-                data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.CREATE_APP },
+          await runInTransaction(
+            async (mongoLogTx) =>
+              repo.create({
+                data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.LOGIN },
                 tx: mongoLogTx
-              });
-              throw new Error('simulated hybrid audit tx failure');
-            },
+              }),
             { dialect: 'mongo', datasource: 'log' }
-          )
-        ).rejects.toThrow('simulated hybrid audit tx failure');
-        expect(await repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now })).toBe(1);
+          );
+          expect(getOceanBaseTxCalls()).toBe(0);
+          expect(await repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now })).toBe(1);
 
-        await runInTransaction(
-          async (obTx) => {
-            expect(obTx.dialect).toBe('oceanbase');
-            await expect(repo.insertMany({ items: [], tx: obTx })).rejects.toThrow(
-              /DbSession dialect mismatch/
-            );
-            await expect(
-              repo.findTeamPage({ teamId, dateStart: now, dateEnd: now, tx: obTx })
-            ).rejects.toThrow(/DbSession dialect mismatch/);
-          },
-          { datasource: 'log' }
-        );
-      } finally {
-        await harness.close();
-      }
+          await expect(
+            runInTransaction(
+              async (mongoLogTx) => {
+                await repo.create({
+                  data: { teamId, tmbId, timestamp: now, event: AuditEventEnum.CREATE_APP },
+                  tx: mongoLogTx
+                });
+                throw new Error('simulated hybrid audit tx failure');
+              },
+              { dialect: 'mongo', datasource: 'log' }
+            )
+          ).rejects.toThrow('simulated hybrid audit tx failure');
+          expect(await repo.countTeamLogs({ teamId, dateStart: now, dateEnd: now })).toBe(1);
+
+          await assertRejectsOceanBaseTx((obTx) => repo.insertMany({ items: [], tx: obTx }));
+          await assertRejectsOceanBaseTx((obTx) =>
+            repo.findTeamPage({ teamId, dateStart: now, dateEnd: now, tx: obTx })
+          );
+        }
+      });
     }
   );
 });

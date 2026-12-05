@@ -1,6 +1,6 @@
 import type { FilterQuery, Types } from 'mongoose';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -120,14 +120,13 @@ export class MongoAgentSkillsVersionRepository
       return [];
     }
 
-    const items: AgentSkillsVersionStorageDTO[] = [];
-    for (const chunk of this.chunkBatch(idOids)) {
-      const docs = await this.model
-        .find({ _id: buildEqOrInFilter(chunk) }, AGENT_SKILLS_VERSION_STORAGE_PROJECTION, readOpts)
-        .lean();
-      items.push(...this.parseList(docs, AgentSkillsVersionStorageReadSchema));
-    }
-    return items;
+    return this.findManyByInChunks({
+      values: idOids,
+      buildFilter: (idFilter) => ({ _id: idFilter }),
+      projection: AGENT_SKILLS_VERSION_STORAGE_PROJECTION,
+      readSchema: AgentSkillsVersionStorageReadSchema,
+      readOpts
+    });
   }
 
   async findPageBySkillId({
@@ -176,7 +175,6 @@ export class MongoAgentSkillsVersionRepository
       defaultLimit: DEFAULT_AGENT_SKILLS_VERSION_PAGE_LIMIT,
       maxLimit: MAX_AGENT_SKILLS_VERSION_PAGE_LIMIT,
       readSchema: AgentSkillsVersionListItemReadSchema,
-      tx,
       readOpts
     });
   }

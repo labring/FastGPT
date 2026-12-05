@@ -1,5 +1,6 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { MongoRepositoryBase, normalizeMongoBinaryField } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { normalizeMongoBinaryField } from '../../../mongo/query';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';

@@ -217,10 +217,7 @@ export const IMPLICIT_DEPENDENCY_RULES = [
   {
     id: 'dal-schema-drift-guard',
     tests: ['packages/dal/test/db/schema-drift-guard.test.ts'],
-    match: (file) =>
-      matchesPrefix(file, 'packages/dal/db/repos') ||
-      (matchesPrefix(file, 'packages/service') &&
-        /(?:schema|Schema)[A-Za-z0-9_]*\.ts$|(?:^|\/)ttl\.ts$/.test(file))
+    match: (file) => matchesPrefix(file, 'packages/dal/db/repos')
   },
   {
     id: 'pro-dal-schema-drift-guard',
@@ -389,12 +386,9 @@ export const KNOWN_SAFE_FS_TESTS = new Set([
 ]);
 
 /**
- * 规律化安全模式：DAL 仓储契约测试均静态 import 对应 `repo.ts`（由依赖图精确命中），
- * 其 `fs.readFileSync` 仅用于对已静态关联的同域 `repo.type.ts` 做驱动类型泄漏扫描。
+ * 规律化安全模式：主仓与 Pro 全部 `repo.contract.test.ts` 已清除 `fs.readFileSync` 正则守卫（由统一 ESLint AST 守卫接管）。
  */
-export const KNOWN_SAFE_FS_TEST_PATTERNS = [
-  /^packages\/dal\/test\/db\/repos\/.+\/repo\.contract\.test\.ts$/
-];
+export const KNOWN_SAFE_FS_TEST_PATTERNS = [];
 
 const MAIN_FS_GUARD_SCAN_ROOTS = [
   'packages/global/test',
@@ -988,6 +982,10 @@ export const resolveModuleSpecifier = ({ fromFile, specifier, fileSet }) => {
       rest ? `sdk/storage/src/${rest}` : 'sdk/storage/src/index',
       fileSet
     );
+  }
+
+  if (cleanSpec === '@fastgpt/dal/db/testing') {
+    return resolveCandidateInSet('packages/dal/testing/index', fileSet);
   }
 
   if (cleanSpec === '@fastgpt-sdk/otel/logger') {

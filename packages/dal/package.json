@@ -32,11 +32,15 @@
     "./db/container": "./db/container.ts",
     "./db/mongo/base": "./db/mongo/base.ts",
     "./db/mongo/collection": "./db/mongo/collection.ts",
+    "./db/mongo/errors": "./db/mongo/errors.ts",
     "./db/mongo/indexSync": "./db/mongo/indexSync.ts",
+    "./db/mongo/query": "./db/mongo/query.ts",
     "./db/mongo/runtime": "./db/mongo/runtime.ts",
+    "./db/mongo/session": "./db/mongo/session.ts",
     "./db/oceanbase/base": "./db/oceanbase/base.ts",
     "./db/oceanbase/runtime": "./db/oceanbase/runtime.ts",
-    "./db/testing": "./db/testing.ts",
+    "./db/testing": "./testing/index.ts",
+    "./testing": "./testing/index.ts",
     "./testing/schemaGuard": "./testing/schemaGuard.ts",
     "./db/repos/registry": "./db/repos/registry.ts",
     "./db/repos/accountCancellation/repo": "./db/repos/accountCancellation/repo.ts",
@@ -128,7 +132,7 @@
     "test": "vitest run -c vitest.config.ts",
     "test:watch": "vitest -c vitest.config.ts",
     "test:integration:redis": "vitest run -c vitest.config.ts test/integrations/redis",
-    "typecheck": "tsc --noEmit --pretty"
+    "typecheck": "tsc --noEmit --pretty && tsc -p tsconfig.typecheck-tests.json --noEmit --pretty"
   },
   "engines": {
     "node": "^22.23.4 || ^24.22.1 || ^26.12.1",

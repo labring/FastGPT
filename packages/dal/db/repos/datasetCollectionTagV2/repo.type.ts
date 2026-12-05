@@ -1,18 +1,8 @@
 import { z } from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { DatasetCollectionTagTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import type { DbSession } from '../../types';
+import type { DbReadOptions, DbWriteOptions } from '../../types';
 import { nullishToDefault } from '../../parse';
-
-export type DbWriteOptions = {
-  tx?: DbSession;
-};
-
-export type DbReadOptions = {
-  tx?: DbSession;
-  useReadReplica?: boolean;
-  forcePrimary?: boolean;
-};
 
 export const DatasetCollectionTagTypeSchema = z.enum(DatasetCollectionTagTypeEnum);
 
@@ -75,14 +65,14 @@ export const DatasetCollectionTagV2CreateSchema = z.object({
   options: z.array(z.string()).optional(),
   fromMigration: z.boolean().optional()
 });
-export type DatasetCollectionTagV2CreateItem = z.infer<typeof DatasetCollectionTagV2CreateSchema>;
+export type DatasetCollectionTagV2CreateItem = z.input<typeof DatasetCollectionTagV2CreateSchema>;
 export type CreateDatasetCollectionTagV2Input = DatasetCollectionTagV2CreateItem & DbWriteOptions;
 
 /** 批量标签创建契约。 */
 export const DatasetCollectionTagV2CreateManySchema = z.object({
   items: z.array(DatasetCollectionTagV2CreateSchema)
 });
-export type CreateManyDatasetCollectionTagsV2Input = z.infer<
+export type CreateManyDatasetCollectionTagsV2Input = z.input<
   typeof DatasetCollectionTagV2CreateManySchema
 > &
   DbWriteOptions;
@@ -95,7 +85,7 @@ export const DatasetCollectionTagV2UpdateSchema = z.object({
   tag: z.string().trim().min(1),
   options: z.array(z.string()).optional()
 });
-export type UpdateDatasetCollectionTagV2Input = z.infer<typeof DatasetCollectionTagV2UpdateSchema> &
+export type UpdateDatasetCollectionTagV2Input = z.input<typeof DatasetCollectionTagV2UpdateSchema> &
   DbWriteOptions;
 
 /** 向 `array` 类型标签（或迁移承载记录）追加去重预设选项的契约。 */
@@ -105,7 +95,7 @@ export const DatasetCollectionTagV2AddOptionsSchema = z.object({
   datasetId: EntityIdStringSchema,
   options: z.array(z.string())
 });
-export type AddDatasetCollectionTagV2OptionsInput = z.infer<
+export type AddDatasetCollectionTagV2OptionsInput = z.input<
   typeof DatasetCollectionTagV2AddOptionsSchema
 > &
   DbWriteOptions;

@@ -344,7 +344,7 @@ export default defineConfig([
       'packages/dal/db/oceanbase/**/*.{ts,tsx,mts,cts}',
       'pro/admin/src/dal/db/*.{ts,tsx,mts,cts}'
     ],
-    ignores: ['packages/dal/db/testing.ts'],
+    ignores: ['packages/dal/testing/**'],
     rules: {
       'no-restricted-syntax': ['error', ...DAL_DB_SHARED_SYNTAX_REDLINES]
     }
@@ -364,7 +364,6 @@ export default defineConfig([
   {
     name: 'fastgpt/dal-testing-redlines',
     files: [
-      'packages/dal/db/testing.ts',
       'packages/dal/testing/**/*.{ts,tsx,mts,cts}',
       'packages/dal/test/**/*.{ts,tsx,mts,cts}',
       'pro/admin/test/dal/**/*.{ts,tsx,mts,cts}'
@@ -379,6 +378,8 @@ export default defineConfig([
       'packages/**/*.{ts,tsx,mts,cts}',
       'projects/**/*.{ts,tsx,mts,cts}',
       'pro/**/*.{ts,tsx,mts,cts}',
+      'cli/**/*.{ts,tsx,mts,cts}',
+      'sdk/**/*.{ts,tsx,mts,cts}',
       'test/**/*.{ts,tsx,mts,cts}'
     ],
     rules: {

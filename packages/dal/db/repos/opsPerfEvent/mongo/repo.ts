@@ -148,7 +148,6 @@ export class MongoOpsPerfEventRepository
       limit: safeLimit,
       defaultLimit: DEFAULT_OPS_PERF_EVENT_PAGE_LIMIT,
       maxLimit: MAX_OPS_PERF_EVENT_PAGE_LIMIT,
-      tx,
       readOpts
     });
 

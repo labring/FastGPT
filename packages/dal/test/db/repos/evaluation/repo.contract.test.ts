@@ -10,12 +10,11 @@ import {
   assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbTransactionRunner } from '@fastgpt/dal/db/types';
 import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { MAX_EVALUATION_PAGE_LIMIT } from '@fastgpt/dal/db/repos/evaluation/repo.type';
 import {
@@ -731,127 +730,121 @@ describe('EvaluationRepository MongoDB legacy upgrade, bidirectional compat, exp
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects OceanBase/log DbSessions', async () => {
-    const obTxRunner = vi.fn<DbTransactionRunner>(async ({ execute }) =>
-      execute({ engine: 'oceanbase-mock' })
-    );
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [evaluationMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(EvaluationRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const appId = createEntityId();
+        const usageId = createEntityId();
 
-    try {
-      const repo = injectRepo(EvaluationRepoToken);
-      const teamId = createEntityId();
-      const tmbId = createEntityId();
-      const appId = createEntityId();
-      const usageId = createEntityId();
-
-      const createdInTx = await runInTransaction(
-        async (mongoTx) =>
-          repo.create({
-            teamId,
-            tmbId,
-            appId,
-            usageId,
-            name: 'Hybrid Mode Eval',
-            tx: mongoTx
-          }),
-        { repos: [EvaluationRepoToken] }
-      );
-      expect(createdInTx.name).toBe('Hybrid Mode Eval');
-      expect(obTxRunner).not.toHaveBeenCalled();
-
-      await expect(
-        runInTransaction(
-          async (mongoTx) => {
-            await repo.deleteByTeamId({ teamId, tx: mongoTx });
-            throw new Error('simulated hybrid rollback');
-          },
+        const createdInTx = await runInTransaction(
+          async (mongoTx) =>
+            repo.create({
+              teamId,
+              tmbId,
+              appId,
+              usageId,
+              name: 'Hybrid Mode Eval',
+              tx: mongoTx
+            }),
           { repos: [EvaluationRepoToken] }
-        )
-      ).rejects.toThrow('simulated hybrid rollback');
-      expect((await repo.findPage({ teamId })).total).toBe(1);
-      expect(obTxRunner).not.toHaveBeenCalled();
-
-      const expectRejectsOceanBaseTx = async (
-        fn: (obTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-      ) => {
-        await expect(runInTransaction(fn)).rejects.toThrow(/DbSession dialect mismatch/);
-      };
-
-      const dummyId = createEntityId();
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.create({ teamId, tmbId, appId, usageId, name: 'x', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) => repo.findById({ id: 'bad-id', tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findAuthByIdAndTeamId({ id: 'bad-id', teamId, tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) => repo.findPage({ teamId: 'bad-id', tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.hasRunningByTeamId({ teamId: 'bad-id', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findPendingDispatchByTeamId({ teamId: 'bad-id', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) => repo.markDispatched({ id: 'bad-id', tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findPausedIdsByTeamId({ teamId: 'bad-id', errorMessage: 'e', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findIdsByTeamAndAppIds({ teamId: 'bad-id', appIds: [], tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.findIdsBatchByTeamId({ teamId: 'bad-id', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) =>
-        repo.setErrorMessage({ id: dummyId, errorMessage: 'e', tx: obTx })
-      );
-      await expectRejectsOceanBaseTx((obTx) => repo.clearErrorMessage({ id: 'bad-id', tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) => repo.complete({ id: dummyId, score: 1, tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) => repo.deleteById({ id: 'bad-id', tx: obTx }));
-      await expectRejectsOceanBaseTx((obTx) => repo.deleteByTeamId({ teamId: 'bad-id', tx: obTx }));
-      expect(obTxRunner).toHaveBeenCalledTimes(15);
-
-      const expectRejectsLogTx = async (
-        fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
-      ) => {
-        await expect(runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })).rejects.toThrow(
-          /datasource mismatch/i
         );
-      };
+        expect(createdInTx.name).toBe('Hybrid Mode Eval');
+        expect(getOceanBaseTxCalls()).toBe(0);
 
-      await expectRejectsLogTx((logTx) =>
-        repo.create({ teamId, tmbId, appId, usageId, name: 'x', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) => repo.findById({ id: 'bad-id', tx: logTx }));
-      await expectRejectsLogTx((logTx) =>
-        repo.findAuthByIdAndTeamId({ id: 'bad-id', teamId, tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) => repo.findPage({ teamId: 'bad-id', tx: logTx }));
-      await expectRejectsLogTx((logTx) => repo.hasRunningByTeamId({ teamId: 'bad-id', tx: logTx }));
-      await expectRejectsLogTx((logTx) =>
-        repo.findPendingDispatchByTeamId({ teamId: 'bad-id', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) => repo.markDispatched({ id: 'bad-id', tx: logTx }));
-      await expectRejectsLogTx((logTx) =>
-        repo.findPausedIdsByTeamId({ teamId: 'bad-id', errorMessage: 'e', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.findIdsByTeamAndAppIds({ teamId: 'bad-id', appIds: [], tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.findIdsBatchByTeamId({ teamId: 'bad-id', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) =>
-        repo.setErrorMessage({ id: dummyId, errorMessage: 'e', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) => repo.clearErrorMessage({ id: 'bad-id', tx: logTx }));
-      await expectRejectsLogTx((logTx) => repo.complete({ id: dummyId, score: 1, tx: logTx }));
-      await expectRejectsLogTx((logTx) => repo.deleteById({ id: 'bad-id', tx: logTx }));
-      await expectRejectsLogTx((logTx) => repo.deleteByTeamId({ teamId: 'bad-id', tx: logTx }));
-    } finally {
-      await harness.close();
-    }
+        await expect(
+          runInTransaction(
+            async (mongoTx) => {
+              await repo.deleteByTeamId({ teamId, tx: mongoTx });
+              throw new Error('simulated hybrid rollback');
+            },
+            { repos: [EvaluationRepoToken] }
+          )
+        ).rejects.toThrow('simulated hybrid rollback');
+        expect((await repo.findPage({ teamId })).total).toBe(1);
+        expect(getOceanBaseTxCalls()).toBe(0);
+
+        const dummyId = createEntityId();
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.create({ teamId, tmbId, appId, usageId, name: 'x', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.findById({ id: 'bad-id', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findAuthByIdAndTeamId({ id: 'bad-id', teamId, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.findPage({ teamId: 'bad-id', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.hasRunningByTeamId({ teamId: 'bad-id', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findPendingDispatchByTeamId({ teamId: 'bad-id', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.markDispatched({ id: 'bad-id', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findPausedIdsByTeamId({ teamId: 'bad-id', errorMessage: 'e', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findIdsByTeamAndAppIds({ teamId: 'bad-id', appIds: [], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findIdsBatchByTeamId({ teamId: 'bad-id', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.setErrorMessage({ id: dummyId, errorMessage: 'e', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.clearErrorMessage({ id: 'bad-id', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.complete({ id: dummyId, score: 1, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.deleteById({ id: 'bad-id', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.deleteByTeamId({ teamId: 'bad-id', tx: obTx })
+        );
+
+        const expectRejectsLogTx = async (
+          fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
+        ) => {
+          await expect(
+            runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })
+          ).rejects.toThrow(/datasource mismatch/i);
+        };
+
+        await expectRejectsLogTx((logTx) =>
+          repo.create({ teamId, tmbId, appId, usageId, name: 'x', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) => repo.findById({ id: 'bad-id', tx: logTx }));
+        await expectRejectsLogTx((logTx) =>
+          repo.findAuthByIdAndTeamId({ id: 'bad-id', teamId, tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) => repo.findPage({ teamId: 'bad-id', tx: logTx }));
+        await expectRejectsLogTx((logTx) =>
+          repo.hasRunningByTeamId({ teamId: 'bad-id', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.findPendingDispatchByTeamId({ teamId: 'bad-id', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) => repo.markDispatched({ id: 'bad-id', tx: logTx }));
+        await expectRejectsLogTx((logTx) =>
+          repo.findPausedIdsByTeamId({ teamId: 'bad-id', errorMessage: 'e', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.findIdsByTeamAndAppIds({ teamId: 'bad-id', appIds: [], tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.findIdsBatchByTeamId({ teamId: 'bad-id', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) =>
+          repo.setErrorMessage({ id: dummyId, errorMessage: 'e', tx: logTx })
+        );
+        await expectRejectsLogTx((logTx) => repo.clearErrorMessage({ id: 'bad-id', tx: logTx }));
+        await expectRejectsLogTx((logTx) => repo.complete({ id: dummyId, score: 1, tx: logTx }));
+        await expectRejectsLogTx((logTx) => repo.deleteById({ id: 'bad-id', tx: logTx }));
+        await expectRejectsLogTx((logTx) => repo.deleteByTeamId({ teamId: 'bad-id', tx: logTx }));
+      }
+    });
   });
 });

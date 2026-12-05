@@ -1,6 +1,6 @@
 import { DbConfigurationError } from './errors';
 import { getConfiguredDbRuntime, getDbRuntime, type DbRuntime } from './runtime';
-import type { DbDialect } from './types';
+import type { DbDialect, DialectAwareRepoToken } from './types';
 
 export type RepoProviders<TRepo extends object> = {
   mongo: (runtime: DbRuntime) => TRepo;
@@ -10,10 +10,8 @@ export type RepoProviders<TRepo extends object> = {
 
 declare const repoTokenTypeBrand: unique symbol;
 
-export type RepoToken<TRepo extends object> = {
+export type RepoToken<TRepo extends object> = DialectAwareRepoToken & {
   readonly [repoTokenTypeBrand]?: TRepo;
-  readonly name: string;
-  readonly supportsDialect: (dialect: DbDialect) => boolean;
   readonly resolveFactory: (dialect: DbDialect) => (runtime: DbRuntime) => TRepo;
 };
 

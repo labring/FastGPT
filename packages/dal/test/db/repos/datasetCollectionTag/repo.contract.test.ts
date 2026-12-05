@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -11,11 +9,11 @@ import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   isMongoIndexScanStage,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DatasetCollectionTagRepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTag/repo';
 import { DatasetCollectionTagNameReadSchema } from '@fastgpt/dal/db/repos/datasetCollectionTag/repo.type';
@@ -28,18 +26,6 @@ import {
 describe('DatasetCollectionTagRepository Phase 1A dialect, schema purity & contract guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
-  });
-
-  it('keeps repo.type.ts 100% database-driver independent', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/datasetCollectionTag/repo.type.ts'
-    );
-    const source = fs.readFileSync(repoTypePath, 'utf8');
-
-    expect(source).not.toMatch(
-      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
-    );
   });
 
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', () => {
@@ -556,72 +542,63 @@ describe('DatasetCollectionTagRepository MongoDB legacy upgrade, index plans & O
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode and fails closed on OceanBase transactions', async () => {
-    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [datasetCollectionTagMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ harness, getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(DatasetCollectionTagRepoToken);
+        const teamId = createEntityId();
+        const datasetId = createEntityId();
+        const tagId = createEntityId();
 
-    try {
-      const repo = injectRepo(DatasetCollectionTagRepoToken);
-      const teamId = createEntityId();
-      const datasetId = createEntityId();
-      const tagId = createEntityId();
+        await harness.insertRawRow({
+          collection: DatasetCollectionTagCollectionName,
+          doc: {
+            _id: new Types.ObjectId(tagId),
+            teamId: new Types.ObjectId(teamId),
+            datasetId: new Types.ObjectId(datasetId),
+            tag: 'hybrid-legacy-tag'
+          }
+        });
 
-      await harness.insertRawRow({
-        collection: DatasetCollectionTagCollectionName,
-        doc: {
-          _id: new Types.ObjectId(tagId),
-          teamId: new Types.ObjectId(teamId),
-          datasetId: new Types.ObjectId(datasetId),
-          tag: 'hybrid-legacy-tag'
-        }
-      });
-
-      const readInsideMongoTx = await runInTransaction(
-        async (mongoTx) => repo.listByDataset({ teamId, datasetId, tx: mongoTx }),
-        { dialect: 'mongo' }
-      );
-      expect(readInsideMongoTx).toEqual([{ _id: tagId, tag: 'hybrid-legacy-tag' }]);
-
-      // 混合模式下回滚 Mongo 事务不落盘
-      await expect(
-        runInTransaction(
-          async (mongoTx) => {
-            expect(
-              await repo.deleteByDatasets({ teamId, datasetIds: [datasetId], tx: mongoTx })
-            ).toBe(1);
-            throw new Error('hybrid-mongo-rollback');
-          },
+        const readInsideMongoTx = await runInTransaction(
+          async (mongoTx) => repo.listByDataset({ teamId, datasetId, tx: mongoTx }),
           { dialect: 'mongo' }
-        )
-      ).rejects.toThrow('hybrid-mongo-rollback');
+        );
+        expect(readInsideMongoTx).toEqual([{ _id: tagId, tag: 'hybrid-legacy-tag' }]);
 
-      expect(await repo.listByDataset({ teamId, datasetId })).toEqual([
-        { _id: tagId, tag: 'hybrid-legacy-tag' }
-      ]);
+        // 混合模式下回滚 Mongo 事务不落盘
+        await expect(
+          runInTransaction(
+            async (mongoTx) => {
+              expect(
+                await repo.deleteByDatasets({ teamId, datasetIds: [datasetId], tx: mongoTx })
+              ).toBe(1);
+              throw new Error('hybrid-mongo-rollback');
+            },
+            { dialect: 'mongo' }
+          )
+        ).rejects.toThrow('hybrid-mongo-rollback');
 
-      const deletedInsideMongoTx = await runInTransaction(
-        async (mongoTx) => repo.deleteByDatasets({ teamId, datasetIds: [datasetId], tx: mongoTx }),
-        { dialect: 'mongo' }
-      );
-      expect(deletedInsideMongoTx).toBe(1);
-      expect(obTxRunner).not.toHaveBeenCalled();
+        expect(await repo.listByDataset({ teamId, datasetId })).toEqual([
+          { _id: tagId, tag: 'hybrid-legacy-tag' }
+        ]);
 
-      // 混合模式下默认主事务为 oceanbase，传入 Mongo-only 仓储（即使为空列表或非法 ID）必须 fail-closed
-      await expect(
-        runInTransaction(async (obTx) =>
+        const deletedInsideMongoTx = await runInTransaction(
+          async (mongoTx) =>
+            repo.deleteByDatasets({ teamId, datasetIds: [datasetId], tx: mongoTx }),
+          { dialect: 'mongo' }
+        );
+        expect(deletedInsideMongoTx).toBe(1);
+        expect(getOceanBaseTxCalls()).toBe(0);
+
+        // 混合模式下默认主事务为 oceanbase，传入 Mongo-only 仓储（即使为空列表或非法 ID）必须 fail-closed
+        await assertRejectsOceanBaseTx((obTx) =>
           repo.listByDataset({ teamId: 'bad-id', datasetId: 'bad-id', tx: obTx })
-        )
-      ).rejects.toThrow(/dialect mismatch/i);
-      await expect(
-        runInTransaction(async (obTx) =>
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
           repo.deleteByDatasets({ teamId, datasetIds: [], tx: obTx })
-        )
-      ).rejects.toThrow(/dialect mismatch/i);
-      expect(obTxRunner).toHaveBeenCalledTimes(2);
-    } finally {
-      await harness.close();
-    }
+        );
+      }
+    });
   });
 });

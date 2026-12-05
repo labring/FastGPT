@@ -617,6 +617,12 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         ruleId: 'fastgpt/dal-contract-purity'
       },
       {
+        name: 'repo _shared helper importing mongoose',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/_shared/demo.ts'),
+        code: "import type { Types } from 'mongoose';\nexport type Id = Types.ObjectId;\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
         name: 'Pro _shared contract importing pg driver',
         filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
         code: "import type { Pool } from 'pg';\nexport type P = Pool;\n",
@@ -653,6 +659,36 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         code: "import z from 'zod';\nexport const S = z.object({ at: z.coerce.date() });\n",
         ruleId: 'no-restricted-syntax',
         exactErrorRuleIds: ['no-restricted-syntax']
+      },
+      {
+        name: 'service production file importing @fastgpt/dal/testing',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: "import { createDalTestRuntime } from '@fastgpt/dal/testing';\nexport { createDalTestRuntime };\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'service production file traversing alias to @fastgpt/dal/db/../testing/schemaGuard',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: "import { discoverDalRepoDomains } from '@fastgpt/dal/db/../testing/schemaGuard';\nexport { discoverDalRepoDomains };\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'DAL production repo importing @fastgpt/dal/testing/schemaGuard',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: "import { discoverDalRepoDomains } from '@fastgpt/dal/testing/schemaGuard';\nexport { discoverDalRepoDomains };\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'DAL db module importing relative ../../testing/schemaGuard',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.ts'),
+        code: "import { discoverDalRepoDomains } from '../../../testing/schemaGuard';\nexport { discoverDalRepoDomains };\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'DAL production repo importing relative testing directory',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: "import { createDalTestRuntime } from '../../../../testing';\nexport { createDalTestRuntime };\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
       },
       {
         name: 'repo re-exporting from another module',
@@ -917,6 +953,21 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
     }
 
     const allowedCases = [
+      {
+        name: 'repo.type.ts importing L0 parse & types cleanly',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: "import { z } from 'zod';\nimport { PersistedDateSchema } from '../../parse';\nimport type { DbReadOptions, DbWriteOptions } from '../../types';\nexport const DemoSchema = z.object({ at: PersistedDateSchema });\nexport type DemoReadOpts = DbReadOptions;\nexport type DemoWriteOpts = DbWriteOptions;\n"
+      },
+      {
+        name: 'DAL testing helper importing sibling testing index cleanly',
+        filePath: path.join(REPO_ROOT, 'packages/dal/testing/schemaGuard.ts'),
+        code: "import { createMongoTestHarness } from './index';\nexport const run = () => createMongoTestHarness;\n"
+      },
+      {
+        name: 'test file importing @fastgpt/dal/testing helpers',
+        filePath: path.join(REPO_ROOT, 'packages/dal/test/db/demo.test.ts'),
+        code: "import { createDalTestRuntime } from '@fastgpt/dal/testing';\nexport const run = () => createDalTestRuntime;\n"
+      },
       {
         name: 'mongo/repo.ts using object projection and returnDocument: after',
         filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),

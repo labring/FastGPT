@@ -5,17 +5,17 @@ import {
   assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   getCurrentMongoServerTime,
   inspectMongoExplainResult,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '../../../../db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '../../../../db/transaction';
 import { injectRepo } from '../../../../db/container';
 import { DbConfigurationError } from '../../../../db/errors';
 import { inspectMongoIndexes } from '../../../../db/mongo/indexSync';
-import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/base';
+import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
 import { getDbRuntime } from '../../../../db/runtime';
 import { S3TtlRepoToken } from '../../../../db/repos/s3Ttl/repo';
 import type {
@@ -732,37 +732,35 @@ describe('S3TtlRepository Phase 1A runtime & legacy index compatibility', () => 
   });
 
   it('routes to Mongo under hybrid OceanBase+Mongo runtime and rejects OceanBase-native DbSession', async () => {
-    const hybrid = await createHybridOceanBaseMongoTestHarness({
-      collections: [s3TtlMongoCollection]
-    });
-    try {
-      const repo = injectRepo(S3TtlRepoToken);
-      await runInTransaction(
-        async (tx) => {
-          await repo.create({
-            bucketName: 'hybrid-bucket',
-            minioKey: 'hybrid/key',
-            expiredTime: new Date('2026-04-01T00:00:00.000Z'),
-            tx
-          });
-        },
-        { datasource: 'main', repos: [S3TtlRepoToken] }
-      );
-      expect(
-        await repo.findPendingKeys({ bucketName: 'hybrid-bucket', keys: ['hybrid/key'] })
-      ).toEqual(['hybrid/key']);
+    await runPhase1AHybridVerification({
+      collections: [s3TtlMongoCollection],
+      verify: async ({ foreignOceanBaseSession, getOceanBaseTxCalls }) => {
+        const repo = injectRepo(S3TtlRepoToken);
+        await runInTransaction(
+          async (tx) => {
+            await repo.create({
+              bucketName: 'hybrid-bucket',
+              minioKey: 'hybrid/key',
+              expiredTime: new Date('2026-04-01T00:00:00.000Z'),
+              tx
+            });
+          },
+          { datasource: 'main', repos: [S3TtlRepoToken] }
+        );
+        expect(getOceanBaseTxCalls()).toBe(0);
+        expect(
+          await repo.findPendingKeys({ bucketName: 'hybrid-bucket', keys: ['hybrid/key'] })
+        ).toEqual(['hybrid/key']);
 
-      const obSession = createManagedDbSession({
-        dialect: 'oceanbase',
-        datasource: 'main',
-        nativeTx: {}
-      }).session;
-      await expect(
-        repo.findPendingKeys({ bucketName: 'hybrid-bucket', keys: ['hybrid/key'], tx: obSession })
-      ).rejects.toThrow(DbConfigurationError);
-    } finally {
-      await hybrid.close();
-    }
+        await expect(
+          repo.findPendingKeys({
+            bucketName: 'hybrid-bucket',
+            keys: ['hybrid/key'],
+            tx: foreignOceanBaseSession
+          })
+        ).rejects.toThrow(DbConfigurationError);
+      }
+    });
   });
 
   it('matches pre-existing legacy s3_ttls indexes cleanly without drift warnings, errors, or TTL expiry', async () => {

@@ -1,16 +1,10 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Schema, Types, type Model } from 'mongoose';
 import { ZodError } from 'zod';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatasetCollectionTagTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import {
-  DbConfigurationError,
-  DbRecordCorruptedError,
-  DbUniqueConflictError
-} from '@fastgpt/dal/db/errors';
+import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
@@ -18,12 +12,11 @@ import {
   assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
-import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbTransactionRunner } from '@fastgpt/dal/db/types';
+} from '@fastgpt/dal/testing';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import {
   DatasetCollectionTagV2ReadSchema,
@@ -37,19 +30,6 @@ import {
 describe('DatasetCollectionTagV2Repository Phase 1A dialect, schema purity & contract guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
-  });
-
-  it('keeps repo.type.ts 100% database-driver independent and forbids z.coerce.date()', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/datasetCollectionTagV2/repo.type.ts'
-    );
-    const source = fs.readFileSync(repoTypePath, 'utf8');
-
-    expect(source).not.toMatch(
-      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
-    );
-    expect(source).not.toContain('z.coerce.date(');
   });
 
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all methods', async () => {
@@ -862,82 +842,68 @@ describe('DatasetCollectionTagV2Repository MongoDB legacy upgrade, bidirectional
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects OceanBase/log DbSessions', async () => {
-    const obTxRunner = vi.fn<DbTransactionRunner>(async ({ execute }) =>
-      execute({ engine: 'oceanbase-mock' })
-    );
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [datasetCollectionTagV2MongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(DatasetCollectionTagV2RepoToken);
+        const teamId = createEntityId();
+        const datasetId = createEntityId();
+        const sampleId = createEntityId();
 
-    try {
-      const repo = injectRepo(DatasetCollectionTagV2RepoToken);
-      const teamId = createEntityId();
-      const datasetId = createEntityId();
-      const sampleId = createEntityId();
+        // 1. 混合模式下由 repos 自动派生 Mongo 事务
+        const committed = await runInTransaction(
+          async (tx) =>
+            repo.create({
+              teamId,
+              datasetId,
+              tag: 'hybrid-tx-tag',
+              tx
+            }),
+          { repos: [DatasetCollectionTagV2RepoToken] }
+        );
+        expect(committed.tag).toBe('hybrid-tx-tag');
+        expect(getOceanBaseTxCalls()).toBe(0);
 
-      // 1. 混合模式下由 repos 自动派生 Mongo 事务
-      const committed = await runInTransaction(
-        async (tx) =>
-          repo.create({
-            teamId,
-            datasetId,
-            tag: 'hybrid-tx-tag',
-            tx
-          }),
-        { repos: [DatasetCollectionTagV2RepoToken] }
-      );
-      expect(committed.tag).toBe('hybrid-tx-tag');
-      expect(obTxRunner).not.toHaveBeenCalled();
-
-      // 2. OceanBase 事务会话必须被所有仓储方法（含空入参早退路径）fail-closed 拒绝
-      await runInTransaction(async (obTx) => {
-        const invocations: Array<() => Promise<unknown>> = [
-          () => repo.findById({ id: committed._id, teamId, datasetId, tx: obTx }),
-          () => repo.findById({ id: 'bad', teamId, datasetId, tx: obTx }),
-          () => repo.findByName({ teamId, datasetId, tag: 'hybrid-tx-tag', tx: obTx }),
-          () => repo.findMigrationCarrier({ teamId, datasetId, tx: obTx }),
-          () => repo.listByDataset({ teamId, datasetId, tx: obTx }),
-          () => repo.findByNames({ teamId, datasetId, tags: [], tx: obTx }),
-          () => repo.findByIds({ teamId, datasetId, ids: [], tx: obTx }),
-          () => repo.findTypesByIds({ teamId, datasetId, ids: [], tx: obTx }),
-          () => repo.findNamesByDatasetAndIds({ teamId, datasetId, ids: [], tx: obTx }),
-          () => repo.findForCollectionFilter({ teamId, datasetIds: [], tags: [], tx: obTx }),
-          () => repo.create({ teamId, datasetId, tag: 'x', tx: obTx }),
-          () => repo.createMany({ items: [], tx: obTx }),
-          () => repo.updateById({ id: sampleId, teamId, datasetId, tag: 'x', tx: obTx }),
-          () => repo.addOptions({ id: sampleId, teamId, datasetId, options: [], tx: obTx }),
-          () => repo.deleteById({ id: 'bad', teamId, datasetId, tx: obTx }),
-          () => repo.deleteByIds({ teamId, datasetId, ids: [], tx: obTx }),
-          () => repo.deleteByDatasets({ teamId, datasetIds: [], tx: obTx })
+        // 2. OceanBase 事务会话必须被所有仓储方法（含空入参早退路径）fail-closed 拒绝
+        const obChecks: Array<
+          (obTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
+        > = [
+          (obTx) => repo.findById({ id: committed._id, teamId, datasetId, tx: obTx }),
+          (obTx) => repo.findById({ id: 'bad', teamId, datasetId, tx: obTx }),
+          (obTx) => repo.findByName({ teamId, datasetId, tag: 'hybrid-tx-tag', tx: obTx }),
+          (obTx) => repo.findMigrationCarrier({ teamId, datasetId, tx: obTx }),
+          (obTx) => repo.listByDataset({ teamId, datasetId, tx: obTx }),
+          (obTx) => repo.findByNames({ teamId, datasetId, tags: [], tx: obTx }),
+          (obTx) => repo.findByIds({ teamId, datasetId, ids: [], tx: obTx }),
+          (obTx) => repo.findTypesByIds({ teamId, datasetId, ids: [], tx: obTx }),
+          (obTx) => repo.findNamesByDatasetAndIds({ teamId, datasetId, ids: [], tx: obTx }),
+          (obTx) => repo.findForCollectionFilter({ teamId, datasetIds: [], tags: [], tx: obTx }),
+          (obTx) => repo.create({ teamId, datasetId, tag: 'x', tx: obTx }),
+          (obTx) => repo.createMany({ items: [], tx: obTx }),
+          (obTx) => repo.updateById({ id: sampleId, teamId, datasetId, tag: 'x', tx: obTx }),
+          (obTx) => repo.addOptions({ id: sampleId, teamId, datasetId, options: [], tx: obTx }),
+          (obTx) => repo.deleteById({ id: 'bad', teamId, datasetId, tx: obTx }),
+          (obTx) => repo.deleteByIds({ teamId, datasetId, ids: [], tx: obTx }),
+          (obTx) => repo.deleteByDatasets({ teamId, datasetIds: [], tx: obTx })
         ];
-
-        for (const call of invocations) {
-          await expect(call()).rejects.toBeInstanceOf(DbConfigurationError);
+        for (const check of obChecks) {
+          await assertRejectsOceanBaseTx(check);
         }
-      });
-      expect(obTxRunner).toHaveBeenCalledTimes(1);
 
-      // 3. 错误 Mongo 数据源 (log) 会话必须被 fail-closed 拒绝
-      const logClient = harness.client;
-      const logSession = await logClient.connection.startSession();
-      try {
-        const logTx = createManagedDbSession({
-          dialect: 'mongo',
-          datasource: 'log',
-          nativeTx: logSession
-        });
+        // 3. 错误 Mongo 数据源 (log) 会话必须被 fail-closed 拒绝
         await expect(
-          repo.findById({ id: committed._id, teamId, datasetId, tx: logTx })
-        ).rejects.toBeInstanceOf(DbConfigurationError);
+          runInTransaction(
+            (logTx) => repo.findById({ id: committed._id, teamId, datasetId, tx: logTx }),
+            { dialect: 'mongo', datasource: 'log' }
+          )
+        ).rejects.toThrow(/datasource mismatch/i);
         await expect(
-          repo.create({ teamId, datasetId, tag: 'wrong-ds', tx: logTx })
-        ).rejects.toBeInstanceOf(DbConfigurationError);
-      } finally {
-        await logSession.endSession();
+          runInTransaction(
+            (logTx) => repo.create({ teamId, datasetId, tag: 'wrong-ds', tx: logTx }),
+            { dialect: 'mongo', datasource: 'log' }
+          )
+        ).rejects.toThrow(/datasource mismatch/i);
       }
-    } finally {
-      await harness.close();
-    }
+    });
   });
 });

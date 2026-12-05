@@ -1,13 +1,10 @@
 import type { FilterQuery, Types } from 'mongoose';
+import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { DbTransactionConflictError, DbUniqueConflictError } from '../../../errors';
-import {
-  buildEqOrInFilter,
-  isPureMongoDuplicateKeyBulkError,
-  MongoRepositoryBase
-} from '../../../mongo/base';
-import { getMongoBulkWriteErrors } from '../../../mongo/errors';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { getMongoBulkWriteErrors, isPureMongoDuplicateKeyBulkError } from '../../../mongo/errors';
 import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -30,6 +27,10 @@ const CHAT_INPUT_GUIDE_PROJECTION = {
   appId: 1,
   text: 1
 } as const;
+
+const CHAT_INPUT_GUIDE_TEXT_SCHEMA = z.object({
+  text: z.string()
+});
 
 const buildAppSearchFilter = ({
   appOid,
@@ -140,7 +141,6 @@ export class MongoChatInputGuideRepository
       limit,
       defaultLimit: DEFAULT_CHAT_INPUT_GUIDE_PAGE_LIMIT,
       maxLimit: MAX_CHAT_INPUT_GUIDE_PAGE_LIMIT,
-      tx,
       readOpts
     });
   }
@@ -205,24 +205,17 @@ export class MongoChatInputGuideRepository
 
     if (this.isInActiveTransaction(txOpts)) {
       // 活跃事务内触发 E11000 会直接中止服务端事务，先按块排查已存在文本，再有序插入未冲突项。
-      const existingTexts = new Set<string>();
-      for (const chunkTexts of this.chunkBatch(uniqueTexts)) {
-        const existingDocs = await this.model
-          .find(
-            {
-              appId: appOid,
-              text: buildEqOrInFilter(chunkTexts)
-            },
-            { _id: 0, text: 1 },
-            txOpts
-          )
-          .lean();
-        for (const doc of existingDocs) {
-          if (typeof doc.text === 'string') {
-            existingTexts.add(doc.text);
-          }
-        }
-      }
+      const existingDocs = await this.findManyByInChunks({
+        values: uniqueTexts,
+        buildFilter: (textFilter) => ({
+          appId: appOid,
+          text: textFilter
+        }),
+        projection: { _id: 0, text: 1 },
+        readSchema: CHAT_INPUT_GUIDE_TEXT_SCHEMA,
+        readOpts: txOpts
+      });
+      const existingTexts = new Set(existingDocs.map((doc) => doc.text));
 
       const textsToInsert = uniqueTexts.filter((text) => !existingTexts.has(text));
       let insertedCount = 0;

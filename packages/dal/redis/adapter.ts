@@ -1,4 +1,3 @@
-import type { RedisClient } from './runtime/connection';
 import { RedisInvalidArgumentError, RedisInvalidResponseError } from './runtime/errors';
 import type { RedisLogicalKey } from './runtime/keyspace';
 import {
@@ -16,7 +15,7 @@ import {
   PositiveSafeIntegerSchema
 } from './runtime/schema';
 import { z } from 'zod';
-import type { RedisCacheLogger, RedisMemoryInfo } from './types';
+import type { RedisCacheLogger, RedisClient, RedisMemoryInfo } from './types';
 
 export type { RedisMemoryInfo, RedisStreamEntry } from './types';
 

@@ -1,5 +1,5 @@
 import { Types } from 'mongoose';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
@@ -7,9 +7,9 @@ import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
 import { DatasetQaTrainingDomainReadSchema } from '@fastgpt/dal/db/repos/datasetQaTraining/repo.type';
@@ -95,44 +95,33 @@ describe('DatasetQaTrainingRepository Phase 1A OceanBase fail-closed guardrail',
   });
 
   it('routes to fallbackMongo in hybrid OceanBase mode and rejects OceanBase tx even on empty/invalid inputs', async () => {
-    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [datasetQaTrainingMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(DatasetQaTrainingRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const datasetId = createEntityId();
+        const collectionId = createEntityId();
 
-    try {
-      const repo = injectRepo(DatasetQaTrainingRepoToken);
-      const teamId = createEntityId();
-      const tmbId = createEntityId();
-      const datasetId = createEntityId();
-      const collectionId = createEntityId();
-
-      const created = await runInTransaction(
-        async (mongoTx) =>
-          repo.createMany({
-            items: [{ teamId, tmbId, datasetId, collectionId, q: 'hybrid-qa' }],
-            tx: mongoTx
-          }),
-        { repos: [DatasetQaTrainingRepoToken] }
-      );
-      expect(created).toHaveLength(1);
-      expect(obTxRunner).not.toHaveBeenCalled();
-
-      await runInTransaction(async (obTx) => {
-        await expect(repo.createMany({ items: [], tx: obTx })).rejects.toThrow(
-          DbConfigurationError
+        const created = await runInTransaction(
+          async (mongoTx) =>
+            repo.createMany({
+              items: [{ teamId, tmbId, datasetId, collectionId, q: 'hybrid-qa' }],
+              tx: mongoTx
+            }),
+          { repos: [DatasetQaTrainingRepoToken] }
         );
-        await expect(repo.findById({ id: 'invalid-id', tx: obTx })).rejects.toThrow(
-          DbConfigurationError
-        );
-        await expect(
+        expect(created).toHaveLength(1);
+        expect(getOceanBaseTxCalls()).toBe(0);
+
+        await assertRejectsOceanBaseTx((obTx) => repo.createMany({ items: [], tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) => repo.findById({ id: 'invalid-id', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
           repo.countByCollections({ teamId, datasetId, collectionIds: [], tx: obTx })
-        ).rejects.toThrow(DbConfigurationError);
-      });
-    } finally {
-      await harness.close();
-    }
+        );
+      }
+    });
   });
 });
 

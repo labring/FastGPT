@@ -89,35 +89,78 @@ export abstract class RepositoryBase<
     return runTransactionalReadPair(params);
   }
 
-  protected parseRow<TSchema extends z.ZodTypeAny = TReadSchema>(
+  protected parseRow(row: unknown, customSchema?: undefined): z.output<TReadSchema>;
+  protected parseRow<TSchema extends z.ZodTypeAny>(
+    row: unknown,
+    customSchema: TSchema
+  ): z.output<TSchema>;
+  protected parseRow<TSchema extends z.ZodTypeAny>(
+    row: unknown,
+    customSchema: TSchema | undefined
+  ): z.output<TReadSchema> | z.output<TSchema>;
+  protected parseRow<TSchema extends z.ZodTypeAny>(
     row: unknown,
     customSchema?: TSchema
-  ): z.output<TSchema> {
+  ): z.output<TReadSchema> | z.output<TSchema> {
+    if (customSchema !== undefined) {
+      return parseRepoRow({
+        table: this.tableName,
+        schema: customSchema,
+        row,
+        logger: this.runtime.getLogger()
+      });
+    }
     return parseRepoRow({
       table: this.tableName,
-      schema: (customSchema ?? this.readSchema) as TSchema,
+      schema: this.readSchema,
       row,
       logger: this.runtime.getLogger()
     });
   }
 
-  protected parseNullable<TSchema extends z.ZodTypeAny = TReadSchema>(
+  protected parseNullable(row: unknown, customSchema?: undefined): z.output<TReadSchema> | null;
+  protected parseNullable<TSchema extends z.ZodTypeAny>(
+    row: unknown,
+    customSchema: TSchema
+  ): z.output<TSchema> | null;
+  protected parseNullable<TSchema extends z.ZodTypeAny>(
+    row: unknown,
+    customSchema: TSchema | undefined
+  ): z.output<TReadSchema> | z.output<TSchema> | null;
+  protected parseNullable<TSchema extends z.ZodTypeAny>(
     row: unknown,
     customSchema?: TSchema
-  ): z.output<TSchema> | null {
+  ): z.output<TReadSchema> | z.output<TSchema> | null {
     if (row === null || row === undefined) {
       return null;
     }
     return this.parseRow(row, customSchema);
   }
 
-  protected parseList<TSchema extends z.ZodTypeAny = TReadSchema>(
+  protected parseList(rows: readonly unknown[], customSchema?: undefined): z.output<TReadSchema>[];
+  protected parseList<TSchema extends z.ZodTypeAny>(
+    rows: readonly unknown[],
+    customSchema: TSchema
+  ): z.output<TSchema>[];
+  protected parseList<TSchema extends z.ZodTypeAny>(
+    rows: readonly unknown[],
+    customSchema: TSchema | undefined
+  ): Array<z.output<TReadSchema> | z.output<TSchema>>;
+  protected parseList<TSchema extends z.ZodTypeAny>(
     rows: readonly unknown[],
     customSchema?: TSchema
-  ): z.output<TSchema>[] {
+  ): Array<z.output<TReadSchema> | z.output<TSchema>> {
+    if (customSchema !== undefined) {
+      return parseRepoRows({
+        table: this.tableName,
+        schema: customSchema,
+        rows,
+        logger: this.runtime.getLogger()
+      });
+    }
     return parseRepoRows({
       table: this.tableName,
-      schema: (customSchema ?? this.readSchema) as TSchema,
+      schema: this.readSchema,
       rows,
       logger: this.runtime.getLogger()
     });

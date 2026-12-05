@@ -1,12 +1,12 @@
 import type { FilterQuery, Types } from 'mongoose';
 import {
   createEntityId,
-  EntityIdSchema,
   toUniqueEntityIds,
   type EntityId
 } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
-import { applyKeysetCursor, buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { applyKeysetCursor } from '../../../mongo/query';
 import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -31,6 +31,8 @@ import {
   type SetEvaluationErrorWriteInput
 } from '../repo.type';
 import { evaluationMongoCollection, type EvaluationMongoDoc } from './schema';
+
+const EVALUATION_ID_CURSOR_FROM_DOC_SCHEMA = EvaluationIdReadSchema.transform((doc) => doc._id);
 
 const EVALUATION_PROJECTION = {
   _id: 1,
@@ -203,7 +205,6 @@ export class MongoEvaluationRepository
       defaultLimit: DEFAULT_EVALUATION_PAGE_LIMIT,
       maxLimit: MAX_EVALUATION_PAGE_LIMIT,
       readSchema: EvaluationListItemReadSchema,
-      tx,
       readOpts
     });
   }
@@ -337,24 +338,18 @@ export class MongoEvaluationRepository
       return [];
     }
 
-    const ids: EntityId[] = [];
-    for (const chunk of this.chunkBatch(appOids)) {
-      const docs = await this.model
-        .find(
-          {
-            teamId: teamOid,
-            appId: buildEqOrInFilter(chunk)
-          },
-          EVALUATION_ID_PROJECTION,
-          readOpts
-        )
-        .lean();
-      for (const row of this.parseList(docs, EvaluationIdReadSchema)) {
-        ids.push(row._id);
-      }
-    }
+    const rows = await this.findManyByInChunks({
+      values: appOids,
+      buildFilter: (appIdFilter) => ({
+        teamId: teamOid,
+        appId: appIdFilter
+      }),
+      projection: EVALUATION_ID_PROJECTION,
+      readSchema: EvaluationIdReadSchema,
+      readOpts
+    });
 
-    return toUniqueEntityIds(ids);
+    return toUniqueEntityIds(rows.map((row) => row._id));
   }
 
   async findIdsBatchByTeamId({
@@ -374,32 +369,27 @@ export class MongoEvaluationRepository
       return { ids: [] };
     }
 
-    const safeLimit = clampQueryLimit(limit, {
-      defaultLimit: DEFAULT_EVALUATION_BATCH_LIMIT,
-      maxLimit: MAX_EVALUATION_BATCH_LIMIT
-    });
     const filter = applyKeysetCursor({
       filter: { teamId: teamOid },
       cursor: afterId !== undefined ? { id: afterId } : undefined,
       direction: 'asc'
     });
 
-    const docs = await this.model
-      .find(filter, EVALUATION_ID_PROJECTION, {
-        ...readOpts,
-        sort: { _id: 1 },
-        limit: safeLimit + 1
-      })
-      .lean();
-
-    const hasMore = docs.length > safeLimit;
-    const pageDocs = hasMore ? docs.slice(0, safeLimit) : docs;
-    const parsed = this.parseList(pageDocs, EvaluationIdReadSchema);
-    const lastRawId = EntityIdSchema.safeParse(pageDocs.at(-1)?._id);
+    const page = await this.findKeysetPage({
+      filter,
+      projection: EVALUATION_ID_PROJECTION,
+      sort: { _id: 1 },
+      limit,
+      defaultLimit: DEFAULT_EVALUATION_BATCH_LIMIT,
+      maxLimit: MAX_EVALUATION_BATCH_LIMIT,
+      cursorSchema: EVALUATION_ID_CURSOR_FROM_DOC_SCHEMA,
+      readSchema: EvaluationIdReadSchema,
+      readOpts
+    });
 
     return {
-      ids: parsed.map((row) => row._id),
-      ...(hasMore && lastRawId.success ? { nextCursor: lastRawId.data } : {})
+      ids: page.items.map((row) => row._id),
+      ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {})
     };
   }
 

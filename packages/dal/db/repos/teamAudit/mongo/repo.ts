@@ -1,5 +1,5 @@
 import { Types, type FilterQuery } from 'mongoose';
-import type z from 'zod';
+import z from 'zod';
 import {
   createEntityId,
   EntityIdSchema,
@@ -13,18 +13,13 @@ import {
   isCollectionAuditResource,
   type AuditResourceType
 } from '@fastgpt/global/support/user/audit/type';
+import { MongoRepositoryBase } from '../../../mongo/base';
 import {
   applyKeysetCursor,
   buildEqOrInFilter,
-  MAX_MONGO_INSERT_CHUNK_SIZE,
-  MongoRepositoryBase
-} from '../../../mongo/base';
-import {
-  clampQueryLimit,
-  clampQueryOffset,
-  dedupeNonEmptyStrings,
-  PersistedDateSchema
-} from '../../../parse';
+  MAX_MONGO_INSERT_CHUNK_SIZE
+} from '../../../mongo/query';
+import { clampQueryLimit, dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -53,6 +48,16 @@ import {
   type TeamAuditMongoDoc,
   type TeamAuditMongoResourceDoc
 } from './schema';
+
+const TeamAuditArchiveCursorFromDocSchema = z
+  .object({
+    _id: EntityIdSchema,
+    timestamp: PersistedDateSchema
+  })
+  .transform((doc) => ({
+    timestamp: doc.timestamp,
+    id: doc._id
+  }));
 
 const TEAM_AUDIT_PROJECTION = {
   _id: 1,
@@ -338,7 +343,6 @@ export class MongoTeamAuditRepository
       defaultLimit: DEFAULT_TEAM_AUDIT_PAGE_LIMIT,
       maxLimit: MAX_TEAM_AUDIT_PAGE_LIMIT,
       readSchema: AdminAuditLogReadSchema,
-      tx,
       readOpts
     });
   }
@@ -365,31 +369,17 @@ export class MongoTeamAuditRepository
       return { total: 0, list: [] };
     }
 
-    const safeOffset = clampQueryOffset(offset);
-    const safeLimit = clampQueryLimit(limit, {
+    return this.findOffsetPage({
+      filter,
+      projection: TEAM_AUDIT_PROJECTION,
+      sort: { timestamp: -1, _id: -1 },
+      offset,
+      limit,
       defaultLimit: DEFAULT_TEAM_AUDIT_PAGE_LIMIT,
-      maxLimit: MAX_TEAM_AUDIT_PAGE_LIMIT
+      maxLimit: MAX_TEAM_AUDIT_PAGE_LIMIT,
+      allowDiskUse: true,
+      readOpts
     });
-
-    const [total, docs] = await this.runReadPair({
-      tx,
-      runFirst: () => this.model.countDocuments(filter, readOpts),
-      runSecond: () =>
-        this.model
-          .find(filter, TEAM_AUDIT_PROJECTION, {
-            ...readOpts,
-            sort: { timestamp: -1, _id: -1 },
-            skip: safeOffset,
-            limit: safeLimit
-          })
-          .allowDiskUse(true)
-          .lean()
-    });
-
-    return {
-      total,
-      list: this.parseList(docs)
-    };
   }
 
   async countTeamLogs({
@@ -577,11 +567,6 @@ export class MongoTeamAuditRepository
       return { items: [] };
     }
 
-    const safeLimit = clampQueryLimit(limit, {
-      defaultLimit: DEFAULT_TEAM_AUDIT_ARCHIVE_LIMIT,
-      maxLimit: MAX_TEAM_AUDIT_ARCHIVE_LIMIT
-    });
-
     const baseFilter: FilterQuery<TeamAuditMongoDoc> = {
       teamId: teamOid,
       timestamp: { $lt: validCutoff }
@@ -600,43 +585,26 @@ export class MongoTeamAuditRepository
             direction: 'asc'
           });
 
-    const rawDocs = await this.model
-      .find(filter, TEAM_AUDIT_PROJECTION, {
-        ...readOpts,
-        sort: { timestamp: 1, _id: 1 },
-        limit: safeLimit + 1
-      })
-      .lean();
-
-    const hasMore = rawDocs.length > safeLimit;
-    const pageRawDocs = hasMore ? rawDocs.slice(0, safeLimit) : rawDocs;
-
-    // 游标必须基于本页最后一条原始文档构造，防止页尾存在被 Warn & Skip 剔除的脏行时游标停滞或死循环。
-    let nextCursor: TeamAuditArchiveCursor | undefined;
-    if (hasMore && pageRawDocs.length > 0) {
-      const tailRaw = pageRawDocs[pageRawDocs.length - 1];
-      const parsedTailId = EntityIdSchema.safeParse(tailRaw?._id);
-      const parsedTailTs = PersistedDateSchema.safeParse(tailRaw?.timestamp);
-      if (parsedTailId.success && parsedTailTs.success) {
-        nextCursor = {
-          timestamp: parsedTailTs.data,
-          id: parsedTailId.data
-        };
-      }
-    }
-
-    const normalizedArchiveDocs = pageRawDocs.map((doc) => ({
-      ...doc,
-      ...(doc.resources !== undefined
-        ? { resources: normalizeMongoArchiveValue(doc.resources) }
-        : {}),
-      ...(doc.metadata !== undefined ? { metadata: normalizeMongoArchiveValue(doc.metadata) } : {})
-    }));
-
-    return {
-      items: this.parseList(normalizedArchiveDocs, TeamAuditArchiveReadSchema),
-      ...(nextCursor !== undefined ? { nextCursor } : {})
-    };
+    return this.findKeysetPage({
+      filter,
+      projection: TEAM_AUDIT_PROJECTION,
+      sort: { timestamp: 1, _id: 1 },
+      limit,
+      defaultLimit: DEFAULT_TEAM_AUDIT_ARCHIVE_LIMIT,
+      maxLimit: MAX_TEAM_AUDIT_ARCHIVE_LIMIT,
+      cursorSchema: TeamAuditArchiveCursorFromDocSchema,
+      transformRaw: (doc) => ({
+        ...doc,
+        ...('resources' in doc && doc.resources !== undefined
+          ? { resources: normalizeMongoArchiveValue(doc.resources) }
+          : {}),
+        ...('metadata' in doc && doc.metadata !== undefined
+          ? { metadata: normalizeMongoArchiveValue(doc.metadata) }
+          : {})
+      }),
+      readSchema: TeamAuditArchiveReadSchema,
+      readOpts
+    });
   }
 
   async deleteByTeamAndIds({

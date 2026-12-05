@@ -16,12 +16,12 @@ import {
   assertPhase1APureOceanBaseFailClosed,
   captureAndExplainMongoQuery,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   getCurrentMongoServerTime,
   getMongoServerTime,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { OpsPerfEventRepoToken } from '@fastgpt/dal/db/repos/opsPerfEvent/repo';
 import { CreateOpsPerfEventWriteSchema } from '@fastgpt/dal/db/repos/opsPerfEvent/repo.type';
@@ -1024,70 +1024,62 @@ describe('OpsPerfEventRepository separate log database, legacy index upgrade, ex
   it.each(['shared', 'separate'] as const)(
     'routes to fallbackMongo in OceanBase hybrid mode (%s), runs { dialect: "mongo", datasource: "log" } tx, and rejects OceanBase DbSession',
     async (logMode) => {
-      const harness = await createHybridOceanBaseMongoTestHarness({
+      await runPhase1AHybridVerification({
         collections: logMode === 'shared' ? [opsPerfEventMongoCollection] : [],
         logCollections: logMode === 'separate' ? [opsPerfEventMongoCollection] : [],
         logMode,
-        oceanBaseTransactionRunner: async ({ execute }) => execute({ fakeOceanBaseTx: true })
-      });
+        datasource: 'log',
+        verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+          const repo = injectRepo(OpsPerfEventRepoToken);
+          const now = await getCurrentMongoServerTime(opsPerfEventMongoCollection);
+          const eventItem = {
+            domain: 'dataset.embedding' as const,
+            createTime: now,
+            expireAt: createFutureExpireAt(now),
+            reason: 'error' as const,
+            status: 'error' as const,
+            totalMs: 75,
+            dims: { model: `hybrid_${logMode}` },
+            stages: {},
+            detail: {}
+          };
 
-      try {
-        const repo = injectRepo(OpsPerfEventRepoToken);
-        const now = await getCurrentMongoServerTime(opsPerfEventMongoCollection);
-        const eventItem = {
-          domain: 'dataset.embedding' as const,
-          createTime: now,
-          expireAt: createFutureExpireAt(now),
-          reason: 'error' as const,
-          status: 'error' as const,
-          totalMs: 75,
-          dims: { model: `hybrid_${logMode}` },
-          stages: {},
-          detail: {}
-        };
-
-        await runInTransaction(
-          async (mongoLogTx) => repo.insertManyUnordered({ items: [eventItem], tx: mongoLogTx }),
-          { dialect: 'mongo', datasource: 'log' }
-        );
-        const committed = await repo.findPage({
-          domain: 'dataset.embedding',
-          startTime: now
-        });
-        expect(committed.total).toBe(1);
-        expect(committed.list[0]?.dims.model).toBe(`hybrid_${logMode}`);
-
-        await expect(
-          runInTransaction(
-            async (mongoLogTx) => {
-              await repo.insertManyUnordered({
-                items: [{ ...eventItem, createTime: new Date(now.getTime() + 1000) }],
-                tx: mongoLogTx
-              });
-              throw new Error('simulated hybrid event tx failure');
-            },
+          await runInTransaction(
+            async (mongoLogTx) => repo.insertManyUnordered({ items: [eventItem], tx: mongoLogTx }),
             { dialect: 'mongo', datasource: 'log' }
-          )
-        ).rejects.toThrow('simulated hybrid event tx failure');
-        expect((await repo.findPage({ domain: 'dataset.embedding', startTime: now })).total).toBe(
-          1
-        );
+          );
+          expect(getOceanBaseTxCalls()).toBe(0);
+          const committed = await repo.findPage({
+            domain: 'dataset.embedding',
+            startTime: now
+          });
+          expect(committed.total).toBe(1);
+          expect(committed.list[0]?.dims.model).toBe(`hybrid_${logMode}`);
 
-        await runInTransaction(
-          async (obTx) => {
-            expect(obTx.dialect).toBe('oceanbase');
-            await expect(repo.insertManyUnordered({ items: [], tx: obTx })).rejects.toThrow(
-              /DbSession dialect mismatch/
-            );
-            await expect(
-              repo.findPage({ domain: 'dataset.embedding', startTime: now, tx: obTx })
-            ).rejects.toThrow(/DbSession dialect mismatch/);
-          },
-          { datasource: 'log' }
-        );
-      } finally {
-        await harness.close();
-      }
+          await expect(
+            runInTransaction(
+              async (mongoLogTx) => {
+                await repo.insertManyUnordered({
+                  items: [{ ...eventItem, createTime: new Date(now.getTime() + 1000) }],
+                  tx: mongoLogTx
+                });
+                throw new Error('simulated hybrid event tx failure');
+              },
+              { dialect: 'mongo', datasource: 'log' }
+            )
+          ).rejects.toThrow('simulated hybrid event tx failure');
+          expect((await repo.findPage({ domain: 'dataset.embedding', startTime: now })).total).toBe(
+            1
+          );
+
+          await assertRejectsOceanBaseTx((obTx) =>
+            repo.insertManyUnordered({ items: [], tx: obTx })
+          );
+          await assertRejectsOceanBaseTx((obTx) =>
+            repo.findPage({ domain: 'dataset.embedding', startTime: now, tx: obTx })
+          );
+        }
+      });
     }
   );
 });

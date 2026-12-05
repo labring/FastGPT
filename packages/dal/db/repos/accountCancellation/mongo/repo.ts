@@ -3,7 +3,7 @@ import {
   AccountCancellationStatus,
   accountCancellationActiveStatuses
 } from '@fastgpt/global/support/user/account/cancellation/constants';
-import { buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -103,21 +103,15 @@ export class MongoAccountCancellationRepository
       return [];
     }
 
-    const items: AccountCancellationDTO[] = [];
-    for (const chunk of this.chunkBatch(validUserOids)) {
-      const docs = await this.model
-        .find(
-          {
-            userId: buildEqOrInFilter(chunk),
-            status: { $in: [...accountCancellationActiveStatuses] }
-          },
-          ACCOUNT_CANCELLATION_PROJECTION,
-          readOpts
-        )
-        .lean();
-      items.push(...this.parseList(docs));
-    }
-    return items;
+    return this.findManyByInChunks({
+      values: validUserOids,
+      buildFilter: (userIdFilter) => ({
+        userId: userIdFilter,
+        status: { $in: [...accountCancellationActiveStatuses] }
+      }),
+      projection: ACCOUNT_CANCELLATION_PROJECTION,
+      readOpts
+    });
   }
 
   async create({

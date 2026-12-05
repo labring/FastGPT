@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -15,12 +13,12 @@ import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   getMongoServerTime,
   isMongoIndexScanStage,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { LLMRequestRecordRepoToken } from '@fastgpt/dal/db/repos/llmRequestRecord/repo';
 import {
@@ -36,19 +34,6 @@ const createFutureExpiredTime = (baseTime: Date = new Date(), offsetHours = 24):
 describe('LLMRequestRecordRepository Phase 1A dialect, schema purity & contract backend guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
-  });
-
-  it('keeps repo.type.ts 100% database-driver independent', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/llmRequestRecord/repo.type.ts'
-    );
-    const source = fs.readFileSync(repoTypePath, 'utf8');
-
-    expect(source).not.toMatch(
-      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
-    );
-    expect(source).not.toMatch(/\$set|\$setOnInsert|\$in/);
   });
 
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', () => {
@@ -820,115 +805,107 @@ describe('LLMRequestRecordRepository separate log database, legacy index upgrade
   it.each(['shared', 'separate'] as const)(
     'routes to fallbackMongo in OceanBase hybrid mode (%s), runs { dialect: "mongo", datasource: "log" } tx, and rejects OceanBase DbSession',
     async (logMode) => {
-      const harness = await createHybridOceanBaseMongoTestHarness({
+      await runPhase1AHybridVerification({
         collections: logMode === 'shared' ? [llmRequestRecordMongoCollection] : [],
         logCollections: logMode === 'separate' ? [llmRequestRecordMongoCollection] : [],
         logMode,
-        oceanBaseTransactionRunner: async ({ execute }) => execute({ fakeOceanBaseTx: true })
-      });
+        datasource: 'log',
+        verify: async ({ harness, getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+          const repo = injectRepo(LLMRequestRecordRepoToken);
+          const teamId = createEntityId();
+          const expiredAt = createFutureExpiredTime();
 
-      try {
-        const repo = injectRepo(LLMRequestRecordRepoToken);
-        const teamId = createEntityId();
-        const expiredAt = createFutureExpiredTime();
-
-        // 1. 混合模式下显式 { dialect: 'mongo', datasource: 'log' } 事务支持提交与回滚
-        await runInTransaction(
-          async (mongoLogTx) =>
-            repo.create({
-              data: {
-                teamId,
-                requestId: `hybrid_${logMode}_commit`,
-                body: { mode: logMode },
-                response: { ok: true },
-                expiredTime: expiredAt
-              },
-              tx: mongoLogTx
-            }),
-          { dialect: 'mongo', datasource: 'log' }
-        );
-        expect(
-          (
-            await repo.findByTeamAndRequestId({
-              teamId,
-              requestId: `hybrid_${logMode}_commit`
-            })
-          )?.requestId
-        ).toBe(`hybrid_${logMode}_commit`);
-
-        if (logMode === 'separate') {
-          const mainCols = await harness.client.connection
-            .db!.listCollections({ name: LLMRequestRecordCollectionName })
-            .toArray();
-          expect(mainCols).toEqual([]);
-          expect(
-            await harness
-              .logClient!.connection.db!.collection(LLMRequestRecordCollectionName)
-              .findOne({ requestId: `hybrid_${logMode}_commit` })
-          ).not.toBeNull();
-        }
-
-        await expect(
-          runInTransaction(
-            async (mongoLogTx) => {
-              await repo.create({
-                data: {
-                  teamId,
-                  requestId: `hybrid_${logMode}_rollback`,
-                  body: { mode: logMode },
-                  response: { ok: false },
-                  expiredTime: expiredAt
-                },
-                tx: mongoLogTx
-              });
-              throw new Error('simulated hybrid log tx failure');
-            },
-            { dialect: 'mongo', datasource: 'log' }
-          )
-        ).rejects.toThrow('simulated hybrid log tx failure');
-        expect(
-          await repo.findByTeamAndRequestId({
-            teamId,
-            requestId: `hybrid_${logMode}_rollback`
-          })
-        ).toBeNull();
-
-        // 2. 向 Mongo-only log 仓储传入 OceanBase DbSession（由真实 runInTransaction 产生）必须 fail-closed 拒绝
-        await runInTransaction(
-          async (obTx) => {
-            expect(obTx.dialect).toBe('oceanbase');
-            await expect(
+          // 1. 混合模式下显式 { dialect: 'mongo', datasource: 'log' } 事务支持提交与回滚
+          await runInTransaction(
+            async (mongoLogTx) =>
               repo.create({
                 data: {
                   teamId,
-                  requestId: 'hybrid_ob_session_rejected',
-                  body: {},
-                  response: {},
+                  requestId: `hybrid_${logMode}_commit`,
+                  body: { mode: logMode },
+                  response: { ok: true },
                   expiredTime: expiredAt
                 },
-                tx: obTx
-              })
-            ).rejects.toThrow(/DbSession dialect mismatch/);
-            await expect(
-              repo.findByTeamAndRequestId({
+                tx: mongoLogTx
+              }),
+            { dialect: 'mongo', datasource: 'log' }
+          );
+          expect(getOceanBaseTxCalls()).toBe(0);
+          expect(
+            (
+              await repo.findByTeamAndRequestId({
                 teamId,
-                requestId: `hybrid_${logMode}_commit`,
-                tx: obTx
+                requestId: `hybrid_${logMode}_commit`
               })
-            ).rejects.toThrow(/DbSession dialect mismatch/);
-            await expect(
-              repo.findByTeamAndRequestIds({
+            )?.requestId
+          ).toBe(`hybrid_${logMode}_commit`);
+
+          if (logMode === 'separate') {
+            const mainCols = await harness.client.connection
+              .db!.listCollections({ name: LLMRequestRecordCollectionName })
+              .toArray();
+            expect(mainCols).toEqual([]);
+            expect(
+              await harness
+                .logClient!.connection.db!.collection(LLMRequestRecordCollectionName)
+                .findOne({ requestId: `hybrid_${logMode}_commit` })
+            ).not.toBeNull();
+          }
+
+          await expect(
+            runInTransaction(
+              async (mongoLogTx) => {
+                await repo.create({
+                  data: {
+                    teamId,
+                    requestId: `hybrid_${logMode}_rollback`,
+                    body: { mode: logMode },
+                    response: { ok: false },
+                    expiredTime: expiredAt
+                  },
+                  tx: mongoLogTx
+                });
+                throw new Error('simulated hybrid log tx failure');
+              },
+              { dialect: 'mongo', datasource: 'log' }
+            )
+          ).rejects.toThrow('simulated hybrid log tx failure');
+          expect(
+            await repo.findByTeamAndRequestId({
+              teamId,
+              requestId: `hybrid_${logMode}_rollback`
+            })
+          ).toBeNull();
+
+          // 2. 向 Mongo-only log 仓储传入 OceanBase DbSession（由真实 runInTransaction 产生）必须 fail-closed 拒绝
+          await assertRejectsOceanBaseTx((obTx) =>
+            repo.create({
+              data: {
                 teamId,
-                requestIds: [],
-                tx: obTx
-              })
-            ).rejects.toThrow(/DbSession dialect mismatch/);
-          },
-          { datasource: 'log' }
-        );
-      } finally {
-        await harness.close();
-      }
+                requestId: 'hybrid_ob_session_rejected',
+                body: {},
+                response: {},
+                expiredTime: expiredAt
+              },
+              tx: obTx
+            })
+          );
+          await assertRejectsOceanBaseTx((obTx) =>
+            repo.findByTeamAndRequestId({
+              teamId,
+              requestId: `hybrid_${logMode}_commit`,
+              tx: obTx
+            })
+          );
+          await assertRejectsOceanBaseTx((obTx) =>
+            repo.findByTeamAndRequestIds({
+              teamId,
+              requestIds: [],
+              tx: obTx
+            })
+          );
+        }
+      });
     }
   );
 });

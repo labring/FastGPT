@@ -31,7 +31,7 @@ sources:
   - "packages/service/support/user/team/delete/processor.ts"
   - "packages/service/support/user/team/transfer.ts"
   - "packages/service/support/openapi/mongo/apiKeyTransfer.ts"
-  - "packages/service/support/user/audit/schema.ts"
+  - "packages/dal/db/repos/teamAudit/mongo/schema.ts"
 routes:
   - "DELETE /api/proApi/support/user/team/member/delete"
   - "DELETE /api/proApi/support/user/team/member/leave"

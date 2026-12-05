@@ -37,7 +37,7 @@ sources:
   - "packages/service/support/openapi/auth.ts"
   - "packages/service/support/outLink/runtime/service.ts"
   - "packages/service/support/outLink/schema.ts"
-  - "packages/service/support/mcp/schema.ts"
+  - "packages/dal/db/repos/mcpKey/mongo/schema.ts"
   - "projects/app/src/service/support/mcp/utils.ts"
   - "packages/global/openapi/support/mcpServer/api.ts"
   - "packages/global/openapi/core/chat/completion/api.ts"

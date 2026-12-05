@@ -1,5 +1,4 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import type { RepoToken } from './container';
 import {
   DbConfigurationError,
   DbTransactionConflictError,
@@ -8,7 +7,7 @@ import {
   isDbTransientConflictError
 } from './errors';
 import { getConfiguredDbRuntime, getDbLogger, getDbRuntime } from './runtime';
-import type { DbDatasource, DbDialect, DbSession } from './types';
+import type { DbDatasource, DbDialect, DbSession, DialectAwareRepoToken } from './types';
 
 export const DEFAULT_TRANSACTION_TIMEOUT_MS = 60_000;
 export const DEFAULT_MAX_CONFLICT_RETRIES = 3;
@@ -194,7 +193,7 @@ export const unwrapNativeDbSession = <TNative = unknown>(
  * - 若主方言为 `oceanbase` 且全部 Token 均为 Mongo 专用仓储，当伴生 `fallbackMongo` 已配置时自动路由 `'mongo'`；
  * - 若同一事务混用已切 OceanBase 的双引擎仓储与尚未迁移的 Mongo 专用仓储，立即 fail-closed 抛配置异常。
  */
-export const resolveTransactionDialect = (repos: readonly RepoToken<any>[]): DbDialect => {
+export const resolveTransactionDialect = (repos: readonly DialectAwareRepoToken[]): DbDialect => {
   const primary = getDbRuntime();
   if (repos.length === 0 || primary.dialect === 'mongo') {
     return primary.dialect;
@@ -233,7 +232,7 @@ export type RunInTransactionOptions = {
    * 声明本次事务涉及的领域仓储 Token，由 DAL 根据当前运行时方言与 Token 双实现状态自动推导方言；
    * 禁止与 `dialect` 同时传入不一致值。
    */
-  repos?: readonly RepoToken<any>[];
+  repos?: readonly DialectAwareRepoToken[];
   maxConflictRetries?: number;
   timeoutMs?: number;
   /** 可选冲突重试退避基准毫秒数（OceanBase 冲突重试默认 10ms 指数抖动退避，避免锁活锁）。 */

@@ -3,19 +3,15 @@ import type { RedisOptions } from 'ioredis';
 import { parseRedisConnectionConfig, type RedisEndpoint } from './config';
 import { getConnectionOptions, getInitialConnectionState } from './policy';
 import { runWithTimeout } from './timeout';
-import type { RedisRuntimeLogger, RedisRuntimeMetrics } from '../types';
+import type {
+  RedisClient,
+  RedisConnectionRole,
+  RedisConnectionState,
+  RedisRuntimeLogger,
+  RedisRuntimeMetrics
+} from '../types';
 
 export type { RedisRuntimeLogger } from '../types';
-
-export type RedisClient = Redis;
-export type RedisConnectionRole = 'command' | 'blocking' | 'queue' | 'worker' | 'subscriber';
-export type RedisConnectionState =
-  | 'connecting'
-  | 'connected'
-  | 'ready'
-  | 'reconnecting'
-  | 'closed'
-  | 'ended';
 
 export type RedisConnectionSnapshot = {
   id: number;

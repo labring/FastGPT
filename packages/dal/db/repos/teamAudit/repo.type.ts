@@ -12,7 +12,7 @@ import {
   type AuditResourceType
 } from '@fastgpt/global/support/user/audit/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
-import type { DbSession } from '../../types';
+import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /** 团队操作日志分页查询默认每页条数。 */
 export const DEFAULT_TEAM_AUDIT_PAGE_LIMIT = 20;
@@ -148,69 +148,58 @@ export type TeamAuditFilterParams = {
 };
 
 export type TeamAuditRepository = {
-  create: (params: { data: CreateTeamAuditWriteInput; tx?: DbSession }) => Promise<TeamAuditDTO>;
-  insertMany: (params: {
-    items: readonly CreateTeamAuditWriteInput[];
-    tx?: DbSession;
-  }) => Promise<void>;
-  deleteByTeam: (params: { teamId: string; tx?: DbSession }) => Promise<number>;
-  findAdminPage: (params: {
-    tmbIds?: readonly string[];
-    events?: readonly AdminAuditEventEnum[];
-    offset?: number;
-    limit?: number;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }) => Promise<{ total: number; list: AdminAuditLogDTO[] }>;
+  create: (params: { data: CreateTeamAuditWriteInput } & DbWriteOptions) => Promise<TeamAuditDTO>;
+  insertMany: (
+    params: { items: readonly CreateTeamAuditWriteInput[] } & DbWriteOptions
+  ) => Promise<void>;
+  deleteByTeam: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
+  findAdminPage: (
+    params: {
+      tmbIds?: readonly string[];
+      events?: readonly AdminAuditEventEnum[];
+      offset?: number;
+      limit?: number;
+    } & DbReadOptions
+  ) => Promise<{ total: number; list: AdminAuditLogDTO[] }>;
   findTeamPage: (
     params: TeamAuditFilterParams & {
       offset?: number;
       limit?: number;
-      tx?: DbSession;
-      useReadReplica?: boolean;
-    }
+    } & DbReadOptions
   ) => Promise<{ total: number; list: TeamAuditDTO[] }>;
-  countTeamLogs: (
-    params: TeamAuditFilterParams & {
-      tx?: DbSession;
-      useReadReplica?: boolean;
-    }
-  ) => Promise<number>;
+  countTeamLogs: (params: TeamAuditFilterParams & DbReadOptions) => Promise<number>;
   findTeamLogIds: (
     params: TeamAuditFilterParams & {
       limit?: number;
-      tx?: DbSession;
-      useReadReplica?: boolean;
-    }
+    } & DbReadOptions
   ) => Promise<string[]>;
-  findTeamLogsByIds: (params: {
-    teamId: string;
-    ids: readonly string[];
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }) => Promise<TeamAuditDTO[]>;
-  findDistinctTeamIdsAtOrBefore: (params: {
-    cutoffDate: Date;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }) => Promise<string[]>;
-  existsByTeamBefore: (params: {
-    teamId: string;
-    cutoffDate: Date;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }) => Promise<boolean>;
-  findTeamArchivePage: (params: {
-    teamId: string;
-    cutoffDate: Date;
-    cursor?: TeamAuditArchiveCursor;
-    limit?: number;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }) => Promise<{ items: TeamAuditArchiveDTO[]; nextCursor?: TeamAuditArchiveCursor }>;
-  deleteByTeamAndIds: (params: {
-    teamId: string;
-    ids: readonly string[];
-    tx?: DbSession;
-  }) => Promise<number>;
+  findTeamLogsByIds: (
+    params: {
+      teamId: string;
+      ids: readonly string[];
+    } & DbReadOptions
+  ) => Promise<TeamAuditDTO[]>;
+  findDistinctTeamIdsAtOrBefore: (
+    params: { cutoffDate: Date } & DbReadOptions
+  ) => Promise<string[]>;
+  existsByTeamBefore: (
+    params: {
+      teamId: string;
+      cutoffDate: Date;
+    } & DbReadOptions
+  ) => Promise<boolean>;
+  findTeamArchivePage: (
+    params: {
+      teamId: string;
+      cutoffDate: Date;
+      cursor?: TeamAuditArchiveCursor;
+      limit?: number;
+    } & DbReadOptions
+  ) => Promise<{ items: TeamAuditArchiveDTO[]; nextCursor?: TeamAuditArchiveCursor }>;
+  deleteByTeamAndIds: (
+    params: {
+      teamId: string;
+      ids: readonly string[];
+    } & DbWriteOptions
+  ) => Promise<number>;
 };

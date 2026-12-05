@@ -136,8 +136,8 @@ const noPrivateDalRepoImportsRule = {
 };
 
 /**
- * 复用 `contractPurity.mjs` 的单一 TypeScript AST 校验器，在 ESLint 实时拦截
- * DAL 契约文件（`repo.type.ts` / `_shared/*.ts`）中的驱动包导入、驱动类型标识符、Mongo `$` 操作符与 `z.coerce.date()`。
+ * 复用 `contractPurity.mjs` 的单一 TypeScript AST 校验器，在 ESLint / IDE 实时拦截
+ * DAL 契约文件（`repo.type.ts` / `_shared/*.ts`）中的驱动包导入、驱动类型标识符与 Mongo `$` 操作符。
  *
  * @type {import('eslint').Rule.RuleModule}
  */

@@ -5,7 +5,6 @@ import {
   toUniqueEntityIds
 } from '@fastgpt/global/common/string/entityId';
 import { DbRecordCorruptedError } from './errors';
-import { getDbLogger } from './runtime';
 import type { DbLogger } from './types';
 
 /**
@@ -151,8 +150,8 @@ const extractRecordId = (rawRow: unknown): string => {
 };
 
 /**
- * 单条数据库记录出口校验与归一化（Fail-Fast 策略）。
- * 校验失败时记录错误日志并抛出 `DbRecordCorruptedError`，阻断脏数据进入核心业务。
+ * 单条数据库记录出口校验与归一化（Fail-Fast 策略，L0 零运行时单例依赖）。
+ * 由 `RepositoryBase` 显式注入 `this.runtime.getLogger()`；直接调用且未传 `logger` 时仅抛出 `DbRecordCorruptedError`。
  */
 export const parseRepoRow = <TSchema extends z.ZodTypeAny>({
   table,
@@ -171,8 +170,7 @@ export const parseRepoRow = <TSchema extends z.ZodTypeAny>({
   }
 
   const recordId = extractRecordId(row);
-  const activeLogger = logger ?? getDbLogger();
-  activeLogger.error('Repository single row failed schema validation', {
+  logger?.error('Repository single row failed schema validation', {
     table,
     recordId,
     issues: parsed.error.issues
@@ -187,7 +185,7 @@ export const parseRepoRow = <TSchema extends z.ZodTypeAny>({
 };
 
 /**
- * 列表/批量数据库记录出口校验与脏数据隔离降级（Warn & Skip 策略）。
+ * 列表/批量数据库记录出口校验与脏数据隔离降级（Warn & Skip 策略，L0 零运行时单例依赖）。
  * 单趟逐行校验并隔离历史脏数据，避免先跑整批数组校验失败后再二次全量解析。
  */
 export const parseRepoRows = <TSchema extends z.ZodTypeAny>({
@@ -205,7 +203,6 @@ export const parseRepoRows = <TSchema extends z.ZodTypeAny>({
     return [];
   }
 
-  let activeLogger: Pick<DbLogger, 'error'> | undefined;
   const validRows: z.output<TSchema>[] = [];
 
   for (const rawRow of rows) {
@@ -216,8 +213,7 @@ export const parseRepoRows = <TSchema extends z.ZodTypeAny>({
     }
 
     const recordId = extractRecordId(rawRow);
-    activeLogger ??= logger ?? getDbLogger();
-    activeLogger.error('Repository row failed schema validation, skipping corrupted record', {
+    logger?.error('Repository row failed schema validation, skipping corrupted record', {
       table,
       recordId,
       issues: parsed.error.issues
