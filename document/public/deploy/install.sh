@@ -583,11 +583,11 @@ configure_fe_domain() {
         else
             sed -i "s|^x-fe-domain: &x-fe-domain.*|x-fe-domain: \\&x-fe-domain '$escaped_domain'|g" docker-compose.yml
         fi
-    elif LC_ALL=C grep -qE '^[[:space:]]*"publicUrl":[[:space:]]*"' docker-compose.yml; then
+    elif LC_ALL=C grep -qE '"publicUrl"[[:space:]]*:[[:space:]]*"' docker-compose.yml; then
         if [[ "$OSTYPE" == "darwin"* ]]; then
-            sed -i '' "s|\"publicUrl\":[[:space:]]*\"[^\"]*\"|\"publicUrl\": \"$escaped_domain\"|g" docker-compose.yml
+            sed -i '' "s|\"publicUrl\"[[:space:]]*:[[:space:]]*\"[^\"]*\"|\"publicUrl\": \"$escaped_domain\"|g" docker-compose.yml
         else
-            sed -i "s|\"publicUrl\":[[:space:]]*\"[^\"]*\"|\"publicUrl\": \"$escaped_domain\"|g" docker-compose.yml
+            sed -i "s|\"publicUrl\"[[:space:]]*:[[:space:]]*\"[^\"]*\"|\"publicUrl\": \"$escaped_domain\"|g" docker-compose.yml
         fi
     elif [[ "$OSTYPE" == "darwin"* ]]; then
         sed -i '' "s|^\([[:space:]]*FE_DOMAIN:\).*|\1 $escaped_domain|g" docker-compose.yml
@@ -612,13 +612,13 @@ configure_sandbox_proxy_urls() {
             sed -i "s|^x-agent-sandbox-proxy-url: &x-agent-sandbox-proxy-url.*|x-agent-sandbox-proxy-url: \\&x-agent-sandbox-proxy-url '$escaped_proxy'|g" docker-compose.yml
             sed -i "s|^x-agent-sandbox-preview-proxy-url: &x-agent-sandbox-preview-proxy-url.*|x-agent-sandbox-preview-proxy-url: \\&x-agent-sandbox-preview-proxy-url '$escaped_preview'|g" docker-compose.yml
         fi
-    elif LC_ALL=C grep -qE '^[[:space:]]*"wsUrl":[[:space:]]*"' docker-compose.yml; then
+    elif LC_ALL=C grep -qE '"wsUrl"[[:space:]]*:[[:space:]]*"' docker-compose.yml; then
         if [[ "$OSTYPE" == "darwin"* ]]; then
-            sed -i '' "s|\"wsUrl\":[[:space:]]*\"[^\"]*\"|\"wsUrl\": \"$escaped_proxy\"|g" docker-compose.yml
-            sed -i '' "s|\"previewUrl\":[[:space:]]*\"[^\"]*\"|\"previewUrl\": \"$escaped_preview\"|g" docker-compose.yml
+            sed -i '' "s|\"wsUrl\"[[:space:]]*:[[:space:]]*\"[^\"]*\"|\"wsUrl\": \"$escaped_proxy\"|g" docker-compose.yml
+            sed -i '' "s|\"previewUrl\"[[:space:]]*:[[:space:]]*\"[^\"]*\"|\"previewUrl\": \"$escaped_preview\"|g" docker-compose.yml
         else
-            sed -i "s|\"wsUrl\":[[:space:]]*\"[^\"]*\"|\"wsUrl\": \"$escaped_proxy\"|g" docker-compose.yml
-            sed -i "s|\"previewUrl\":[[:space:]]*\"[^\"]*\"|\"previewUrl\": \"$escaped_preview\"|g" docker-compose.yml
+            sed -i "s|\"wsUrl\"[[:space:]]*:[[:space:]]*\"[^\"]*\"|\"wsUrl\": \"$escaped_proxy\"|g" docker-compose.yml
+            sed -i "s|\"previewUrl\"[[:space:]]*:[[:space:]]*\"[^\"]*\"|\"previewUrl\": \"$escaped_preview\"|g" docker-compose.yml
         fi
     elif [[ "$OSTYPE" == "darwin"* ]]; then
         sed -i '' "s|^\([[:space:]]*AGENT_SANDBOX_PREVIEW_PROXY_URL:\).*|\1 $escaped_preview|g" docker-compose.yml
@@ -919,12 +919,12 @@ randomize_compose_credentials() {
     replace_text "AES256_SECRET_KEY: fastgptsecret" "AES256_SECRET_KEY: $aes256_secret_key"
     replace_text "INVOKE_TOKEN_SECRET: fastgpt_invoke_token_secret_32_chars_min" "INVOKE_TOKEN_SECRET: $invoke_token_secret"
 
-    # v4.18+ 内嵌的 defaultConfig.json 与 opensandbox-config 中的子服务密钥同步随机化。
-    replace_text '"token": "codesandbox"' "\"token\": \"$code_sandbox_token\""
-    replace_text '"volumeManagerToken": "vmtoken"' "\"volumeManagerToken\": \"$volume_manager_token\""
-    replace_text '"secret": "default_fastgpt_agent_sandbox_proxy_secret"' "\"secret\": \"$agent_proxy_secret\""
-    replace_text 'api_key = "fastgpt-opensandbox-api-key"' "api_key = \"$opensandbox_api_key\""
-    replace_text '"apiKey": "fastgpt-opensandbox-api-key"' "\"apiKey\": \"$opensandbox_api_key\""
+    # v4.18+ 内嵌的 defaultConfig.json 与 opensandbox-config 中的子服务密钥同步随机化（兼容标准与压缩 JSON 排版）。
+    replace_text '"token"[[:space:]]*:[[:space:]]*"codesandbox"' "\"token\": \"$code_sandbox_token\""
+    replace_text '"volumeManagerToken"[[:space:]]*:[[:space:]]*"vmtoken"' "\"volumeManagerToken\": \"$volume_manager_token\""
+    replace_text '"secret"[[:space:]]*:[[:space:]]*"default_fastgpt_agent_sandbox_proxy_secret"' "\"secret\": \"$agent_proxy_secret\""
+    replace_text 'api_key[[:space:]]*=[[:space:]]*"fastgpt-opensandbox-api-key"' "api_key = \"$opensandbox_api_key\""
+    replace_text '"apiKey"[[:space:]]*:[[:space:]]*"fastgpt-opensandbox-api-key"' "\"apiKey\": \"$opensandbox_api_key\""
     replace_text "AGENT_SANDBOX_OPENSANDBOX_API_KEY: fastgpt-opensandbox-api-key" "AGENT_SANDBOX_OPENSANDBOX_API_KEY: $opensandbox_api_key"
 
     # MongoDB 主库与 plugin 独立库使用同一个 Mongo root 密码。
