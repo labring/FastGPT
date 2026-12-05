@@ -331,24 +331,13 @@ export const unwrapMongoSession = (
     ...(datasource !== undefined ? { datasource } : {})
   });
 
-const isMongoTimeoutError = (error: unknown, depth = 0): boolean => {
-  if (depth > 3 || error === null || error === undefined || typeof error !== 'object') {
-    return false;
-  }
-  const record = error as { name?: unknown; code?: unknown; codeName?: unknown; cause?: unknown };
-  if (
-    record.name === 'MongoOperationTimeoutError' ||
-    record.code === 50 ||
-    record.codeName === 'MaxTimeMSExpired'
-  ) {
-    return true;
-  }
-  return (
-    record.cause !== undefined &&
-    record.cause !== error &&
-    isMongoTimeoutError(record.cause, depth + 1)
+const isMongoTimeoutError = (error: unknown): boolean =>
+  collectMongoErrorChain(error).some(
+    (node) =>
+      ('name' in node && node.name === 'MongoOperationTimeoutError') ||
+      ('code' in node && node.code === 50) ||
+      ('codeName' in node && node.codeName === 'MaxTimeMSExpired')
   );
-};
 
 /** 构建基于 Mongoose 连接的 `DbTransactionRunner`，供应用启动入口注入 `configureDbRuntime`。 */
 export const createMongoTransactionRunner = ({
