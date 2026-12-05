@@ -59,16 +59,25 @@ const createTrack = ({ event, data }: { event: TrackEnum; data: Record<string, a
   });
 };
 
+type CountTrackEntry =
+  | {
+      event: typeof TrackEnum.workflowBuilderClick;
+      key: string;
+      data: { createTime: Date };
+    }
+  | {
+      event: typeof TrackEnum.datasetSearch;
+      key: string;
+      data: { teamId: string; datasetId: string };
+    }
+  | {
+      event: typeof TrackEnum.teamChatQPM;
+      key: string;
+      data: { teamId: string };
+    };
+
 // Run times
-const pushCountTrack = ({
-  event,
-  key,
-  data
-}: {
-  event: TrackEnum;
-  key: string;
-  data: Record<string, any>;
-}) => {
+const pushCountTrack = ({ event, key, data }: CountTrackEntry) => {
   if (!isProVersion()) return;
   logger.debug('Enqueue track counter event', {
     event,
@@ -190,25 +199,29 @@ export const pushTrack = {
     });
   },
   datasetSearch: (data: { teamId: string; datasetIds: string[] }) => {
-    if (!data.teamId) return;
-    data.datasetIds.forEach((datasetId) => {
+    const teamId = data.teamId.trim();
+    if (!teamId) return;
+    data.datasetIds.forEach((rawDatasetId) => {
+      const datasetId = rawDatasetId.trim();
+      if (!datasetId) return;
       pushCountTrack({
         event: TrackEnum.datasetSearch,
         key: `${TrackEnum.datasetSearch}_${datasetId}`,
         data: {
-          teamId: data.teamId,
+          teamId,
           datasetId
         }
       });
     });
   },
   teamChatQPM: (data: { teamId: string }) => {
-    if (!data.teamId) return;
+    const teamId = data.teamId.trim();
+    if (!teamId) return;
     pushCountTrack({
       event: TrackEnum.teamChatQPM,
-      key: `${TrackEnum.teamChatQPM}_${data.teamId}`,
+      key: `${TrackEnum.teamChatQPM}_${teamId}`,
       data: {
-        teamId: data.teamId
+        teamId
       }
     });
   },

@@ -423,12 +423,18 @@ server.listen(0, '127.0.0.1', () => {
     expect(processRef.exit).toHaveBeenCalledWith(0);
   });
 
-  it('keeps pure OceanBase mode without fallbackMongo when MONGODB_URI is not explicitly set', async () => {
+  it('keeps pure OceanBase mode without fallbackMongo when MONGODB_URI is not explicitly set, and fails fast atomically when requireLegacyMongo is true', async () => {
     vi.stubEnv('DB_DIALECT', 'oceanbase');
     vi.stubEnv('OCEANBASE_DB_URI', 'mysql://root@127.0.0.1:2881/fastgpt');
     vi.stubEnv('MONGODB_URI', '');
 
-    const { configureDalRuntime, getConfiguredDbRuntime } = await loadDalRuntime();
+    const { configureDalRuntime, getConfiguredDbRuntime, DbConfigurationError } =
+      await loadDalRuntime();
+
+    expect(() => configureDalRuntime({ requireLegacyMongo: true })).toThrow(DbConfigurationError);
+    // 门禁失败时不得残留半装配的全局 OceanBase Runtime
+    expect(getConfiguredDbRuntime()).toBeUndefined();
+
     const runtime = configureDalRuntime();
     expect(runtime.dialect).toBe('oceanbase');
     expect(getConfiguredDbRuntime('oceanbase')).toBe(runtime);

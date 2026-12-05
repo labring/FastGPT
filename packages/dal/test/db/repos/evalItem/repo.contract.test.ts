@@ -279,6 +279,21 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
         expect(exportedIds).toEqual([idDone2, idDone1, idQueue, idEval, idErr]);
 
         // 6. getStatsByEvalIds 批量统计
+        const corruptedId = createEntityId();
+        await ctx.insertRawRow({
+          table: EvalItemCollectionName,
+          row: {
+            _id: new Types.ObjectId(corruptedId),
+            evalId: new Types.ObjectId(evalId2),
+            question: 12345,
+            expectedResponse: null
+          }
+        });
+        expect(await repo.findEvalIdById({ id: corruptedId })).toBe(evalId2);
+        expect(await repo.findEvalIdById({ id: 'invalid-id' })).toBeNull();
+        expect(await repo.findEvalIdById({ id: createEntityId() })).toBeNull();
+        await repo.deleteByIdAndEvalId({ id: corruptedId, evalId: evalId2 });
+
         const stats = await repo.getStatsByEvalIds({
           evalIds: [evalId1, evalId1.toUpperCase(), evalId2]
         });

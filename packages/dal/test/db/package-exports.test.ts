@@ -5,31 +5,10 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { findBlockedPrivateDalImportsInSource } from '../../privateBoundary.mjs';
+import { discoverDalRepoDomains } from '../../testing/schemaGuard';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../../..');
 const DAL_REPOS_ROOT = path.join(REPO_ROOT, 'packages/dal/db/repos');
-
-/** 动态发现 `packages/dal/db/repos/` 下所有仓储域目录（含未来嵌套子仓储），消除 100 行手工维护清单漂移。 */
-const discoverDalRepoDomains = (rootDir: string, prefix = ''): string[] => {
-  const domains: string[] = [];
-  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
-    if (
-      !entry.isDirectory() ||
-      entry.name === '_catalog' ||
-      entry.name === 'mongo' ||
-      entry.name === 'oceanbase'
-    ) {
-      continue;
-    }
-    const domain = prefix.length > 0 ? `${prefix}/${entry.name}` : entry.name;
-    const fullDir = path.join(rootDir, entry.name);
-    if (fs.existsSync(path.join(fullDir, 'repo.ts'))) {
-      domains.push(domain);
-    }
-    domains.push(...discoverDalRepoDomains(fullDir, domain));
-  }
-  return domains.sort();
-};
 
 const DISCOVERED_DAL_REPO_DOMAINS = discoverDalRepoDomains(DAL_REPOS_ROOT);
 
@@ -43,6 +22,7 @@ const PUBLIC_DAL_REPO_SPECIFIERS = [
 
 const PRIVATE_DAL_REPO_SPECIFIERS = [
   '@fastgpt/dal/db/repos/_catalog/mongoCollectionNames',
+  '@fastgpt/dal/db/repos/_shared/opsPerf',
   '@fastgpt/dal/db/repos/appRegistration/mongo/repo.ts',
   '@fastgpt/dal/db/repos/appRegistration/mongo',
   '@fastgpt/dal/db/repos/appRegistration/oceanbase/repo.ts',
@@ -75,6 +55,7 @@ const PUBLIC_DAL_CORE_SPECIFIERS = [
 ] as const;
 
 const PRIVATE_PRO_DAL_REPO_SPECIFIERS = [
+  '@/dal/db/repos/_shared/helpers',
   '@/dal/db/repos/teamInvoiceTitle/mongo/repo',
   '@/dal/db/repos/teamInvoiceTitle/mongo',
   '@/dal/db/repos/teamInvoiceTitle/oceanbase/table',
@@ -609,13 +590,69 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'repo.type.ts importing mongoose',
         filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
         code: "import type { Types } from 'mongoose';\nexport type Id = Types.ObjectId;\n",
-        ruleId: 'no-restricted-imports'
+        ruleId: 'fastgpt/dal-contract-purity'
       },
       {
-        name: 'repo.type.ts using z.coerce.date()',
+        name: 'repo.type.ts importing pg driver',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: "import type { Pool } from 'pg';\nexport type P = Pool;\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'repo.type.ts dynamically importing mongodb',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: "export const load = () => import('mongodb');\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'repo.type.ts leaking ObjectId identifier',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: 'export type DemoRow = { id: ObjectId };\n',
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'repo.type.ts leaking Mongo $set operator key',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: 'export const patch = { $set: { name: "x" } };\n',
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'Pro _shared contract importing pg driver',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "import type { Pool } from 'pg';\nexport type P = Pool;\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'Pro _shared contract importing pg subpath',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "import type { ClientConfig } from 'pg/lib/client';\nexport type C = ClientConfig;\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'Pro _shared contract dynamically importing mongodb',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "export const load = () => import('mongodb');\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'Pro _shared contract leaking Mongo $set operator literal',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "export const op = '$set';\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'repo.type.ts using z.coerce.date() reports single no-restricted-syntax diagnostic',
         filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
         code: "import z from 'zod';\nexport const S = z.object({ at: z.coerce.date() });\n",
-        ruleId: 'no-restricted-syntax'
+        ruleId: 'no-restricted-syntax',
+        exactErrorRuleIds: ['no-restricted-syntax']
+      },
+      {
+        name: 'Pro _shared contract using z.coerce.date() reports single no-restricted-syntax diagnostic',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "import z from 'zod';\nexport const S = z.object({ at: z.coerce.date() });\n",
+        ruleId: 'no-restricted-syntax',
+        exactErrorRuleIds: ['no-restricted-syntax']
       },
       {
         name: 'repo re-exporting from another module',
@@ -826,6 +863,42 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         filePath: path.join(REPO_ROOT, 'packages/dal/test/db/demo.test.ts'),
         code: 'type ClientSession = object;\nexport const fake = {} as ClientSession;\n',
         ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'app instrumentation statically importing @fastgpt/dal/testing/schemaGuard',
+        filePath: path.join(REPO_ROOT, 'projects/app/src/instrumentation-node.ts'),
+        code: "import { verifyMongoCollectionsIndexSync } from '@fastgpt/dal/testing/schemaGuard';\nexport const run = () => verifyMongoCollectionsIndexSync;\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'app instrumentation dynamically importing @fastgpt/dal/testing/schemaGuard',
+        filePath: path.join(REPO_ROOT, 'projects/app/src/instrumentation-node.ts'),
+        code: "export const run = async () => import('@fastgpt/dal/testing/schemaGuard');\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'service dynamically requiring @fastgpt/dal/db/testing',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: "export const run = () => require('@fastgpt/dal/db/testing');\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'DAL db production file importing ../testing/schemaGuard via relative path',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/runtime.ts'),
+        code: "import { discoverDalRepoDomains } from '../testing/schemaGuard';\nexport const run = () => discoverDalRepoDomains;\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'DAL db production file importing ./testing via relative path',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/runtime.ts'),
+        code: "export const run = async () => import('./testing');\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
+      },
+      {
+        name: 'DAL repo implementation importing ../../../../testing/schemaGuard via deep relative path',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: "import { discoverDalRepoDomains } from '../../../../testing/schemaGuard';\nexport const run = () => discoverDalRepoDomains;\n",
+        ruleId: 'fastgpt/no-private-dal-repo-imports'
       }
     ];
 
@@ -833,6 +906,14 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
       const [lintResult] = await eslint.lintText(testCase.code, { filePath: testCase.filePath });
       const hits = lintResult.messages.filter((message) => message.ruleId === testCase.ruleId);
       expect(hits.length, `ESLint missed DAL redline: ${testCase.name}`).toBeGreaterThan(0);
+      if ('exactErrorRuleIds' in testCase && testCase.exactErrorRuleIds !== undefined) {
+        const errorRuleIds = lintResult.messages
+          .filter((message) => message.severity === 2)
+          .map((message) => message.ruleId);
+        expect(errorRuleIds, `Unexpected ESLint diagnostics for ${testCase.name}`).toEqual(
+          testCase.exactErrorRuleIds
+        );
+      }
     }
 
     const allowedCases = [
@@ -860,6 +941,21 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'service combining single tx write with external fetch, chained Model.findOne().session() without tainting Model, lazy Mongoose Query, named thunk factory in map, distinct typed sessions, and race followed by explicit await op',
         filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
         code: 'type ClientSession = object;\ndeclare const getOtherSession: () => ClientSession;\ndeclare const delay: (ms: number) => Promise<void>;\ndeclare const runMongoSessionTasks: <T>(s: ClientSession | undefined, tasks: readonly (() => Promise<T>)[]) => Promise<T[]>;\ndeclare const Model: { findOne: (f?: object) => { session: (s: unknown) => { lean: () => Promise<unknown> }; lean: () => Promise<unknown> } };\ndeclare const write: (o: { id?: string; session?: ClientSession }) => Promise<void>;\ndeclare const fetchMetadata: () => Promise<string>;\nexport const run = async ({ flag, ids, session }: { flag: boolean; ids: string[]; session?: ClientSession }) => {\n  await Model.findOne().session(session).lean();\n  await Promise.all([Model.findOne({ a: 1 }).lean(), Model.findOne({ b: 2 }).lean()]);\n  const combo = Promise.all([write({ session }), fetchMetadata()]);\n  await combo;\n  await write({ session });\n  const racedOp = write({ session });\n  const racedSeparate = Promise.race([racedOp, delay(10)]);\n  await racedSeparate;\n  await racedOp;\n  await write({ session });\n  const otherSession: ClientSession = getOtherSession();\n  await Promise.all([write({ session }), write({ session: otherSession })]);\n  const makeTask = (id: string) => (id ? () => write({ id, session }) : () => Promise.resolve());\n  const namedTasks = ids.map(makeTask);\n  const inlineTasks = ids.map((id) => () => write({ id, session }));\n  await runMongoSessionTasks(session, namedTasks);\n  await runMongoSessionTasks(session, inlineTasks);\n  const lazyQuery = Model.findOne({ c: 3 }).session(session);\n  await write({ session });\n  await lazyQuery.lean();\n  const p = write({ session });\n  if (flag) {\n    await p;\n  } else {\n    await p;\n  }\n  await write({ session });\n};\n'
+      },
+      {
+        name: 'DAL testing helper importing ../db/testing',
+        filePath: path.join(REPO_ROOT, 'packages/dal/testing/schemaGuard.ts'),
+        code: "import { createMongoTestHarness } from '../db/testing';\nexport const run = () => createMongoTestHarness;\n"
+      },
+      {
+        name: 'Pro schema guard test importing @fastgpt/dal/testing/schemaGuard',
+        filePath: path.join(REPO_ROOT, 'pro/admin/test/dal/db/schema-drift-guard.test.ts'),
+        code: "import { verifyMongoCollectionsIndexSync } from '@fastgpt/dal/testing/schemaGuard';\nexport const run = () => verifyMongoCollectionsIndexSync;\n"
+      },
+      {
+        name: 'clean Pro _shared contract with Zod and PersistedDateSchema',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "import z from 'zod';\nimport { PersistedDateSchema } from '@fastgpt/dal/db/parse';\nexport const DemoSchema = z.object({ at: PersistedDateSchema });\n"
       }
     ];
 

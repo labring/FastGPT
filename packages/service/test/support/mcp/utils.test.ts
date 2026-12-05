@@ -307,6 +307,68 @@ describe('getMcpServerTools', () => {
 
     await expect(getMcpServerTools('invalid-key')).rejects.toBe(CommonErrEnum.invalidResource);
   });
+
+  it('should exclude legacy empty-toolName bindings from runtime listing and calls while keeping valid bindings callable', async () => {
+    mockMcpKeyFindByKey.mockResolvedValue({
+      _id: 'test-mcp-id',
+      name: 'test-mcp',
+      key: 'test-key',
+      teamId: 'test-team',
+      tmbId: 'test-tmb',
+      authProxy: false,
+      apps: [
+        {
+          appId: 'valid-app',
+          toolName: 'valid-tool',
+          description: 'valid description'
+        },
+        {
+          appId: 'legacy-empty-app',
+          toolName: '',
+          description: 'legacy broken tool'
+        }
+      ]
+    });
+
+    vi.mocked(MongoApp.find).mockReturnValue({
+      lean: () => [
+        {
+          _id: 'valid-app',
+          name: 'Valid App',
+          type: AppTypeEnum.workflowTool
+        }
+      ]
+    });
+
+    vi.mocked(getAppLatestVersion).mockResolvedValue({
+      nodes: [
+        {
+          flowNodeType: FlowNodeTypeEnum.pluginInput,
+          inputs: []
+        }
+      ],
+      edges: [],
+      chatConfig: {}
+    });
+
+    const tools = await getMcpServerTools('test-key');
+    expect(tools).toHaveLength(1);
+    expect(tools[0].name).toBe('valid-tool');
+    expect(MongoApp.find).toHaveBeenCalledWith(
+      expect.objectContaining({
+        _id: { $in: ['valid-app'] }
+      }),
+      expect.any(Object)
+    );
+
+    await expect(
+      callMcpServerTool({
+        key: 'test-key',
+        toolName: '',
+        inputs: {}
+      })
+    ).rejects.toBe(CommonErrEnum.missingParams);
+  });
 });
 
 describe('callMcpServerTool profiling', () => {

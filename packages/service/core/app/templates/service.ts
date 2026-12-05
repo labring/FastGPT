@@ -303,14 +303,16 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
     return { name: updatedName };
   }
 
-  /** 删除模板并在同一事务中预约清理其托管头像，提交后使所有进程的模板快照失效。 */
-  async delete(templateId: string, tx?: DbSession) {
+  /** 删除模板并在同一事务中预约清理其托管头像，提交后使所有进程的模板快照失效，并返回已删元信息供审计复用。 */
+  async delete(templateId: string, tx?: DbSession): Promise<{ name?: string } | null> {
+    let deletedMeta: { name?: string } | null = null;
     await this.mutate(
       async (activeTx) => {
         const deleted = await this.appTemplateRepo.deleteByTemplateId({
           templateId,
           tx: activeTx
         });
+        deletedMeta = deleted ? { name: deleted.name } : null;
         if (!isPluginSystemTemplate(templateId) && deleted?.avatar) {
           await getS3AvatarSource().deleteAvatar(
             deleted.avatar,
@@ -321,6 +323,7 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
       tx,
       [AppTemplateRepoToken, S3TtlRepoToken]
     );
+    return deletedMeta;
   }
 
   /** 按传入列表顺序排序；Plugin 模板不存在运营记录时创建覆盖记录。 */

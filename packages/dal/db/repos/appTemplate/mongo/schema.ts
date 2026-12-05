@@ -28,40 +28,45 @@ export type AppTemplateDoc = {
   experienceUrl?: string;
 };
 
-const AppTemplateSchema = new Schema<AppTemplateDoc>({
-  templateId: {
+const AppTemplateSchema = new Schema<AppTemplateDoc>(
+  {
+    templateId: {
+      type: String,
+      required: true
+    },
+    name: String,
+    intro: String,
+    avatar: String,
+    author: String,
+    tags: {
+      type: [String],
+      default: undefined
+    },
     type: String,
-    required: true
+    isActive: Boolean,
+    isPromoted: Boolean,
+    promoteTags: {
+      type: [String],
+      enum: UserTagsSchema.enum
+    },
+    hideTags: {
+      type: [String],
+      enum: UserTagsSchema.enum
+    },
+    recommendText: String,
+    userGuide: Object,
+    isQuickTemplate: Boolean,
+    order: {
+      type: Number,
+      default: -1
+    },
+    workflow: Object,
+    experienceUrl: String
   },
-  name: String,
-  intro: String,
-  avatar: String,
-  author: String,
-  tags: {
-    type: [String],
-    default: undefined
-  },
-  type: String,
-  isActive: Boolean,
-  isPromoted: Boolean,
-  promoteTags: {
-    type: [String],
-    enum: UserTagsSchema.enum
-  },
-  hideTags: {
-    type: [String],
-    enum: UserTagsSchema.enum
-  },
-  recommendText: String,
-  userGuide: Object,
-  isQuickTemplate: Boolean,
-  order: {
-    type: Number,
-    default: -1
-  },
-  workflow: Object,
-  experienceUrl: String
-});
+  {
+    versionKey: false
+  }
+);
 
 export const appTemplateMongoCollection = defineMongoCollection<AppTemplateDoc>({
   name: AppTemplateCollectionName,

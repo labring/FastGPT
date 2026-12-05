@@ -19,7 +19,9 @@ import { RepositoryBase } from '../base';
 import {
   DbConfigurationError,
   DbTransactionConflictError,
+  DbTransactionOutcomeUnknownError,
   DbUniqueConflictError,
+  isDbTransactionOutcomeUnknownError,
   isDbUniqueConflictError
 } from '../errors';
 import {
@@ -329,6 +331,63 @@ export const unwrapMongoSession = (
     ...(datasource !== undefined ? { datasource } : {})
   });
 
+const isMongoTimeoutError = (error: unknown): boolean =>
+  collectMongoErrorChain(error).some(
+    (node) =>
+      ('name' in node && node.name === 'MongoOperationTimeoutError') ||
+      ('code' in node && node.code === 50) ||
+      ('codeName' in node && node.codeName === 'MaxTimeMSExpired')
+  );
+
+const CSOT_GET_MORE_GUARDED_SYMBOL = Symbol.for('@fastgpt/dal/mongo-csot-getmore-guarded');
+
+/**
+ * 规避 mongodb@6.20.0 在 `session.withTransaction({ timeoutMS })` CSOT 模式下的上游缺陷：
+ * `AbstractCursor.cursorInit` 仅按 `cursorOptions.timeoutMS` 设置 `omitMaxTimeMS`，导致事务内超过 101 条
+ * 触发 `getMore` 的查询被注入 `maxTimeMS` 并被 MongoDB 服务端以
+ * "cannot set maxTimeMS on getMore command for a non-awaitData cursor" 拒绝。
+ * 仅对当前会话的 `timeoutContext` 实例跳过非 awaitData `getMore` 命令的 `maxTimeMS` 注入，
+ * 完整保留 CSOT 剩余预算对全部读写、`socketTimeout` 与提交重试的约束。
+ */
+const guardCsotGetMoreOnTimeoutContext = (timeoutContext: unknown): void => {
+  if (timeoutContext === null || typeof timeoutContext !== 'object') {
+    return;
+  }
+  if (
+    CSOT_GET_MORE_GUARDED_SYMBOL in timeoutContext &&
+    timeoutContext[CSOT_GET_MORE_GUARDED_SYMBOL] === true
+  ) {
+    return;
+  }
+  if (!('addMaxTimeMSToCommand' in timeoutContext)) {
+    return;
+  }
+  const origAddMaxTimeMS = timeoutContext.addMaxTimeMSToCommand;
+  if (typeof origAddMaxTimeMS !== 'function') {
+    return;
+  }
+  Object.defineProperty(timeoutContext, 'addMaxTimeMSToCommand', {
+    configurable: true,
+    writable: true,
+    value: function (this: unknown, command: unknown, options: unknown): void {
+      if (
+        command !== null &&
+        typeof command === 'object' &&
+        'getMore' in command &&
+        command.getMore !== undefined
+      ) {
+        return;
+      }
+      Reflect.apply(origAddMaxTimeMS, this, [command, options]);
+    }
+  });
+  Object.defineProperty(timeoutContext, CSOT_GET_MORE_GUARDED_SYMBOL, {
+    configurable: true,
+    writable: true,
+    value: true
+  });
+};
+
 /** 构建基于 Mongoose 连接的 `DbTransactionRunner`，供应用启动入口注入 `configureDbRuntime`。 */
 export const createMongoTransactionRunner = ({
   getMainClient,
@@ -346,12 +405,32 @@ export const createMongoTransactionRunner = ({
     const session = await client.startSession();
     try {
       let txResult!: Awaited<ReturnType<typeof execute>>;
-      await session.withTransaction(
-        async () => {
-          txResult = await execute(session);
-        },
-        { maxCommitTimeMS: timeoutMs }
-      );
+      let executeCompleted = false;
+      try {
+        await session.withTransaction(
+          async () => {
+            if ('timeoutContext' in session) {
+              guardCsotGetMoreOnTimeoutContext(session.timeoutContext);
+            }
+            executeCompleted = false;
+            txResult = await execute(session);
+            executeCompleted = true;
+          },
+          { timeoutMS: timeoutMs }
+        );
+      } catch (error) {
+        // 业务回调已执行完毕并在 commitTransaction 阶段超时时，服务端提交结果不可判定，
+        // 强制归一化为 DbTransactionOutcomeUnknownError 以禁止外层盲目重放。
+        if (
+          executeCompleted &&
+          (isDbTransactionOutcomeUnknownError(error) || isMongoTimeoutError(error))
+        ) {
+          throw error instanceof DbTransactionOutcomeUnknownError
+            ? error
+            : new DbTransactionOutcomeUnknownError(error);
+        }
+        throw error;
+      }
       return txResult;
     } finally {
       await session.endSession();

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserError } from '@fastgpt/global/common/error/utils';
 
 const mocks = vi.hoisted(() => ({
-  isOceanBasePrimaryDialect: vi.fn<() => boolean>(),
+  hasLegacyMongoSource: vi.fn<() => boolean>(),
   findOneLean: vi.fn<() => Promise<unknown>>(),
   findOne: vi.fn<(filter: unknown) => { lean: () => Promise<unknown> }>(),
   openDownloadStream: vi.fn<(id: unknown) => { pipe: () => void }>(),
@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@fastgpt/service/common/db/dialect', () => ({
-  isOceanBasePrimaryDialect: mocks.isOceanBasePrimaryDialect
+  hasLegacyMongoSource: mocks.hasLegacyMongoSource
 }));
 
 vi.mock('@fastgpt/service/core/dataset/image/schema', () => ({
@@ -44,7 +44,7 @@ import { getDatasetImageReadData } from '@fastgpt/service/core/dataset/image/con
 
 describe('getDatasetImageReadData', () => {
   beforeEach(() => {
-    mocks.isOceanBasePrimaryDialect.mockReset().mockReturnValue(false);
+    mocks.hasLegacyMongoSource.mockReset().mockReturnValue(true);
     mocks.findOneLean.mockReset();
     mocks.findOne.mockReset().mockImplementation(() => ({
       lean: mocks.findOneLean
@@ -87,8 +87,8 @@ describe('getDatasetImageReadData', () => {
     expect(mocks.gridFSBucketCalls).toBe(0);
   });
 
-  it('degrades read-only with UserError without querying Mongo in OceanBase dialect', async () => {
-    mocks.isOceanBasePrimaryDialect.mockReturnValue(true);
+  it('degrades read-only with UserError without querying Mongo when no legacy Mongo source is configured', async () => {
+    mocks.hasLegacyMongoSource.mockReturnValue(false);
 
     await expect(getDatasetImageReadData('non-object-id-or-legacy')).rejects.toBeInstanceOf(
       UserError

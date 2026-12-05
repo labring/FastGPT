@@ -123,7 +123,11 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
       session
     );
 
-    const runtimeSkills = sourceVersion.runtimeSkills ?? skill.currentRuntimeSkills ?? [];
+    // `AgentSkillsVersionReadSchema` 将历史缺省 `runtimeSkills` 归一为空数组，历史版本需回退到 skill 上的快照。
+    const runtimeSkills =
+      sourceVersion.runtimeSkills.length > 0
+        ? sourceVersion.runtimeSkills
+        : (skill.currentRuntimeSkills ?? []);
 
     // Point the copied skill to the copied package version.
     await updateCurrentVersion({

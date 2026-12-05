@@ -1,5 +1,4 @@
 import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { LangEnum } from '@fastgpt/global/common/i18n/type';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import type { SystemModerationPolicyType } from '@fastgpt/global/core/plugin/moderation/type';
@@ -356,9 +355,6 @@ export const recordInstalledModerationPluginsAudit = async ({
     // 4. 批量写入审计；列表读取或记账失败只告警，不能将已成功的安装变成接口失败。
     await addAuditLogs(logs);
   } catch (error) {
-    if (isDbTransactionOutcomeUnknownError(error)) {
-      throw error;
-    }
     logger.warn('Failed to record installed moderation plugins audit', {
       error,
       pluginIds: uniquePluginIds

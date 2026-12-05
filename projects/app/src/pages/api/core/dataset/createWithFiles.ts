@@ -268,25 +268,22 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
 
   // 新知识库下每个文件都是一条集合，按「一个文件一条日志」逐条记录
   if (createdCollections.length > 0) {
-    // `addAuditLogs` 内部已记录结构化错误日志；此处吸收因 DbTransactionOutcomeUnknownError 重抛的拒绝状态，防止 fire-and-forget 路径触发未捕获拒绝。
-    void Promise.resolve(
-      addAuditLogs(
-        createdCollections.map((file) =>
-          formatCollectionCreateAuditLog({
-            teamId,
-            tmbId,
-            datasetId: result.datasetId,
-            collection: {
-              _id: file._id,
-              name: file.name,
-              type: DatasetCollectionTypeEnum.file
-            },
-            // 新建知识库的集合都落在根目录，没有父级路径需要展开
-            location: name
-          })
-        )
+    void addAuditLogs(
+      createdCollections.map((file) =>
+        formatCollectionCreateAuditLog({
+          teamId,
+          tmbId,
+          datasetId: result.datasetId,
+          collection: {
+            _id: file._id,
+            name: file.name,
+            type: DatasetCollectionTypeEnum.file
+          },
+          // 新建知识库的集合都落在根目录，没有父级路径需要展开
+          location: name
+        })
       )
-    ).catch(() => undefined);
+    );
   }
 
   return CreateDatasetWithFilesResponseSchema.parse(result);

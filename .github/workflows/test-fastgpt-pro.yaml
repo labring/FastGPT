@@ -321,7 +321,46 @@ jobs:
         if: ${{ needs.detect-changes.outputs.checks_admin == 'true' || needs.detect-changes.outputs.mode_admin == 'full' }}
         env:
           FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD: '1'
-        run: node ./scripts/test/withMongo.mjs pnpm --filter @fastgpt/dal exec vitest run --no-coverage test/db/schema-drift-guard.test.ts test/db/package-exports.test.ts
+        run: |
+          set -euo pipefail
+          # ESLint 详细输出仅留在 runner 本地临时目录，公开日志仅打印脱敏计数，避免泄露私有 Pro 源码路径。
+          PRO_ESLINT_REPORT="${RUNNER_TEMP}/pro-dal-eslint-report.json"
+          PRO_ESLINT_STDERR="${RUNNER_TEMP}/pro-dal-eslint.stderr"
+          rm -f "${PRO_ESLINT_REPORT}" "${PRO_ESLINT_STDERR}"
+          PRO_SCHEMA_FILES=()
+          while IFS= read -r -d '' file; do
+            PRO_SCHEMA_FILES+=("${file}")
+          done < <(find pro/admin/src -type f \( -name '*schema*.ts' -o -name '*Schema*.ts' \) -print0)
+          PRO_ESLINT_EXIT=0
+          pnpm exec eslint --no-warn-ignored --format json --output-file "${PRO_ESLINT_REPORT}" \
+            pro/admin/src/dal "${PRO_SCHEMA_FILES[@]+"${PRO_SCHEMA_FILES[@]}"}" \
+            >/dev/null 2>"${PRO_ESLINT_STDERR}" || PRO_ESLINT_EXIT=$?
+          node -e '
+            const fs = require("fs");
+            const reportPath = process.argv[1];
+            const exitCode = Number(process.argv[2]);
+            if (!fs.existsSync(reportPath)) {
+              console.error(`Pro DAL & Schema ESLint failed before generating report (exit=${exitCode}).`);
+              process.exit(exitCode || 1);
+            }
+            const results = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+            let errorCount = 0;
+            let fatalErrorCount = 0;
+            let warningCount = 0;
+            for (const entry of results) {
+              errorCount += Number(entry.errorCount || 0);
+              fatalErrorCount += Number(entry.fatalErrorCount || 0);
+              warningCount += Number(entry.warningCount || 0);
+            }
+            console.log(
+              `[pro-eslint] checked=${results.length} errors=${errorCount} fatalErrors=${fatalErrorCount} warnings=${warningCount} exit=${exitCode}`
+            );
+            if (exitCode !== 0 || errorCount > 0 || fatalErrorCount > 0) {
+              console.error("::error::Pro DAL & Schema ESLint failed. Run locally in the private pro workspace to inspect details.");
+              process.exit(exitCode || 1);
+            }
+          ' "${PRO_ESLINT_REPORT}" "${PRO_ESLINT_EXIT}"
+          node ./scripts/test/withMongo.mjs sh -c "pnpm --filter @fastgpt/dal exec vitest run --no-coverage test/db/schema-drift-guard.test.ts test/db/package-exports.test.ts && pnpm --filter @fastgpt/admin exec vitest run --no-coverage test/dal/db/schema-drift-guard.test.ts"
 
       - name: Test
         id: run_test

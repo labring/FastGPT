@@ -204,8 +204,10 @@ const isSetupHarnessFile = (filePath) =>
   filePath === 'packages/dal/test/global-setup.ts' ||
   filePath === 'packages/dal/vitestBoundary.ts' ||
   filePath === 'packages/dal/privateBoundary.mjs' ||
+  filePath === 'packages/dal/contractPurity.mjs' ||
   filePath === 'packages/dal/db/testing.ts' ||
-  matchesPrefix(filePath, 'packages/dal/db/testing');
+  matchesPrefix(filePath, 'packages/dal/db/testing') ||
+  matchesPrefix(filePath, 'packages/dal/testing');
 
 /**
  * 显式声明通过 `fs.readFile*` / `readdir*` 扫描源码或静态资产的非 import 依赖测试。
@@ -218,8 +220,12 @@ export const IMPLICIT_DEPENDENCY_RULES = [
     match: (file) =>
       matchesPrefix(file, 'packages/dal/db/repos') ||
       (matchesPrefix(file, 'packages/service') &&
-        /(?:schema|Schema)[A-Za-z0-9_]*\.ts$|(?:^|\/)ttl\.ts$/.test(file)) ||
-      matchesPrefix(file, 'pro/admin/src')
+        /(?:schema|Schema)[A-Za-z0-9_]*\.ts$|(?:^|\/)ttl\.ts$/.test(file))
+  },
+  {
+    id: 'pro-dal-schema-drift-guard',
+    tests: ['pro/admin/test/dal/db/schema-drift-guard.test.ts'],
+    match: (file) => matchesPrefix(file, 'pro/admin/src')
   },
   {
     id: 'dal-package-exports',
@@ -229,6 +235,7 @@ export const IMPLICIT_DEPENDENCY_RULES = [
       file === 'packages/service/package.json' ||
       file === 'packages/dal/vitestBoundary.ts' ||
       file === 'packages/dal/privateBoundary.mjs' ||
+      file === 'packages/dal/contractPurity.mjs' ||
       file === 'eslint.config.mjs' ||
       matchesPrefix(file, 'scripts/eslint') ||
       /(?:^|\/)vitest(?:\.[^/]+)?\.config\.[cm]?ts$/.test(file) ||
@@ -514,6 +521,8 @@ const LINT_DIFF_CONFIG_PREFIXES = [
   'eslint.config.mjs',
   'vitest.eslint.config.mts',
   'scripts/eslint',
+  'packages/dal/privateBoundary.mjs',
+  'packages/dal/contractPurity.mjs',
   'package.json',
   'pnpm-lock.yaml',
   'pnpm-workspace.yaml',

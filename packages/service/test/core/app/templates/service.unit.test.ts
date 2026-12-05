@@ -227,7 +227,7 @@ describe('AppTemplateData constructor DI & afterCommit unit behavior', () => {
       }
     });
 
-    await expect(data.delete('commercial-1')).resolves.toBeUndefined();
+    await expect(data.delete('commercial-1')).resolves.toEqual({ name: undefined });
     expect(appTemplateRepo.deleteByTemplateId).toHaveBeenCalledWith({
       templateId: 'commercial-1',
       tx: session
