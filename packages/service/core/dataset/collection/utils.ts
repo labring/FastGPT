@@ -339,11 +339,19 @@ export const collectionTagsToTagLabel = async ({
 
 /**
  * 手动同步没有远端列表数据时，best-effort 查一次详情取 updateTime。
- * 仅自定义 API 启用；详情失败/不可信返回 undefined，退回正文 + MD5 校验。
+ * 仅自定义 API 且调用方要求（默认是）时启用；定时同步已从列表取得时间，传 false 避免逐文件多发请求。
+ * 详情失败/不可信返回 undefined，退回正文 + MD5 校验。
  */
-const resolveApiFileRemoteUpdateTime = async (collection: CollectionWithDatasetType) => {
+const resolveApiFileRemoteUpdateTime = async (
+  collection: CollectionWithDatasetType,
+  { useRemoteDetail }: { useRemoteDetail: boolean }
+) => {
   const dataset = collection.dataset;
-  if (!canSyncApiFileByUpdateTime(dataset.apiDatasetServer) || !collection.apiFileId) {
+  if (
+    !useRemoteDetail ||
+    !canSyncApiFileByUpdateTime(dataset.apiDatasetServer) ||
+    !collection.apiFileId
+  ) {
     return undefined;
   }
   try {
@@ -358,14 +366,42 @@ const resolveApiFileRemoteUpdateTime = async (collection: CollectionWithDatasetT
   }
 };
 
+/** 远端时间（合法 Date）转落库值（epoch ms）；非法或缺失返回 undefined。 */
+const toApiFileUpdateTimeMs = (updateTime?: Date) => {
+  const ms = updateTime?.getTime();
+  return ms !== undefined && Number.isFinite(ms) ? ms : undefined;
+};
+
+/** 在事务内以「id + 归属」定位写已确认时间；用 updateOne 而非 save，避免并发覆盖其它字段。 */
+const persistApiFileUpdateTime = async ({
+  collection,
+  updateTimeMs,
+  session
+}: {
+  collection: CollectionWithDatasetType;
+  updateTimeMs: number;
+  session?: ClientSession;
+}) =>
+  MongoDatasetCollection.updateOne(
+    {
+      _id: collection._id,
+      teamId: collection.teamId,
+      datasetId: collection.datasetId
+    },
+    { $set: { [`metadata.${API_FILE_UPDATE_TIME_METADATA_KEY}`]: updateTimeMs } },
+    { session }
+  );
+
 /**
  * 同步单个集合：拉取远端正文并比 hash，变化则以新 _id 重建。
- * options.apiFileUpdateTime 为每日同步已从远端树取得的修改时间；缺省时（手动同步）自定义 API
- * 会 best-effort 查详情。远端时间未变且正文已成功索引时直接跳过正文拉取（下载/解密/解析）。
+ * options.apiFileUpdateTime 为每日同步已从远端树取得的修改时间；缺省时自定义 API 会 best-effort
+ * 查详情（options.useRemoteDetail=false 时跳过，定时同步缺时间直接走 MD5）。
+ * 远端时间未变且正文已成功索引时直接跳过正文拉取（下载/解密/解析）。
+ * 同步拉正文不走旧缓存：预览链接不变但内容可能已换，缓存命中会把旧版本当成 sameRaw。
  */
 export const syncCollection = async (
   collection: CollectionWithDatasetType,
-  options: { apiFileUpdateTime?: Date } = {}
+  options: { apiFileUpdateTime?: Date; useRemoteDetail?: boolean } = {}
 ) => {
   const dataset = collection.dataset;
 
@@ -374,7 +410,10 @@ export const syncCollection = async (
   }
 
   const remoteUpdateTime =
-    options.apiFileUpdateTime ?? (await resolveApiFileRemoteUpdateTime(collection));
+    options.apiFileUpdateTime ??
+    (await resolveApiFileRemoteUpdateTime(collection, {
+      useRemoteDetail: options.useRemoteDetail ?? true
+    }));
   if (
     canSkipApiFileContentSync({
       collection,
@@ -385,17 +424,17 @@ export const syncCollection = async (
     return DatasetCollectionSyncResultEnum.sameRaw;
   }
 
-  // 仅正文校验成功后才回填远端时间；失败不落库，下一轮自动重试。
+  // 已确认时间只在正文校验成功后随写入落库；本地尚无 hash 时正文并未入库，绝不推进时间，
+  // 否则解析完成前远端已换版的场景会被永久跳过。
   const nextApiFileUpdateTime = resolveApiFileUpdateTimeMetadata(
     dataset.apiDatasetServer,
     remoteUpdateTime
   );
   const shouldPersistApiFileUpdateTime =
+    Boolean(collection.hashRawText) &&
     nextApiFileUpdateTime !== undefined &&
     collection.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY] !== nextApiFileUpdateTime;
-  const apiFileUpdateTimeSet = shouldPersistApiFileUpdateTime
-    ? { [`metadata.${API_FILE_UPDATE_TIME_METADATA_KEY}`]: nextApiFileUpdateTime }
-    : {};
+  const apiFileUpdateTimeMs = shouldPersistApiFileUpdateTime ? nextApiFileUpdateTime : undefined;
 
   // Get new text
   const sourceReadType = await (async () => {
@@ -423,6 +462,8 @@ export const syncCollection = async (
     teamId: collection.teamId,
     tmbId: collection.tmbId,
     datasetId: collection.datasetId,
+    // 同步必须拿到远端最新正文：预览链接可能不变而内容已换，旧缓存会把新版本误判为 sameRaw
+    allowRawTextCache: false,
     ...sourceReadType
   });
 
@@ -491,14 +532,22 @@ export const syncCollection = async (
 
     return DatasetCollectionSyncResultEnum.success;
   } else if (title && collection.name !== title) {
+    // 仅改名：正文未重新校验，不推进已确认时间
     await MongoDatasetCollection.updateOne(
-      { _id: collection._id },
-      { $set: { name: title, ...apiFileUpdateTimeSet } }
+      {
+        _id: collection._id,
+        teamId: collection.teamId,
+        datasetId: collection.datasetId
+      },
+      { $set: { name: title } }
     );
     return DatasetCollectionSyncResultEnum.success;
   }
-  if (shouldPersistApiFileUpdateTime) {
-    await MongoDatasetCollection.updateOne({ _id: collection._id }, { $set: apiFileUpdateTimeSet });
+  if (shouldPersistApiFileUpdateTime && apiFileUpdateTimeMs !== undefined) {
+    await persistApiFileUpdateTime({
+      collection,
+      updateTimeMs: apiFileUpdateTimeMs
+    });
   }
   return DatasetCollectionSyncResultEnum.sameRaw;
 };

@@ -46,8 +46,8 @@ type FileListItem = {
   parentId: string | null;
   name: string;
   type: 'file' | 'folder';
-  updateTime: Date;
-  createTime: Date;
+  updateTime?: Date; // 可选，支持 ISO 8601 字符串或毫秒时间戳
+  createTime?: Date; // 可选，同上
   hasChild?: boolean; // 可选，是否有子节点，默认 folder 类型为 true
 };
 ```
@@ -57,8 +57,10 @@ type FileListItem = {
 **增量同步约定（updateTime）：**
 
 - `updateTime` 必须是**稳定、可比较**的文件修改时间，文件内容变化时必须同步更新。
-- FastGPT 同步第三方文件时，会先比较 `updateTime`，未变化则跳过正文拉取；对变化的文件再拉取正文并做 MD5 复核。
+- FastGPT 同步第三方文件时，会先比较 `updateTime`，未变化且本地已索引过正文时跳过正文拉取；其余情况再拉取正文并做 MD5 复核。
+- `updateTime` 为可选字段，也可返回 `null`、空串等无效值（FastGPT 视为未提供）。仅接受合法 ISO 8601 字符串或整数毫秒时间戳，其它值会被忽略。
 - 若 `updateTime` 每次请求都变化或未返回，同步会退化为逐文件全量校验：结果仍然正确，但无法获得增量同步的性能收益。
+- 同步时 FastGPT 不复用按下载链接缓存的旧解析结果，确保链接不变但内容已更新的文件能取到新正文。
 
 </Alert>
 
@@ -136,7 +138,8 @@ curl --location --request POST '{{baseURL}}/v1/file/list' \
   - **数组**：返回该目录的完整列表。兼容未实现分页的服务端，FastGPT 请求一次即结束。
   - **`{ list: FileListItem[], total: number }`**：返回单页，`total` 为该目录文件总数。FastGPT 会持续翻页直到收满 `total`。
 - 未实现分页的服务端可以忽略 `pageNum` / `pageSize` 并返回完整数组，**不得因未知字段拒绝请求**。若服务端仍做严格入参校验并返回 `400` / `422`，FastGPT 会自动回退为一次不带分页参数的请求：功能仍可用，但没有分页收益。
-- 分页结果必须是完整列表：若 `total` 尚未收满却返回空页、出现重复 ID 等异常，FastGPT 会中止本轮同步，避免把缺失文件误判为已删除。声明了 `total` 时，单页数量可少于请求的 `pageSize`（例如服务端有自有页大小上限），FastGPT 会继续拉取直到收满 `total`。`total` 以首页返回值为准，后续页必须返回相同的 `total`，缺失或变化都会中止本轮同步。
+- 分页结果必须是完整列表：若 `total` 尚未收满却返回空页、出现重复 ID 等异常，FastGPT 会中止本轮同步，避免把缺失文件误判为已删除。
+- 列表中的文件若不再出现，FastGPT 会再调用 `/v1/file/detail` 复核：只有远端明确返回文件不存在（HTTP 404 或 `data` 为空）才会删除本地集合；超时、限流、5xx 等无法确认的情况一律保留到下一轮。单轮待删除数量超过 200 时会整体跳过删除，以避免异常响应被放大成批量删除。声明了 `total` 时，单页数量可少于请求的 `pageSize`（例如服务端有自有页大小上限），FastGPT 会继续拉取直到收满 `total`。`total` 以首页返回值为准，后续页必须返回相同的 `total`，缺失或变化都会中止本轮同步。
 
 </Alert>
 
@@ -251,8 +254,11 @@ curl --location --request GET '{{baseURL}}/v1/file/detail?id=xx' \
 
 <Alert icon=" " context="success">
   - ID - 文件 ID - name - 文件名称 - parentId - 父级 id，null 表示根目录 - type - 文件类型，file 或
-  folder - updateTime - 更新时间。同样会用于手动「同步」时的增量预筛，未变化时不拉取正文 -
-  createTime - 创建时间
+  folder - updateTime - 更新时间，可选。同样会用于手动「同步」时的增量预筛，未变化时不拉取正文 -
+  createTime - 创建时间，可选。
+
+`/v1/file/detail` 同时用于同步删除前的存在性复核：文件已删除时请返回 `404` 或 `success: false` 且 `data` 为空。
+
 </Alert>
 
   </Tab>

@@ -26,6 +26,7 @@ const provider = (basePath?: string) =>
     apiServer: { baseUrl: 'https://api.example.com', authorization: 'token', basePath }
   });
 const ok = (data: unknown) => ({ data: { success: true, data } });
+const remoteMs = new Date('2024-11-26T03:05:24.759Z').getTime();
 const contentInput = { teamId: 'team', tmbId: 'member', apiFileId: 'file', datasetId: 'dataset' };
 const hierarchyCases = [
   { type: 'folder', hasChild: undefined, expected: true },
@@ -130,17 +131,35 @@ describe('listFiles', () => {
     expect(a.createTime).toEqual(new Date('2024-11-25T00:00:00.000Z'));
     expect('updateTime' in b).toBe(false);
   });
-  it.each([null, ''])(
-    '空值 updateTime/createTime %j 归一为 Invalid Date，不会被当成 epoch 0',
-    async (empty) => {
+  it.each([null, undefined, '', true, false, 'abc', 1.5])(
+    '非法 updateTime/createTime %j 视为缺失，不会被当成真时间',
+    async (invalid) => {
       mocks.request.mockResolvedValueOnce(
-        ok([{ id: 'a', name: 'A', type: 'file', updateTime: empty, createTime: empty }])
+        ok([{ id: 'a', name: 'A', type: 'file', updateTime: invalid, createTime: invalid }])
       );
       const [file] = await provider().listFiles({});
-      expect(Number.isNaN(file.updateTime.getTime())).toBe(true);
-      expect(Number.isNaN(file.createTime.getTime())).toBe(true);
+      expect('updateTime' in file).toBe(false);
+      expect('createTime' in file).toBe(false);
     }
   );
+  it('时间接受数字与带时区 ISO 字符串', async () => {
+    mocks.request.mockResolvedValueOnce(
+      ok([
+        { id: 'a', name: 'A', type: 'file', updateTime: remoteMs, createTime: '2024-11-25' },
+        { id: 'b', name: 'B', type: 'file', updateTime: '2024-11-26T03:05:24+08:00' }
+      ])
+    );
+    const [a, b] = await provider().listFiles({});
+    expect(a.updateTime).toEqual(new Date(remoteMs));
+    expect(a.createTime).toEqual(new Date('2024-11-25'));
+    expect(b.updateTime).toEqual(new Date('2024-11-26T03:05:24+08:00'));
+  });
+  it('非布尔 hasChild 拒绝整个列表', async () => {
+    mocks.request.mockResolvedValueOnce(
+      ok([{ id: 'a', name: 'A', type: 'file', hasChild: 'yes' }])
+    );
+    await expect(provider().listFiles({})).rejects.toBe('Invalid file data format');
+  });
   it.each([
     ['not-array', 'Invalid file list format'],
     [[{ id: '', name: 'Doc', type: 'file' }], 'Invalid file data format'],
@@ -360,6 +379,31 @@ describe('getFileDetail', () => {
       data: { parentId: 'parent' }
     });
   });
+  it('详情非法时间省略，非布尔 hasChild 回退 type', async () => {
+    mocks.request.mockResolvedValueOnce(
+      ok({
+        id: 'file',
+        name: 'Doc',
+        parentId: null,
+        type: 'folder',
+        hasChild: 'yes',
+        updateTime: 'abc',
+        createTime: true
+      })
+    );
+    const result = await provider().getFileDetail({ apiFileId: 'file' });
+    expect(result).toEqual({
+      success: true,
+      data: {
+        id: 'file',
+        rawId: 'file',
+        name: 'Doc',
+        parentId: '',
+        type: 'folder',
+        hasChild: true
+      }
+    });
+  });
   it.each([null, undefined])('空详情 %j resolve NOT_FOUND', async (data) => {
     mocks.request.mockResolvedValueOnce(ok(data));
     expect(await provider().getFileDetail({ apiFileId: 'file' })).toEqual({
@@ -446,6 +490,19 @@ describe('getFileContent', () => {
     });
     expect(mocks.read).not.toHaveBeenCalled();
     expect(mocks.addBuffer).not.toHaveBeenCalled();
+  });
+  it('allowRawTextCache=false 时跳过旧缓存，重新解析并覆盖缓存', async () => {
+    const previewUrl = 'https://example.com/doc.pdf';
+    mocks.request.mockResolvedValueOnce(ok({ title: 'Doc', previewUrl }));
+    mocks.getBuffer.mockResolvedValueOnce({ filename: 'doc.pdf', text: 'stale' });
+    await expect(
+      provider().getFileContent({ ...contentInput, allowRawTextCache: false })
+    ).resolves.toEqual({ title: 'Doc', rawText: 'parsed' });
+    expect(mocks.getBuffer).not.toHaveBeenCalled();
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+    expect(mocks.addBuffer).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceId: previewUrl, text: 'parsed' })
+    );
   });
   it.each([
     ['https://example.com/a%20b.pdf?token=x#page=1', 'a b.pdf'],

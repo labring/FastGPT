@@ -8,17 +8,41 @@ import {
   WriteRoleVal
 } from '../../../support/permission/constant';
 
+/**
+ * 远端时间字段：自定义 API 只输出合法 Date（非法值已在 provider 层剔除），
+ * 其它 provider 直接透传 Date 或字符串。`z.coerce.date()` 仍会放行 `null`（=epoch 0），
+ * 因此用 preprocess 把空值和布尔值挡掉，避免远古时间被当成「已确认」。
+ */
+const ApiFileRemoteDateSchema = z.preprocess(
+  (value) => (value === null || value === undefined || value === '' ? undefined : value),
+  z.coerce.date()
+);
+
 export const APIFileItemSchema = z.object({
   id: z.string(),
   rawId: z.string(),
   parentId: z.string().nullish(),
   name: z.string(),
   type: z.enum(['file', 'folder']),
-  updateTime: z.coerce.date(),
-  createTime: z.coerce.date(),
+  /** 老服务端可能不返回时间；缺失时下游按不可信处理，退回全量 MD5 校验 */
+  updateTime: ApiFileRemoteDateSchema.optional(),
+  createTime: ApiFileRemoteDateSchema.optional(),
   hasChild: z.boolean().optional()
 });
 export type APIFileItemType = z.infer<typeof APIFileItemSchema>;
+
+/** 浏览接口只回传客户端展示/选择所需字段，时间字段仅在 provider 返回合法值时才出现。 */
+export const ApiFileBrowseItemSchema = APIFileItemSchema.pick({
+  id: true,
+  rawId: true,
+  parentId: true,
+  name: true,
+  type: true,
+  hasChild: true,
+  updateTime: true,
+  createTime: true
+});
+export type ApiFileBrowseItemType = z.infer<typeof ApiFileBrowseItemSchema>;
 
 // Api dataset config
 // baseUrl 在 schema 内统一归一化：缺失协议时补 https://，避免 axios 抛 ERR_INVALID_URL。

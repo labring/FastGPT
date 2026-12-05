@@ -8,7 +8,7 @@ import {
 import { DatasetCollectionTypeEnum } from '../../../../core/dataset/constants';
 import { ParentIdSchema } from '../../../../common/parentFolder/type';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
-import { APIFileItemSchema } from '../../../../core/dataset/apiDataset/type';
+import { ApiFileBrowseItemSchema } from '../../../../core/dataset/apiDataset/type';
 import { BoolSchema } from '../../../../common/zod';
 
 /* ============================================================================
@@ -177,11 +177,10 @@ export const CreateApiCollectionV2BodySchema = ApiCreateCollectionRequestBaseSch
     description:
       '是否开启整库全量同步（导入远端全部文件及后续新增内容，并恢复库内已暂停同步的子目录）'
   }),
-  apiFiles: z
-    .array(APIFileItemSchema)
-    .optional()
-    .default([])
-    .meta({ description: 'API 文件列表（支持文件夹递归导入）；syncAll=true 时可为空数组' }),
+  apiFiles: z.array(ApiFileBrowseItemSchema).optional().default([]).meta({
+    description:
+      'API 文件列表（支持文件夹递归导入）；syncAll=true 时可为空数组。服务端会重新校验远端结构，修改时间不以此为准'
+  }),
   ancestorPaths: z
     .record(z.string(), z.array(z.string().min(1)))
     .optional()

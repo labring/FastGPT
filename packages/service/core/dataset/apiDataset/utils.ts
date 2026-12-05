@@ -1,6 +1,9 @@
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { toApiFileDirId, type ApiFileRecord } from './tree';
-import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
+import type {
+  ApiDatasetResult,
+  ApiDatasetServerType
+} from '@fastgpt/global/core/dataset/apiDataset/type';
 
 /**
  * 已发布版本（<= v4.17.5）使用的整库同步哨兵节点 ID。
@@ -99,6 +102,20 @@ export const usesDingtalkDataset = (apiDatasetServer?: ApiDatasetServerType) =>
  * 语雀目录列表用 `new Date()` 伪造时间，飞书/钉钉暂未验证，均不启用。
  */
 export const canSyncApiFileByUpdateTime = (apiDatasetServer?: ApiDatasetServerType) =>
+  resolveApiDatasetProvider(apiDatasetServer)?.type === 'api';
+
+/**
+ * 远端明确返回「文件不存在」（NOT_FOUND）时才可据此删除本地集合；
+ * 超时、限流、5xx、鉴权失败都只说明「查不到」，不能当成删除依据。
+ */
+export const isApiFileMissing = (result: ApiDatasetResult<unknown>) =>
+  !result.success && result.code === 'NOT_FOUND';
+
+/**
+ * 删除前能否通过远端单文件接口复核存在性：只有自定义 API 提供 getFileDetail；
+ * 其它 provider 维持原有列表差量语义，不额外发请求。
+ */
+export const canVerifyApiFileExistence = (apiDatasetServer?: ApiDatasetServerType) =>
   resolveApiDatasetProvider(apiDatasetServer)?.type === 'api';
 
 /** 已确认正文内容对应的远端 updateTime（epoch ms）在 collection.metadata 中的落点。 */

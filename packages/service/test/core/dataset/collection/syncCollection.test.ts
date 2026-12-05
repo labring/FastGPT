@@ -92,8 +92,9 @@ describe('syncCollection updateTime 预筛', () => {
     );
     expect(mocks.read).toHaveBeenCalledTimes(1);
     expect(mocks.updateOne).toHaveBeenCalledWith(
-      { _id: 'collection-1' },
-      { $set: { 'metadata.apiFileUpdateTime': remoteMs } }
+      { _id: 'collection-1', teamId: 'team-1', datasetId: 'dataset-1' },
+      { $set: { 'metadata.apiFileUpdateTime': remoteMs } },
+      { session: undefined }
     );
   });
 
@@ -105,8 +106,9 @@ describe('syncCollection updateTime 预筛', () => {
     );
     expect(mocks.read).toHaveBeenCalledTimes(1);
     expect(mocks.updateOne).toHaveBeenCalledWith(
-      { _id: 'collection-1' },
-      { $set: { 'metadata.apiFileUpdateTime': remoteMs } }
+      { _id: 'collection-1', teamId: 'team-1', datasetId: 'dataset-1' },
+      { $set: { 'metadata.apiFileUpdateTime': remoteMs } },
+      { session: undefined }
     );
   });
 
@@ -121,6 +123,17 @@ describe('syncCollection updateTime 预筛', () => {
     );
     expect(mocks.read).toHaveBeenCalledTimes(1);
     // 已存时间与远端一致，无需重复落库
+    expect(mocks.updateOne).not.toHaveBeenCalled();
+  });
+
+  it('hashRawText 缺失时正文校验成功也不推进已确认时间', async () => {
+    const collection = collectionOf({ hashRawText: undefined });
+
+    await expect(syncCollection(collection, { apiFileUpdateTime: remoteTime })).resolves.toBe(
+      DatasetCollectionSyncResultEnum.sameRaw
+    );
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+    // 解析尚未入库，推进时间会让之后的新版本被永久跳过
     expect(mocks.updateOne).not.toHaveBeenCalled();
   });
 
@@ -157,6 +170,22 @@ describe('syncCollection updateTime 预筛', () => {
 
     await expect(syncCollection(collection)).resolves.toBe(DatasetCollectionSyncResultEnum.sameRaw);
     expect(mocks.read).toHaveBeenCalledTimes(1);
+  });
+
+  it('定时同步不查详情（useRemoteDetail=false），缺时间直接走正文校验', async () => {
+    const collection = collectionOf({ metadata: { apiFileUpdateTime: remoteMs } });
+
+    await expect(syncCollection(collection, { useRemoteDetail: false })).resolves.toBe(
+      DatasetCollectionSyncResultEnum.sameRaw
+    );
+    expect(mocks.getRequest).not.toHaveBeenCalled();
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+  });
+
+  it('同步拉正文不走缓存，强制刷新预览链接正文', async () => {
+    await syncCollection(collectionOf(), { apiFileUpdateTime: remoteTime });
+
+    expect(mocks.read).toHaveBeenCalledWith(expect.objectContaining({ allowRawTextCache: false }));
   });
 
   it('正文为空返回 failed 且不回填远端时间', async () => {

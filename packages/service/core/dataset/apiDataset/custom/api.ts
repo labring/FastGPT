@@ -70,14 +70,22 @@ const isPaginationParamRejected = (error: unknown) => {
 };
 
 /**
- * 自定义接口的时间字段运行时可能是字符串/数字或缺失；存在的值统一转 Date，缺失/非法保留 Invalid Date 交给调用方判断。
- * 空值（null/''）必须视为缺失：`new Date(null)` 会得到合法的 epoch 0，
- * 一旦写入 apiFileUpdateTime，远端继续返回空值时严格相等成立，正文变化也会被永久跳过。
+ * 严格解析远端时间：只接受合法 Date、ISO 8601 字符串或整数毫秒时间戳，其余（null/布尔/非法串/小数）一律视为缺失。
+ * 宽松的 `new Date(true)` / `new Date('abc')` 会把假值或 Invalid Date 带进下游，进而被当成「已确认」时间。
  */
-const toApiFileDate = (value: unknown): Date => {
-  if (value === null || value === '' || value === false) return new Date(NaN);
-  return new Date(value as string | number);
+const toValidApiFileDate = (value: unknown): Date | undefined => {
+  const date = (() => {
+    if (value instanceof Date) return value;
+    if (typeof value === 'number' && Number.isSafeInteger(value)) return new Date(value);
+    if (typeof value === 'string' && ISO_DATE_PATTERN.test(value)) return new Date(value);
+    return undefined;
+  })();
+  return date && Number.isFinite(date.getTime()) ? date : undefined;
 };
+
+/** ISO 8601 日期或日期时间（日期可带本地/偏移时区）。 */
+const ISO_DATE_PATTERN =
+  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
 
 export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerType }) => {
   const logger = getLogger(LogCategories.MODULE.DATASET.API_DATASET);
@@ -282,17 +290,27 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
     if (files.some((file) => !file.id || !file.name || typeof file.type === 'undefined')) {
       return Promise.reject('Invalid file data format');
     }
+    // 层级语义依赖 hasChild：错误类型会让下游把带子文档的文件当成叶子，后代被误判删除
+    if (files.some((file) => file.hasChild !== undefined && typeof file.hasChild !== 'boolean')) {
+      return Promise.reject('Invalid file data format');
+    }
 
-    const formattedFiles = files.map((file) => ({
-      ...file,
-      rawId: file.id,
-      // 自定义接口特殊：folder 可以没有子级、file 也可以挂子级（语雀一类），
-      // 因此只在对方没给 hasChild 时才回退到 type，不能反过来由 type 覆盖
-      hasChild: file.hasChild ?? file.type === 'folder',
-      // 存在的值归一化为 Date（运行时可能是字符串）；远端未返回时保持缺失，由下游按不可信处理
-      ...(file.updateTime !== undefined ? { updateTime: toApiFileDate(file.updateTime) } : {}),
-      ...(file.createTime !== undefined ? { createTime: toApiFileDate(file.createTime) } : {})
-    }));
+    const formattedFiles = files.map((file) => {
+      // 非法时间直接剔除（含 null/'' 这类仅在展开时才露出的已剔除字段），由下游按「无时间」走全量 MD5
+      const { hasChild, updateTime, createTime, ...rest } = file;
+      const validUpdateTime = toValidApiFileDate(updateTime);
+      const validCreateTime = toValidApiFileDate(createTime);
+      return {
+        ...rest,
+        rawId: file.id,
+        // 自定义接口特殊：folder 可以没有子级、file 也可以挂子级（语雀一类），
+        // 因此只在对方没给 hasChild 时才回退到 type，不能反过来由 type 覆盖
+        hasChild: typeof hasChild === 'boolean' ? hasChild : file.type === 'folder',
+        // 不能写成 updateTime: undefined：键存在会让 APIFileItemSchema 的可选字段被当作「有值」再校验
+        ...(validUpdateTime ? { updateTime: validUpdateTime } : {}),
+        ...(validCreateTime ? { createTime: validCreateTime } : {})
+      };
+    });
 
     return formattedFiles;
   };
@@ -304,7 +322,9 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
     customPdfParse,
     sangforFileParseConfig,
     datasetId,
-    usageId
+    usageId,
+    // 默认读缓存；同步必须传 false，预览链接不变但内容可能已换，命中旧缓存会把新版本当成未变化
+    allowRawTextCache = true
   }: {
     teamId: string;
     tmbId: string;
@@ -313,6 +333,7 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
     sangforFileParseConfig?: IultmzhFileParseConfigType;
     datasetId: string;
     usageId?: string;
+    allowRawTextCache?: boolean;
   }): Promise<ApiFileReadContentResponseType> => {
     const data = await request<
       {
@@ -336,11 +357,13 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       const fallbackTitle = title || (await getFallbackTitle({ apiFileId, previewUrl }));
 
       // Get from buffer
-      const rawTextBuffer = await getS3RawTextSource().getRawTextBuffer({
-        sourceId: previewUrl,
-        customPdfParse,
-        sangforFileParseConfig
-      });
+      const rawTextBuffer = allowRawTextCache
+        ? await getS3RawTextSource().getRawTextBuffer({
+            sourceId: previewUrl,
+            customPdfParse,
+            sangforFileParseConfig
+          })
+        : undefined;
       if (rawTextBuffer) {
         return {
           title: title || rawTextBuffer.filename || fallbackTitle,
@@ -407,6 +430,8 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       );
 
       if (fileData) {
+        const updateTime = toValidApiFileDate(fileData.updateTime);
+        const createTime = toValidApiFileDate(fileData.createTime);
         return toApiDatasetSuccess({
           id: fileData.id,
           rawId: apiFileId,
@@ -415,9 +440,11 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
           type: fileData.type,
           // 与 listFiles 同一口径。同步拿它当根种子：漏了 hasChild 会退化为 false，
           // 子树不再被遍历 → 后代全部落入删除集，整棵删掉
-          hasChild: fileData.hasChild ?? fileData.type === 'folder',
-          updateTime: toApiFileDate(fileData.updateTime),
-          createTime: toApiFileDate(fileData.createTime),
+          hasChild:
+            typeof fileData.hasChild === 'boolean' ? fileData.hasChild : fileData.type === 'folder',
+          // 非法/缺失时间直接省略，调用方按「无时间」处理
+          ...(updateTime ? { updateTime } : {}),
+          ...(createTime ? { createTime } : {}),
           // 原样透出，由权限同步层做逐项校验；缺失即外部未提供权限
           ...(Array.isArray(fileData.permissions) ? { permissions: fileData.permissions } : {})
         });

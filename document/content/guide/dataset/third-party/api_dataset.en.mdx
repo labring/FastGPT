@@ -46,8 +46,8 @@ type FileListItem = {
   parentId: string | null;
   name: string;
   type: 'file' | 'folder';
-  updateTime: Date;
-  createTime: Date;
+  updateTime?: Date; // Optional; accepts an ISO 8601 string or an integer millisecond timestamp
+  createTime?: Date; // Optional; same as updateTime
   hasChild?: boolean; // Optional, whether it has child nodes, defaults to true for folder type
 };
 ```
@@ -57,8 +57,10 @@ type FileListItem = {
 **Incremental sync contract (`updateTime`):**
 
 - `updateTime` must be a **stable, comparable** file modification time and must change whenever the file content changes.
-- When syncing third-party files, FastGPT first compares `updateTime`: unchanged files skip fetching the content, while changed files are fetched and verified with an MD5 check.
+- When syncing third-party files, FastGPT first compares `updateTime`: unchanged files whose content was already indexed skip fetching the content, while everything else is fetched and verified with an MD5 check.
+- `updateTime` is optional, and `null`, an empty string and other invalid values are treated as not provided. Only a valid ISO 8601 string or an integer millisecond timestamp is accepted; anything else is ignored.
 - If `updateTime` changes on every request or is not returned, sync degrades to a full per-file check. Results stay correct, but incremental sync yields no performance benefit.
+- Sync never reuses the parsed content cached for a download URL, so a file whose content changed under an unchanged URL still returns its new text.
 
 </Alert>
 
@@ -140,6 +142,7 @@ When paginating, `data` returns a single page:
   - **`{ list: FileListItem[], total: number }`**: a single page, where `total` is the number of files in the directory. FastGPT keeps paging until it has collected `total` items.
 - Services without pagination may ignore `pageNum`/`pageSize` and return the complete array, but **must not reject unknown fields**. If a service strictly validates input and returns `400`/`422`, FastGPT retries once without pagination parameters: it still works, but loses the pagination benefit.
 - A paginated result must be complete: if a page is empty before `total` is reached, or IDs repeat, FastGPT aborts the current sync instead of treating the missing files as deleted. When `total` is provided, a page may contain fewer than the requested `pageSize` (for example, when the server caps its own page size); FastGPT keeps paging until it has collected `total` items. The `total` from the first page is authoritative: later pages must return the same value, and a missing or changing `total` aborts the current sync.
+- When a listed file disappears from the tree, FastGPT calls `/v1/file/detail` to confirm: it deletes the local collection only when the remote service explicitly reports the file as missing (HTTP `404`, or an empty `data`). Timeouts, rate limits, 5xx and other inconclusive failures keep the file for the next round. If more than 200 files are pending deletion in one run, deletion is skipped entirely so an abnormal response is never amplified into a mass delete.
 
 </Alert>
 
@@ -258,8 +261,10 @@ curl --location --request GET '{{baseURL}}/v1/file/detail?id=xx' \
 - `name`: File name.
 - `parentId`: Parent ID; `null` indicates the root directory.
 - `type`: `file` or `folder`.
-- `updateTime`: Last update time. Also used to pre-filter manual "Sync": unchanged files are not fetched.
-- `createTime`: Creation time.
+- `updateTime`: Optional last update time. Also used to pre-filter manual "Sync": unchanged files are not fetched.
+- `createTime`: Optional creation time.
+
+`/v1/file/detail` is also used to confirm a file's existence before sync deletes it, so return `404` or `success: false` with an empty `data` once a file is deleted.
 
 </Alert>
 
