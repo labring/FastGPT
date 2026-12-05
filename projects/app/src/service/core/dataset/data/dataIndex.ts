@@ -861,11 +861,14 @@ export class DatasetDataIndexOperation {
       throw error;
     }
 
-    pushCollectionUpdateJob({
-      collectionId: sourceData.collectionId,
-      datasetId: sourceData.datasetId,
-      teamId: sourceData.teamId
-    });
+    // 集合更新属于写后去抖通知，投递失败已由 MQ 服务记录日志，避免未捕获 rejection 影响主流程。
+    void Promise.resolve(
+      pushCollectionUpdateJob({
+        collectionId: String(sourceData.collectionId),
+        datasetId: String(sourceData.datasetId),
+        teamId: String(sourceData.teamId)
+      })
+    ).catch(() => {});
 
     return {
       index: newIndex,
@@ -912,11 +915,13 @@ export class DatasetDataIndexOperation {
       });
     });
 
-    pushCollectionUpdateJob({
-      collectionId: String(data.collectionId),
-      datasetId: String(data.datasetId),
-      teamId: String(data.teamId)
-    });
+    void Promise.resolve(
+      pushCollectionUpdateJob({
+        collectionId: String(data.collectionId),
+        datasetId: String(data.datasetId),
+        teamId: String(data.teamId)
+      })
+    ).catch(() => {});
   }
 }
 

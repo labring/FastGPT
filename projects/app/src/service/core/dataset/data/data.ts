@@ -139,11 +139,14 @@ export class DatasetDataOperation {
     datasetId: string;
     teamId: string;
   }) {
-    pushCollectionUpdateJob({
-      collectionId: String(collectionId),
-      datasetId: String(datasetId),
-      teamId: String(teamId)
-    });
+    // 集合更新属于写后去抖通知，投递失败已由 MQ 服务记录日志，避免未捕获 rejection 影响主流程。
+    void Promise.resolve(
+      pushCollectionUpdateJob({
+        collectionId: String(collectionId),
+        datasetId: String(datasetId),
+        teamId: String(teamId)
+      })
+    ).catch(() => {});
   }
 
   /** 向量生成后才进入提交边界；互斥校验也保护未经过 TypeScript 的调用方。 */
@@ -371,6 +374,10 @@ export class DatasetDataOperation {
 
     const mongoData = await MongoDatasetData.findById(dataId);
     if (!mongoData) return Promise.reject('Data not found');
+    // Mongoose 文档上的引用字段运行时为 ObjectId，提前归一为 string 避免向下游向量库与缓存透传非字符串。
+    const teamId = String(mongoData.teamId);
+    const datasetId = String(mongoData.datasetId);
+    const collectionId = String(mongoData.collectionId);
     // API 鉴权后可能已被重试接管；Worker 自带租约提交边界，不走手动编辑写保护。
     if (!commit) await assertDatasetDataWritable(mongoData);
 
@@ -392,8 +399,8 @@ export class DatasetDataOperation {
     });
     const synonymContext = serviceEnv.DATASET_SYNONYM_ENABLED
       ? await getDatasetSynonymTransformContext({
-          teamId: String(mongoData.teamId),
-          datasetId: String(mongoData.datasetId)
+          teamId,
+          datasetId
         })
       : undefined;
 
@@ -418,14 +425,14 @@ export class DatasetDataOperation {
     try {
       // 先让旧向量重新进入 cron 扫描窗口；刷新失败不能继续生成新向量或完成 training。
       await refreshDatasetDataVectorCreateTime({
-        teamId: mongoData.teamId,
+        teamId,
         idList: deleteVectorIdList
       });
       tokens = await this.indexOperation.insertVectorForPatch({
         patchResult,
-        teamId: mongoData.teamId,
-        datasetId: mongoData.datasetId,
-        collectionId: mongoData.collectionId,
+        teamId,
+        datasetId,
+        collectionId,
         transformText: synonymContext?.transformText
       });
       const newIndexes = this.indexOperation.getWritablePatchIndexes(patchResult);
@@ -496,9 +503,9 @@ export class DatasetDataOperation {
           await getFullTextStore().write(
             [
               {
-                teamId: String(mongoData.teamId),
-                datasetId: String(mongoData.datasetId),
-                collectionId: String(mongoData.collectionId),
+                teamId,
+                datasetId,
+                collectionId,
                 dataId: String(mongoData._id),
                 fullText:
                   synonymContext?.transformText(`${nextQ}\n${nextA}`.trim()) ??
@@ -509,9 +516,9 @@ export class DatasetDataOperation {
           );
 
           await persistChunkImageReferences({
-            teamId: String(mongoData.teamId),
-            datasetId: String(mongoData.datasetId),
-            collectionId: String(mongoData.collectionId),
+            teamId,
+            datasetId,
+            collectionId,
             data: [{ q: nextQ, a: nextA, imageId: nextImageId, indexes: newIndexes }],
             imageUploadKeys,
             tx: bridgeClientSessionToDbSession(mongoSession)
@@ -524,8 +531,8 @@ export class DatasetDataOperation {
       if (newVectorIdList.length > 0) {
         await this.indexOperation
           .deleteVectors({
-            teamId: mongoData.teamId,
-            datasetId: mongoData.datasetId,
+            teamId,
+            datasetId,
             idList: newVectorIdList
           })
           .catch(() => {});
@@ -535,15 +542,15 @@ export class DatasetDataOperation {
 
     // Mongo 事务提交后再清理旧向量，提交失败时保留现有索引。
     await this.cleanupReplacedVectors({
-      teamId: mongoData.teamId,
-      datasetId: mongoData.datasetId,
+      teamId,
+      datasetId,
       idList: deleteVectorIdList
     });
 
     this.pushCollectionUpdate({
-      collectionId: mongoData.collectionId,
-      datasetId: mongoData.datasetId,
-      teamId: mongoData.teamId
+      collectionId,
+      datasetId,
+      teamId
     });
 
     return {
@@ -562,12 +569,15 @@ export class DatasetDataOperation {
       .select('_id teamId datasetId collectionId indexes updateTime synonymVersion')
       .lean();
     if (!mongoData) return Promise.reject('Data not found');
+    const teamId = String(mongoData.teamId);
+    const datasetId = String(mongoData.datasetId);
+    const collectionId = String(mongoData.collectionId);
 
     // 2. 获取本次向量化使用的词表快照；功能关闭时不查询同义词配置。
     const synonymContext = serviceEnv.DATASET_SYNONYM_ENABLED
       ? await getDatasetSynonymTransformContext({
-          teamId: String(mongoData.teamId),
-          datasetId: String(mongoData.datasetId)
+          teamId,
+          datasetId
         })
       : undefined;
 
@@ -583,16 +593,16 @@ export class DatasetDataOperation {
 
       // 删除词表产生的空版本没有 mappings，但配置记录了它按原文索引，可安全差量比较。
       const previousConfig = await getCachedDatasetSynonymConfig({
-        teamId: String(mongoData.teamId),
-        datasetId: String(mongoData.datasetId)
+        teamId,
+        datasetId
       });
       if (previousConfig?.emptyVersions?.includes(mongoData.synonymVersion)) {
         return (text: string) => text;
       }
 
       const matcher = await getDatasetSynonymMatcher({
-        teamId: String(mongoData.teamId),
-        datasetId: String(mongoData.datasetId),
+        teamId,
+        datasetId,
         fileVersion: mongoData.synonymVersion
       });
       if (matcher.hasMappings) return (text: string) => matcher.transform(text).transformedText;
@@ -621,14 +631,14 @@ export class DatasetDataOperation {
 
     // 5. 在 patch 回填新 ID 前保存待删除的旧 ID，并刷新时间以便一致性任务兜底清理。
     const oldVectorIds = this.indexOperation.getDeleteVectorIdList(patchResult);
-    await refreshDatasetDataVectorCreateTime({ teamId: mongoData.teamId, idList: oldVectorIds });
+    await refreshDatasetDataVectorCreateTime({ teamId, idList: oldVectorIds });
 
     // 6. 只为变更项生成向量；索引层会将新 ID 回填到 patch，复用项保持不变。
     const tokens = await this.indexOperation.insertVectorForPatch({
       patchResult,
-      teamId: String(mongoData.teamId),
-      datasetId: String(mongoData.datasetId),
-      collectionId: String(mongoData.collectionId),
+      teamId,
+      datasetId,
+      collectionId,
       transformText: synonymContext?.transformText
     });
 
@@ -685,9 +695,9 @@ export class DatasetDataOperation {
           await getFullTextStore().write(
             [
               {
-                teamId: String(mongoData.teamId),
-                datasetId: String(mongoData.datasetId),
-                collectionId: String(mongoData.collectionId),
+                teamId,
+                datasetId,
+                collectionId,
                 dataId: String(mongoData._id),
                 fullText: synonymContext?.transformText(fullText) ?? fullText
               }
@@ -699,8 +709,8 @@ export class DatasetDataOperation {
     } catch (error) {
       await this.indexOperation
         .deleteVectors({
-          teamId: mongoData.teamId,
-          datasetId: mongoData.datasetId,
+          teamId,
+          datasetId,
           idList: newVectorIds
         })
         .catch(() => {});
@@ -709,16 +719,16 @@ export class DatasetDataOperation {
 
     // 9. 提交成功后再删除被替换的旧向量，并通知集合更新统计。
     await this.cleanupReplacedVectors({
-      teamId: mongoData.teamId,
-      datasetId: mongoData.datasetId,
+      teamId,
+      datasetId,
       idList: oldVectorIds
     });
     // 索引无变化时集合统计与更新时间都不变，无需投递去抖任务。
     if (hasIndexChanges) {
       this.pushCollectionUpdate({
-        teamId: mongoData.teamId,
-        datasetId: mongoData.datasetId,
-        collectionId: mongoData.collectionId
+        teamId,
+        datasetId,
+        collectionId
       });
     }
 
@@ -746,6 +756,9 @@ export class DatasetDataOperation {
   }: UpdateDatasetDataSystemIndexesProps) {
     const mongoData = await MongoDatasetData.findById(dataId);
     if (!mongoData) return Promise.reject('Data not found');
+    const teamId = String(mongoData.teamId);
+    const datasetId = String(mongoData.datasetId);
+    const collectionId = String(mongoData.collectionId);
     await assertDatasetDataWritable(mongoData);
 
     const isDocumentTraining = isDatasetDataDocumentWorkStatus(mongoData.indexStatus);
@@ -756,8 +769,8 @@ export class DatasetDataOperation {
     const nextImageId = imageId ?? mongoData.imageId;
     const synonymContext = serviceEnv.DATASET_SYNONYM_ENABLED
       ? await getDatasetSynonymTransformContext({
-          teamId: String(mongoData.teamId),
-          datasetId: String(mongoData.datasetId)
+          teamId,
+          datasetId
         })
       : undefined;
     indexSize = Math.min(embModel.config.maxToken, indexSize);
@@ -812,14 +825,14 @@ export class DatasetDataOperation {
     let newVectorIdList: string[] = [];
     try {
       await refreshDatasetDataVectorCreateTime({
-        teamId: mongoData.teamId,
+        teamId,
         idList: deleteVectorIdList
       });
       tokens = await this.indexOperation.insertVectorForPatch({
         patchResult,
-        teamId: mongoData.teamId,
-        datasetId: mongoData.datasetId,
-        collectionId: mongoData.collectionId,
+        teamId,
+        datasetId,
+        collectionId,
         transformText: synonymContext?.transformText
       });
       const nextIndexes = this.indexOperation.getWritablePatchIndexes(patchResult);
@@ -902,9 +915,9 @@ export class DatasetDataOperation {
         await getFullTextStore().write(
           [
             {
-              teamId: String(mongoData.teamId),
-              datasetId: String(mongoData.datasetId),
-              collectionId: String(mongoData.collectionId),
+              teamId,
+              datasetId,
+              collectionId,
               dataId: String(mongoData._id),
               fullText:
                 synonymContext?.transformText(`${nextQ}\n${nextA}`.trim()) ??
@@ -915,9 +928,9 @@ export class DatasetDataOperation {
         );
 
         await persistChunkImageReferences({
-          teamId: String(mongoData.teamId),
-          datasetId: String(mongoData.datasetId),
-          collectionId: String(mongoData.collectionId),
+          teamId,
+          datasetId,
+          collectionId,
           data: [
             {
               q: nextQ,
@@ -943,8 +956,8 @@ export class DatasetDataOperation {
       if (newVectorIdList.length > 0) {
         await this.indexOperation
           .deleteVectors({
-            teamId: mongoData.teamId,
-            datasetId: mongoData.datasetId,
+            teamId,
+            datasetId,
             idList: newVectorIdList
           })
           .catch(() => {});
@@ -953,15 +966,15 @@ export class DatasetDataOperation {
     }
 
     await this.cleanupReplacedVectors({
-      teamId: mongoData.teamId,
-      datasetId: mongoData.datasetId,
+      teamId,
+      datasetId,
       idList: deleteVectorIdList
     });
 
     this.pushCollectionUpdate({
-      collectionId: mongoData.collectionId,
-      datasetId: mongoData.datasetId,
-      teamId: mongoData.teamId
+      collectionId,
+      datasetId,
+      teamId
     });
 
     return {

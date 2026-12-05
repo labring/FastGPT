@@ -359,7 +359,7 @@ describe('Dataset data service', () => {
         })
       );
       expect(mockVectorDelete).toHaveBeenCalledWith({
-        teamId: data.teamId,
+        teamId: String(data.teamId),
         idList: ['custom_old', 'default_old']
       });
       expect(await MongoDatasetCollection.findById(collection._id).lean()).not.toHaveProperty(
@@ -428,7 +428,7 @@ describe('Dataset data service', () => {
         q: 'old question'
       });
       expect(mockVectorDelete).toHaveBeenCalledWith({
-        teamId: data.teamId,
+        teamId: String(data.teamId),
         idList: kind === 'full' ? ['id_1'] : ['id_1', 'id_2']
       });
     });
@@ -1834,7 +1834,7 @@ describe('Dataset data service', () => {
         ])
       });
       expect(mockVectorDelete).toHaveBeenCalledWith({
-        teamId: data.teamId,
+        teamId: String(data.teamId),
         idList: ['id_1']
       });
     });
@@ -1877,7 +1877,7 @@ describe('Dataset data service', () => {
         indexes: expect.arrayContaining([expect.objectContaining({ dataId: 'default_old' })])
       });
       expect(mockVectorDelete).toHaveBeenCalledWith({
-        teamId: data.teamId,
+        teamId: String(data.teamId),
         idList: ['id_1']
       });
     });
@@ -1890,6 +1890,28 @@ describe('Dataset data service', () => {
           model: embeddingModel
         })
       ).rejects.toBe('Data not found');
+    });
+
+    it('normalizes string ids for vector insert and swallows post-write collection update rejection', async () => {
+      const { data } = await createMongoData({ q: 'old question', a: '' });
+      mockPushCollectionUpdateJob.mockRejectedValueOnce(new Error('Redis runtime is closing'));
+
+      await updateDatasetDataSystemIndexes({
+        dataId: String(data._id),
+        q: 'updated question',
+        a: '',
+        model: embeddingModel
+      });
+
+      expect(mockVectorInsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          teamId: String(data.teamId),
+          datasetId: String(data.datasetId),
+          collectionId: String(data.collectionId)
+        })
+      );
+      // 刷新微任务队列，确认写后通知失败不会冒泡为 unhandledRejection。
+      await Promise.resolve();
     });
   });
 
