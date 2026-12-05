@@ -1,5 +1,4 @@
 import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import type { LangEnum } from '@fastgpt/global/common/i18n/type';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import type { SystemModerationPolicyType } from '@fastgpt/global/core/plugin/moderation/type';
@@ -29,40 +28,6 @@ const isValidAuditOperator = (
 
 const pickPluginName = (resolved: string | undefined, fallbackId: string): string =>
   resolved !== undefined && resolved.trim() !== '' ? resolved : fallbackId;
-
-/**
- * 审核模块后置审计统一落库入口：
- * 所有调用均发生在主业务写（安装/卸载/配置/策略变更）已成功提交之后。
- * `addAuditLogs` 内部已保证遇到 `DbTransactionOutcomeUnknownError` 时绝不重试并记录错误日志；
- * 此处显式吸收提交结果未知异常并记告警，避免把已成功提交的管理操作误报为 HTTP 500。
- */
-const writeModerationAuditLogs = async ({
-  logs,
-  context,
-  pluginId,
-  pluginIds
-}: {
-  logs: AuditLogInput[];
-  context: 'policy' | 'config' | 'uninstall' | 'restore' | 'install';
-  pluginId?: string;
-  pluginIds?: string[];
-}): Promise<void> => {
-  try {
-    await addAuditLogs(logs);
-  } catch (error) {
-    if (isDbTransactionOutcomeUnknownError(error)) {
-      logger.warn('Moderation audit batch commit outcome is unknown; preserving business result', {
-        context,
-        count: logs.length,
-        ...(pluginId ? { pluginId } : {}),
-        ...(pluginIds ? { pluginIds } : {}),
-        error
-      });
-      return;
-    }
-    throw error;
-  }
-};
 
 /**
  * Resolve a readable display name for a moderation plugin.
@@ -184,7 +149,7 @@ export const recordModerationPolicyAudit = async ({
     });
   }
 
-  await writeModerationAuditLogs({ logs, context: 'policy' });
+  await addAuditLogs(logs);
 };
 
 /**
@@ -260,7 +225,7 @@ export const recordModerationConfigAudit = async ({
     });
   }
 
-  await writeModerationAuditLogs({ logs, context: 'config', pluginId });
+  await addAuditLogs(logs);
 };
 
 /**
@@ -314,7 +279,7 @@ export const recordModerationUninstallAudit = async ({
     params: { pluginName: resolvedName }
   });
 
-  await writeModerationAuditLogs({ logs, context: 'uninstall', pluginId });
+  await addAuditLogs(logs);
 };
 
 /**
@@ -334,18 +299,14 @@ export const recordModerationRestoreAudit = async ({
   if (!isValidAuditOperator(operator)) return;
 
   const pluginName = await resolveModerationPluginName({ pluginId, source, lang });
-  await writeModerationAuditLogs({
-    logs: [
-      {
-        teamId: operator.teamId,
-        tmbId: operator.tmbId,
-        event: AdminAuditEventEnum.ADMIN_INSTALL_MODERATION_PLUGIN,
-        params: { pluginName }
-      }
-    ],
-    context: 'restore',
-    pluginId
-  });
+  await addAuditLogs([
+    {
+      teamId: operator.teamId,
+      tmbId: operator.tmbId,
+      event: AdminAuditEventEnum.ADMIN_INSTALL_MODERATION_PLUGIN,
+      params: { pluginName }
+    }
+  ]);
 };
 
 /**
@@ -392,11 +353,7 @@ export const recordInstalledModerationPluginsAudit = async ({
       });
 
     // 4. 批量写入审计；列表读取或记账失败只告警，不能将已成功的安装变成接口失败。
-    await writeModerationAuditLogs({
-      logs,
-      context: 'install',
-      pluginIds: uniquePluginIds
-    });
+    await addAuditLogs(logs);
   } catch (error) {
     logger.warn('Failed to record installed moderation plugins audit', {
       error,

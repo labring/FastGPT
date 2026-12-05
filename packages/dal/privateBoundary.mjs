@@ -3,6 +3,26 @@ import path from 'node:path';
 export const PRIVATE_DAL_REPO_ALIAS_RE =
   /^(?:@fastgpt|@)\/dal\/db\/repos\/(?:(?:_catalog|_shared)(?:\/|[?#]|$)|.+\/(?:mongo|oceanbase)(?:\/|[?#]|$))/;
 
+/**
+ * DAL 契约层（`repo.type.ts` 与 `_shared/*.ts`）禁止引入的底层数据库驱动包清单（单一事实源，
+ * 供 `eslint.config.mjs`、`packages/dal/testing/schemaGuard.ts` 与测试守卫共享）。
+ */
+export const DAL_REPO_TYPE_FORBIDDEN_DRIVER_PACKAGES = Object.freeze([
+  'mongoose',
+  'mongodb',
+  'bson',
+  'kysely',
+  'mysql2',
+  'pg'
+]);
+
+/** 供 ESLint `no-restricted-imports` 复用的禁用驱动导入匹配组（含子路径）。 */
+export const DAL_REPO_TYPE_FORBIDDEN_DRIVER_IMPORT_GROUPS = Object.freeze(
+  DAL_REPO_TYPE_FORBIDDEN_DRIVER_PACKAGES.flatMap((pkg) =>
+    pkg === 'bson' ? [pkg] : [pkg, `${pkg}/*`]
+  )
+);
+
 const NORMALIZED_PRIVATE_DAL_REPO_ALIAS_RE =
   /^(?:@fastgpt|@)\/dal\/db\/repos\/(?:(?:_catalog|_shared)(?:\/|$)|.+\/(?:mongo|oceanbase)(?:\/|$))/;
 const RESOLVED_PRIVATE_DAL_REPO_PATH_RE =
@@ -137,21 +157,13 @@ export const isBlockedPrivateDalRepoImport = ({ source, importer }) => {
 };
 
 /**
- * 使用 TypeScript AST 统一扫描单份源码中的越界私有 DAL 仓储导入，返回违规说明符及 1-based 行列范围。
- * 供根 `eslint.config.mjs` 自定义规则与 CI 静态门禁共享同一套语法提取与边界判定。
+ * 提取单份 TypeScript 源码中全部静态模块说明符 AST 节点（覆盖 `import`/`export`/`import = require`/
+ * `import('...')` 类型节点、动态 `import()` 与 `require()`）。
  *
- * @param {{ filePath: string; content: string; ts: typeof import('typescript') }} params
- * @returns {Array<{ specifier: string; loc: { start: { line: number; column: number }; end: { line: number; column: number } } }>}
+ * @param {{ sourceFile: import('typescript').SourceFile; ts: typeof import('typescript') }} params
+ * @returns {Array<import('typescript').StringLiteral | import('typescript').NoSubstitutionTemplateLiteral>}
  */
-export const findBlockedPrivateDalImportsInSource = ({ filePath, content, ts }) => {
-  const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-  const sourceFile = ts.createSourceFile(
-    filePath,
-    content,
-    ts.ScriptTarget.Latest,
-    false,
-    scriptKind
-  );
+export const extractStaticModuleSpecifierNodes = ({ sourceFile, ts }) => {
   /** @type {Array<import('typescript').StringLiteral | import('typescript').NoSubstitutionTemplateLiteral>} */
   const literalNodes = [];
 
@@ -199,6 +211,26 @@ export const findBlockedPrivateDalImportsInSource = ({ filePath, content, ts }) 
   };
 
   visit(sourceFile);
+  return literalNodes;
+};
+
+/**
+ * 使用 TypeScript AST 统一扫描单份源码中的越界私有 DAL 仓储导入，返回违规说明符及 1-based 行列范围。
+ * 供根 `eslint.config.mjs` 自定义规则与 CI 静态门禁共享同一套语法提取与边界判定。
+ *
+ * @param {{ filePath: string; content: string; ts: typeof import('typescript') }} params
+ * @returns {Array<{ specifier: string; loc: { start: { line: number; column: number }; end: { line: number; column: number } } }>}
+ */
+export const findBlockedPrivateDalImportsInSource = ({ filePath, content, ts }) => {
+  const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const sourceFile = ts.createSourceFile(
+    filePath,
+    content,
+    ts.ScriptTarget.Latest,
+    false,
+    scriptKind
+  );
+  const literalNodes = extractStaticModuleSpecifierNodes({ sourceFile, ts });
 
   const violations = [];
   for (const literalNode of literalNodes) {

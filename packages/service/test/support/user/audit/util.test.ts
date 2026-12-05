@@ -138,6 +138,12 @@ describe('addAuditLog', () => {
     await expect(addAuditLog(input)).resolves.toBeUndefined();
     expect(auditRepoMocks.create).toHaveBeenCalledTimes(4);
   });
+
+  it('does not retry non-retryable configuration or schema validation errors', async () => {
+    auditRepoMocks.create.mockRejectedValueOnce(new DbConfigurationError('invalid log datasource'));
+    await expect(addAuditLog(input)).resolves.toBeUndefined();
+    expect(auditRepoMocks.create).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('addAuditLogs', () => {
@@ -197,13 +203,13 @@ describe('addAuditLogs', () => {
     expect(auditRepoMocks.insertMany).not.toHaveBeenCalled();
   });
 
-  it('rethrows DbTransactionOutcomeUnknownError without retrying', async () => {
+  it('absorbs DbTransactionOutcomeUnknownError internally without retrying so post-commit business mutations never fail', async () => {
     const outcomeUnknownError = new DbTransactionOutcomeUnknownError(
       new Error('UnknownTransactionCommitResult')
     );
     auditRepoMocks.insertMany.mockRejectedValueOnce(outcomeUnknownError);
 
-    await expect(addAuditLogs([input])).rejects.toBe(outcomeUnknownError);
+    await expect(addAuditLogs([input])).resolves.toBeUndefined();
 
     expect(auditRepoMocks.insertMany).toHaveBeenCalledTimes(1);
   });

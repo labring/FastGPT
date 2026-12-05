@@ -278,11 +278,17 @@ describe('pushTrack.datasetSearch', () => {
     mocks.trackFlushCountBatch.mockResolvedValue(undefined);
   });
 
-  it('ignores empty and whitespace-only datasetIds so they cannot poison the 5s count flush batch', async () => {
+  it('trims teamId/datasetIds and ignores blank inputs across datasetSearch and teamChatQPM', async () => {
     pushTrack.datasetSearch({
-      teamId: 'team-1',
+      teamId: '   ',
+      datasetIds: ['dataset-ignored']
+    });
+    pushTrack.datasetSearch({
+      teamId: ' team-1 ',
       datasetIds: ['', '   ', 'dataset-1', ' dataset-2 ']
     });
+    pushTrack.teamChatQPM({ teamId: '   ' });
+    pushTrack.teamChatQPM({ teamId: ' team-2 ' });
 
     await countTrackTimer();
 
@@ -290,7 +296,28 @@ describe('pushTrack.datasetSearch', () => {
     const items = mocks.trackFlushCountBatch.mock.calls[0]?.[0]?.items ?? [];
     expect(items).toMatchObject([
       { event: TrackEnum.datasetSearch, teamId: 'team-1', datasetId: 'dataset-1', count: 1 },
-      { event: TrackEnum.datasetSearch, teamId: 'team-1', datasetId: 'dataset-2', count: 1 }
+      { event: TrackEnum.datasetSearch, teamId: 'team-1', datasetId: 'dataset-2', count: 1 },
+      { event: TrackEnum.teamChatQPM, teamId: 'team-2', count: 1 }
     ]);
+  });
+
+  it('isolates malformed queued entries in countTrackTimer instead of dropping valid items in the same 5s window', async () => {
+    global.countTrackQueue.set('poisoned-entry', {
+      event: TrackEnum.datasetSearch,
+      count: 0,
+      data: { teamId: '   ', datasetId: '' }
+    });
+    pushTrack.teamChatQPM({ teamId: 'team-healthy' });
+
+    await countTrackTimer();
+
+    expect(mocks.trackFlushCountBatch).toHaveBeenCalledTimes(1);
+    expect(mocks.trackFlushCountBatch.mock.calls[0]?.[0]?.items).toMatchObject([
+      { event: TrackEnum.teamChatQPM, teamId: 'team-healthy', count: 1 }
+    ]);
+    expect(mocks.loggerWarn).toHaveBeenCalledWith(
+      'Dropped invalid count track batch item',
+      expect.objectContaining({ event: TrackEnum.datasetSearch })
+    );
   });
 });

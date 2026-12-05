@@ -24,6 +24,11 @@ export type ConfigureDalRuntimeOptions = {
   logWriteUrl?: string;
   maxConnections?: number;
   transactionRunner?: DbTransactionRunner;
+  /**
+   * Phase 1A 应用启动门禁：为 `true` 时若主方言为 `oceanbase` 但未显式配置伴生 `MONGODB_URI`，
+   * 在注册全局 `DbRuntime` 之前原子 fail-fast 抛出 `DbConfigurationError`，避免残留半装配运行态。
+   */
+  requireLegacyMongo?: boolean;
 };
 
 type ProcessSignalListener = (signal: NodeJS.Signals) => unknown;
@@ -424,6 +429,13 @@ export const configureDalRuntime = (options?: ConfigureDalRuntimeOptions): DbRun
       logWriteUrl: rawLogUrl
     });
 
+    const fallbackMongoMainUrl = (process.env.MONGODB_URI ?? '').trim();
+    if (options?.requireLegacyMongo && fallbackMongoMainUrl.length === 0) {
+      throw new DbConfigurationError(
+        `Application startup in Phase 1A requires MONGODB_URI even when DB_DIALECT=${dialect} because legacy Mongo-backed startup modules are still active`
+      );
+    }
+
     const oceanBaseDeps = createOceanBaseRuntimeDeps({
       ...topology,
       maxConnections
@@ -433,7 +445,6 @@ export const configureDalRuntime = (options?: ConfigureDalRuntimeOptions): DbRun
     // 渐进迁移混合模式：已接入 DAL 但尚未实现 OceanBase 的 Mongo 专用仓储及其事务继续通过伴生 Mongo Runtime 执行；
     // 已具备双实现的仓储仍严格路由到 OceanBase。仅当进程显式配置了 `process.env.MONGODB_URI` 时挂载，
     // 绝不回退 `serviceEnv.MONGODB_URI` 的本地开发默认串，保证纯 OceanBase 部署真正 fail-closed。
-    const fallbackMongoMainUrl = (process.env.MONGODB_URI ?? '').trim();
     const fallbackMongo =
       fallbackMongoMainUrl.length > 0
         ? buildMongoRuntimeConfig({

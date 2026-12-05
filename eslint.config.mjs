@@ -4,6 +4,7 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 import nextVitals from 'eslint-config-next/core-web-vitals';
 import nextTs from 'eslint-config-next/typescript';
 import { fastgptEslintPlugin } from './scripts/eslint/fastgptPlugin.mjs';
+import { DAL_REPO_TYPE_FORBIDDEN_DRIVER_IMPORT_GROUPS } from './packages/dal/privateBoundary.mjs';
 
 // 枚举分组规则集中在来源分类模块；业务代码只消费语义化判断。
 const groupedChatSourceComparisonsSelector =
@@ -36,22 +37,17 @@ const DAL_FORBIDDEN_UPSTREAM_IMPORT_PATTERNS = [
   }
 ];
 
+const DAL_TESTING_FORBIDDEN_IN_PROD_PATTERNS = [
+  {
+    group: ['@fastgpt/dal/testing', '@fastgpt/dal/testing/*', '@fastgpt/dal/db/testing'],
+    message: '生产代码严禁导入 @fastgpt/dal 测试基座（testing/* 或 db/testing）。'
+  }
+];
+
 const DAL_REPO_TYPE_FORBIDDEN_DRIVER_PATTERNS = [
   {
-    group: [
-      'mongoose',
-      'mongoose/*',
-      'mongodb',
-      'mongodb/*',
-      'bson',
-      'kysely',
-      'kysely/*',
-      'mysql2',
-      'mysql2/*',
-      'pg',
-      'pg/*'
-    ],
-    message: 'repo.type.ts 必须保持 100% 数据库驱动无关，禁止引入底层驱动包。'
+    group: [...DAL_REPO_TYPE_FORBIDDEN_DRIVER_IMPORT_GROUPS],
+    message: 'repo.type.ts 与 _shared 契约模块必须保持 100% 数据库驱动无关，禁止引入底层驱动包。'
   }
 ];
 
@@ -280,11 +276,56 @@ export default defineConfig([
     }
   },
   {
+    name: 'fastgpt/no-dal-testing-in-production',
+    files: [
+      'packages/service/**/*.{ts,tsx,mts,cts}',
+      'projects/app/src/**/*.{ts,tsx,mts,cts}',
+      'pro/admin/src/**/*.{ts,tsx,mts,cts}'
+    ],
+    ignores: [
+      'pro/admin/src/dal/**',
+      '**/test/**',
+      '**/tests/**',
+      '**/*.test.ts',
+      '**/*.test.tsx',
+      '**/*.spec.ts'
+    ],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: DAL_TESTING_FORBIDDEN_IN_PROD_PATTERNS }]
+    }
+  },
+  {
     name: 'fastgpt/dal-package-purity',
     files: ['packages/dal/**/*.{ts,tsx,mts,cts}', 'pro/admin/src/dal/**/*.{ts,tsx,mts,cts}'],
     rules: {
       'no-console': 'error',
       'no-restricted-imports': ['error', { patterns: DAL_FORBIDDEN_UPSTREAM_IMPORT_PATTERNS }]
+    }
+  },
+  {
+    name: 'fastgpt/dal-prod-no-testing',
+    files: [
+      'packages/dal/db/**/*.{ts,tsx,mts,cts}',
+      'packages/dal/redis/**/*.{ts,tsx,mts,cts}',
+      'pro/admin/src/dal/**/*.{ts,tsx,mts,cts}'
+    ],
+    ignores: [
+      'packages/dal/db/testing.ts',
+      '**/test/**',
+      '**/tests/**',
+      '**/*.test.ts',
+      '**/*.spec.ts'
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            ...DAL_FORBIDDEN_UPSTREAM_IMPORT_PATTERNS,
+            ...DAL_TESTING_FORBIDDEN_IN_PROD_PATTERNS
+          ]
+        }
+      ]
     }
   },
   {
@@ -301,6 +342,7 @@ export default defineConfig([
         {
           patterns: [
             ...DAL_FORBIDDEN_UPSTREAM_IMPORT_PATTERNS,
+            ...DAL_TESTING_FORBIDDEN_IN_PROD_PATTERNS,
             ...DAL_REPO_TYPE_FORBIDDEN_DRIVER_PATTERNS
           ]
         }
@@ -443,17 +485,7 @@ export default defineConfig([
           patterns: [
             {
               group: [
-                'mongoose',
-                'mongoose/*',
-                'mongodb',
-                'mongodb/*',
-                'bson',
-                'kysely',
-                'kysely/*',
-                'pg',
-                'pg/*',
-                'mysql2',
-                'mysql2/*',
+                ...DAL_REPO_TYPE_FORBIDDEN_DRIVER_IMPORT_GROUPS,
                 '@zilliz/milvus2-sdk-node',
                 '@zilliz/milvus2-sdk-node/*'
               ],

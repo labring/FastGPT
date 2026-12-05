@@ -15,8 +15,6 @@ export async function registerNodeInstrumentation() {
     const [
       { connectMongo },
       { configureDalRuntime, registerDalRuntimeShutdown },
-      { DbConfigurationError },
-      { getConfiguredDbRuntime },
       { connectionMongo, connectionLogMongo, hasSeparateMongoLogUri, MONGO_URL, MONGO_LOG_URL },
       { systemStartCb },
       { initGlobalVariables, getInitConfig, initSystemPluginTags, initAppTemplateTypes },
@@ -46,8 +44,6 @@ export async function registerNodeInstrumentation() {
     ] = await Promise.all([
       import('@fastgpt/service/common/mongo/init'),
       import('@fastgpt/service/common/db/dalRuntime'),
-      import('@fastgpt/dal/db/errors'),
-      import('@fastgpt/dal/db/runtime'),
       import('@fastgpt/service/common/mongo/index'),
       import('@fastgpt/service/common/system/tools'),
       import('@/service/common/system'),
@@ -106,14 +102,7 @@ export async function registerNodeInstrumentation() {
     await runInitializationStep({
       step: 'configure-db-runtime',
       stage: InitialErrorEnum.MONGO_ERROR,
-      action: () => {
-        const runtime = configureDalRuntime();
-        if (getConfiguredDbRuntime('mongo') === undefined) {
-          throw new DbConfigurationError(
-            `Application startup in Phase 1A requires MONGODB_URI even when DB_DIALECT=${runtime.dialect} because legacy Mongo-backed startup modules are still active`
-          );
-        }
-      },
+      action: () => configureDalRuntime({ requireLegacyMongo: true }),
       logger,
       getErrText
     });

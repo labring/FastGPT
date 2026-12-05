@@ -23,7 +23,7 @@ import type {
   TeamAuditEvent
 } from '@fastgpt/global/support/user/audit/constants';
 import type { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
-import { delay, retryFn } from '@fastgpt/global/common/system/utils';
+import { delay } from '@fastgpt/global/common/system/utils';
 import type { AuditResourceType } from '@fastgpt/global/support/user/audit/type';
 
 const logger = getLogger(LogCategories.INFRA.MONGO);
@@ -105,6 +105,18 @@ export function getI18nInformLevel(level: string): string {
   return i18nT('common:UnKnow');
 }
 
+const AUDIT_MAX_ATTEMPTS = 4;
+const AUDIT_RETRY_DELAY_MS = 500;
+/** 日志库单轮批量审计事务超时上限，避免与驱动瞬态重试叠加后阻塞调用链路过久。 */
+const BATCH_AUDIT_TX_TIMEOUT_MS = 10_000;
+
+const isNonRetryableAuditError = (error: unknown): boolean =>
+  error instanceof ZodError ||
+  error instanceof DbConfigurationError ||
+  isDbUniqueConflictError(error) ||
+  error instanceof DbRecordCorruptedError ||
+  isDbTransactionOutcomeUnknownError(error);
+
 /** 写入审计及可选资源关联，内部重试并记录最终失败；member 作用域必须提供 tmbId。 */
 export function addAuditLog<T extends AuditEventEnum>(
   input: AddAuditLogInput<T, AuditEventParamsType[T]>
@@ -119,48 +131,47 @@ export function addAuditLog<T extends DatasetAuditEventEnum>(
   input: AddAuditLogInput<T, DatasetAuditEventParamsType[T]>
 ): Promise<void>;
 
-export function addAuditLog<T extends AuditEventEnum | AdminAuditEventEnum | DatasetAuditEvent>(
-  input: AddAuditLogInput<T, any>
-): Promise<void> {
+export async function addAuditLog<
+  T extends AuditEventEnum | AdminAuditEventEnum | DatasetAuditEvent
+>(input: AddAuditLogInput<T, any>): Promise<void> {
   const { teamId, tmbId, scope, event, resources, params } = input;
+  const data =
+    input.scope === 'system'
+      ? {
+          teamId,
+          scope: 'system' as const,
+          event,
+          ...(resources ? { resources } : {}),
+          metadata: params
+        }
+      : {
+          teamId,
+          tmbId: input.tmbId,
+          ...(input.scope ? { scope: input.scope } : {}),
+          event,
+          ...(resources ? { resources } : {}),
+          metadata: params
+        };
 
-  return retryFn(async () => {
-    await injectRepo(TeamAuditRepoToken).create({
-      data:
-        input.scope === 'system'
-          ? {
-              teamId,
-              scope: 'system',
-              event,
-              ...(resources ? { resources } : {}),
-              metadata: params
-            }
-          : {
-              teamId,
-              tmbId: input.tmbId,
-              ...(input.scope ? { scope: input.scope } : {}),
-              event,
-              ...(resources ? { resources } : {}),
-              metadata: params
-            }
-    });
-  }).catch((error) => {
-    logger.error('Audit log write failed', { error, teamId, tmbId, scope, event });
-  });
+  for (let attempt = 0; attempt < AUDIT_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      await injectRepo(TeamAuditRepoToken).create({ data });
+      return;
+    } catch (error) {
+      if (isNonRetryableAuditError(error) || attempt + 1 >= AUDIT_MAX_ATTEMPTS) {
+        logger.error('Audit log write failed', { error, teamId, tmbId, scope, event });
+        return;
+      }
+      await delay(AUDIT_RETRY_DELAY_MS);
+    }
+  }
 }
 
-const BATCH_AUDIT_MAX_ATTEMPTS = 4;
-const BATCH_AUDIT_RETRY_DELAY_MS = 500;
-/** 日志库单轮批量审计事务超时上限，避免与驱动瞬态重试叠加后阻塞调用链路过久。 */
-const BATCH_AUDIT_TX_TIMEOUT_MS = 10_000;
-
-const isNonRetryableBatchAuditError = (error: unknown): boolean =>
-  error instanceof ZodError ||
-  error instanceof DbConfigurationError ||
-  isDbUniqueConflictError(error) ||
-  error instanceof DbRecordCorruptedError;
-
-/** 批量写入审计日志；经日志库事务对齐提交与重试边界，避免多分片写入中途失败重试导致前序分片重复落库。 */
+/**
+ * 批量写入审计日志（best-effort 后置审计门面，永不向外抛异常以防将已提交的主业务误报为失败）：
+ * 经日志库事务对齐提交与重试边界，避免多分片写入中途失败重试导致前序分片重复落库；
+ * 命中 `DbTransactionOutcomeUnknownError` 时严禁重试，单独记录高优结构化错误日志后直接返回。
+ */
 export const addAuditLogs = async (logs: AuditLogInput[]): Promise<void> => {
   if (logs.length === 0) return;
 
@@ -172,7 +183,7 @@ export const addAuditLogs = async (logs: AuditLogInput[]): Promise<void> => {
     metadata: params
   }));
 
-  for (let attempt = 0; attempt < BATCH_AUDIT_MAX_ATTEMPTS; attempt += 1) {
+  for (let attempt = 0; attempt < AUDIT_MAX_ATTEMPTS; attempt += 1) {
     try {
       await runInTransaction(
         async (tx) => {
@@ -186,17 +197,17 @@ export const addAuditLogs = async (logs: AuditLogInput[]): Promise<void> => {
       );
       return;
     } catch (error) {
-      // 提交结果未知时严禁重试，也不得吞掉或改判失败；单独记录后原样向上传播。
+      // 提交结果未知时严禁重试，单独记录高优错误日志并结束，避免反向污染已提交的主业务结果。
       if (isDbTransactionOutcomeUnknownError(error)) {
         logger.error('Batch audit log write outcome is unknown', { error, count: logs.length });
-        throw error;
+        return;
       }
       // 校验/配置/唯一冲突/脏数据错误不可通过盲目重试恢复，立即记录并退出避免空等 1.5s。
-      if (isNonRetryableBatchAuditError(error) || attempt + 1 >= BATCH_AUDIT_MAX_ATTEMPTS) {
+      if (isNonRetryableAuditError(error) || attempt + 1 >= AUDIT_MAX_ATTEMPTS) {
         logger.error('Batch audit log write failed', { error, count: logs.length });
         return;
       }
-      await delay(BATCH_AUDIT_RETRY_DELAY_MS);
+      await delay(AUDIT_RETRY_DELAY_MS);
     }
   }
 };

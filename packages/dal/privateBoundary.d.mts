@@ -1,5 +1,9 @@
 export declare const PRIVATE_DAL_REPO_ALIAS_RE: RegExp;
 
+export declare const DAL_REPO_TYPE_FORBIDDEN_DRIVER_PACKAGES: readonly string[];
+
+export declare const DAL_REPO_TYPE_FORBIDDEN_DRIVER_IMPORT_GROUPS: readonly string[];
+
 export declare const isBlockedPrivateDalRepoImport: (params: {
   source: string;
   importer?: string;
@@ -14,6 +18,11 @@ export type BlockedPrivateDalImportViolation = {
   specifier: string;
   loc: BlockedPrivateDalImportLocation;
 };
+
+export declare const extractStaticModuleSpecifierNodes: (params: {
+  sourceFile: import('typescript').SourceFile;
+  ts: typeof import('typescript');
+}) => Array<import('typescript').StringLiteral | import('typescript').NoSubstitutionTemplateLiteral>;
 
 export declare const findBlockedPrivateDalImportsInSource: (params: {
   filePath: string;

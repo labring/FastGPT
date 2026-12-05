@@ -557,8 +557,7 @@ export class MongoEvalItemRepository
   async renewItemLease({
     tx,
     ...input
-  }: Omit<RenewEvalItemLeaseWriteInput, 'leaseMs'> & {
-    leaseMs?: number;
+  }: RenewEvalItemLeaseWriteInput & {
     tx?: DbSession;
   }): Promise<boolean> {
     const txOpts = this.txOpts(tx);

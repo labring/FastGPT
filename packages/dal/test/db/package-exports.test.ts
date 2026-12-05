@@ -5,32 +5,10 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { findBlockedPrivateDalImportsInSource } from '../../privateBoundary.mjs';
+import { discoverDalRepoDomains } from '../../testing/schemaGuard';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../../..');
 const DAL_REPOS_ROOT = path.join(REPO_ROOT, 'packages/dal/db/repos');
-
-/** 动态发现 `packages/dal/db/repos/` 下所有仓储域目录（含未来嵌套子仓储），消除 100 行手工维护清单漂移。 */
-const discoverDalRepoDomains = (rootDir: string, prefix = ''): string[] => {
-  const domains: string[] = [];
-  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
-    if (
-      !entry.isDirectory() ||
-      entry.name === '_catalog' ||
-      entry.name === '_shared' ||
-      entry.name === 'mongo' ||
-      entry.name === 'oceanbase'
-    ) {
-      continue;
-    }
-    const domain = prefix.length > 0 ? `${prefix}/${entry.name}` : entry.name;
-    const fullDir = path.join(rootDir, entry.name);
-    if (fs.existsSync(path.join(fullDir, 'repo.ts'))) {
-      domains.push(domain);
-    }
-    domains.push(...discoverDalRepoDomains(fullDir, domain));
-  }
-  return domains.sort();
-};
 
 const DISCOVERED_DAL_REPO_DOMAINS = discoverDalRepoDomains(DAL_REPOS_ROOT);
 

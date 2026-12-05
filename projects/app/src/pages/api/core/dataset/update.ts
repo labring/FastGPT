@@ -393,34 +393,29 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
   // 事务提交成功后才写审计：失败回滚的更新不应该出现在操作日志里。
   // 每个实际变化的配置项写一条日志，保留单项追溯能力，而不是把多个字段拼成一行。
   if (configAuditLogs.length > 0) {
-    // `addAuditLogs` 内部已记录结构化错误日志；此处吸收因 DbTransactionOutcomeUnknownError 重抛的拒绝状态，防止 fire-and-forget 路径触发未捕获拒绝。
-    void Promise.resolve(
-      addAuditLogs(
-        configAuditLogs.map(
-          ({ changeItem, oldValue, newValue, oldValueSource, newValueSource }) => ({
-            tmbId,
-            teamId,
-            event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE,
-            resources: [
-              buildDatasetAuditResource({
-                _id: dataset._id,
-                name: name ?? dataset.name,
-                avatar: avatar ?? dataset.avatar,
-                type: dataset.type
-              })
-            ],
-            params: {
-              datasetName: name ?? dataset.name,
-              changeItem,
-              ...(oldValue !== undefined && { oldValue }),
-              ...(newValue !== undefined && { newValue }),
-              ...(oldValueSource !== undefined && { oldValueSource }),
-              ...(newValueSource !== undefined && { newValueSource })
-            }
+    void addAuditLogs(
+      configAuditLogs.map(({ changeItem, oldValue, newValue, oldValueSource, newValueSource }) => ({
+        tmbId,
+        teamId,
+        event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE,
+        resources: [
+          buildDatasetAuditResource({
+            _id: dataset._id,
+            name: name ?? dataset.name,
+            avatar: avatar ?? dataset.avatar,
+            type: dataset.type
           })
-        )
-      )
-    ).catch(() => undefined);
+        ],
+        params: {
+          datasetName: name ?? dataset.name,
+          changeItem,
+          ...(oldValue !== undefined && { oldValue }),
+          ...(newValue !== undefined && { newValue }),
+          ...(oldValueSource !== undefined && { oldValueSource }),
+          ...(newValueSource !== undefined && { newValueSource })
+        }
+      }))
+    );
   }
 }
 export default NextAPI(handler);

@@ -37,6 +37,7 @@
     "./db/oceanbase/base": "./db/oceanbase/base.ts",
     "./db/oceanbase/runtime": "./db/oceanbase/runtime.ts",
     "./db/testing": "./db/testing.ts",
+    "./testing/schemaGuard": "./testing/schemaGuard.ts",
     "./db/repos/registry": "./db/repos/registry.ts",
     "./db/repos/accountCancellation/repo": "./db/repos/accountCancellation/repo.ts",
     "./db/repos/accountCancellation/repo.type": "./db/repos/accountCancellation/repo.type.ts",
