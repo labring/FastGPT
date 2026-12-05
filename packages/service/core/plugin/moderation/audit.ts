@@ -31,6 +31,40 @@ const pickPluginName = (resolved: string | undefined, fallbackId: string): strin
   resolved !== undefined && resolved.trim() !== '' ? resolved : fallbackId;
 
 /**
+ * 审核模块后置审计统一落库入口：
+ * 所有调用均发生在主业务写（安装/卸载/配置/策略变更）已成功提交之后。
+ * `addAuditLogs` 内部已保证遇到 `DbTransactionOutcomeUnknownError` 时绝不重试并记录错误日志；
+ * 此处显式吸收提交结果未知异常并记告警，避免把已成功提交的管理操作误报为 HTTP 500。
+ */
+const writeModerationAuditLogs = async ({
+  logs,
+  context,
+  pluginId,
+  pluginIds
+}: {
+  logs: AuditLogInput[];
+  context: 'policy' | 'config' | 'uninstall' | 'restore' | 'install';
+  pluginId?: string;
+  pluginIds?: string[];
+}): Promise<void> => {
+  try {
+    await addAuditLogs(logs);
+  } catch (error) {
+    if (isDbTransactionOutcomeUnknownError(error)) {
+      logger.warn('Moderation audit batch commit outcome is unknown; preserving business result', {
+        context,
+        count: logs.length,
+        ...(pluginId ? { pluginId } : {}),
+        ...(pluginIds ? { pluginIds } : {}),
+        error
+      });
+      return;
+    }
+    throw error;
+  }
+};
+
+/**
  * Resolve a readable display name for a moderation plugin.
  *
  * Checks active plugin metadata first by default (or retained metadata first right after
@@ -150,7 +184,7 @@ export const recordModerationPolicyAudit = async ({
     });
   }
 
-  await addAuditLogs(logs);
+  await writeModerationAuditLogs({ logs, context: 'policy' });
 };
 
 /**
@@ -226,7 +260,7 @@ export const recordModerationConfigAudit = async ({
     });
   }
 
-  await addAuditLogs(logs);
+  await writeModerationAuditLogs({ logs, context: 'config', pluginId });
 };
 
 /**
@@ -280,7 +314,7 @@ export const recordModerationUninstallAudit = async ({
     params: { pluginName: resolvedName }
   });
 
-  await addAuditLogs(logs);
+  await writeModerationAuditLogs({ logs, context: 'uninstall', pluginId });
 };
 
 /**
@@ -300,14 +334,18 @@ export const recordModerationRestoreAudit = async ({
   if (!isValidAuditOperator(operator)) return;
 
   const pluginName = await resolveModerationPluginName({ pluginId, source, lang });
-  await addAuditLogs([
-    {
-      teamId: operator.teamId,
-      tmbId: operator.tmbId,
-      event: AdminAuditEventEnum.ADMIN_INSTALL_MODERATION_PLUGIN,
-      params: { pluginName }
-    }
-  ]);
+  await writeModerationAuditLogs({
+    logs: [
+      {
+        teamId: operator.teamId,
+        tmbId: operator.tmbId,
+        event: AdminAuditEventEnum.ADMIN_INSTALL_MODERATION_PLUGIN,
+        params: { pluginName }
+      }
+    ],
+    context: 'restore',
+    pluginId
+  });
 };
 
 /**
@@ -354,11 +392,12 @@ export const recordInstalledModerationPluginsAudit = async ({
       });
 
     // 4. 批量写入审计；列表读取或记账失败只告警，不能将已成功的安装变成接口失败。
-    await addAuditLogs(logs);
+    await writeModerationAuditLogs({
+      logs,
+      context: 'install',
+      pluginIds: uniquePluginIds
+    });
   } catch (error) {
-    if (isDbTransactionOutcomeUnknownError(error)) {
-      throw error;
-    }
     logger.warn('Failed to record installed moderation plugins audit', {
       error,
       pluginIds: uniquePluginIds

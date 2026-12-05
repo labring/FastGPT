@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { FilterQuery } from 'mongoose';
+import z from 'zod';
 import {
   createEntityId,
   EntityIdSchema,
-  isValidEntityId
+  isValidEntityId,
+  type EntityId
 } from '@fastgpt/global/common/string/entityId';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
 import { applyKeysetCursor, buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
@@ -45,6 +47,15 @@ import {
   type SaveEvalItemResponseWriteInput
 } from '../repo.type';
 import { evalItemMongoCollection, type EvalItemMongoDoc } from './schema';
+
+const EVAL_ITEM_EVAL_ID_ONLY_PROJECTION = {
+  _id: 0,
+  evalId: 1
+} as const;
+
+const EvalItemEvalIdRowSchema = z.object({
+  evalId: EntityIdSchema
+});
 
 const EVAL_ITEM_PROJECTION = {
   _id: 1,
@@ -166,6 +177,28 @@ export class MongoEvalItemRepository
 
     const doc = await this.model.findOne({ _id: idOid }, EVAL_ITEM_PROJECTION, readOpts).lean();
     return this.parseNullable(doc);
+  }
+
+  async findEvalIdById({
+    id,
+    tx,
+    useReadReplica
+  }: {
+    id: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<EntityId | null> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
+      return null;
+    }
+
+    const doc = await this.model
+      .findOne({ _id: idOid }, EVAL_ITEM_EVAL_ID_ONLY_PROJECTION, readOpts)
+      .lean();
+    const parsed = this.parseNullable(doc, EvalItemEvalIdRowSchema);
+    return parsed?.evalId ?? null;
   }
 
   async findPageByEvalId({

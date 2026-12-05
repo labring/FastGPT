@@ -10,20 +10,25 @@ export type AppTemplateTypeDoc = {
   typeOrder: number;
 };
 
-const AppTemplateTypeSchema = new Schema<AppTemplateTypeDoc>({
-  typeName: {
-    type: String,
-    required: true
+const AppTemplateTypeSchema = new Schema<AppTemplateTypeDoc>(
+  {
+    typeName: {
+      type: String,
+      required: true
+    },
+    typeId: {
+      type: String,
+      required: true
+    },
+    typeOrder: {
+      type: Number,
+      default: 0
+    }
   },
-  typeId: {
-    type: String,
-    required: true
-  },
-  typeOrder: {
-    type: Number,
-    default: 0
+  {
+    versionKey: false
   }
-});
+);
 
 export const appTemplateTypeMongoCollection = defineMongoCollection<AppTemplateTypeDoc>({
   name: AppTemplateTypeCollectionName,

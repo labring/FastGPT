@@ -22,7 +22,7 @@ export const DEFAULT_EVAL_ITEM_EXPORT_BATCH_LIMIT = 500;
 /** 评测项导出 keyset 分批最大条数上限。 */
 export const MAX_EVAL_ITEM_EXPORT_BATCH_LIMIT = 1000;
 
-export const EvalItemStatusSchema = z.nativeEnum(EvaluationStatusEnum);
+export const EvalItemStatusSchema = z.enum(EvaluationStatusEnum);
 
 /**
  * EvalItem 读路径归一化基准 Schema（读宽写严，兼容历史缺省或为 null 的可选字段）。
@@ -117,7 +117,7 @@ export const CreateEvalItemWriteSchema = z.object({
   score: z.number().finite().optional(),
   errorMessage: z.string().optional()
 });
-export type CreateEvalItemWriteInput = z.infer<typeof CreateEvalItemWriteSchema>;
+export type CreateEvalItemWriteInput = z.input<typeof CreateEvalItemWriteSchema>;
 
 /** 原子抢占下一个可执行评测项的判别结果。 */
 export type ClaimEvalItemResult =
@@ -133,7 +133,7 @@ export const SaveEvalItemResponseWriteSchema = z.object({
   response: z.string(),
   responseTime: PersistedDateSchema.optional()
 });
-export type SaveEvalItemResponseWriteInput = z.infer<typeof SaveEvalItemResponseWriteSchema>;
+export type SaveEvalItemResponseWriteInput = z.input<typeof SaveEvalItemResponseWriteSchema>;
 
 /** 完成评测项并落盘评分的写契约。 */
 export const CompleteEvalItemWriteSchema = z.object({
@@ -145,7 +145,7 @@ export const CompleteEvalItemWriteSchema = z.object({
   score: z.number().finite(),
   finishTime: PersistedDateSchema.optional()
 });
-export type CompleteEvalItemWriteInput = z.infer<typeof CompleteEvalItemWriteSchema>;
+export type CompleteEvalItemWriteInput = z.input<typeof CompleteEvalItemWriteSchema>;
 
 /** 记录可重试异常的写契约。 */
 export const RecordEvalItemRetryErrorWriteSchema = z.object({
@@ -153,7 +153,7 @@ export const RecordEvalItemRetryErrorWriteSchema = z.object({
   claimToken: z.string().min(1),
   errorMessage: z.string()
 });
-export type RecordEvalItemRetryErrorWriteInput = z.infer<
+export type RecordEvalItemRetryErrorWriteInput = z.input<
   typeof RecordEvalItemRetryErrorWriteSchema
 >;
 
@@ -164,7 +164,7 @@ export const FailEvalItemPermanentlyWriteSchema = z.object({
   errorMessage: z.string(),
   finishTime: PersistedDateSchema.optional()
 });
-export type FailEvalItemPermanentlyWriteInput = z.infer<typeof FailEvalItemPermanentlyWriteSchema>;
+export type FailEvalItemPermanentlyWriteInput = z.input<typeof FailEvalItemPermanentlyWriteSchema>;
 
 /** 在途执行 Worker 延长当前租约有效期的写契约。 */
 export const RenewEvalItemLeaseWriteSchema = z.object({
@@ -172,7 +172,7 @@ export const RenewEvalItemLeaseWriteSchema = z.object({
   claimToken: z.string().min(1),
   leaseMs: z.number().int().positive().default(DEFAULT_EVAL_ITEM_CLAIM_LEASE_MS)
 });
-export type RenewEvalItemLeaseWriteInput = z.infer<typeof RenewEvalItemLeaseWriteSchema>;
+export type RenewEvalItemLeaseWriteInput = z.input<typeof RenewEvalItemLeaseWriteSchema>;
 
 /** 重置/编辑并重新入队评测项的写契约。 */
 export const ResetEvalItemForRetryWriteSchema = z.object({
@@ -182,7 +182,7 @@ export const ResetEvalItemForRetryWriteSchema = z.object({
   globalVariables: z.record(z.string(), z.unknown()).optional(),
   retry: z.number().int().positive().optional()
 });
-export type ResetEvalItemForRetryWriteInput = z.infer<typeof ResetEvalItemForRetryWriteSchema>;
+export type ResetEvalItemForRetryWriteInput = z.input<typeof ResetEvalItemForRetryWriteSchema>;
 
 export type EvalItemRepository = {
   createMany: (params: {
@@ -194,6 +194,12 @@ export type EvalItemRepository = {
     tx?: DbSession;
     useReadReplica?: boolean;
   }) => Promise<EvalItemDTO | null>;
+  /** 仅投影并校验所属 `evalId`（用于重试/编辑鉴权，避免坏记录阻断管理员修复或重新入队）。 */
+  findEvalIdById: (params: {
+    id: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }) => Promise<EntityId | null>;
   findPageByEvalId: (params: {
     evalId: string;
     offset?: number;
@@ -223,12 +229,7 @@ export type EvalItemRepository = {
     leaseMs?: number;
     tx?: DbSession;
   }) => Promise<ClaimEvalItemResult>;
-  renewItemLease: (
-    params: Omit<RenewEvalItemLeaseWriteInput, 'leaseMs'> & {
-      leaseMs?: number;
-      tx?: DbSession;
-    }
-  ) => Promise<boolean>;
+  renewItemLease: (params: RenewEvalItemLeaseWriteInput & { tx?: DbSession }) => Promise<boolean>;
   saveItemResponse: (
     params: SaveEvalItemResponseWriteInput & { tx?: DbSession }
   ) => Promise<boolean>;

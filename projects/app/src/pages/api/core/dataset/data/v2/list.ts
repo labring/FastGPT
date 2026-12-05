@@ -7,7 +7,7 @@ import { NextAPI } from '@/service/middleware/entry';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { parsePaginationRequest } from '@fastgpt/service/common/api/pagination';
-import { isOceanBasePrimaryDialect } from '@fastgpt/service/common/db/dialect';
+import { hasLegacyMongoSource } from '@fastgpt/service/common/db/dialect';
 import { MongoDatasetImageSchema } from '@fastgpt/service/core/dataset/image/schema';
 import { readFromSecondary } from '@fastgpt/service/common/mongo/utils';
 import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
@@ -88,8 +88,8 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
   const imageSizeMap = new Map<string, number>();
 
   if (imageIds.length > 0) {
-    // OceanBase 模式未建 GridFS `dataset_image.files` 集合，仅跳过旧版 Mongo 图片体积查询，S3 图片元信息照常回填。
-    if (!isOceanBasePrimaryDialect()) {
+    // 无伴生历史 Mongo 数据源（纯 OceanBase 模式）时跳过旧版 GridFS 图片体积查询；混合模式照常回源，S3 图片元信息始终回填。
+    if (hasLegacyMongoSource()) {
       const imageInfos = await MongoDatasetImageSchema.find(
         { _id: { $in: imageIds.filter((id) => !isS3ObjectKey(id, 'dataset')) } },
         '_id length',

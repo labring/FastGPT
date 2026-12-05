@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { MongoCollectionDefinition } from '@fastgpt/dal/db/mongo/collection';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { coreMongoCollections, coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -28,10 +30,14 @@ const CQRS_READ_VIEW_REPOS = new Set(['datasetTrainingError']);
 
 const discoverDalRepoDirs = (rootDir: string, prefix = ''): string[] => {
   const dirs: string[] = [];
+  if (!fs.existsSync(rootDir)) {
+    return dirs;
+  }
   for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
     if (
       !entry.isDirectory() ||
       entry.name === '_catalog' ||
+      entry.name === '_shared' ||
       entry.name === 'mongo' ||
       entry.name === 'oceanbase'
     ) {
@@ -45,6 +51,26 @@ const discoverDalRepoDirs = (rootDir: string, prefix = ''): string[] => {
     dirs.push(...discoverDalRepoDirs(fullDir, domain));
   }
   return dirs.sort();
+};
+
+const collectTsFilesInDir = (rootDir: string): string[] => {
+  const results: string[] = [];
+  if (!fs.existsSync(rootDir)) {
+    return results;
+  }
+  const stack = [rootDir];
+  while (stack.length > 0) {
+    const dir = stack.pop()!;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(fullPath);
+      } else if (entry.isFile() && entry.name.endsWith('.ts')) {
+        results.push(fullPath);
+      }
+    }
+  }
+  return results.sort();
 };
 
 const collectSchemaFiles = (rootDir: string): string[] => {
@@ -83,18 +109,37 @@ describe('CI schema & index guardrails', () => {
     await closeDbRuntime();
   });
 
-  it('syncs coreMongoCollections additively with zero missing indexes or drift', async () => {
+  it('syncs coreMongoCollections (and proMongoCollections when present) additively with zero missing indexes or drift', async () => {
+    const proRegistryPath = path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/registry.ts');
+    const requirePro = process.env.FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD === '1';
+    if (requirePro) {
+      expect(
+        fs.existsSync(proRegistryPath),
+        `FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD=1 requires ${proRegistryPath}`
+      ).toBe(true);
+    }
+
+    let proCollections: readonly MongoCollectionDefinition<unknown>[] = [];
+    if (fs.existsSync(proRegistryPath)) {
+      const proRegistry = (await import(pathToFileURL(proRegistryPath).href)) as {
+        proMongoCollections?: readonly MongoCollectionDefinition<unknown>[];
+      };
+      expect(Array.isArray(proRegistry.proMongoCollections)).toBe(true);
+      proCollections = proRegistry.proMongoCollections ?? [];
+    }
+
+    const allCollections = [...coreMongoCollections, ...proCollections];
     const harness = await createMongoTestHarness({ collections: [] });
     try {
       const syncReport = await syncMongoCollectionIndexes({
         client: harness.client,
-        collections: coreMongoCollections
+        collections: allCollections
       });
       expect(syncReport.errors).toEqual([]);
 
       const inspect = await inspectMongoIndexes({
         client: harness.client,
-        collections: coreMongoCollections
+        collections: allCollections
       });
       expect(inspect.missingIndexes).toEqual([]);
       expect(inspect.optionMismatches).toEqual([]);
@@ -220,34 +265,59 @@ describe('CI schema & index guardrails', () => {
     expect(coreOceanBaseDdls.length).toBe(oceanBaseDdlDomains.length);
   });
 
-  it('enforces database-driver independence and forbids z.coerce.date() across every repo.type.ts', () => {
-    const repoDomains = discoverDalRepoDirs(DAL_REPOS_ROOT);
+  it('enforces database-driver independence and forbids z.coerce.date() across every repo.type.ts and _shared helper (including Pro)', () => {
+    const proDalReposRoot = path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos');
+    const requirePro = process.env.FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD === '1';
+    if (requirePro) {
+      expect(
+        fs.existsSync(proDalReposRoot),
+        `FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD=1 requires ${proDalReposRoot}`
+      ).toBe(true);
+    }
+
+    const repoRoots = [DAL_REPOS_ROOT];
+    if (fs.existsSync(proDalReposRoot)) {
+      repoRoots.push(proDalReposRoot);
+    }
+
+    const filesToCheck: string[] = [];
+    for (const root of repoRoots) {
+      for (const domain of discoverDalRepoDirs(root)) {
+        const repoTypePath = path.join(root, domain, 'repo.type.ts');
+        expect(
+          fs.existsSync(repoTypePath),
+          `Missing ${path.relative(REPO_ROOT, repoTypePath)}`
+        ).toBe(true);
+        filesToCheck.push(repoTypePath);
+      }
+      filesToCheck.push(...collectTsFilesInDir(path.join(root, '_shared')));
+    }
+
     const driverLeakOffenders: string[] = [];
     const coerceDateOffenders: string[] = [];
 
     const printer = ts.createPrinter({ removeComments: true });
-    for (const domain of repoDomains) {
-      const repoTypePath = path.join(DAL_REPOS_ROOT, domain, 'repo.type.ts');
-      expect(fs.existsSync(repoTypePath), `Missing ${domain}/repo.type.ts`).toBe(true);
-      const rawSource = fs.readFileSync(repoTypePath, 'utf8');
+    for (const filePath of filesToCheck) {
+      const rawSource = fs.readFileSync(filePath, 'utf8');
       const sourceFile = ts.createSourceFile(
-        repoTypePath,
+        filePath,
         rawSource,
         ts.ScriptTarget.Latest,
         false,
         ts.ScriptKind.TS
       );
       const codeOnly = printer.printFile(sourceFile);
+      const relPath = path.relative(REPO_ROOT, filePath);
 
       if (
         /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i.test(
           codeOnly
         )
       ) {
-        driverLeakOffenders.push(domain);
+        driverLeakOffenders.push(relPath);
       }
       if (/\bz\.coerce\.date\s*\(/.test(codeOnly)) {
-        coerceDateOffenders.push(domain);
+        coerceDateOffenders.push(relPath);
       }
     }
 

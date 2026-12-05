@@ -61,6 +61,7 @@ vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   getAppLatestVersion: mocks.getAppLatestVersion
 }));
 
+import { countTrackTimer } from '@fastgpt/service/common/middle/tracks/processor';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 
 const dailyActiveData = {
@@ -266,5 +267,30 @@ describe('pushTrack.workflowBuilder', () => {
       })
     ).resolves.toBeUndefined();
     expect(mocks.loggerWarn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('pushTrack.datasetSearch', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    global.countTrackQueue = new Map();
+    setTestProLicense(true);
+    mocks.trackFlushCountBatch.mockResolvedValue(undefined);
+  });
+
+  it('ignores empty and whitespace-only datasetIds so they cannot poison the 5s count flush batch', async () => {
+    pushTrack.datasetSearch({
+      teamId: 'team-1',
+      datasetIds: ['', '   ', 'dataset-1', ' dataset-2 ']
+    });
+
+    await countTrackTimer();
+
+    expect(mocks.trackFlushCountBatch).toHaveBeenCalledTimes(1);
+    const items = mocks.trackFlushCountBatch.mock.calls[0]?.[0]?.items ?? [];
+    expect(items).toMatchObject([
+      { event: TrackEnum.datasetSearch, teamId: 'team-1', datasetId: 'dataset-1', count: 1 },
+      { event: TrackEnum.datasetSearch, teamId: 'team-1', datasetId: 'dataset-2', count: 1 }
+    ]);
   });
 });

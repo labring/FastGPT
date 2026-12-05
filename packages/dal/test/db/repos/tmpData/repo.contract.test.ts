@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { ZodError } from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/base';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -510,6 +510,67 @@ describe('TmpDataRepository live contract (Phase 1A MongoDB)', () => {
         expect((await repo.findActiveByDataId({ dataId: 'tx:inactive:followup' }))?.data).toEqual({
           committed: true
         });
+
+        // Active tx concurrent dataId unique conflict maps to DbTransactionConflictError so runInTransaction retries cleanly
+        const tmpDataModel = getDbRuntime('mongo').bindMongoModel<
+          TmpDataMongoDoc,
+          Model<TmpDataMongoDoc>
+        >(tmpDataMongoCollection);
+        let injectedRace = false;
+        let txAttempts = 0;
+        const retriedResult = await runInTransaction(
+          async (tx) => {
+            txAttempts += 1;
+            let spy: ReturnType<typeof vi.spyOn> | undefined;
+            if (!injectedRace) {
+              injectedRace = true;
+              // 模拟并发事务在 findOne 未见记录后抢先插入同 dataId，触发事务内 createOne 撞唯一键
+              await repo.create({
+                data: { dataId: 'tx:inactive:race-retry', data: { racer: true }, ttlMs: 60_000 }
+              });
+              const emptyProbeQuery = tmpDataModel.findOne({
+                dataId: '__never_exists_race_probe__'
+              });
+              spy = vi.spyOn(tmpDataModel, 'findOne').mockReturnValueOnce(emptyProbeQuery);
+            }
+            try {
+              return await repo.createIfInactive({
+                data: { dataId: 'tx:inactive:race-retry', data: { loser: true }, ttlMs: 60_000 },
+                tx
+              });
+            } finally {
+              spy?.mockRestore();
+            }
+          },
+          { repos: [TmpDataRepoToken] }
+        );
+        expect(txAttempts).toBe(2);
+        expect(retriedResult).toBeNull();
+
+        // Active tx probe encountering a corrupted expireAt maps to DbRecordCorruptedError via this.parseRow
+        await ctx.insertRawRow({
+          table: TmpDataCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            dataId: 'tx:inactive:corrupted-probe',
+            data: { bad: true },
+            expireAt: 'not-a-date'
+          }
+        });
+        await expect(
+          runInTransaction(
+            async (tx) =>
+              repo.createIfInactive({
+                data: {
+                  dataId: 'tx:inactive:corrupted-probe',
+                  data: { v: 1 },
+                  ttlMs: 60_000
+                },
+                tx
+              }),
+            { repos: [TmpDataRepoToken] }
+          )
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
         // Non-dataId _id collision inside active transaction also maps to DbUniqueConflictError consistently
         const existing = await repo.findActiveByDataId({ dataId: 'tx:inactive:followup' });

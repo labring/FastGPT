@@ -12,13 +12,13 @@ import type { DbSession } from '../../types';
 /**
  * MCP Key 绑定应用读契约 Schema。
  *
- * 兼容历史版本（如 v4.9.6）允许缺省或为 `null` 的 `appName` / `description`：
- * `appName` 归一为 `undefined`，`description` 归一为 `''`，保留旧发布项的管理与工具调用能力。
+ * 兼容历史版本（如 v4.9.6）允许缺省或为 `null` 的 `appName` / `toolName` / `description`：
+ * `appName` 归一为 `undefined`，`toolName` 与 `description` 归一为 `''`，保留旧发布项的管理与删除能力。
  */
 export const McpKeyAppReadSchema = z.object({
   appId: EntityIdSchema,
   appName: optionalNullToUndefined(z.string()),
-  toolName: z.string(),
+  toolName: nullishToDefault(z.string(), ''),
   description: nullishToDefault(z.string(), '')
 });
 export type McpKeyAppDTO = z.infer<typeof McpKeyAppReadSchema>;

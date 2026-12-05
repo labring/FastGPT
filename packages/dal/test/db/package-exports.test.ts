@@ -16,6 +16,7 @@ const discoverDalRepoDomains = (rootDir: string, prefix = ''): string[] => {
     if (
       !entry.isDirectory() ||
       entry.name === '_catalog' ||
+      entry.name === '_shared' ||
       entry.name === 'mongo' ||
       entry.name === 'oceanbase'
     ) {
@@ -43,6 +44,7 @@ const PUBLIC_DAL_REPO_SPECIFIERS = [
 
 const PRIVATE_DAL_REPO_SPECIFIERS = [
   '@fastgpt/dal/db/repos/_catalog/mongoCollectionNames',
+  '@fastgpt/dal/db/repos/_shared/opsPerf',
   '@fastgpt/dal/db/repos/appRegistration/mongo/repo.ts',
   '@fastgpt/dal/db/repos/appRegistration/mongo',
   '@fastgpt/dal/db/repos/appRegistration/oceanbase/repo.ts',
@@ -75,6 +77,7 @@ const PUBLIC_DAL_CORE_SPECIFIERS = [
 ] as const;
 
 const PRIVATE_PRO_DAL_REPO_SPECIFIERS = [
+  '@/dal/db/repos/_shared/helpers',
   '@/dal/db/repos/teamInvoiceTitle/mongo/repo',
   '@/dal/db/repos/teamInvoiceTitle/mongo',
   '@/dal/db/repos/teamInvoiceTitle/oceanbase/table',

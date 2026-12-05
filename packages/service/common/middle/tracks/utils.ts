@@ -191,7 +191,9 @@ export const pushTrack = {
   },
   datasetSearch: (data: { teamId: string; datasetIds: string[] }) => {
     if (!data.teamId) return;
-    data.datasetIds.forEach((datasetId) => {
+    data.datasetIds.forEach((rawDatasetId) => {
+      const datasetId = rawDatasetId.trim();
+      if (!datasetId) return;
       pushCountTrack({
         event: TrackEnum.datasetSearch,
         key: `${TrackEnum.datasetSearch}_${datasetId}`,

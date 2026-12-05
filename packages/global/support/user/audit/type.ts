@@ -1,4 +1,3 @@
-import type { TeamAuditEvent } from './constants';
 import z from 'zod';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { AppTypeEnum, ToolTypeList } from '../../../core/app/constants';

@@ -15,7 +15,7 @@ const {
   mockGetFileMetadata,
   mockMongoDatasetImageFind,
   mockMongoDatasetImageLean,
-  mockIsOceanBasePrimaryDialect
+  mockHasLegacyMongoSource
 } = vi.hoisted(() => ({
   mockAuthDatasetCollection: vi.fn(),
   mockMongoDatasetDataFind: vi.fn(),
@@ -26,7 +26,7 @@ const {
   mockMongoDatasetImageLean: vi.fn<() => Promise<Array<{ _id: string; length: number }>>>(),
   mockMongoDatasetImageFind:
     vi.fn<() => { lean: () => Promise<Array<{ _id: string; length: number }>> }>(),
-  mockIsOceanBasePrimaryDialect: vi.fn<() => boolean>()
+  mockHasLegacyMongoSource: vi.fn<() => boolean>()
 }));
 
 vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
@@ -49,7 +49,7 @@ vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
 }));
 
 vi.mock('@fastgpt/service/common/db/dialect', () => ({
-  isOceanBasePrimaryDialect: mockIsOceanBasePrimaryDialect
+  hasLegacyMongoSource: mockHasLegacyMongoSource
 }));
 
 vi.mock('@fastgpt/service/core/dataset/image/schema', () => ({
@@ -93,7 +93,7 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
     );
     mockCreateS3DownloadAccessUrl.mockResolvedValue('https://example.com/signed-url');
     mockGetFileMetadata.mockResolvedValue({ contentLength: 1024 });
-    mockIsOceanBasePrimaryDialect.mockReturnValue(false);
+    mockHasLegacyMongoSource.mockReturnValue(true);
     mockMongoDatasetImageLean.mockResolvedValue([]);
     mockMongoDatasetImageFind.mockReturnValue({
       lean: mockMongoDatasetImageLean
@@ -217,8 +217,8 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
     expect(result.list[0].imageSize).toBe(2048);
   });
 
-  it('skips GridFS dataset_image queries and degrades to empty image sizes in OceanBase dialect', async () => {
-    mockIsOceanBasePrimaryDialect.mockReturnValue(true);
+  it('skips GridFS dataset_image queries and degrades to empty image sizes when no legacy Mongo source exists', async () => {
+    mockHasLegacyMongoSource.mockReturnValue(false);
     const legacyImageId = '68ad85a7463006c963799a13';
     const ownS3ImageId = `dataset/${datasetId}/own-image.png`;
     mockMongoDatasetDataCount.mockResolvedValue(2);

@@ -289,7 +289,12 @@ export default defineConfig([
   },
   {
     name: 'fastgpt/dal-repo-type-purity',
-    files: ['packages/dal/db/repos/**/repo.type.ts', 'pro/admin/src/dal/db/repos/**/repo.type.ts'],
+    files: [
+      'packages/dal/db/repos/**/repo.type.ts',
+      'packages/dal/db/repos/_shared/**/*.ts',
+      'pro/admin/src/dal/db/repos/**/repo.type.ts',
+      'pro/admin/src/dal/db/repos/_shared/**/*.ts'
+    ],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -310,7 +315,9 @@ export default defineConfig([
       'projects/app/src/pages/api/**/*.{ts,tsx}',
       'projects/app/src/service/**/*.{ts,tsx}',
       'projects/app/src/migration/**/*.{ts,tsx}',
-      'pro/admin/src/dal/db/**/*.{ts,tsx}'
+      'pro/admin/src/dal/db/**/*.{ts,tsx}',
+      'pro/admin/src/service/**/*.{ts,tsx}',
+      'pro/admin/src/pages/api/**/*.{ts,tsx}'
     ],
     ignores: ['**/test/**', '**/tests/**', '**/*.test.ts', '**/*.spec.ts'],
     rules: {

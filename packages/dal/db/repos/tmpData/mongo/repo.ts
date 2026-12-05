@@ -2,7 +2,7 @@ import { type FilterQuery } from 'mongoose';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
-import { isDbUniqueConflictError } from '../../../errors';
+import { DbTransactionConflictError, isDbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase, buildEqOrInFilter } from '../../../mongo/base';
 import {
   matchesUniqueConflictTarget,
@@ -172,7 +172,7 @@ export class MongoTmpDataRepository
         .lean();
 
       if (existing) {
-        const parsedExisting = TmpDataActiveProbeRowSchema.parse(existing);
+        const parsedExisting = this.parseRow(existing, TmpDataActiveProbeRowSchema);
         if (parsedExisting.expireAt.getTime() > serverNow.getTime()) {
           return null;
         }
@@ -194,10 +194,26 @@ export class MongoTmpDataRepository
         return this.parseNullable(updated);
       }
 
-      return this.createOne({
-        doc: insertDoc,
-        txOpts
-      });
+      try {
+        return await this.createOne({
+          doc: insertDoc,
+          txOpts
+        });
+      } catch (error) {
+        // 活跃事务内并发插入同 dataId 撞唯一索引后当前事务已被 Mongo 中止，转为可重试冲突交外层事务重跑。
+        if (
+          isDbUniqueConflictError(error) &&
+          matchesUniqueConflictTarget({
+            error,
+            fields: ['dataId'],
+            indexNames: resolveUniqueIndexNamesForFields(this.collection, ['dataId']),
+            fallbackWhenUnknown: false
+          })
+        ) {
+          throw new DbTransactionConflictError(error);
+        }
+        throw error;
+      }
     }
 
     await this.model.deleteOne(

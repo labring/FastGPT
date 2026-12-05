@@ -1,12 +1,12 @@
 import path from 'node:path';
 
 export const PRIVATE_DAL_REPO_ALIAS_RE =
-  /^(?:@fastgpt|@)\/dal\/db\/repos\/(?:_catalog(?:\/|[?#]|$)|.+\/(?:mongo|oceanbase)(?:\/|[?#]|$))/;
+  /^(?:@fastgpt|@)\/dal\/db\/repos\/(?:(?:_catalog|_shared)(?:\/|[?#]|$)|.+\/(?:mongo|oceanbase)(?:\/|[?#]|$))/;
 
 const NORMALIZED_PRIVATE_DAL_REPO_ALIAS_RE =
-  /^(?:@fastgpt|@)\/dal\/db\/repos\/(?:_catalog(?:\/|$)|.+\/(?:mongo|oceanbase)(?:\/|$))/;
+  /^(?:@fastgpt|@)\/dal\/db\/repos\/(?:(?:_catalog|_shared)(?:\/|$)|.+\/(?:mongo|oceanbase)(?:\/|$))/;
 const RESOLVED_PRIVATE_DAL_REPO_PATH_RE =
-  /(?:^|\/)(packages\/dal|pro\/admin\/src\/dal)\/db\/repos\/(?:(_catalog)(?:\/|$)|(.+?)\/(?:mongo|oceanbase)(?:\/|$))/;
+  /(?:^|\/)(packages\/dal|pro\/admin\/src\/dal)\/db\/repos\/(?:(_catalog|_shared)(?:\/|$)|(.+?)\/(?:mongo|oceanbase)(?:\/|$))/;
 const DAL_KERNEL_BACKEND_ALIAS_RE = /^@fastgpt\/dal\/db\/(?:mongo|oceanbase)(?:\/|$)/;
 const AUTHORIZED_DAL_KERNEL_IMPORTER_RE =
   /(?:^|\/)(?:packages\/dal\/|pro\/admin\/(?:src\/dal\/|test\/)|packages\/service\/common\/(?:db|mongo|vectorDB\/mongo)\/|projects\/app\/src\/migration\/|test\/|[^/]+\.test\.tsx?$)/;
@@ -65,7 +65,7 @@ const isAuthorizedPrivateDalRepoImporter = ({ cleanImporter, targetScope, target
     return false;
   }
 
-  if (importerSubpath === 'registry.ts' || targetDomain === '_catalog') {
+  if (importerSubpath === 'registry.ts' || targetDomain === '_catalog' || targetDomain === '_shared') {
     return true;
   }
 

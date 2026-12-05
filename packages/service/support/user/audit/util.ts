@@ -2,8 +2,14 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { ZodError } from 'zod';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  isDbTransactionOutcomeUnknownError,
+  isDbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getLogger, LogCategories } from '../../../common/logger';
@@ -145,6 +151,14 @@ export function addAuditLog<T extends AuditEventEnum | AdminAuditEventEnum | Dat
 
 const BATCH_AUDIT_MAX_ATTEMPTS = 4;
 const BATCH_AUDIT_RETRY_DELAY_MS = 500;
+/** 日志库单轮批量审计事务超时上限，避免与驱动瞬态重试叠加后阻塞调用链路过久。 */
+const BATCH_AUDIT_TX_TIMEOUT_MS = 10_000;
+
+const isNonRetryableBatchAuditError = (error: unknown): boolean =>
+  error instanceof ZodError ||
+  error instanceof DbConfigurationError ||
+  isDbUniqueConflictError(error) ||
+  error instanceof DbRecordCorruptedError;
 
 /** 批量写入审计日志；经日志库事务对齐提交与重试边界，避免多分片写入中途失败重试导致前序分片重复落库。 */
 export const addAuditLogs = async (logs: AuditLogInput[]): Promise<void> => {
@@ -164,7 +178,11 @@ export const addAuditLogs = async (logs: AuditLogInput[]): Promise<void> => {
         async (tx) => {
           await injectRepo(TeamAuditRepoToken).insertMany({ items, tx });
         },
-        { repos: [TeamAuditRepoToken], datasource: 'log' }
+        {
+          repos: [TeamAuditRepoToken],
+          datasource: 'log',
+          timeoutMs: BATCH_AUDIT_TX_TIMEOUT_MS
+        }
       );
       return;
     } catch (error) {
@@ -173,7 +191,8 @@ export const addAuditLogs = async (logs: AuditLogInput[]): Promise<void> => {
         logger.error('Batch audit log write outcome is unknown', { error, count: logs.length });
         throw error;
       }
-      if (attempt + 1 >= BATCH_AUDIT_MAX_ATTEMPTS) {
+      // 校验/配置/唯一冲突/脏数据错误不可通过盲目重试恢复，立即记录并退出避免空等 1.5s。
+      if (isNonRetryableBatchAuditError(error) || attempt + 1 >= BATCH_AUDIT_MAX_ATTEMPTS) {
         logger.error('Batch audit log write failed', { error, count: logs.length });
         return;
       }

@@ -901,7 +901,7 @@ describe('moderation admin audit helpers', () => {
       ).resolves.toBeUndefined();
     });
 
-    it('propagates DbTransactionOutcomeUnknownError from awaited moderation audit helpers without retrying', async () => {
+    it('absorbs DbTransactionOutcomeUnknownError from post-commit moderation audit helpers without retrying or failing the mutation', async () => {
       const outcomeUnknownError = new DbTransactionOutcomeUnknownError(
         new Error('UnknownTransactionCommitResult')
       );
@@ -926,7 +926,7 @@ describe('moderation admin audit helpers', () => {
                 }
               }
             })
-          ).rejects.toBe(outcomeUnknownError)
+          ).resolves.toBeUndefined()
       });
       expect(policyAttempts).toBe(1);
 
@@ -956,7 +956,7 @@ describe('moderation admin audit helpers', () => {
               pluginIds: ['keyword-moderation'],
               lang: 'zh-CN'
             })
-          ).rejects.toBe(outcomeUnknownError)
+          ).resolves.toBeUndefined()
       });
       expect(installAttempts).toBe(1);
     });

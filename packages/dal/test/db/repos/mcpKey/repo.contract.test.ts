@@ -582,6 +582,28 @@ describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).toThrow(DbRecordCorruptedError);
 
+        // v4.9.6 历史记录允许缺省或 null 的 apps[].toolName，读边界归一为空串避免阻塞管理与删除。
+        expect(
+          parseRepoRow({
+            table: McpKeyCollectionName,
+            schema: McpKeyReadSchema,
+            row: {
+              _id: new Types.ObjectId(legacyId),
+              name: 'Legacy Missing ToolName',
+              key: 'legacy-key-toolname',
+              teamId: new Types.ObjectId(teamId),
+              tmbId: new Types.ObjectId(tmbId),
+              apps: [
+                { appId: new Types.ObjectId(appId) },
+                { appId: new Types.ObjectId(appId), toolName: null, description: null }
+              ]
+            }
+          }).apps
+        ).toEqual([
+          { appId, appName: undefined, toolName: '', description: '' },
+          { appId, appName: undefined, toolName: '', description: '' }
+        ]);
+
         const errorSpy = vi.spyOn(getDbRuntime().getLogger(), 'error');
         try {
           const list = await repo.listByScope({ teamId });
