@@ -62,7 +62,7 @@ description: FastGPT Docker Compose self-hosting deployment workflow. Use when a
    `FASTGPT_S3_ENDPOINT` 仅用于仍包含 `STORAGE_EXTERNAL_ENDPOINT` 的本地旧版 Compose。
 
    可选覆盖项：
-   - `FASTGPT_DEPLOY_VERSION`：部署版本，`main`（当前稳定版）、`v4.17` 或 `v4.16`。
+   - `FASTGPT_DEPLOY_VERSION`：部署版本，`main`（v4.18.x）、`v4.17` 或 `v4.16`。
    - `FASTGPT_REGION`：镜像源，`cn` 或 `global`。
    - `FASTGPT_VECTOR`：向量库，`pg`、`milvus`、`zilliz`、`oceanbase` 或 `seekdb`。
    - `FASTGPT_AUTO_GENERATE_CREDENTIALS`：是否自动随机密钥，默认 `true`。

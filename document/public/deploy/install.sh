@@ -583,6 +583,12 @@ configure_fe_domain() {
         else
             sed -i "s|^x-fe-domain: &x-fe-domain.*|x-fe-domain: \\&x-fe-domain '$escaped_domain'|g" docker-compose.yml
         fi
+    elif LC_ALL=C grep -qE '^[[:space:]]*"publicUrl":[[:space:]]*"' docker-compose.yml; then
+        if [[ "$OSTYPE" == "darwin"* ]]; then
+            sed -i '' "s|\"publicUrl\":[[:space:]]*\"[^\"]*\"|\"publicUrl\": \"$escaped_domain\"|g" docker-compose.yml
+        else
+            sed -i "s|\"publicUrl\":[[:space:]]*\"[^\"]*\"|\"publicUrl\": \"$escaped_domain\"|g" docker-compose.yml
+        fi
     elif [[ "$OSTYPE" == "darwin"* ]]; then
         sed -i '' "s|^\([[:space:]]*FE_DOMAIN:\).*|\1 $escaped_domain|g" docker-compose.yml
     else
@@ -605,6 +611,14 @@ configure_sandbox_proxy_urls() {
         else
             sed -i "s|^x-agent-sandbox-proxy-url: &x-agent-sandbox-proxy-url.*|x-agent-sandbox-proxy-url: \\&x-agent-sandbox-proxy-url '$escaped_proxy'|g" docker-compose.yml
             sed -i "s|^x-agent-sandbox-preview-proxy-url: &x-agent-sandbox-preview-proxy-url.*|x-agent-sandbox-preview-proxy-url: \\&x-agent-sandbox-preview-proxy-url '$escaped_preview'|g" docker-compose.yml
+        fi
+    elif LC_ALL=C grep -qE '^[[:space:]]*"wsUrl":[[:space:]]*"' docker-compose.yml; then
+        if [[ "$OSTYPE" == "darwin"* ]]; then
+            sed -i '' "s|\"wsUrl\":[[:space:]]*\"[^\"]*\"|\"wsUrl\": \"$escaped_proxy\"|g" docker-compose.yml
+            sed -i '' "s|\"previewUrl\":[[:space:]]*\"[^\"]*\"|\"previewUrl\": \"$escaped_preview\"|g" docker-compose.yml
+        else
+            sed -i "s|\"wsUrl\":[[:space:]]*\"[^\"]*\"|\"wsUrl\": \"$escaped_proxy\"|g" docker-compose.yml
+            sed -i "s|\"previewUrl\":[[:space:]]*\"[^\"]*\"|\"previewUrl\": \"$escaped_preview\"|g" docker-compose.yml
         fi
     elif [[ "$OSTYPE" == "darwin"* ]]; then
         sed -i '' "s|^\([[:space:]]*AGENT_SANDBOX_PREVIEW_PROXY_URL:\).*|\1 $escaped_preview|g" docker-compose.yml
@@ -836,7 +850,7 @@ ROOT_LOGIN_PASSWORD="1234"
 
 randomize_compose_credentials() {
     local system_key file_token_key aes256_secret_key invoke_token_secret
-    local plugin_token code_sandbox_token volume_manager_token agent_proxy_secret aiproxy_token
+    local plugin_token code_sandbox_token volume_manager_token agent_proxy_secret opensandbox_api_key aiproxy_token
     local root_password mongo_password redis_password minio_password
     local rustfs_access_key rustfs_secret_key
     local pg_password aiproxy_pg_password oceanbase_sys_password oceanbase_tenant_password seekdb_password opengauss_password
@@ -862,6 +876,7 @@ randomize_compose_credentials() {
     code_sandbox_token="$(random_hex 32)"
     volume_manager_token="$(random_hex 32)"
     agent_proxy_secret="$(random_hex 32)"
+    opensandbox_api_key="$(random_hex 32)"
     aiproxy_token="$(random_hex 32)"
     mongo_password="$(random_hex 16)"
     redis_password="$(random_hex 16)"
@@ -903,6 +918,14 @@ randomize_compose_credentials() {
     replace_text "FILE_TOKEN_KEY: filetokenkey" "FILE_TOKEN_KEY: $file_token_key"
     replace_text "AES256_SECRET_KEY: fastgptsecret" "AES256_SECRET_KEY: $aes256_secret_key"
     replace_text "INVOKE_TOKEN_SECRET: fastgpt_invoke_token_secret_32_chars_min" "INVOKE_TOKEN_SECRET: $invoke_token_secret"
+
+    # v4.18+ 内嵌的 defaultConfig.json 与 opensandbox-config 中的子服务密钥同步随机化。
+    replace_text '"token": "codesandbox"' "\"token\": \"$code_sandbox_token\""
+    replace_text '"volumeManagerToken": "vmtoken"' "\"volumeManagerToken\": \"$volume_manager_token\""
+    replace_text '"secret": "default_fastgpt_agent_sandbox_proxy_secret"' "\"secret\": \"$agent_proxy_secret\""
+    replace_text 'api_key = "fastgpt-opensandbox-api-key"' "api_key = \"$opensandbox_api_key\""
+    replace_text '"apiKey": "fastgpt-opensandbox-api-key"' "\"apiKey\": \"$opensandbox_api_key\""
+    replace_text "AGENT_SANDBOX_OPENSANDBOX_API_KEY: fastgpt-opensandbox-api-key" "AGENT_SANDBOX_OPENSANDBOX_API_KEY: $opensandbox_api_key"
 
     # MongoDB 主库与 plugin 独立库使用同一个 Mongo root 密码。
     replace_text "mongodb://myusername:mypassword@fastgpt-mongo:27017/fastgpt?authSource=admin" "mongodb://myusername:$mongo_password@fastgpt-mongo:27017/fastgpt?authSource=admin"
@@ -983,13 +1006,13 @@ if [ -n "$FASTGPT_DEPLOY_BASE_URL" ]; then
     CUSTOM_DEPLOY_BASE_URL="$(normalize_deploy_base_url "$FASTGPT_DEPLOY_BASE_URL")"
 fi
 
-# 获取部署版本展示文案：main 对应当前稳定版，维护版本单独标记
+# 获取部署版本展示文案：main 对应 v4.18.x 稳定版，维护版本单独标记
 get_version_label() {
     local version="$1"
     if [ "$version" == "$LOCAL_DEPLOY_VERSION" ]; then
         echo "$LOCAL_DEPLOY_LABEL"
     elif [ "$version" == "main" ]; then
-        echo "当前稳定版 (main)"
+        echo "稳定版 v4.18.x (main)"
     else
         echo "稳定版 $version"
     fi
