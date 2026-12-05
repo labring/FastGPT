@@ -13,11 +13,10 @@ vi.mock('@fastgpt/dal/db/runtime', () => ({
   getConfiguredDbRuntime: mocks.getConfiguredDbRuntime
 }));
 
-import {
-  getPrimaryDbDialect,
-  hasLegacyMongoSource,
-  isOceanBasePrimaryDialect
-} from '@fastgpt/service/common/db/dialect';
+const loadDialectModule = async () => {
+  vi.resetModules();
+  return import('@fastgpt/service/common/db/dialect');
+};
 
 describe('DB primary dialect resolution', () => {
   beforeEach(() => {
@@ -30,7 +29,9 @@ describe('DB primary dialect resolution', () => {
     vi.restoreAllMocks();
   });
 
-  it('prefers configured DbRuntime dialect when initialized', () => {
+  it('prefers configured DbRuntime dialect when initialized', async () => {
+    const { getPrimaryDbDialect, hasLegacyMongoSource, isOceanBasePrimaryDialect } =
+      await loadDialectModule();
     mocks.env.DB_DIALECT = 'mongo';
     mocks.getConfiguredDbRuntime.mockImplementation((dialect) =>
       dialect === undefined || dialect === 'oceanbase' ? { dialect: 'oceanbase' } : undefined
@@ -41,7 +42,9 @@ describe('DB primary dialect resolution', () => {
     expect(hasLegacyMongoSource()).toBe(false);
   });
 
-  it('treats hybrid OceanBase with fallbackMongo as having a legacy Mongo source', () => {
+  it('treats hybrid OceanBase with fallbackMongo as having a legacy Mongo source', async () => {
+    const { getPrimaryDbDialect, hasLegacyMongoSource, isOceanBasePrimaryDialect } =
+      await loadDialectModule();
     mocks.env.DB_DIALECT = 'oceanbase';
     mocks.getConfiguredDbRuntime.mockImplementation((dialect) =>
       dialect === 'mongo' ? { dialect: 'mongo' } : { dialect: 'oceanbase' }
@@ -52,7 +55,9 @@ describe('DB primary dialect resolution', () => {
     expect(hasLegacyMongoSource()).toBe(true);
   });
 
-  it('falls back to serviceEnv.DB_DIALECT and explicit MONGODB_URI before DbRuntime initialization', () => {
+  it('falls back to serviceEnv.DB_DIALECT and explicit MONGODB_URI before DbRuntime initialization', async () => {
+    const { getPrimaryDbDialect, hasLegacyMongoSource, isOceanBasePrimaryDialect } =
+      await loadDialectModule();
     mocks.getConfiguredDbRuntime.mockReturnValue(undefined);
     mocks.env.DB_DIALECT = 'oceanbase';
     vi.stubEnv('MONGODB_URI', '');

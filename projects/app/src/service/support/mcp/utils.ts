@@ -177,16 +177,21 @@ export const getMcpServerTools = async (key: string): Promise<Tool[]> => {
     return Promise.reject(CommonErrEnum.invalidResource);
   }
 
-  setProfileMeta({ appCount: mcp.apps.length });
+  const callableApps = mcp.apps.filter((app) => app.toolName.trim().length > 0);
+  setProfileMeta({ appCount: callableApps.length });
   await profileStage({ event: 'team.check' }, () => assertMcpTeamUsable(mcp));
+
+  if (callableApps.length === 0) {
+    return [];
+  }
 
   // Get app list
   const appList = await profileStage(
-    { event: 'app.list', params: { appCount: mcp.apps.length } },
+    { event: 'app.list', params: { appCount: callableApps.length } },
     () =>
       MongoApp.find(
         {
-          _id: { $in: mcp.apps.map((app) => app.appId) },
+          _id: { $in: callableApps.map((app) => app.appId) },
           type: {
             $in: [AppTypeEnum.simple, AppTypeEnum.workflow, AppTypeEnum.workflowTool]
           }
@@ -203,7 +208,7 @@ export const getMcpServerTools = async (key: string): Promise<Tool[]> => {
   // Compute mcp tools
   const tools = versionList.map<Tool>((version, index) => {
     const app = appList[index];
-    const mcpApp = mcp.apps.find((mcpApp) => String(mcpApp.appId) === String(app._id))!;
+    const mcpApp = callableApps.find((mcpApp) => String(mcpApp.appId) === String(app._id))!;
 
     const isPlugin = !!version.nodes.find(
       (node) => node.flowNodeType === FlowNodeTypeEnum.pluginInput
@@ -462,15 +467,24 @@ export const callMcpServerTool = async ({ key, toolName, inputs, authProxy }: to
     return Promise.reject(CommonErrEnum.invalidResource);
   }
 
-  setProfileMeta({ appCount: mcp.apps.length });
+  if (toolName.trim().length === 0) {
+    return Promise.reject(CommonErrEnum.missingParams);
+  }
+
+  const callableApps = mcp.apps.filter((app) => app.toolName.trim().length > 0);
+  setProfileMeta({ appCount: callableApps.length });
   await profileStage({ event: 'team.check' }, () => assertMcpTeamUsable(mcp));
+
+  if (callableApps.length === 0) {
+    return Promise.reject(CommonErrEnum.missingParams);
+  }
 
   // Get app list
   const appList = await profileStage(
-    { event: 'app.list', params: { appCount: mcp.apps.length } },
+    { event: 'app.list', params: { appCount: callableApps.length } },
     () =>
       MongoApp.find({
-        _id: { $in: mcp.apps.map((app) => app.appId) },
+        _id: { $in: callableApps.map((app) => app.appId) },
         type: {
           $in: [AppTypeEnum.simple, AppTypeEnum.workflow, AppTypeEnum.workflowTool]
         }
@@ -478,9 +492,9 @@ export const callMcpServerTool = async ({ key, toolName, inputs, authProxy }: to
   );
 
   const app = appList.find((app) => {
-    const mcpApp = mcp.apps.find((mcpApp) => String(mcpApp.appId) === String(app._id))!;
+    const mcpApp = callableApps.find((mcpApp) => String(mcpApp.appId) === String(app._id));
 
-    return toolName === mcpApp.toolName;
+    return mcpApp !== undefined && toolName === mcpApp.toolName;
   });
 
   if (!app) {

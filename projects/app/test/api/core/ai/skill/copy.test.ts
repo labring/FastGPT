@@ -116,6 +116,41 @@ describe('skill/copy', () => {
     expect(pendingTtls).toEqual([]);
   });
 
+  it('falls back to source skill currentRuntimeSkills when legacy version document lacks runtimeSkills', async () => {
+    const owner = await getUser(`skill-copy-legacy-rt-${getNanoid(6)}`);
+    const fallbackRuntimeSkills = [
+      { name: 'legacy-runner', description: 'Legacy metadata', path: 'skills/legacy/SKILL.md' }
+    ];
+    const skillId = await createSourceSkill({
+      owner,
+      name: 'Legacy Metadata Skill',
+      runtimeSkills: fallbackRuntimeSkills
+    });
+
+    const sourceSkill = await MongoAgentSkills.findById(skillId).lean();
+    expect(sourceSkill?.currentVersionId).toBeTruthy();
+
+    // 模拟历史版本文档缺失 runtimeSkills 字段（读取层归一化为空数组），仅源 Skill 快照保留元数据
+    await connectionMongo.connection.db
+      ?.collection('agent_skills_versions')
+      .updateOne(
+        { _id: new Types.ObjectId(String(sourceSkill!.currentVersionId)) },
+        { $unset: { runtimeSkills: '' } }
+      );
+
+    const res = await callCopy(owner, skillId);
+    expect(res.code).toBe(200);
+
+    const copiedSkill = await MongoAgentSkills.findById(res.data.skillId).lean();
+    expect(copiedSkill?.currentRuntimeSkills).toEqual(fallbackRuntimeSkills);
+
+    const copiedVersion = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+      id: String(copiedSkill!.currentVersionId),
+      skillId: res.data.skillId
+    });
+    expect(copiedVersion?.runtimeSkills).toEqual(fallbackRuntimeSkills);
+  });
+
   it('rejects copy when source skill has no currentVersionId', async () => {
     const owner = await getUser(`skill-copy-no-ver-${getNanoid(6)}`);
     const skill = await MongoAgentSkills.create({

@@ -1,3 +1,4 @@
+import { Schema } from 'mongoose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineRepoToken } from '@fastgpt/dal/db/container';
 import {
@@ -7,7 +8,10 @@ import {
   isDbTransactionOutcomeUnknownError,
   isDbTransientConflictError
 } from '@fastgpt/dal/db/errors';
+import { createMongoTransactionRunner } from '@fastgpt/dal/db/mongo/base';
+import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createMongoTestHarness } from '@fastgpt/dal/db/testing';
 import {
   createManagedDbSession,
   onDbSessionDispose,
@@ -325,5 +329,82 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     await expect(
       runInTransaction(async () => 'bad-retries', { maxConflictRetries: -1 })
     ).rejects.toThrow(DbConfigurationError);
+  });
+
+  it('enforces Mongo transaction timeoutMs across pre-commit operations and aborts slow writes on a real replica set', async () => {
+    const txTimeoutCollection = defineMongoCollection<{ key: string }>({
+      name: 'tx_timeout_budget_items',
+      datasource: 'main',
+      schema: new Schema({ key: { type: String, required: true } }, { versionKey: false }),
+      indexes: []
+    });
+    const harness = await createMongoTestHarness({ collections: [txTimeoutCollection] });
+    try {
+      const model = harness.getModel(txTimeoutCollection);
+      const startedAt = Date.now();
+
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            const session = unwrapNativeDbSession(tx, { dialect: 'mongo' }) as NonNullable<
+              Parameters<typeof model.create>[1]
+            >['session'];
+            await new Promise((resolve) => setTimeout(resolve, 260));
+            await model.create([{ key: 'slow-before-commit' }], { session });
+          },
+          { timeoutMs: 150 }
+        )
+      ).rejects.toMatchObject({ name: 'MongoOperationTimeoutError' });
+
+      expect(Date.now() - startedAt).toBeLessThan(3000);
+      expect(await model.countDocuments({ key: 'slow-before-commit' })).toBe(0);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('normalizes commit-phase MongoOperationTimeoutError to DbTransactionOutcomeUnknownError without replaying', async () => {
+    const harness = await createMongoTestHarness({ collections: [] });
+    try {
+      let attempts = 0;
+      const realSession = await harness.client.startSession();
+      const endSessionSpy = vi.spyOn(realSession, 'endSession');
+      vi.spyOn(realSession, 'withTransaction').mockImplementation(
+        async (fn, opts?: { timeoutMS?: number }) => {
+          expect(opts).toEqual({ timeoutMS: 10_000 });
+          await fn(realSession);
+          const commitTimeout = new Error('Client-side timeout during commitTransaction');
+          commitTimeout.name = 'MongoOperationTimeoutError';
+          throw commitTimeout;
+        }
+      );
+      const runner = createMongoTransactionRunner({
+        getMainClient: () => ({
+          startSession: async () => realSession
+        })
+      });
+
+      await closeDbRuntime();
+      configureDbRuntime({
+        dialect: 'mongo',
+        mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt_test',
+        transactionRunner: runner
+      });
+
+      await expect(
+        runInTransaction(
+          async () => {
+            attempts += 1;
+            return 'ok';
+          },
+          { timeoutMs: 10_000 }
+        )
+      ).rejects.toThrow(DbTransactionOutcomeUnknownError);
+
+      expect(attempts).toBe(1);
+      expect(endSessionSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await harness.close();
+    }
   });
 });

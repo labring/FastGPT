@@ -19,7 +19,9 @@ import { RepositoryBase } from '../base';
 import {
   DbConfigurationError,
   DbTransactionConflictError,
+  DbTransactionOutcomeUnknownError,
   DbUniqueConflictError,
+  isDbTransactionOutcomeUnknownError,
   isDbUniqueConflictError
 } from '../errors';
 import {
@@ -329,6 +331,25 @@ export const unwrapMongoSession = (
     ...(datasource !== undefined ? { datasource } : {})
   });
 
+const isMongoTimeoutError = (error: unknown, depth = 0): boolean => {
+  if (depth > 3 || error === null || error === undefined || typeof error !== 'object') {
+    return false;
+  }
+  const record = error as { name?: unknown; code?: unknown; codeName?: unknown; cause?: unknown };
+  if (
+    record.name === 'MongoOperationTimeoutError' ||
+    record.code === 50 ||
+    record.codeName === 'MaxTimeMSExpired'
+  ) {
+    return true;
+  }
+  return (
+    record.cause !== undefined &&
+    record.cause !== error &&
+    isMongoTimeoutError(record.cause, depth + 1)
+  );
+};
+
 /** 构建基于 Mongoose 连接的 `DbTransactionRunner`，供应用启动入口注入 `configureDbRuntime`。 */
 export const createMongoTransactionRunner = ({
   getMainClient,
@@ -346,12 +367,29 @@ export const createMongoTransactionRunner = ({
     const session = await client.startSession();
     try {
       let txResult!: Awaited<ReturnType<typeof execute>>;
-      await session.withTransaction(
-        async () => {
-          txResult = await execute(session);
-        },
-        { maxCommitTimeMS: timeoutMs }
-      );
+      let executeCompleted = false;
+      try {
+        await session.withTransaction(
+          async () => {
+            executeCompleted = false;
+            txResult = await execute(session);
+            executeCompleted = true;
+          },
+          { timeoutMS: timeoutMs }
+        );
+      } catch (error) {
+        // 业务回调已执行完毕并在 commitTransaction 阶段超时时，服务端提交结果不可判定，
+        // 强制归一化为 DbTransactionOutcomeUnknownError 以禁止外层盲目重放。
+        if (
+          executeCompleted &&
+          (isDbTransactionOutcomeUnknownError(error) || isMongoTimeoutError(error))
+        ) {
+          throw error instanceof DbTransactionOutcomeUnknownError
+            ? error
+            : new DbTransactionOutcomeUnknownError(error);
+        }
+        throw error;
+      }
       return txResult;
     } finally {
       await session.endSession();
