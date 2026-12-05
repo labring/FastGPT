@@ -52,14 +52,14 @@ x-vec-config: &x-vec-config
   MILVUS_TOKEN: none
 
 services:
-  fastgpt-milvus-minio:
-    container_name: fastgpt-milvus-minio
+  fastgpt-milvus-rustfs:
+    container_name: fastgpt-milvus-rustfs
     image: rustfs/rustfs:1.0.4
     security_opt:
       - no-new-privileges:true
     environment:
-      RUSTFS_ACCESS_KEY: minioadmin
-      RUSTFS_SECRET_KEY: minioadmin
+      RUSTFS_ACCESS_KEY: *x-rustfs-access-key
+      RUSTFS_SECRET_KEY: *x-rustfs-secret-key
       RUSTFS_VOLUMES: /data
       RUSTFS_ADDRESS: :9000
       RUSTFS_CONSOLE_ENABLE: 'false'
@@ -68,7 +68,7 @@ services:
     networks:
       - data
     volumes:
-      - fastgpt-milvus-minio:/data
+      - fastgpt-milvus-rustfs:/data
     healthcheck:
       test: ['CMD-SHELL', 'curl -fsS http://127.0.0.1:9000/health']
       interval: 30s
@@ -102,9 +102,9 @@ services:
       - seccomp:unconfined
     environment:
       ETCD_ENDPOINTS: fastgpt-milvus-etcd:2379
-      MINIO_ADDRESS: fastgpt-milvus-minio:9000
-      MINIO_ACCESS_KEY_ID: minioadmin
-      MINIO_SECRET_ACCESS_KEY: minioadmin
+      MINIO_ADDRESS: fastgpt-milvus-rustfs:9000
+      MINIO_ACCESS_KEY_ID: *x-rustfs-access-key
+      MINIO_SECRET_ACCESS_KEY: *x-rustfs-secret-key
       MINIO_REGION: us-east-1
     networks:
       - data
@@ -119,7 +119,7 @@ services:
     depends_on:
       fastgpt-milvus-etcd:
         condition: service_healthy
-      fastgpt-milvus-minio:
+      fastgpt-milvus-rustfs:
         condition: service_healthy
   fastgpt-mongo:
     image: mongo:8.3.17 # x86_64 CPU 需满足 MongoDB 8.x 的指令集要求
@@ -538,7 +538,7 @@ volumes:
   fastgpt-mongo:
   fastgpt-redis:
   fastgpt-rustfs:
-  fastgpt-milvus-minio:
+  fastgpt-milvus-rustfs:
   fastgpt-milvus-etcd:
   fastgpt-milvus-data:
   fastgpt-ob-data:

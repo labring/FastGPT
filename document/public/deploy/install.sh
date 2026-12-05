@@ -943,11 +943,9 @@ randomize_compose_credentials() {
     replace_text "'redis-cli', '-a', 'mypassword', 'ping'" "'redis-cli', '-a', '$redis_password', 'ping'"
     replace_text '"redis-cli", "-a", "mypassword", "ping"' "\"redis-cli\", \"-a\", \"$redis_password\", \"ping\""
 
-    # 本地旧版 Compose 或 Milvus 自带对象存储：用户名保持 minioadmin 便于识别，只随机化密钥。
+    # 本地旧版 Compose 可能使用 FastGPT 或 Milvus 自带 MinIO。用户名保持 minioadmin 便于识别和登录控制台，只随机化密钥。
     replace_text "STORAGE_SECRET_ACCESS_KEY: minioadmin" "STORAGE_SECRET_ACCESS_KEY: $minio_password"
     replace_text "MINIO_SECRET_KEY: minioadmin" "MINIO_SECRET_KEY: $minio_password"
-    replace_text "RUSTFS_SECRET_KEY: minioadmin" "RUSTFS_SECRET_KEY: $minio_password"
-    replace_text "MINIO_SECRET_ACCESS_KEY: minioadmin" "MINIO_SECRET_ACCESS_KEY: $minio_password"
     replace_text "- MINIO_ROOT_PASSWORD=minioadmin" "- MINIO_ROOT_PASSWORD=$minio_password"
 
     # main 模板使用 FastGPT 自带 RustFS（S3 兼容）。RustFS 官方建议 Access Key 和 Secret Key 都不要保留 rustfsadmin。
