@@ -989,7 +989,7 @@ get_version_label() {
     if [ "$version" == "$LOCAL_DEPLOY_VERSION" ]; then
         echo "$LOCAL_DEPLOY_LABEL"
     elif [ "$version" == "main" ]; then
-        echo "稳定版 v4.17 (main)"
+        echo "当前稳定版 (main)"
     else
         echo "稳定版 $version"
     fi
