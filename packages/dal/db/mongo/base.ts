@@ -353,21 +353,23 @@ const guardCsotGetMoreOnTimeoutContext = (timeoutContext: unknown): void => {
   if (timeoutContext === null || typeof timeoutContext !== 'object') {
     return;
   }
-  if (Reflect.get(timeoutContext, CSOT_GET_MORE_GUARDED_SYMBOL) === true) {
+  if (
+    CSOT_GET_MORE_GUARDED_SYMBOL in timeoutContext &&
+    timeoutContext[CSOT_GET_MORE_GUARDED_SYMBOL] === true
+  ) {
     return;
   }
-  const origAddMaxTimeMS: unknown = Reflect.get(timeoutContext, 'addMaxTimeMSToCommand');
+  if (!('addMaxTimeMSToCommand' in timeoutContext)) {
+    return;
+  }
+  const origAddMaxTimeMS = timeoutContext.addMaxTimeMSToCommand;
   if (typeof origAddMaxTimeMS !== 'function') {
     return;
   }
-  Reflect.set(
-    timeoutContext,
-    'addMaxTimeMSToCommand',
-    function (
-      this: unknown,
-      command: Record<string, unknown>,
-      options: { omitMaxTimeMS?: boolean }
-    ): void {
+  Object.defineProperty(timeoutContext, 'addMaxTimeMSToCommand', {
+    configurable: true,
+    writable: true,
+    value: function (this: unknown, command: unknown, options: unknown): void {
       if (
         command !== null &&
         typeof command === 'object' &&
@@ -376,10 +378,14 @@ const guardCsotGetMoreOnTimeoutContext = (timeoutContext: unknown): void => {
       ) {
         return;
       }
-      origAddMaxTimeMS.call(this, command, options);
+      Reflect.apply(origAddMaxTimeMS, this, [command, options]);
     }
-  );
-  Reflect.set(timeoutContext, CSOT_GET_MORE_GUARDED_SYMBOL, true);
+  });
+  Object.defineProperty(timeoutContext, CSOT_GET_MORE_GUARDED_SYMBOL, {
+    configurable: true,
+    writable: true,
+    value: true
+  });
 };
 
 /** 构建基于 Mongoose 连接的 `DbTransactionRunner`，供应用启动入口注入 `configureDbRuntime`。 */
@@ -403,7 +409,9 @@ export const createMongoTransactionRunner = ({
       try {
         await session.withTransaction(
           async () => {
-            guardCsotGetMoreOnTimeoutContext(Reflect.get(session, 'timeoutContext'));
+            if ('timeoutContext' in session) {
+              guardCsotGetMoreOnTimeoutContext(session.timeoutContext);
+            }
             executeCompleted = false;
             txResult = await execute(session);
             executeCompleted = true;

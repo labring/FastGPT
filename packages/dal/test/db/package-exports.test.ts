@@ -593,16 +593,66 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         ruleId: 'fastgpt/dal-contract-purity'
       },
       {
-        name: 'Pro _shared contract leaking pg, dynamic mongodb import, Mongo operator, and z.coerce.date',
-        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
-        code: "import type { Pool } from 'pg';\nimport type { ClientConfig } from 'pg/lib/client';\nconst d = import('mongodb');\nconst op = '$set';\nexport type T = Pool | ClientConfig | typeof d | typeof op;\n",
+        name: 'repo.type.ts importing pg driver',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: "import type { Pool } from 'pg';\nexport type P = Pool;\n",
         ruleId: 'fastgpt/dal-contract-purity'
       },
       {
-        name: 'repo.type.ts using z.coerce.date()',
+        name: 'repo.type.ts dynamically importing mongodb',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: "export const load = () => import('mongodb');\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'repo.type.ts leaking ObjectId identifier',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: 'export type DemoRow = { id: ObjectId };\n',
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'repo.type.ts leaking Mongo $set operator key',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: 'export const patch = { $set: { name: "x" } };\n',
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'Pro _shared contract importing pg driver',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "import type { Pool } from 'pg';\nexport type P = Pool;\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'Pro _shared contract importing pg subpath',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "import type { ClientConfig } from 'pg/lib/client';\nexport type C = ClientConfig;\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'Pro _shared contract dynamically importing mongodb',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "export const load = () => import('mongodb');\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'Pro _shared contract leaking Mongo $set operator literal',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "export const op = '$set';\n",
+        ruleId: 'fastgpt/dal-contract-purity'
+      },
+      {
+        name: 'repo.type.ts using z.coerce.date() reports single no-restricted-syntax diagnostic',
         filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
         code: "import z from 'zod';\nexport const S = z.object({ at: z.coerce.date() });\n",
-        ruleId: 'no-restricted-syntax'
+        ruleId: 'no-restricted-syntax',
+        exactErrorRuleIds: ['no-restricted-syntax']
+      },
+      {
+        name: 'Pro _shared contract using z.coerce.date() reports single no-restricted-syntax diagnostic',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "import z from 'zod';\nexport const S = z.object({ at: z.coerce.date() });\n",
+        ruleId: 'no-restricted-syntax',
+        exactErrorRuleIds: ['no-restricted-syntax']
       },
       {
         name: 'repo re-exporting from another module',
@@ -856,6 +906,14 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
       const [lintResult] = await eslint.lintText(testCase.code, { filePath: testCase.filePath });
       const hits = lintResult.messages.filter((message) => message.ruleId === testCase.ruleId);
       expect(hits.length, `ESLint missed DAL redline: ${testCase.name}`).toBeGreaterThan(0);
+      if ('exactErrorRuleIds' in testCase && testCase.exactErrorRuleIds !== undefined) {
+        const errorRuleIds = lintResult.messages
+          .filter((message) => message.severity === 2)
+          .map((message) => message.ruleId);
+        expect(errorRuleIds, `Unexpected ESLint diagnostics for ${testCase.name}`).toEqual(
+          testCase.exactErrorRuleIds
+        );
+      }
     }
 
     const allowedCases = [
@@ -893,6 +951,11 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'Pro schema guard test importing @fastgpt/dal/testing/schemaGuard',
         filePath: path.join(REPO_ROOT, 'pro/admin/test/dal/db/schema-drift-guard.test.ts'),
         code: "import { verifyMongoCollectionsIndexSync } from '@fastgpt/dal/testing/schemaGuard';\nexport const run = () => verifyMongoCollectionsIndexSync;\n"
+      },
+      {
+        name: 'clean Pro _shared contract with Zod and PersistedDateSchema',
+        filePath: path.join(REPO_ROOT, 'pro/admin/src/dal/db/repos/_shared/demo.ts'),
+        code: "import z from 'zod';\nimport { PersistedDateSchema } from '@fastgpt/dal/db/parse';\nexport const DemoSchema = z.object({ at: PersistedDateSchema });\n"
       }
     ];
 
