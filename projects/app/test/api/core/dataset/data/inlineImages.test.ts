@@ -25,7 +25,7 @@ import * as s3AccessLink from '@fastgpt/service/common/s3/accessLink';
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 // 集合统计通知不属于图片事务验证，避免启动全局 Redis 队列运行时。
 vi.mock('@fastgpt/service/core/dataset/collection/mq', () => ({
-  pushCollectionUpdateJob: vi.fn()
+  pushCollectionUpdateJob: vi.fn().mockResolvedValue(undefined)
 }));
 const { executeS3DeleteJob } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/queue/delete')

@@ -113,7 +113,11 @@ it.skipIf(!redisUrl)(
                 throw new Error('Expected an in-flight training job');
 
               await reconcileDatasetTrainingDocuments();
-              expect(await qa.findOne({ _id: expiredQa._id })).toBeNull();
+              // 对账在迁移期间保持运行：会复检欠费暂停团队，且按现行策略保留待处理 QA 不按 30 天过期清理。
+              expect(balance).toHaveBeenCalledWith(String(unpaidTeamId), { refreshBalance: true });
+              expect(await qa.findOne({ _id: expiredQa._id })).toMatchObject({
+                _id: expiredQa._id
+              });
               expect(await queue.getDeduplicationJobId(String(collectionId))).toBeNull();
               expect(await queue.getJobState(activeJobId)).toBe('active');
               expect(await collections.findOne({ _id: runningCollectionId })).toHaveProperty(
