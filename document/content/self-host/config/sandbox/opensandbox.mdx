@@ -281,7 +281,7 @@ url = "http://proxy.corp.local:3128"
    - **只读系统层（`/usr/local/bin/entrypoint.sh`）**：随镜像固化，启动后校验目录可写并拉起内置 IDE Agent 服务。
    - **容器临时层（`/var/lib/fastgpt-runtime/`）**：随容器重建或冷恢复清空，存放实例随机口令、APT 源状态、应用启动脚本哈希及 Skill 初始化版本记录。
    - **`$HOME` 持久层（`/home/sandbox/`）**：挂载原生持久卷，暂停期间完整保留环境、缓存、npm/PyPI 源配置（`/home/sandbox/.fastgpt/runtime/state.json`）与工作区（`/home/sandbox/workspace`，含 `/workspace` 软链）；长期不活跃后流式打包为 `.tar.zst` 上传 S3 私有桶并释放卷空间。
-3. **补充运维机制**：全新空库首次启动可通过 `/app/defaultConfig.json` 引导默认配置；后台每 30 分钟自动巡检清理过期孤儿容器与无主托管持久卷。
+3. **补充运维机制**：全新空库首次启动可通过 `/app/projects/app/defaultConfig.json` 引导默认配置；后台每 30 分钟自动巡检清理过期孤儿容器与无主托管持久卷。
 
 ### Docker Compose 协同服务核心环境变量
 
