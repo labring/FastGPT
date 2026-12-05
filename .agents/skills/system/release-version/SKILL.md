@@ -36,7 +36,16 @@ $release-version v4.17.6
    prev_tag=$(
      git tag --merged "upstream/${target_branch}" --sort=-v:refname \
        | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
-       | awk -v cur="${tag_name}" '$0 != cur { print; exit }'
+       | awk -v cur="${tag_name}" '
+           BEGIN { sub(/^v/, "", cur); split(cur, c, ".") }
+           {
+             t = $0; sub(/^v/, "", t); split(t, a, ".");
+             if ((a[1]+0 < c[1]+0) ||
+                 (a[1]+0 == c[1]+0 && a[2]+0 < c[2]+0) ||
+                 (a[1]+0 == c[1]+0 && a[2]+0 == c[2]+0 && a[3]+0 < c[3]+0)) {
+               print $0; exit
+             }
+           }'
    )
    git ls-remote --tags upstream "refs/tags/${tag_name}"
    ```
