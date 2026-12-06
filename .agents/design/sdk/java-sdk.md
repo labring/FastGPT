@@ -2,7 +2,7 @@
 
 ## 1. 目标与坐标约定
 
-- **Maven 坐标**: `io.github.fastgpt-apps:fastgpt-sdk`（初始版本 `0.1.0-beta.1`，与 Python/Go beta 阶段保持一致；Java 包名保持 `cn.fastgpt.sdk.*`）。
+- **Maven 坐标**: `io.github.fastgpt-apps:fastgpt-sdk`（`0.1.0`；Java 包名保持 `cn.fastgpt.sdk.*`）。
 - **目录与发布模式**: 直接维护并从 `labring/FastGPT/sdk/java` 发布到 Sonatype Maven Central（`CENTRAL_PORTAL`），不拆分独立镜像仓库。
 - **运行基线与依赖最小化**:
   - **JDK 17 LTS**（`sourceCompatibility = 17`, `targetCompatibility = 17`）

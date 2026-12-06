@@ -32,7 +32,7 @@ description: End-to-end migration workflow from Coze (扣子) to FastGPT China (
    ```
    若未安装或版本过旧，先执行安装（完整引导可参考 `/cli/skill.md`）：
    ```bash
-   npm install -g @fastgpt/cli@beta
+   npm install -g @fastgpt/cli
    ```
 2. 若 CLI 尚未登录 FastGPT 国内版，通过标准输入传入用户提供的密码完成登录（避免在日志或命令行参数中明文回显密码）：
    ```bash

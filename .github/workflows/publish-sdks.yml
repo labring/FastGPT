@@ -7,21 +7,27 @@ on:
     paths:
       - 'sdk/go/**'
     tags:
+      - 'cli-v*'
+      - 'sdk-ts-v*'
+      - 'sdk-python-v*'
       - 'sdk-go-v*'
       - 'sdk-java-v*'
   workflow_dispatch:
     inputs:
       target:
-        description: 'SDK target to run'
+        description: 'CLI / SDK target to run'
         required: true
-        default: 'java'
+        default: 'all'
         type: choice
         options:
+          - cli
+          - typescript
+          - python
           - go
           - java
           - all
       tag:
-        description: 'Optional release version/tag (e.g. 0.1.0-beta.1 or v0.1.0-beta.1). Leave empty to sync Go main or use Java VERSION_NAME.'
+        description: 'Optional release version/tag (e.g. 0.1.0 or v0.1.0). Leave empty to use each package version (or sync Go main only).'
         required: false
         default: ''
         type: string
@@ -29,11 +35,300 @@ on:
 concurrency:
   group: publish-sdks
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
 
 jobs:
+  cli:
+    name: FastGPT CLI (npm OIDC)
+    if: |
+      github.repository == 'labring/FastGPT' && (
+        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/cli-v')) ||
+        (github.event_name == 'workflow_dispatch' && (inputs.target == 'cli' || inputs.target == 'all'))
+      )
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout source repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Validate trigger and CLI version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          PKG_VERSION="$(node -p "require('./cli/package.json').version")"
+          if [[ -z "$PKG_VERSION" ]]; then
+            echo "::error::Failed to parse cli/package.json version."
+            exit 1
+          fi
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ "$REF" != "refs/heads/main" ]]; then
+              echo "::error::workflow_dispatch must be run from main branch (current: ${REF})."
+              exit 1
+            fi
+            REQUESTED="$(echo "$INPUT_TAG" | xargs)"
+            REQUESTED="${REQUESTED#v}"
+            if [[ -n "$REQUESTED" && "$REQUESTED" != "$PKG_VERSION" ]]; then
+              echo "::error::Input version (${REQUESTED}) does not match cli/package.json version (${PKG_VERSION})."
+              exit 1
+            fi
+          elif [[ "$REF_TYPE" == "tag" ]]; then
+            TAG_VERSION="${REF_NAME#cli-v}"
+            if [[ "$TAG_VERSION" != "$PKG_VERSION" ]]; then
+              echo "::error::Tag ${REF_NAME} version (${TAG_VERSION}) does not match cli/package.json version (${PKG_VERSION})."
+              exit 1
+            fi
+            git fetch --depth 1 origin main
+            if ! git diff --quiet HEAD FETCH_HEAD -- cli packages/global packages/workflow-core package.json pnpm-lock.yaml pnpm-workspace.yaml; then
+              echo "::error::Tag ${REF_NAME} CLI or workspace build inputs differ from main. Cut cli-v* tags from main."
+              exit 1
+            fi
+          fi
+
+          DIST_TAG="latest"
+          if [[ "$PKG_VERSION" == *-* ]]; then
+            DIST_TAG="beta"
+          fi
+
+          echo "version=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "dist_tag=${DIST_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify CLI package
+        run: |
+          pnpm --filter @fastgpt/cli test:ci
+          pnpm --filter @fastgpt/cli lint
+
+      - name: Upgrade npm CLI for OIDC trusted publishing
+        run: |
+          npm install -g npm@latest
+          npm --version
+
+      - name: Publish @fastgpt/cli to npm
+        working-directory: cli
+        env:
+          DIST_TAG: ${{ steps.meta.outputs.dist_tag }}
+        run: npm publish --provenance --access public --tag "${DIST_TAG}" --ignore-scripts
+
+  typescript:
+    name: TypeScript SDK (npm OIDC)
+    if: |
+      github.repository == 'labring/FastGPT' && (
+        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/sdk-ts-v')) ||
+        (github.event_name == 'workflow_dispatch' && (inputs.target == 'typescript' || inputs.target == 'all'))
+      )
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout source repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Validate trigger and TypeScript SDK version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          PKG_VERSION="$(node -p "require('./sdk/client/package.json').version")"
+          SDK_VERSION="$(sed -nE "s/^export const SDK_VERSION = '([^']+)';/\1/p" sdk/client/src/core/baseClient.ts)"
+
+          if [[ -z "$PKG_VERSION" || -z "$SDK_VERSION" ]]; then
+            echo "::error::Failed to parse sdk/client version (${PKG_VERSION}) or baseClient.ts SDK_VERSION (${SDK_VERSION})."
+            exit 1
+          fi
+          if [[ "$PKG_VERSION" != "$SDK_VERSION" ]]; then
+            echo "::error::sdk/client/package.json version (${PKG_VERSION}) does not match baseClient.ts SDK_VERSION (${SDK_VERSION})."
+            exit 1
+          fi
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ "$REF" != "refs/heads/main" ]]; then
+              echo "::error::workflow_dispatch must be run from main branch (current: ${REF})."
+              exit 1
+            fi
+            REQUESTED="$(echo "$INPUT_TAG" | xargs)"
+            REQUESTED="${REQUESTED#v}"
+            if [[ -n "$REQUESTED" && "$REQUESTED" != "$PKG_VERSION" ]]; then
+              echo "::error::Input version (${REQUESTED}) does not match sdk/client version (${PKG_VERSION})."
+              exit 1
+            fi
+          elif [[ "$REF_TYPE" == "tag" ]]; then
+            TAG_VERSION="${REF_NAME#sdk-ts-v}"
+            if [[ "$TAG_VERSION" != "$PKG_VERSION" ]]; then
+              echo "::error::Tag ${REF_NAME} version (${TAG_VERSION}) does not match sdk/client version (${PKG_VERSION})."
+              exit 1
+            fi
+            git fetch --depth 1 origin main
+            if ! git diff --quiet HEAD FETCH_HEAD -- sdk/client package.json pnpm-lock.yaml pnpm-workspace.yaml; then
+              echo "::error::Tag ${REF_NAME} TypeScript SDK or workspace build inputs differ from main. Cut sdk-ts-v* tags from main."
+              exit 1
+            fi
+          fi
+
+          DIST_TAG="latest"
+          if [[ "$PKG_VERSION" == *-* ]]; then
+            DIST_TAG="beta"
+          fi
+
+          echo "version=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "dist_tag=${DIST_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify and build TypeScript SDK
+        run: |
+          pnpm --filter @fastgpt/sdk typecheck
+          pnpm --filter @fastgpt/sdk lint
+          pnpm --filter @fastgpt/sdk test
+          pnpm --filter @fastgpt/sdk build
+
+      - name: Upgrade npm CLI for OIDC trusted publishing
+        run: |
+          npm install -g npm@latest
+          npm --version
+
+      - name: Publish @fastgpt/sdk to npm
+        working-directory: sdk/client
+        env:
+          DIST_TAG: ${{ steps.meta.outputs.dist_tag }}
+        run: npm publish --provenance --access public --tag "${DIST_TAG}" --ignore-scripts
+
+  python:
+    name: Python SDK (PyPI OIDC)
+    if: |
+      github.repository == 'labring/FastGPT' && (
+        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/sdk-python-v')) ||
+        (github.event_name == 'workflow_dispatch' && (inputs.target == 'python' || inputs.target == 'all'))
+      )
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout source repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Validate trigger and Python SDK version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          PYPROJECT_VERSION="$(sed -nE '/^\[project\]/,/^\[/{s/^version = "([^"]+)"/\1/p;}' sdk/python/pyproject.toml | head -n1)"
+          SDK_VERSION="$(sed -nE 's/^SDK_VERSION = "([^"]+)"/\1/p' sdk/python/src/fastgpt_sdk/_version.py)"
+
+          if [[ -z "$PYPROJECT_VERSION" || -z "$SDK_VERSION" ]]; then
+            echo "::error::Failed to parse sdk/python version (${PYPROJECT_VERSION}) or _version.py SDK_VERSION (${SDK_VERSION})."
+            exit 1
+          fi
+          if [[ "$PYPROJECT_VERSION" != "$SDK_VERSION" ]]; then
+            echo "::error::sdk/python/pyproject.toml version (${PYPROJECT_VERSION}) does not match _version.py SDK_VERSION (${SDK_VERSION})."
+            exit 1
+          fi
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ "$REF" != "refs/heads/main" ]]; then
+              echo "::error::workflow_dispatch must be run from main branch (current: ${REF})."
+              exit 1
+            fi
+            REQUESTED="$(echo "$INPUT_TAG" | xargs)"
+            REQUESTED="${REQUESTED#v}"
+            if [[ -n "$REQUESTED" && "$REQUESTED" != "$PYPROJECT_VERSION" ]]; then
+              echo "::error::Input version (${REQUESTED}) does not match sdk/python version (${PYPROJECT_VERSION})."
+              exit 1
+            fi
+          elif [[ "$REF_TYPE" == "tag" ]]; then
+            TAG_VERSION="${REF_NAME#sdk-python-v}"
+            if [[ "$TAG_VERSION" != "$PYPROJECT_VERSION" ]]; then
+              echo "::error::Tag ${REF_NAME} version (${TAG_VERSION}) does not match sdk/python version (${PYPROJECT_VERSION})."
+              exit 1
+            fi
+            git fetch --depth 1 origin main
+            if ! git diff --quiet HEAD FETCH_HEAD -- sdk/python; then
+              echo "::error::Tag ${REF_NAME} sdk/python differs from main. Cut sdk-python-v* tags from main."
+              exit 1
+            fi
+          fi
+
+          echo "version=${PYPROJECT_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: sdk/python/uv.lock
+
+      - name: Verify and build Python SDK
+        working-directory: sdk/python
+        run: |
+          uv sync --frozen
+          uv run pytest
+          uv run ruff check .
+          uv run mypy src tests
+          rm -rf dist
+          uv build
+
+      - name: Publish fastgpt-sdk to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: sdk/python/dist
+
   go:
     name: Go SDK (Mirror & pkg.go.dev)
     if: |

@@ -22,22 +22,17 @@ import { Alert } from '@/components/docs/Alert';
 
 - 运行环境：**Node.js >= 20.0.0**、Bun、Deno 或 Edge Runtime（内置标准 Web `fetch`、`FormData`、`Blob`、`ReadableStream`）
 - 第三方运行时依赖：无（Zero runtime dependencies）
-- 包名与版本：`@fastgpt/sdk`（当前对齐 System OpenAPI 的版本为 `0.1.0-beta.2`）
+- 包名与版本：`@fastgpt/sdk`（`0.1.0`，对齐 System OpenAPI）
 
 ```bash
-# 在已安装依赖的 FastGPT 仓库根目录构建并打包 0.1.0-beta.2
-pnpm --filter @fastgpt/sdk build
-npm pack ./sdk/client --pack-destination /tmp
-
-# 在你的业务项目中安装生成的本地 tarball
-npm install /tmp/fastgpt-sdk-0.1.0-beta.2.tgz
+npm install @fastgpt/sdk
 # 或使用 pnpm
-pnpm add /tmp/fastgpt-sdk-0.1.0-beta.2.tgz
+pnpm add @fastgpt/sdk
 ```
 
 <Alert context="info">
 
-本文档说明的是对齐全量 System OpenAPI 的 **`0.1.0-beta.2`** 接口面（包含 47 个标准接口及 `./errors`、`./sse`、`./options`、`./interactive`、`./pagination`、`./types` 子路径导出）。当前 npm 上默认标签暂为早期预览版 `0.1.0-beta.1`（仅导出 `.`、`./errors`、`./server`，不包含 `./options`、`./types` 等子路径）；因此当前请先按上方命令从源码打包并在业务项目安装 `.tgz` 包，待 `0.1.0-beta.2` 正式推送至 npm 后即可直接执行 `npm install @fastgpt/sdk@0.1.0-beta.2`（或 `pnpm add @fastgpt/sdk@0.1.0-beta.2`）。
+本文档面向 **`0.1.0`** 正式版，覆盖对齐 System OpenAPI 的 47 个标准接口及 `./errors`、`./sse`、`./options`、`./interactive`、`./pagination`、`./types` 子路径导出；若此前使用过 `0.1.0-beta.1` 早期预览版，需改为从独立子路径导入错误类与辅助工具。
 
 </Alert>
 
@@ -45,22 +40,22 @@ pnpm add /tmp/fastgpt-sdk-0.1.0-beta.2.tgz
 
 `@fastgpt/sdk` 主入口仅导出核心客户端类 `FastGPT`，其余异常类、流解析器、配置类型、交互助手与分页工具按子路径拆分导出：
 
-| 导入路径                  | 导出内容                                                                                                                                                           |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `@fastgpt/sdk`            | `FastGPT`                                                                                                                                                          |
-| `@fastgpt/sdk/errors`     | `FastGptError` 及 8 个具体子类、`redactSecrets`、`createMappedApiError`、`FastGptErrorDetails`                                                                     |
-| `@fastgpt/sdk/sse`        | `ChatStream`、`parseChatSseFrame`、`iterateRawSseFrames`、`ChatSseEvent`、`ChatStreamFinalResult`、`ChatStreamTerminalState`、`RawSseFrame`                        |
-| `@fastgpt/sdk/options`    | `FastGptClientOptions`、`RequestOptions`、`CredentialProvider`、`FastGptIdentity`、`AuthProxyIdentity`、`FastGptHooks`、`FastGptLogger`、`Uploadable`、`WithRawResponseResult` 等 |
-| `@fastgpt/sdk/interactive`| `ChatInteractiveHelper`、`extractInteractive`、`isInteractivePending`、`unwrapInteractive`、`buildUserSelectMessage`、`buildUserFormMessage`、`InteractivePayload` 等 |
-| `@fastgpt/sdk/pagination` | `createOffsetPaginator`、`createPageNumPaginator`、`createCursorPaginator`、`AsyncPageIterable`、`AutoPagingOptions`、`CursorAutoPagingOptions`                    |
-| `@fastgpt/sdk/types`      | 全量由 System OpenAPI 生成的 `*Req` / `*Res` 契约类型                                                                                                             |
+| 导入路径                   | 导出内容                                                                                                                                                                          |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@fastgpt/sdk`             | `FastGPT`                                                                                                                                                                         |
+| `@fastgpt/sdk/errors`      | `FastGptError` 及 8 个具体子类、`redactSecrets`、`createMappedApiError`、`FastGptErrorDetails`                                                                                    |
+| `@fastgpt/sdk/sse`         | `ChatStream`、`parseChatSseFrame`、`iterateRawSseFrames`、`ChatSseEvent`、`ChatStreamFinalResult`、`ChatStreamTerminalState`、`RawSseFrame`                                       |
+| `@fastgpt/sdk/options`     | `FastGptClientOptions`、`RequestOptions`、`CredentialProvider`、`FastGptIdentity`、`AuthProxyIdentity`、`FastGptHooks`、`FastGptLogger`、`Uploadable`、`WithRawResponseResult` 等 |
+| `@fastgpt/sdk/interactive` | `ChatInteractiveHelper`、`extractInteractive`、`isInteractivePending`、`unwrapInteractive`、`buildUserSelectMessage`、`buildUserFormMessage`、`InteractivePayload` 等             |
+| `@fastgpt/sdk/pagination`  | `createOffsetPaginator`、`createPageNumPaginator`、`createCursorPaginator`、`AsyncPageIterable`、`AutoPagingOptions`、`CursorAutoPagingOptions`                                   |
+| `@fastgpt/sdk/types`       | 全量由 System OpenAPI 生成的 `*Req` / `*Res` 契约类型                                                                                                                             |
 
 ### 环境变量支持
 
-| 环境变量           | 说明                                                  | 默认值 / 行为                                                             |
-| ------------------ | ----------------------------------------------------- | ------------------------------------------------------------------------- |
-| `FASTGPT_BASE_URL` | FastGPT 服务地址（可带或不带 `/api`，SDK 自动归一化） | 未传入 `baseUrl` 时自动读取，回退为 `https://cloud.fastgpt.cn`            |
-| `FASTGPT_API_KEY`  | 个人 API Key 或应用 API Key                           | 未传入 `apiKey` 且未通过 `RequestOptions` 指定时自动读取                  |
+| 环境变量           | 说明                                                  | 默认值 / 行为                                                                 |
+| ------------------ | ----------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `FASTGPT_BASE_URL` | FastGPT 服务地址（可带或不带 `/api`，SDK 自动归一化） | 未传入 `baseUrl` 时自动读取，回退为 `https://cloud.fastgpt.cn`                |
+| `FASTGPT_API_KEY`  | 个人 API Key 或应用 API Key                           | 未传入 `apiKey` 且未通过 `RequestOptions` 指定时自动读取                      |
 | `FASTGPT_APP_ID`   | 默认应用 ID                                           | SDK 不自动读取，调用方可通过 `process.env.FASTGPT_APP_ID` 传给 `defaultAppId` |
 
 ## 快速开始与鉴权
@@ -106,19 +101,19 @@ const rotatingClient = new FastGPT({
 
 ### 客户端主要配置参数（`FastGptClientOptions`）
 
-| 配置项                    | 类型                                  | 默认值                                            | 说明                                                                                              |
-| ------------------------- | ------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `baseUrl`                 | `string`                              | `FASTGPT_BASE_URL` 或 `https://cloud.fastgpt.cn`  | FastGPT 服务基址，自动兼容是否携带 `/api` 后缀                                                    |
-| `apiKey`                  | `string \| () => string \| Promise<string>` | `FASTGPT_API_KEY`                           | 静态 API Key 或异步密钥提供函数                                                                   |
-| `defaultAppId`            | `string`                              | `undefined`                                       | 个人密钥调用应用级接口时自动补齐请求中的 `appId`                                                  |
-| `identity`                | `FastGptIdentity`                     | `undefined`                                       | 默认调用者身份（`{ customUid }` 或 `{ authProxy }`，二选一互斥）                                  |
-| `timeoutMs`               | `number`                              | `60_000`                                          | 单次请求超时毫秒数；普通与二进制请求覆盖至响应体读取完成，SSE 仅限制握手阶段，设为 `0` 可关闭超时 |
-| `maxRetries`              | `number`                              | 幂等 `GET` 为 `2`，其余为 `0`                     | 仅对 `GET`（不含 `batchDownload`）在 `408` / `429` / `502` / `503` / `504` 或网络错误时指数退避重试       |
-| `defaultHeaders`          | `Record<string, string>`              | `undefined`                                       | 附加到所有请求的默认 HTTP 头                                                                      |
-| `fetch`                   | `typeof globalThis.fetch`             | `globalThis.fetch`                                | 自定义底层 `fetch` 实现，便于接入代理或单元测试桩                                                 |
-| `dangerouslyAllowBrowser` | `boolean`                             | `false`                                           | 显式放行浏览器环境实例化                                                                          |
-| `hooks`                   | `FastGptHooks`                        | `undefined`                                       | 请求前、响应后与异常观测回调，所有敏感头与密钥自动脱敏                                            |
-| `logger`                  | `FastGptLogger \| FastGptLogLevel`    | `undefined`（静默）                               | 内置日志级别（`debug` / `info` / `warn` / `error` / `silent`）或自定义日志器                      |
+| 配置项                    | 类型                                        | 默认值                                           | 说明                                                                                                |
+| ------------------------- | ------------------------------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `baseUrl`                 | `string`                                    | `FASTGPT_BASE_URL` 或 `https://cloud.fastgpt.cn` | FastGPT 服务基址，自动兼容是否携带 `/api` 后缀                                                      |
+| `apiKey`                  | `string \| () => string \| Promise<string>` | `FASTGPT_API_KEY`                                | 静态 API Key 或异步密钥提供函数                                                                     |
+| `defaultAppId`            | `string`                                    | `undefined`                                      | 个人密钥调用应用级接口时自动补齐请求中的 `appId`                                                    |
+| `identity`                | `FastGptIdentity`                           | `undefined`                                      | 默认调用者身份（`{ customUid }` 或 `{ authProxy }`，二选一互斥）                                    |
+| `timeoutMs`               | `number`                                    | `60_000`                                         | 单次请求超时毫秒数；普通与二进制请求覆盖至响应体读取完成，SSE 仅限制握手阶段，设为 `0` 可关闭超时   |
+| `maxRetries`              | `number`                                    | 幂等 `GET` 为 `2`，其余为 `0`                    | 仅对 `GET`（不含 `batchDownload`）在 `408` / `429` / `502` / `503` / `504` 或网络错误时指数退避重试 |
+| `defaultHeaders`          | `Record<string, string>`                    | `undefined`                                      | 附加到所有请求的默认 HTTP 头                                                                        |
+| `fetch`                   | `typeof globalThis.fetch`                   | `globalThis.fetch`                               | 自定义底层 `fetch` 实现，便于接入代理或单元测试桩                                                   |
+| `dangerouslyAllowBrowser` | `boolean`                                   | `false`                                          | 显式放行浏览器环境实例化                                                                            |
+| `hooks`                   | `FastGptHooks`                              | `undefined`                                      | 请求前、响应后与异常观测回调，所有敏感头与密钥自动脱敏                                              |
+| `logger`                  | `FastGptLogger \| FastGptLogLevel`          | `undefined`（静默）                              | 内置日志级别（`debug` / `info` / `warn` / `error` / `silent`）或自定义日志器                        |
 
 ## 身份隔离、派生客户端与单次请求覆盖
 
@@ -198,12 +193,12 @@ TypeScript SDK 直接基于原生对象序列化区分“未传字段（`undefin
 
 ### 资源目录
 
-| 服务入口          | 覆盖能力                                                                                                               |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| 服务入口          | 覆盖能力                                                                                                                 |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `client.chat`     | `completionsV2`、`completionsV2Stream`、`init`、`stop`、交互续跑 `interactive`，以及 `histories`、`records`、`feedbacks` |
-| `client.datasets` | 知识库管理、`search` 检索、`collections`（本地文件、链接、文本、批量归档下载等）与 `data` 分块管理                     |
-| `client.apps`     | `apps.logs` 应用对话日志游标搜索（`search` / `searchAutoPaging`）、图表、汇总统计与用户分页列表                        |
-| `client.models`   | 公开系统模型 `list`（无需密钥）、模型目录 `catalog`（需个人密钥）与 `summary` 摘要                                     |
+| `client.datasets` | 知识库管理、`search` 检索、`collections`（本地文件、链接、文本、批量归档下载等）与 `data` 分块管理                       |
+| `client.apps`     | `apps.logs` 应用对话日志游标搜索（`search` / `searchAutoPaging`）、图表、汇总统计与用户分页列表                          |
+| `client.models`   | 公开系统模型 `list`（无需密钥）、模型目录 `catalog`（需个人密钥）与 `summary` 摘要                                       |
 
 ## 对话补全与 SSE 流式响应
 
@@ -344,14 +339,16 @@ for await (const item of client.datasets.listAutoPaging({}, { pageSize: 20, maxI
 }
 
 // 2. 按页批量迭代
-for await (const page of client.apps.logs.searchAutoPaging(
-  {
-    appId: '68ad85a7463006c963799a05',
-    dateStart: '2026-01-01T00:00:00.000Z',
-    dateEnd: '2026-01-31T23:59:59.999Z'
-  },
-  { maxPages: 5 }
-).pages()) {
+for await (const page of client.apps.logs
+  .searchAutoPaging(
+    {
+      appId: '68ad85a7463006c963799a05',
+      dateStart: '2026-01-01T00:00:00.000Z',
+      dateEnd: '2026-01-31T23:59:59.999Z'
+    },
+    { maxPages: 5 }
+  )
+  .pages()) {
   console.log('本页日志数:', page.length);
 }
 
@@ -413,17 +410,17 @@ const observedClient = new FastGPT({
 
 所有异常均继承自 `FastGptError`（携带 `httpStatus`、`serverCode`、`statusText`、`requestId`、`url`、`cause` 等上下文属性）：
 
-| 异常类                    | 触发条件（HTTP / 业务状态）                                  |
-| ------------------------- | ------------------------------------------------------------ |
-| `FastGptError`            | SDK 所有异常的统一基类                                       |
-| `FastGptAuthError`        | 缺少密钥、`HTTP 401/403`，或业务 `code 401/403/514`、`unAuth` / `unPermission` |
-| `FastGptBadRequestError`  | 其他 `HTTP 4xx`、业务参数错误或客户端本地参数校验失败        |
-| `FastGptNotFoundError`    | `HTTP 404/410` 或资源不存在相关业务状态                      |
-| `FastGptConflictError`    | `HTTP 409` 或并发生成冲突（如 `chatIsGenerating`）           |
-| `FastGptRateLimitError`   | `HTTP 429` 或限流状态（`tooManyRequest`、`uploadFileIntervalLimit`） |
-| `FastGptServerError`      | `HTTP 5xx` 或服务端内部异常                                  |
-| `FastGptTimeoutError`     | 请求或响应体读取超时                                         |
-| `FastGptNetworkError`     | 网络传输异常或 SSE 未收到结束帧提前中断                      |
+| 异常类                   | 触发条件（HTTP / 业务状态）                                                    |
+| ------------------------ | ------------------------------------------------------------------------------ |
+| `FastGptError`           | SDK 所有异常的统一基类                                                         |
+| `FastGptAuthError`       | 缺少密钥、`HTTP 401/403`，或业务 `code 401/403/514`、`unAuth` / `unPermission` |
+| `FastGptBadRequestError` | 其他 `HTTP 4xx`、业务参数错误或客户端本地参数校验失败                          |
+| `FastGptNotFoundError`   | `HTTP 404/410` 或资源不存在相关业务状态                                        |
+| `FastGptConflictError`   | `HTTP 409` 或并发生成冲突（如 `chatIsGenerating`）                             |
+| `FastGptRateLimitError`  | `HTTP 429` 或限流状态（`tooManyRequest`、`uploadFileIntervalLimit`）           |
+| `FastGptServerError`     | `HTTP 5xx` 或服务端内部异常                                                    |
+| `FastGptTimeoutError`    | 请求或响应体读取超时                                                           |
+| `FastGptNetworkError`    | 网络传输异常或 SSE 未收到结束帧提前中断                                        |
 
 ```ts
 import { FastGptAuthError, FastGptError, FastGptRateLimitError } from '@fastgpt/sdk/errors';

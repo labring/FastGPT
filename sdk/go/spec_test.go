@@ -10,11 +10,11 @@ import (
 )
 
 func TestVersionConstants(t *testing.T) {
-	if Version != "0.1.0-beta.1" {
-		t.Fatalf("Version = %q, want %q", Version, "0.1.0-beta.1")
+	if Version != "0.1.0" {
+		t.Fatalf("Version = %q, want %q", Version, "0.1.0")
 	}
-	if ClientHeaderValue != "fastgpt-go-sdk/0.1.0-beta.1" {
-		t.Fatalf("ClientHeaderValue = %q, want %q", ClientHeaderValue, "fastgpt-go-sdk/0.1.0-beta.1")
+	if ClientHeaderValue != "fastgpt-go-sdk/0.1.0" {
+		t.Fatalf("ClientHeaderValue = %q, want %q", ClientHeaderValue, "fastgpt-go-sdk/0.1.0")
 	}
 }
 

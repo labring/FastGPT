@@ -22,22 +22,17 @@ If you only need basic OpenAI-compatible chat completions, see the [API Quick St
 
 - Runtime: **Node.js >= 20.0.0**, Bun, Deno, or Edge Runtimes (standard Web `fetch`, `FormData`, `Blob`, and `ReadableStream`)
 - Runtime dependencies: None (zero runtime dependencies)
-- Package name and target version: `@fastgpt/sdk` (`0.1.0-beta.2` aligned with System OpenAPI)
+- Package name and version: `@fastgpt/sdk` (`0.1.0`, aligned with System OpenAPI)
 
 ```bash
-# In the dependency-installed FastGPT repository root, build and pack 0.1.0-beta.2
-pnpm --filter @fastgpt/sdk build
-npm pack ./sdk/client --pack-destination /tmp
-
-# In your application project, install the generated tarball
-npm install /tmp/fastgpt-sdk-0.1.0-beta.2.tgz
+npm install @fastgpt/sdk
 # or with pnpm
-pnpm add /tmp/fastgpt-sdk-0.1.0-beta.2.tgz
+pnpm add @fastgpt/sdk
 ```
 
 <Alert context="info">
 
-This guide documents the System OpenAPI-aligned **`0.1.0-beta.2`** surface (47 operations plus subpath exports `./errors`, `./sse`, `./options`, `./interactive`, `./pagination`, and `./types`). On npm, the default tag currently resolves to the earlier `0.1.0-beta.1` preview (which exported `.`, `./errors`, and `./server` only and lacks `./options`, `./types`, and related subpaths). Use the local build-and-pack commands above until `0.1.0-beta.2` is published to npm, after which you can install `@fastgpt/sdk@0.1.0-beta.2` (or `pnpm add @fastgpt/sdk@0.1.0-beta.2`) directly.
+This guide documents the **`0.1.0`** GA release (47 System OpenAPI operations plus subpath exports `./errors`, `./sse`, `./options`, `./interactive`, `./pagination`, and `./types`). If upgrading from the earlier `0.1.0-beta.1` preview, import error classes and helper utilities from their dedicated subpaths.
 
 </Alert>
 
@@ -45,23 +40,23 @@ This guide documents the System OpenAPI-aligned **`0.1.0-beta.2`** surface (47 o
 
 `@fastgpt/sdk` exports only the `FastGPT` client class from the package root; errors, streaming helpers, client options, interactive helpers, pagination utilities, and contract types are organized under dedicated subpaths:
 
-| Subpath                    | Exported Symbols                                                                                                                                               |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@fastgpt/sdk`             | `FastGPT`                                                                                                                                                      |
-| `@fastgpt/sdk/errors`      | `FastGptError` and 8 typed subclasses, `redactSecrets`, `createMappedApiError`, `FastGptErrorDetails`                                                          |
-| `@fastgpt/sdk/sse`         | `ChatStream`, `parseChatSseFrame`, `iterateRawSseFrames`, `ChatSseEvent`, `ChatStreamFinalResult`, `ChatStreamTerminalState`, `RawSseFrame`                    |
+| Subpath                    | Exported Symbols                                                                                                                                                                     |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `@fastgpt/sdk`             | `FastGPT`                                                                                                                                                                            |
+| `@fastgpt/sdk/errors`      | `FastGptError` and 8 typed subclasses, `redactSecrets`, `createMappedApiError`, `FastGptErrorDetails`                                                                                |
+| `@fastgpt/sdk/sse`         | `ChatStream`, `parseChatSseFrame`, `iterateRawSseFrames`, `ChatSseEvent`, `ChatStreamFinalResult`, `ChatStreamTerminalState`, `RawSseFrame`                                          |
 | `@fastgpt/sdk/options`     | `FastGptClientOptions`, `RequestOptions`, `CredentialProvider`, `FastGptIdentity`, `AuthProxyIdentity`, `FastGptHooks`, `FastGptLogger`, `Uploadable`, `WithRawResponseResult`, etc. |
-| `@fastgpt/sdk/interactive` | `ChatInteractiveHelper`, `extractInteractive`, `isInteractivePending`, `unwrapInteractive`, `buildUserSelectMessage`, `buildUserFormMessage`, `InteractivePayload`, etc. |
-| `@fastgpt/sdk/pagination`  | `createOffsetPaginator`, `createPageNumPaginator`, `createCursorPaginator`, `AsyncPageIterable`, `AutoPagingOptions`, `CursorAutoPagingOptions`                |
-| `@fastgpt/sdk/types`       | Generated System OpenAPI `*Req` / `*Res` contract types                                                                                                        |
+| `@fastgpt/sdk/interactive` | `ChatInteractiveHelper`, `extractInteractive`, `isInteractivePending`, `unwrapInteractive`, `buildUserSelectMessage`, `buildUserFormMessage`, `InteractivePayload`, etc.             |
+| `@fastgpt/sdk/pagination`  | `createOffsetPaginator`, `createPageNumPaginator`, `createCursorPaginator`, `AsyncPageIterable`, `AutoPagingOptions`, `CursorAutoPagingOptions`                                      |
+| `@fastgpt/sdk/types`       | Generated System OpenAPI `*Req` / `*Res` contract types                                                                                                                              |
 
 ### Environment Variables
 
-| Variable           | Description                                                          | Default / Behavior                                                                    |
-| ------------------ | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Variable           | Description                                                          | Default / Behavior                                                                     |
+| ------------------ | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | `FASTGPT_BASE_URL` | FastGPT server base URL (trailing `/api` is optional and normalized) | Read automatically when `baseUrl` is omitted; falls back to `https://cloud.fastgpt.cn` |
-| `FASTGPT_API_KEY`  | Personal API key or App API key                                      | Read automatically when omitted in `FastGPT` options and `RequestOptions`             |
-| `FASTGPT_APP_ID`   | Default App ID                                                       | Not read automatically; pass `process.env.FASTGPT_APP_ID` to `defaultAppId` as needed |
+| `FASTGPT_API_KEY`  | Personal API key or App API key                                      | Read automatically when omitted in `FastGPT` options and `RequestOptions`              |
+| `FASTGPT_APP_ID`   | Default App ID                                                       | Not read automatically; pass `process.env.FASTGPT_APP_ID` to `defaultAppId` as needed  |
 
 ## Quick Start and Authentication
 
@@ -106,19 +101,19 @@ const rotatingClient = new FastGPT({
 
 ### Client Configuration (`FastGptClientOptions`)
 
-| Option                    | Type                                        | Default                                           | Description                                                                                            |
-| ------------------------- | ------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `baseUrl`                 | `string`                                    | `FASTGPT_BASE_URL` or `https://cloud.fastgpt.cn`  | FastGPT base URL (trailing slashes and `/api` normalized automatically)                                |
-| `apiKey`                  | `string \| () => string \| Promise<string>` | `FASTGPT_API_KEY`                                 | Static API key or dynamic async provider                                                               |
-| `defaultAppId`            | `string`                                    | `undefined`                                       | Default `appId` automatically injected into app-scoped endpoints for Personal API keys                 |
-| `identity`                | `FastGptIdentity`                           | `undefined`                                       | Default caller identity (`{ customUid }` or `{ authProxy }`; mutually exclusive)                       |
-| `timeoutMs`               | `number`                                    | `60_000`                                          | Per-request timeout in ms (full body for regular/binary calls, handshake-only for SSE; `0` disables)   |
-| `maxRetries`              | `number`                                    | `2` for idempotent `GET`, `0` otherwise           | Exponential-backoff retries for `GET` (except `batchDownload`) on `408`/`429`/`502`/`503`/`504`/network |
-| `defaultHeaders`          | `Record<string, string>`                    | `undefined`                                       | Default HTTP headers added to every request                                                            |
-| `fetch`                   | `typeof globalThis.fetch`                   | `globalThis.fetch`                                | Custom `fetch` implementation for proxies or test stubs                                                |
-| `dangerouslyAllowBrowser` | `boolean`                                   | `false`                                           | Explicitly allow client instantiation inside browser environments                                      |
-| `hooks`                   | `FastGptHooks`                              | `undefined`                                       | Request/response/error observability hooks with automatic secret redaction                             |
-| `logger`                  | `FastGptLogger \| FastGptLogLevel`          | `undefined` (silent)                              | Built-in log level (`debug` / `info` / `warn` / `error` / `silent`) or custom logger                   |
+| Option                    | Type                                        | Default                                          | Description                                                                                             |
+| ------------------------- | ------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `baseUrl`                 | `string`                                    | `FASTGPT_BASE_URL` or `https://cloud.fastgpt.cn` | FastGPT base URL (trailing slashes and `/api` normalized automatically)                                 |
+| `apiKey`                  | `string \| () => string \| Promise<string>` | `FASTGPT_API_KEY`                                | Static API key or dynamic async provider                                                                |
+| `defaultAppId`            | `string`                                    | `undefined`                                      | Default `appId` automatically injected into app-scoped endpoints for Personal API keys                  |
+| `identity`                | `FastGptIdentity`                           | `undefined`                                      | Default caller identity (`{ customUid }` or `{ authProxy }`; mutually exclusive)                        |
+| `timeoutMs`               | `number`                                    | `60_000`                                         | Per-request timeout in ms (full body for regular/binary calls, handshake-only for SSE; `0` disables)    |
+| `maxRetries`              | `number`                                    | `2` for idempotent `GET`, `0` otherwise          | Exponential-backoff retries for `GET` (except `batchDownload`) on `408`/`429`/`502`/`503`/`504`/network |
+| `defaultHeaders`          | `Record<string, string>`                    | `undefined`                                      | Default HTTP headers added to every request                                                             |
+| `fetch`                   | `typeof globalThis.fetch`                   | `globalThis.fetch`                               | Custom `fetch` implementation for proxies or test stubs                                                 |
+| `dangerouslyAllowBrowser` | `boolean`                                   | `false`                                          | Explicitly allow client instantiation inside browser environments                                       |
+| `hooks`                   | `FastGptHooks`                              | `undefined`                                      | Request/response/error observability hooks with automatic secret redaction                              |
+| `logger`                  | `FastGptLogger \| FastGptLogLevel`          | `undefined` (silent)                             | Built-in log level (`debug` / `info` / `warn` / `error` / `silent`) or custom logger                    |
 
 ## Identity Isolation, Derived Clients, and Per-Request Overrides
 
@@ -199,12 +194,12 @@ Request serialization treats `undefined` and explicit `null` distinctly:
 
 ### Resource Catalog
 
-| Resource Entry    | Capabilities                                                                                                                  |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `client.chat`     | `completionsV2`, `completionsV2Stream`, `init`, `stop`, `interactive` helper, plus `histories`, `records`, and `feedbacks`    |
-| `client.datasets` | Dataset management, `search`, `collections` (local file, link, text, batch archive downloads), and `data` Chunk operations    |
-| `client.apps`     | `apps.logs` cursor search (`search` / `searchAutoPaging`), chart analytics, totals, and user pagination                       |
-| `client.models`   | Public system models `list` (no key required), team/system `catalog` (Personal API key required), and `summary`               |
+| Resource Entry    | Capabilities                                                                                                               |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `client.chat`     | `completionsV2`, `completionsV2Stream`, `init`, `stop`, `interactive` helper, plus `histories`, `records`, and `feedbacks` |
+| `client.datasets` | Dataset management, `search`, `collections` (local file, link, text, batch archive downloads), and `data` Chunk operations |
+| `client.apps`     | `apps.logs` cursor search (`search` / `searchAutoPaging`), chart analytics, totals, and user pagination                    |
+| `client.models`   | Public system models `list` (no key required), team/system `catalog` (Personal API key required), and `summary`            |
 
 ## Chat Completions and SSE Streaming
 
@@ -345,14 +340,16 @@ for await (const item of client.datasets.listAutoPaging({}, { pageSize: 20, maxI
 }
 
 // 2. Iterate page by page
-for await (const page of client.apps.logs.searchAutoPaging(
-  {
-    appId: '68ad85a7463006c963799a05',
-    dateStart: '2026-01-01T00:00:00.000Z',
-    dateEnd: '2026-01-31T23:59:59.999Z'
-  },
-  { maxPages: 5 }
-).pages()) {
+for await (const page of client.apps.logs
+  .searchAutoPaging(
+    {
+      appId: '68ad85a7463006c963799a05',
+      dateStart: '2026-01-01T00:00:00.000Z',
+      dateEnd: '2026-01-31T23:59:59.999Z'
+    },
+    { maxPages: 5 }
+  )
+  .pages()) {
   console.log('Logs in page:', page.length);
 }
 
@@ -414,17 +411,17 @@ const observedClient = new FastGPT({
 
 All errors extend `FastGptError`, exposing `httpStatus`, `serverCode`, `statusText`, `requestId`, `url`, and `cause`:
 
-| Error Class              | Trigger Condition (HTTP / Business Code)                              |
-| ------------------------ | --------------------------------------------------------------------- |
-| `FastGptError`           | Base class for all SDK errors                                         |
-| `FastGptAuthError`       | Missing key, `HTTP 401/403`, or `serverCode 401/403/514` / `unAuth`   |
-| `FastGptBadRequestError` | Other `HTTP 4xx`, client-side validation failure, or parameter error  |
-| `FastGptNotFoundError`   | `HTTP 404/410` or resource-not-found business error                   |
-| `FastGptConflictError`   | `HTTP 409` or concurrent generation conflict (`chatIsGenerating`)     |
-| `FastGptRateLimitError`  | `HTTP 429` or rate limit (`tooManyRequest`, `uploadFileIntervalLimit`)|
-| `FastGptServerError`     | `HTTP 5xx` or internal server failure                                 |
-| `FastGptTimeoutError`    | Request or body read timeout                                          |
-| `FastGptNetworkError`    | Network failure or premature SSE EOF before `[DONE]`                  |
+| Error Class              | Trigger Condition (HTTP / Business Code)                               |
+| ------------------------ | ---------------------------------------------------------------------- |
+| `FastGptError`           | Base class for all SDK errors                                          |
+| `FastGptAuthError`       | Missing key, `HTTP 401/403`, or `serverCode 401/403/514` / `unAuth`    |
+| `FastGptBadRequestError` | Other `HTTP 4xx`, client-side validation failure, or parameter error   |
+| `FastGptNotFoundError`   | `HTTP 404/410` or resource-not-found business error                    |
+| `FastGptConflictError`   | `HTTP 409` or concurrent generation conflict (`chatIsGenerating`)      |
+| `FastGptRateLimitError`  | `HTTP 429` or rate limit (`tooManyRequest`, `uploadFileIntervalLimit`) |
+| `FastGptServerError`     | `HTTP 5xx` or internal server failure                                  |
+| `FastGptTimeoutError`    | Request or body read timeout                                           |
+| `FastGptNetworkError`    | Network failure or premature SSE EOF before `[DONE]`                   |
 
 ```ts
 import { FastGptAuthError, FastGptError, FastGptRateLimitError } from '@fastgpt/sdk/errors';

@@ -13,7 +13,7 @@ Official **FastGPT System OpenAPI Java 17 SDK** (`io.github.fastgpt-apps:fastgpt
 
 ```kotlin
 dependencies {
-  implementation("io.github.fastgpt-apps:fastgpt-sdk:0.1.0-beta.1")
+  implementation("io.github.fastgpt-apps:fastgpt-sdk:0.1.0")
 }
 ```
 
@@ -23,7 +23,7 @@ dependencies {
 <dependency>
   <groupId>io.github.fastgpt-apps</groupId>
   <artifactId>fastgpt-sdk</artifactId>
-  <version>0.1.0-beta.1</version>
+  <version>0.1.0</version>
 </dependency>
 ```
 

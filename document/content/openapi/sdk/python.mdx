@@ -23,12 +23,12 @@ import { Alert } from '@/components/docs/Alert';
 - 运行环境：**Python 3.10 及以上**
 - 核心依赖：`httpx`、`pydantic >= 2.7`
 
-当前 `fastgpt-sdk` 已发布 `0.1.0b1` 预发布版本至 PyPI，安装时需开启预发布标志：
+通过 `pip` 或 `uv` 从 PyPI 安装正式版 `fastgpt-sdk`（`0.1.0`）：
 
 ```bash
-pip install --pre fastgpt-sdk
+pip install fastgpt-sdk
 # 或使用 uv
-uv add --prerelease=allow fastgpt-sdk
+uv add fastgpt-sdk
 ```
 
 SDK 支持通过环境变量提供默认连接与鉴权信息：
