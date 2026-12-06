@@ -10,18 +10,25 @@ import {
 } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import { s3FileDeleteMQService, type S3MQJobData } from '@fastgpt/dal/redis/bullmq';
 import {
+  ChatFileTypeEnum,
   ChatRoleEnum,
   ChatSourceEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
+import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { S3Buckets, S3_OBJECT_DELETE_DELAY_MS } from '@fastgpt/service/common/s3/config/constants';
 import * as siteAvatarReferences from '@fastgpt/service/common/s3/siteAvatarReferences';
 import { buildSandboxArchiveObjectKey } from '@fastgpt/service/common/s3/sources/sandbox';
 import { removeS3TTL, scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
+import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { persistChatFiles } from '@fastgpt/service/core/chat/saveChat';
+import { failChatRound, finalizeChatRound } from '@fastgpt/service/core/chat/saveChat';
+import { prepareChatRound } from '@fastgpt/service/core/chat/utils/prepare';
+
+const { mongoSessionRun: realMongoSessionRun } = await vi.importActual<
+  typeof import('@fastgpt/service/common/mongo/sessionRun')
+>('@fastgpt/service/common/mongo/sessionRun');
 
 const { S3BaseBucket } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/buckets/base')
@@ -705,112 +712,230 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     expect(await s3TtlCollection().countDocuments({ minioKey: promotedFirstKey })).toBe(0);
   });
 
-  it('aborts chat save transaction when temp attachment is claimed for deletion after MQ outage, while allowing idempotent reuse of permanent attachments', async () => {
+  it('promotes human chat attachments atomically in prepareChatRound across prepare/finalize/fail paths and preserves permanent reuse', async () => {
     const teamId = new Types.ObjectId().toString();
     const tmbId = new Types.ObjectId().toString();
     const appId = new Types.ObjectId().toString();
-    const claimedKey = `chat/app/${appId}/${tmbId}/chat-claimed/file/expired.txt`;
-    const permanentKey = `chat/app/${appId}/${tmbId}/chat-perm/file/perm.txt`;
+    const versionId = new Types.ObjectId().toString();
 
-    // 1. 临时聊天附件已过期，Cron 原子认领后首次投递因 Redis 故障失败 -> 文件与 deleting: true TTL 均在库。
-    await bucket.uploadFileByBody({
-      key: claimedKey,
-      body: Buffer.from('temp-attachment'),
-      filename: 'expired.txt',
-      expiredTime: new Date(Date.now() - 1000)
-    });
-    await storage.uploadObject({ key: permanentKey, body: Buffer.from('permanent-attachment') });
+    const originalSessionRunImpl = vi.mocked(mongoSessionRun).getMockImplementation();
+    vi.mocked(mongoSessionRun).mockImplementation(realMongoSessionRun);
 
-    const outageSpy = vi
-      .spyOn(s3FileDeleteMQService, 'addJob')
-      .mockRejectedValueOnce(new Error('redis temporarily down'));
-    await clearExpiredMinioFiles();
-    outageSpy.mockRestore();
-
-    // 2. 聊天保存事务同时写入 MongoChat 与调用 persistChatFiles（批量 removeS3TTL）：
-    //    命中已认领附件时抛出 S3TtlClaimedForDeletionError，整个事务回滚，不留失效消息引用。
-    await expect(
-      runInTransaction(
-        async (tx) => {
-          const session = bridgeDbSessionToClientSession(tx, 'main');
-          await MongoChat.create(
-            [
-              {
-                teamId,
-                tmbId,
-                sourceType: ChatSourceTypeEnum.app,
-                appId,
-                chatId: 'chat-claimed',
-                source: ChatSourceEnum.online,
-                title: 'should rollback'
-              }
-            ],
-            { session }
-          );
-          await persistChatFiles({
-            contents: [
-              {
-                obj: ChatRoleEnum.Human,
-                value: [{ file: { type: 'file', name: 'expired.txt', key: claimedKey } }]
-              }
-            ],
-            session
-          });
-        },
-        { dialect: 'mongo' }
-      )
-    ).rejects.toThrow(S3TtlClaimedForDeletionError);
-    expect(await MongoChat.countDocuments({ appId, chatId: 'chat-claimed' })).toBe(0);
-
-    // 3. Redis 恢复后 Cron 幂等重试并物理删除该过期临时附件，无任何消息指向它。
-    const recoveredJobs: S3MQJobData[] = [];
-    const recoverSpy = vi
-      .spyOn(s3FileDeleteMQService, 'addJob')
-      .mockImplementation(async (data) => {
-        recoveredJobs.push(data);
+    try {
+      // 场景 A：临时附件已过期且被 Cron 原子认领，首次投递因 Redis 故障失败。
+      // prepareChatRound 在真实 MongoDB 事务中转正该附件时抛 S3TtlClaimedForDeletionError，
+      // Human/AI 条目整体回滚；Redis 恢复后 Cron 物理删除该临时对象，不留失效附件引用。
+      const claimedChatId = 'chat-two-phase-claimed';
+      const claimedKey = `chat/app/${appId}/${tmbId}/${claimedChatId}/file/expired.txt`;
+      await MongoChat.create({
+        teamId,
+        tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: claimedChatId,
+        source: ChatSourceEnum.online,
+        title: 'claimed-case'
       });
-    await clearExpiredMinioFiles();
-    recoverSpy.mockRestore();
-    expect(recoveredJobs).toEqual([{ bucketName: privateBucketName, key: claimedKey }]);
-    for (const job of recoveredJobs) {
-      await executeS3DeleteJob(job);
-    }
-    expect(await storage.checkObjectExists({ key: claimedKey })).toMatchObject({ exists: false });
+      await bucket.uploadFileByBody({
+        key: claimedKey,
+        body: Buffer.from('temp-expired'),
+        filename: 'expired.txt',
+        expiredTime: new Date(Date.now() - 1000)
+      });
 
-    // 4. 原本就没有 TTL 的永久附件在聊天保存与单 key 转正中保持幂等成功，文件完好保留。
-    await runInTransaction(
-      async (tx) => {
-        const session = bridgeDbSessionToClientSession(tx, 'main');
-        await MongoChat.create(
-          [
-            {
-              teamId,
-              tmbId,
-              sourceType: ChatSourceTypeEnum.app,
-              appId,
-              chatId: 'chat-perm',
-              source: ChatSourceEnum.online,
-              title: 'permanent reuse'
-            }
-          ],
-          { session }
-        );
-        await persistChatFiles({
-          contents: [
-            {
-              obj: ChatRoleEnum.Human,
-              value: [{ file: { type: 'file', name: 'perm.txt', key: permanentKey } }]
-            }
-          ],
-          session
+      const outageSpy = vi
+        .spyOn(s3FileDeleteMQService, 'addJob')
+        .mockRejectedValueOnce(new Error('redis temporarily down'));
+      await clearExpiredMinioFiles();
+      outageSpy.mockRestore();
+
+      await expect(
+        prepareChatRound({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: appId,
+          chatId: claimedChatId,
+          teamId,
+          tmbId,
+          source: ChatSourceEnum.online,
+          responseChatItemId: 'round-claimed-1',
+          userContent: {
+            obj: ChatRoleEnum.Human,
+            value: [
+              {
+                file: {
+                  type: ChatFileTypeEnum.document,
+                  name: 'expired.txt',
+                  url: '',
+                  key: claimedKey
+                }
+              }
+            ]
+          }
+        })
+      ).rejects.toThrow(S3TtlClaimedForDeletionError);
+      expect(await MongoChatItem.countDocuments({ appId, chatId: claimedChatId })).toBe(0);
+
+      const recoveredJobs: S3MQJobData[] = [];
+      const recoverSpy = vi
+        .spyOn(s3FileDeleteMQService, 'addJob')
+        .mockImplementation(async (data) => {
+          recoveredJobs.push(data);
         });
-        const singleRes = await removeS3TTL({ key: permanentKey, bucketName: 'private', session });
-        expect(singleRes?.deletedCount).toBe(0);
-      },
-      { dialect: 'mongo' }
-    );
-    expect(await MongoChat.countDocuments({ appId, chatId: 'chat-perm' })).toBe(1);
-    expect(await storage.checkObjectExists({ key: permanentKey })).toMatchObject({ exists: true });
-    await MongoChat.deleteMany({ appId });
+      await clearExpiredMinioFiles();
+      recoverSpy.mockRestore();
+      expect(recoveredJobs).toEqual([{ bucketName: privateBucketName, key: claimedKey }]);
+      for (const job of recoveredJobs) {
+        await executeS3DeleteJob(job);
+      }
+      expect(await storage.checkObjectExists({ key: claimedKey })).toMatchObject({ exists: false });
+
+      // 场景 B：临时附件在 prepareChatRound 提交时仍有效，随 Human 消息同事务转正；
+      // 即使后续工作流耗时或异常走 failChatRound，Cron 也不会删除该附件，对象与消息引用保持一致。
+      const failChatId = 'chat-two-phase-fail';
+      const promotedKey = `chat/app/${appId}/${tmbId}/${failChatId}/file/promoted.txt`;
+      await MongoChat.create({
+        teamId,
+        tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: failChatId,
+        source: ChatSourceEnum.online,
+        title: 'fail-round-case'
+      });
+      await bucket.uploadFileByBody({
+        key: promotedKey,
+        body: Buffer.from('promoted-at-prepare'),
+        filename: 'promoted.txt',
+        expiredTime: new Date(Date.now() + 60_000)
+      });
+
+      await prepareChatRound({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: failChatId,
+        teamId,
+        tmbId,
+        source: ChatSourceEnum.online,
+        responseChatItemId: 'round-fail-1',
+        userContent: {
+          obj: ChatRoleEnum.Human,
+          value: [
+            {
+              file: {
+                type: ChatFileTypeEnum.document,
+                name: 'promoted.txt',
+                url: '',
+                key: promotedKey
+              }
+            }
+          ]
+        }
+      });
+      expect(await s3TtlCollection().countDocuments({ minioKey: promotedKey })).toBe(0);
+
+      const failDispatched: S3MQJobData[] = [];
+      const failAddJobSpy = vi
+        .spyOn(s3FileDeleteMQService, 'addJob')
+        .mockImplementation(async (data) => {
+          failDispatched.push(data);
+        });
+      await clearExpiredMinioFiles();
+      failAddJobSpy.mockRestore();
+
+      await failChatRound({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: failChatId,
+        responseChatItemId: 'round-fail-1',
+        error: new Error('workflow failed after prepare')
+      });
+
+      const savedFailHuman = await MongoChatItem.findOne({
+        appId,
+        chatId: failChatId,
+        obj: ChatRoleEnum.Human
+      }).lean();
+      expect(savedFailHuman?.value?.[0]).toMatchObject({
+        file: { key: promotedKey }
+      });
+      expect(failDispatched).toEqual([]);
+      expect(await storage.checkObjectExists({ key: promotedKey })).toMatchObject({ exists: true });
+
+      // 场景 C：原本就没有 TTL 的永久附件经 prepareChatRound -> finalizeChatRound 全链路保持幂等复用。
+      const permChatId = 'chat-two-phase-perm';
+      const permanentKey = `chat/app/${appId}/${tmbId}/${permChatId}/file/perm.txt`;
+      await MongoChat.create({
+        teamId,
+        tmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId: permChatId,
+        source: ChatSourceEnum.online,
+        title: 'permanent-case'
+      });
+      await storage.uploadObject({ key: permanentKey, body: Buffer.from('permanent-attachment') });
+
+      const permUserContent = {
+        obj: ChatRoleEnum.Human as const,
+        value: [
+          {
+            file: {
+              type: ChatFileTypeEnum.document,
+              name: 'perm.txt',
+              url: '',
+              key: permanentKey
+            }
+          }
+        ]
+      };
+      await prepareChatRound({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: permChatId,
+        teamId,
+        tmbId,
+        source: ChatSourceEnum.online,
+        responseChatItemId: 'round-perm-1',
+        userContent: permUserContent
+      });
+      await finalizeChatRound({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        chatId: permChatId,
+        versionId,
+        teamId,
+        tmbId,
+        nodes: [],
+        appChatConfig: {},
+        userContent: permUserContent,
+        aiContent: {
+          dataId: 'round-perm-1',
+          obj: ChatRoleEnum.AI,
+          value: [{ text: { content: 'done' } }]
+        },
+        source: ChatSourceEnum.online,
+        durationSeconds: 1
+      });
+
+      const savedPermHuman = await MongoChatItem.findOne({
+        appId,
+        chatId: permChatId,
+        obj: ChatRoleEnum.Human
+      }).lean();
+      expect(savedPermHuman?.value?.[0]).toMatchObject({
+        file: { key: permanentKey }
+      });
+      expect(await storage.checkObjectExists({ key: permanentKey })).toMatchObject({
+        exists: true
+      });
+    } finally {
+      if (originalSessionRunImpl) {
+        vi.mocked(mongoSessionRun).mockImplementation(originalSessionRunImpl);
+      } else {
+        vi.mocked(mongoSessionRun).mockReset();
+      }
+      await MongoChatItem.deleteMany({ appId });
+      await MongoChat.deleteMany({ appId });
+    }
   });
 });

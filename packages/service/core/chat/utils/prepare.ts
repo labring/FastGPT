@@ -22,6 +22,7 @@ import { buildChatSourceQuery, buildChatSourceWriteFields, type ChatSourceParams
 import { tryStartChatGenerationLease } from '../generationLease';
 import { createChatStopController, delAgentRuntimeStopSign } from '../stop';
 import { checkEntryModeration, markEntryModerationChecked } from '../../plugin/moderation/entry';
+import { persistChatFiles } from './persistChatFiles';
 
 export const NO_RECORD_CHAT_ID = 'NO_RECORD_HISTORIES';
 
@@ -190,6 +191,13 @@ export const prepareChatRound = async (
       ],
       { session, ordered: true, ...writePrimary }
     );
+
+    // Human 消息已在此事务内首次持久化，必须同事务转正其携带的附件：
+    // 若附件已被 Cron 认领待删则中止提交，避免后续工作流执行期/失败后留下指向已删对象的消息引用。
+    await persistChatFiles({
+      contents: [userPayload],
+      session
+    });
   });
 
   return {
