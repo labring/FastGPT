@@ -1,6 +1,6 @@
-import { shouldCoordinateSession } from './sessionRequest';
-import type { SessionCoordinator } from './sessionCoordinator';
-import { throwIfSessionRequestAborted } from './sessionCoordinator';
+import { shouldCoordinateSession } from './request';
+import type { SessionCoordinator } from './coordinator';
+import { throwIfSessionRequestAborted } from './coordinator';
 
 /**
  * fetch / SSE 共用认证恢复。只识别 HTTP JSON 拒绝或 SSE 首事件的明确 Access 错误，

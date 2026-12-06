@@ -1,4 +1,4 @@
-import { SessionCoordinator } from './sessionCoordinator';
+import { SessionCoordinator } from './coordinator';
 import { SessionLifecycleSchema } from '@fastgpt/global/support/user/session/type';
 import {
   SESSION_API_PATH,
@@ -8,8 +8,8 @@ import {
   FASTGPT_WEB_REQUEST_HEADER,
   FASTGPT_WEB_REQUEST_VALUE
 } from '@fastgpt/global/common/system/constants';
-import { getWebReqUrl } from '../system/utils';
-import { createSessionFetch } from './sessionFetch';
+import { getWebReqUrl } from '../../system/utils';
+import { createSessionFetch } from './fetch';
 
 /** 独立 fetch 传输避免刷新接口递归进入 Axios / SSE 的认证恢复链。 */
 export const browserSession = new SessionCoordinator({

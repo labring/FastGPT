@@ -20,8 +20,8 @@ import { browserSession, observeSessionHeader } from '@fastgpt/web/common/auth/s
 import {
   shouldCoordinateSession,
   isSessionLoginResponse
-} from '@fastgpt/web/common/auth/sessionRequest';
-import { SessionRequestContextChangedError } from '@fastgpt/web/common/auth/sessionCoordinator';
+} from '@fastgpt/web/common/auth/session/request';
+import { SessionRequestContextChangedError } from '@fastgpt/web/common/auth/session/coordinator';
 import {
   FASTGPT_WEB_REQUEST_HEADER,
   FASTGPT_WEB_REQUEST_VALUE

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSessionFetch } from '@fastgpt/web/common/auth/sessionFetch';
-import { SessionCoordinator } from '@fastgpt/web/common/auth/sessionCoordinator';
+import { createSessionFetch } from '@fastgpt/web/common/auth/session/fetch';
+import { SessionCoordinator } from '@fastgpt/web/common/auth/session/coordinator';
 import { downloadSandbox, readSandboxFile } from '@/pageComponents/chat/SandboxEditor/api';
 
 const transport = vi.hoisted(() => ({

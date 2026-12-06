@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SessionCoordinator } from '@fastgpt/web/common/auth/sessionCoordinator';
+import { SessionCoordinator } from '@fastgpt/web/common/auth/session/coordinator';
 import type { SessionLifecycle } from '@fastgpt/global/support/user/session/type';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 
