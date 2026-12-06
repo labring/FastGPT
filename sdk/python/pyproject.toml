@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastgpt-sdk"
-version = "0.1.0b1"
+version = "0.1.0"
 description = "Official Python SDK for FastGPT System OpenAPI (sync & async, typed with Pydantic v2)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -14,7 +14,7 @@ authors = [
 ]
 keywords = ["fastgpt", "ai", "agent", "rag", "workflow", "sdk"]
 classifiers = [
-  "Development Status :: 4 - Beta",
+  "Development Status :: 5 - Production/Stable",
   "Intended Audience :: Developers",
   "License :: OSI Approved :: Apache Software License",
   "Programming Language :: Python :: 3",
