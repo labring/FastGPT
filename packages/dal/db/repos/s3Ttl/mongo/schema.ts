@@ -51,6 +51,11 @@ export const S3TtlMongoSchema = new Schema(
     multipart: {
       type: S3MultipartTtlMongoSchema,
       required: false
+    },
+    /** 已被回收调度器原子认领进入删除投递阶段；置为 true 后禁止被 `removeS3TTL` 业务转正。 */
+    deleting: {
+      type: Boolean,
+      required: false
     }
   },
   {

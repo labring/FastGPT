@@ -18,7 +18,7 @@ const { S3BaseBucket } = await vi.importActual<
 const { clearExpiredMinioFiles } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/lifecycle/cleanup')
 >('@fastgpt/service/common/s3/lifecycle/cleanup');
-const { flushS3TtlRecords } = await vi.importActual<
+const { dispatchS3TtlRecord, flushS3TtlRecords } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/lifecycle/dispatcher')
 >('@fastgpt/service/common/s3/lifecycle/dispatcher');
 const { executeS3DeleteJob } = await vi.importActual<
@@ -566,5 +566,131 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     expect(await publicStorage.checkObjectExists({ key: siteAvatarKey })).toMatchObject({
       exists: true
     });
+  });
+
+  it('enforces atomic mutual exclusion between archive TTL promotion and Cron cleanup under deterministic interleavings', async () => {
+    const repo = injectRepo(S3TtlRepoToken);
+
+    // 交错 1：Cron 先原子认领回收权并投递删除任务，但在 deleteById 前触发归档转正事务。
+    // 预期：removeS3TTL 返回 deletedCount === 0，转正事务中止（源 PVC 保留），随后删除 Worker 清理该过期归档。
+    const claimedFirstKey = buildSandboxArchiveObjectKey('sb-race-claim', 'gen-claim-1');
+    await bucket.uploadFileByBody({
+      key: claimedFirstKey,
+      body: Buffer.from('stale-archive'),
+      filename: 'gen-claim-1.tar.zst',
+      expiredTime: new Date(Date.now() - 1000)
+    });
+
+    const dispatchedClaimed: S3MQJobData[] = [];
+    let promoteOutcomeWhenClaimed: 'not-run' | 'committed' | 'aborted' = 'not-run';
+    const addJobSpy = vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(async (data) => {
+      dispatchedClaimed.push(data);
+      // 在已入队、尚未 deleteById 的窗口内插入真实事务转正尝试。
+      try {
+        await runInTransaction(
+          async (tx) => {
+            const promoted = await removeS3TTL({
+              key: claimedFirstKey,
+              bucketName: 'private',
+              tx
+            });
+            if ((promoted?.deletedCount ?? 0) < 1) {
+              throw new Error('promotion rejected because TTL already claimed');
+            }
+          },
+          { dialect: 'mongo' }
+        );
+        promoteOutcomeWhenClaimed = 'committed';
+      } catch {
+        promoteOutcomeWhenClaimed = 'aborted';
+      }
+    });
+
+    await clearExpiredMinioFiles();
+    addJobSpy.mockRestore();
+
+    expect(promoteOutcomeWhenClaimed).toBe('aborted');
+    expect(dispatchedClaimed).toEqual([{ bucketName: privateBucketName, key: claimedFirstKey }]);
+    for (const job of dispatchedClaimed) {
+      await executeS3DeleteJob(job);
+    }
+    expect(await storage.checkObjectExists({ key: claimedFirstKey })).toMatchObject({
+      exists: false
+    });
+    expect(await s3TtlCollection().countDocuments({ minioKey: claimedFirstKey })).toBe(0);
+
+    // 交错 1b：Cron 原子认领后队列投递失败（Redis 抖动）-> 记录保留且维持 deleting: true，
+    // 业务转正仍被拒绝，下一轮 Cron 幂等重试并完成物理删除。
+    const retryKey = buildSandboxArchiveObjectKey('sb-race-retry', 'gen-retry-1');
+    await bucket.uploadFileByBody({
+      key: retryKey,
+      body: Buffer.from('retry-archive'),
+      filename: 'gen-retry-1.tar.zst',
+      expiredTime: new Date(Date.now() - 1000)
+    });
+
+    const outageSpy = vi
+      .spyOn(s3FileDeleteMQService, 'addJob')
+      .mockRejectedValueOnce(new Error('redis down after claim'));
+    await clearExpiredMinioFiles();
+    outageSpy.mockRestore();
+
+    const retainedDoc = await s3TtlCollection().findOne({ minioKey: retryKey });
+    expect(retainedDoc?.deleting).toBe(true);
+    const promotedAfterFailedDispatch = await runInTransaction(
+      async (tx) => removeS3TTL({ key: retryKey, bucketName: 'private', tx }),
+      { dialect: 'mongo' }
+    );
+    expect(promotedAfterFailedDispatch?.deletedCount).toBe(0);
+
+    const retryDispatched: S3MQJobData[] = [];
+    const retrySpy = vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(async (data) => {
+      retryDispatched.push(data);
+    });
+    await clearExpiredMinioFiles();
+    retrySpy.mockRestore();
+
+    expect(retryDispatched).toEqual([{ bucketName: privateBucketName, key: retryKey }]);
+    for (const job of retryDispatched) {
+      await executeS3DeleteJob(job);
+    }
+    expect(await storage.checkObjectExists({ key: retryKey })).toMatchObject({ exists: false });
+
+    // 交错 2：Cron 的 findExpired 已将到期记录读入内存，但在 dispatcher.claimForDeletion 前归档转正事务先提交。
+    // 预期：转正成功（deletedCount === 1），dispatcher 随后 claimForDeletion 返回 false 并跳过入队，归档完好保留。
+    const promotedFirstKey = buildSandboxArchiveObjectKey('sb-race-promote', 'gen-promote-1');
+    await bucket.uploadFileByBody({
+      key: promotedFirstKey,
+      body: Buffer.from('promoted-archive'),
+      filename: 'gen-promote-1.tar.zst',
+      expiredTime: new Date(Date.now() - 1000)
+    });
+
+    const scannedPage = await repo.findExpired();
+    const scannedRecord = scannedPage.items.find((item) => item.minioKey === promotedFirstKey);
+    expect(scannedRecord).toBeDefined();
+
+    // 在 Cron 拿到过期快照后、尚未执行 claimForDeletion 前，归档转正事务抢先提交。
+    const promoted = await runInTransaction(
+      async (tx) => removeS3TTL({ key: promotedFirstKey, bucketName: 'private', tx }),
+      { dialect: 'mongo' }
+    );
+    expect(promoted?.deletedCount).toBe(1);
+
+    const skippedDispatched: S3MQJobData[] = [];
+    const skipAddJobSpy = vi
+      .spyOn(s3FileDeleteMQService, 'addJob')
+      .mockImplementation(async (data) => {
+        skippedDispatched.push(data);
+      });
+    const dispatchOutcome = await dispatchS3TtlRecord(scannedRecord!, async () => undefined);
+    skipAddJobSpy.mockRestore();
+
+    expect(dispatchOutcome).toBe('skipped');
+    expect(skippedDispatched).toEqual([]);
+    expect(await storage.checkObjectExists({ key: promotedFirstKey })).toMatchObject({
+      exists: true
+    });
+    expect(await s3TtlCollection().countDocuments({ minioKey: promotedFirstKey })).toBe(0);
   });
 });

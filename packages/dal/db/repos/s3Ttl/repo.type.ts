@@ -171,6 +171,7 @@ export type S3TtlRepository = {
     params?: FindExpiredS3TtlInput & DbWriteOptions
   ) => Promise<S3TtlExpiredBatchResult>;
   findPendingKeys: (params: FindPendingS3TtlKeysInput & DbWriteOptions) => Promise<string[]>;
+  claimForDeletion: (params: S3TtlIdParams) => Promise<boolean>;
   deleteById: (params: S3TtlIdParams) => Promise<number>;
   deleteByKey: (params: S3TtlKeyInput & DbWriteOptions) => Promise<number>;
   deleteByKeys: (params: DeleteS3TtlByKeysInput & DbWriteOptions) => Promise<number>;

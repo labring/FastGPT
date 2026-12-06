@@ -116,6 +116,17 @@ export async function dispatchS3TtlRecord(
     }
 
     if (isSingleKey) {
+      // 先在 s3_ttls 原子认领回收权（deleting: true）再投递删除队列，与业务事务内 removeS3TTL 转正严格互斥；
+      // 若记录已被转正删除则跳过投递；若投递失败则记录留在库中维持 deleting: true 供 Cron 幂等重试。
+      const claimed = await injectRepo(S3TtlRepoToken).claimForDeletion({ id: file._id });
+      if (!claimed) {
+        logger.info('Skipped expired S3 file because TTL was already promoted or removed', {
+          id: file._id,
+          bucketName,
+          key: keysToDelete[0]
+        });
+        return 'skipped';
+      }
       await addS3DelJob({ bucketName, key: keysToDelete[0] });
     } else {
       await addS3DelJob({ bucketName, keys: keysToDelete, dedupeId: file._id });

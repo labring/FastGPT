@@ -282,6 +282,31 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
     // b2 bucket isolated
     expect(await repo.findPendingKeys({ bucketName: 'b2', keys: ['dup'] })).toEqual(['dup']);
 
+    // claimForDeletion atomically claims a live record so deleteByKey/deleteByKeys cannot promote it,
+    // stays idempotent for Cron retry after MQ failure, and returns false once promoted.
+    const claimable = await repo.create({
+      bucketName: 'b1',
+      minioKey: 'claim-race',
+      expiredTime: t1
+    });
+    const promotedFirst = await repo.create({
+      bucketName: 'b1',
+      minioKey: 'promote-first',
+      expiredTime: t1
+    });
+    expect(await repo.claimForDeletion({ id: 'invalid-id' })).toBe(false);
+    expect(await repo.claimForDeletion({ id: claimable._id })).toBe(true);
+    // Already claimed: idempotent re-claim succeeds for retry, while promotion returns 0.
+    expect(await repo.claimForDeletion({ id: claimable._id })).toBe(true);
+    expect(await repo.deleteByKey({ bucketName: 'b1', minioKey: 'claim-race' })).toBe(0);
+    expect(await repo.deleteByKeys({ bucketName: 'b1', minioKeys: ['claim-race'] })).toBe(0);
+    expect(await repo.deleteById({ id: claimable._id })).toBe(1);
+    expect(await repo.claimForDeletion({ id: claimable._id })).toBe(false);
+
+    // Promoted before claim: deleteByKey wins, then claimForDeletion sees 0 matches and returns false.
+    expect(await repo.deleteByKey({ bucketName: 'b1', minioKey: 'promote-first' })).toBe(1);
+    expect(await repo.claimForDeletion({ id: promotedFirst._id })).toBe(false);
+
     // deleteMultipartUpload deletes only exact (bucket, key, uploadId)
     await repo.create({
       bucketName: 'b1',
@@ -734,6 +759,9 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
         await expect(
           repo.deleteByKeys({ bucketName: 'b', minioKeys: [], tx: badTx })
         ).rejects.toThrow(DbConfigurationError);
+        await expect(repo.claimForDeletion({ id: 'invalid-id', tx: badTx })).rejects.toThrow(
+          DbConfigurationError
+        );
         await expect(repo.deleteById({ id: 'invalid-id', tx: badTx })).rejects.toThrow(
           DbConfigurationError
         );

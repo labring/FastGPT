@@ -5,7 +5,9 @@ import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const { s3TtlRepoOverrides } = vi.hoisted(
   (): {
-    s3TtlRepoOverrides: Partial<Pick<S3TtlRepository, 'expireNowUpsert' | 'deleteById'>>;
+    s3TtlRepoOverrides: Partial<
+      Pick<S3TtlRepository, 'expireNowUpsert' | 'claimForDeletion' | 'deleteById'>
+    >;
   } => ({ s3TtlRepoOverrides: {} })
 );
 
@@ -99,9 +101,11 @@ describe('S3TempFileSource', () => {
     const expireNowUpsert = vi
       .fn<S3TtlRepository['expireNowUpsert']>()
       .mockResolvedValue(createdDoc);
+    const claimForDeletion = vi.fn<S3TtlRepository['claimForDeletion']>().mockResolvedValue(true);
     const deleteById = vi.fn<S3TtlRepository['deleteById']>().mockResolvedValue(1);
     const addJobSpy = vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
     s3TtlRepoOverrides.expireNowUpsert = expireNowUpsert;
+    s3TtlRepoOverrides.claimForDeletion = claimForDeletion;
     s3TtlRepoOverrides.deleteById = deleteById;
 
     await bucket.cleanup('temp/team-1/file.csv');
@@ -113,6 +117,7 @@ describe('S3TempFileSource', () => {
         bucketName: 'fastgpt-private'
       })
     );
+    expect(claimForDeletion).toHaveBeenCalledWith({ id: 'ttl-temp-1' });
     expect(addJobSpy).toHaveBeenCalledWith({
       bucketName: 'fastgpt-private',
       key: 'temp/team-1/file.csv'
@@ -135,6 +140,9 @@ describe('S3TempFileSource', () => {
     s3TtlRepoOverrides.expireNowUpsert = vi
       .fn<S3TtlRepository['expireNowUpsert']>()
       .mockResolvedValue(createdDoc);
+    s3TtlRepoOverrides.claimForDeletion = vi
+      .fn<S3TtlRepository['claimForDeletion']>()
+      .mockResolvedValue(true);
     const deleteById = vi.fn<S3TtlRepository['deleteById']>().mockResolvedValue(1);
     s3TtlRepoOverrides.deleteById = deleteById;
     vi.spyOn(s3FileDeleteMQService, 'addJob').mockRejectedValueOnce(new Error('queue offline'));

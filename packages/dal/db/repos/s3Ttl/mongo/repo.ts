@@ -65,6 +65,12 @@ const buildNonMultipartTtlFilter = () => ({
   $or: [{ multipart: { $exists: false } }, { multipart: null }]
 });
 
+/** 可被业务转正（removeS3TTL）删除的普通对象 TTL 条件：排除分片记录与已被回收流程原子认领的记录。 */
+const buildPromotableTtlFilter = () => ({
+  ...buildNonMultipartTtlFilter(),
+  deleting: { $ne: true }
+});
+
 export class MongoS3TtlRepository
   extends MongoRepositoryBase<S3TtlMongoDoc, typeof S3TtlDomainSchema>
   implements S3TtlRepository
@@ -322,6 +328,25 @@ export class MongoS3TtlRepository
     return dedupeNonEmptyStrings(rows.map((row) => row.minioKey));
   }
 
+  async claimForDeletion({ id, tx }: S3TtlIdParams): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const oid = this.tryOid(id);
+    if (!oid) {
+      return false;
+    }
+    // 原子标记 deleting: true 抢占回收权，与业务转正（deleteByKey/deleteByKeys 的 deleting: { $ne: true }）严格互斥；
+    // 仅匹配仍存在的非分片记录，投递队列失败时文档保留且维持 deleting: true，下次 Cron 可幂等重试。
+    const res = await this.model.updateOne(
+      {
+        _id: oid,
+        ...buildNonMultipartTtlFilter()
+      },
+      { $set: { deleting: true } },
+      txOpts
+    );
+    return res.matchedCount === 1;
+  }
+
   async deleteById({ id, tx }: S3TtlIdParams): Promise<number> {
     const txOpts = this.txOpts(tx);
     const oid = this.tryOid(id);
@@ -334,12 +359,12 @@ export class MongoS3TtlRepository
   async deleteByKey({ tx, ...input }: S3TtlKeyInput & { tx?: DbSession }): Promise<number> {
     const txOpts = this.txOpts(tx);
     const parsed = S3TtlKeyInputSchema.parse(input);
-    // 严格限定非分片对象 TTL（兼容缺失与显式 null），防止残留的分片 Abort TTL 在业务转正时被误选。
+    // 严格限定未进入删除认领的非分片对象 TTL（兼容缺失与显式 null），防止误选分片 Abort TTL 或已进入回收队列的对象。
     return this.deleteOneCount(
       {
         bucketName: parsed.bucketName,
         minioKey: parsed.minioKey,
-        ...buildNonMultipartTtlFilter()
+        ...buildPromotableTtlFilter()
       },
       txOpts
     );
@@ -361,7 +386,7 @@ export class MongoS3TtlRepository
       buildFilter: (minioKeyFilter) => ({
         bucketName: parsed.bucketName,
         minioKey: minioKeyFilter,
-        ...buildNonMultipartTtlFilter()
+        ...buildPromotableTtlFilter()
       })
     });
   }
