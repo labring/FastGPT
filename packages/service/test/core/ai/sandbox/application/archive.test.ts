@@ -431,6 +431,20 @@ describe('sandbox archive lifecycle', () => {
     );
   });
 
+  it('aborts archiveUploaded transaction and preserves container/PVC if write-ahead TTL expired before commit (deletedCount === 0)', async () => {
+    mocks.removeS3TTL.mockResolvedValueOnce({ deletedCount: 0 });
+
+    const result = await archiveSandboxResource(createResource());
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('write-ahead TTL expired before commit')
+    });
+    expect(mocks.scheduleS3Deletion).not.toHaveBeenCalled();
+    expect(mocks.deleteSessionVolume).not.toHaveBeenCalled();
+    expect(mocks.completeSandboxOperation).not.toHaveBeenCalled();
+  });
+
   it('rejects empty 200 archive streams, relies on Write-Ahead TTL without direct S3 delete, and preserves source PVC', async () => {
     fetchSpy.mockImplementationOnce(
       async () =>

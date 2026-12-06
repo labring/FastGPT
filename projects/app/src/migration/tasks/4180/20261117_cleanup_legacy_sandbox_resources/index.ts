@@ -398,7 +398,7 @@ export const cleanupLegacySandboxResources = async (context: SystemMigrationCont
           }
 
           lease.assertValid();
-          await s3Source.deleteArchiveObject({ key });
+          await s3Source.removeObject(key);
           checkpoint.deletedZips += 1;
           failures.delete(key);
         }

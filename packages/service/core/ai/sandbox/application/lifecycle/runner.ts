@@ -176,36 +176,32 @@ async function executeSandboxLifecycle<T>(
       context.assertValid();
       const previousResource = context.resource;
       const onAdvanceTx = step.onAdvanceTx;
+      const advance = async (tx?: DbSession) => {
+        const next = await advanceSandboxOperation({
+          resource: claimed,
+          operationId: operation.id,
+          status: definition.status,
+          phase: step.toPhase,
+          set: set ?? undefined,
+          tx
+        });
+        if (!next) {
+          throw new Error(
+            `Sandbox ${operationType} operation lost ownership after ${step.toPhase}`
+          );
+        }
+        return next;
+      };
       const advanced = onAdvanceTx
         ? await runInTransaction(
             async (tx) => {
-              const next = await advanceSandboxOperation({
-                resource: claimed,
-                operationId: operation.id,
-                status: definition.status,
-                phase: step.toPhase,
-                set: set ?? undefined,
-                tx
-              });
-              if (!next) {
-                throw new Error(
-                  `Sandbox ${operationType} operation lost ownership after ${step.toPhase}`
-                );
-              }
+              const next = await advance(tx);
               await onAdvanceTx({ previousResource, advancedResource: next, tx });
               return next;
             },
             { dialect: 'mongo' }
           )
-        : await advanceSandboxOperation({
-            resource: claimed,
-            operationId: operation.id,
-            status: definition.status,
-            phase: step.toPhase,
-            set: set ?? undefined
-          });
-      if (!advanced)
-        throw new Error(`Sandbox ${operationType} operation lost ownership after ${step.toPhase}`);
+        : await advance();
       context.resource = advanced;
       phaseIndex = stepIndex + 1;
     }
@@ -262,13 +258,16 @@ export async function runSandboxLifecycleDeletion(
 ): Promise<void> {
   const onDeleteTx = params.definition.finish.onDeleteTx;
   await executeSandboxLifecycle(params, async ({ resource, operationId }) => {
+    const deleteRecord = async (tx?: DbSession) => {
+      const deleted = await deleteClaimedSandboxRecord({ resource, operationId, tx });
+      if (deleted.deletedCount !== 1) {
+        throw new Error('Sandbox delete operation lost ownership before record cleanup');
+      }
+    };
     if (onDeleteTx) {
       await runInTransaction(
         async (tx) => {
-          const deleted = await deleteClaimedSandboxRecord({ resource, operationId, tx });
-          if (deleted.deletedCount !== 1) {
-            throw new Error('Sandbox delete operation lost ownership before record cleanup');
-          }
+          await deleteRecord(tx);
           await onDeleteTx({ resource, tx });
         },
         { dialect: 'mongo' }
@@ -276,8 +275,6 @@ export async function runSandboxLifecycleDeletion(
       return;
     }
 
-    const deleted = await deleteClaimedSandboxRecord({ resource, operationId });
-    if (deleted.deletedCount !== 1)
-      throw new Error('Sandbox delete operation lost ownership before record cleanup');
+    await deleteRecord();
   });
 }

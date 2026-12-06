@@ -300,7 +300,7 @@ export async function commitMigratedSandboxArchive(params: {
   const deleteUploadedArchive = async () => {
     if (archive.sizeBytes > 0) {
       await getS3SandboxSource()
-        .deleteArchiveObject({ key: archive.objectKey })
+        .removeObject(archive.objectKey)
         .catch(() => undefined);
     }
   };

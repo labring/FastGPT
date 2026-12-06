@@ -201,11 +201,11 @@ export async function delDatasetRelevantData(
   const collectionIds = collections.map((item) => String(item._id));
   await deleteCollectionPermissions({ teamId, collectionIds, session });
 
-  // 在同一事务内登记 S3 立即删除 Outbox，提交后经 afterCommit 精准冲刷，避免事务外直投队列丢任务。
-  for (const prefix of cleanupTargets.prefixes) {
+  // 在同一事务内批量登记 S3 立即删除 Outbox，提交后经 afterCommit 精准冲刷，避免事务外直投队列丢任务。
+  if (cleanupTargets.prefixes.length > 0) {
     await scheduleS3Deletion({
       bucketName: 'private',
-      prefix,
+      prefixes: cleanupTargets.prefixes,
       delayMs: 0,
       tx
     });

@@ -10,7 +10,10 @@
  */
 
 export const NO_S3_IO_IN_TRANSACTION_MESSAGE =
-  '禁止在数据库事务回调内直接执行 S3 物理 I/O（上传/拷贝/删除/派发删除队列）。写入与拷贝请前置到事务外并携带临时 TTL（事务内仅 removeS3TTL 转正）；删除（单 key / 批量 keys / 前缀 prefix）请在事务内通过 scheduleS3Deletion / refreshAvatar / deleteAvatar / scheduleChatFilesDeletionByPrefix 写入 TTL Outbox。';
+  '禁止在数据库事务回调内直接执行 S3 物理 I/O（上传/拷贝/删除/派发或冲刷删除队列）。写入与拷贝请前置到事务外并携带临时 TTL（事务内仅 removeS3TTL 转正）；删除（单 key / 批量 keys / 前缀 prefix / prefixes）请在事务内通过 scheduleS3Deletion / refreshAvatar / deleteAvatar / scheduleChatFilesDeletionByPrefix(es) 写入 TTL Outbox。';
+
+export const NO_S3_OUTBOX_WITHOUT_TX_MESSAGE =
+  '事务回调内调用 S3 Outbox/TTL 写方法必须显式传入当前事务的 tx 或 session，否则将脱离事务落库并在提交前提前冲刷删除。';
 
 const FAST_PATH_RE = /(mongoSessionRun|runInTransaction|withTransaction)/;
 const S3_SOURCE_FACTORY_RE = /^getS3[A-Z]\w*Source$/;
@@ -21,11 +24,33 @@ const AFTER_COMMIT_NAMES = new Set(['afterCommit', 'afterMongoCommit']);
 
 const S3_PHYSICAL_IO_FUNCTIONS = new Set([
   'addS3DelJob',
+  'flushS3TtlRecords',
+  'dispatchS3TtlRecord',
   'uploadImage2S3Bucket',
   'prepareS3AvatarCopy',
   'uploadSkillPackage',
   'uploadSkillPackageStream',
   'copySkillPackage'
+]);
+
+/** 事务内调用时必须通过对象参数传入指定事务键的函数（函数名 -> 允许的键列表）。 */
+const TX_REQUIRED_OBJECT_ARG_FUNCTIONS = new Map([
+  ['scheduleS3Deletion', ['tx']],
+  ['removeS3TTL', ['tx', 'session']]
+]);
+
+/** 事务内调用时必须通过对象参数传入指定事务键的 S3 Source 方法（方法名 -> 允许的键列表）。 */
+const TX_REQUIRED_OBJECT_ARG_METHODS = new Map([
+  ['scheduleAvatarDeletion', ['tx', 'session']],
+  ['scheduleChatFilesDeletionByPrefix', ['tx']],
+  ['scheduleChatFilesDeletionByPrefixes', ['tx']]
+]);
+
+/** 事务内调用时必须在指定位置参数传入 session 的 S3 Source 方法（方法名 -> session 参数下标）。 */
+const TX_REQUIRED_POSITIONAL_ARG_METHODS = new Map([
+  ['deleteAvatar', 1],
+  ['removeAvatarTTL', 1],
+  ['refreshAvatar', 2]
 ]);
 
 const S3_BUCKET_PHYSICAL_IO_METHODS = new Set([
@@ -57,9 +82,49 @@ const S3_BUCKET_PHYSICAL_IO_METHODS = new Set([
   'deleteObjectsByMultiKeys',
   'deleteObjectsByRawKeys',
   'deleteObjectsByPrefix',
-  'cleanup',
-  'deleteArchiveObject'
+  'cleanup'
 ]);
+
+/**
+ * 判断表达式是否为字面 `undefined`。
+ *
+ * @param {any} node
+ * @returns {boolean}
+ */
+const isUndefinedExpr = (node) => {
+  const expr = unwrapExpr(node);
+  return !expr || (expr.type === 'Identifier' && expr.name === 'undefined');
+};
+
+/**
+ * 检查调用的第一个参数对象是否显式传入了任一允许的事务字段（或含展开属性）。
+ *
+ * @param {any[]} args
+ * @param {string[]} requiredKeys
+ * @returns {boolean}
+ */
+const hasRequiredTxProperty = (args, requiredKeys) => {
+  if (!args || args.length === 0) return false;
+  const firstArg = unwrapExpr(args[0]);
+  if (!firstArg || firstArg.type !== 'ObjectExpression') {
+    // 非对象字面量参数（如变量透传）无法静态判定，不做误报。
+    return !isUndefinedExpr(firstArg);
+  }
+  for (const prop of firstArg.properties ?? []) {
+    if (prop.type === 'SpreadElement') return true;
+    if (prop.type !== 'Property') continue;
+    const keyName =
+      !prop.computed && prop.key?.type === 'Identifier'
+        ? prop.key.name
+        : prop.key?.type === 'Literal' && typeof prop.key.value === 'string'
+          ? prop.key.value
+          : undefined;
+    if (keyName && requiredKeys.includes(keyName) && !isUndefinedExpr(prop.value)) {
+      return true;
+    }
+  }
+  return false;
+};
 
 /**
  * @param {any} node
@@ -161,6 +226,10 @@ export const noS3IoInTransactionRule = {
     const storageFactoryNames = new Set();
     /** @type {Set<string>} */
     const storageNamespaceNames = new Set();
+    /** @type {Set<string>} */
+    const physicalIoFunctionNames = new Set(S3_PHYSICAL_IO_FUNCTIONS);
+    /** @type {Map<string, string[]>} */
+    const txRequiredObjectArgFnNames = new Map(TX_REQUIRED_OBJECT_ARG_FUNCTIONS);
 
     const pushScope = () => {
       s3BindingScopes.push(new Map());
@@ -291,16 +360,27 @@ export const noS3IoInTransactionRule = {
 
     return {
       ImportDeclaration: (node) => {
-        if (node.source?.value !== '@fastgpt-sdk/storage') return;
+        const sourceValue = node.source?.value;
         for (const spec of node.specifiers ?? []) {
-          if (
-            spec.type === 'ImportSpecifier' &&
-            spec.imported?.type === 'Identifier' &&
-            spec.imported.name === 'createStorage' &&
-            spec.local?.type === 'Identifier'
+          if (spec.type === 'ImportSpecifier' && spec.imported?.type === 'Identifier') {
+            const importedName = spec.imported.name;
+            const localName = spec.local?.type === 'Identifier' ? spec.local.name : undefined;
+            if (!localName) continue;
+            if (sourceValue === '@fastgpt-sdk/storage' && importedName === 'createStorage') {
+              storageFactoryNames.add(localName);
+            } else if (S3_PHYSICAL_IO_FUNCTIONS.has(importedName)) {
+              physicalIoFunctionNames.add(localName);
+            } else if (TX_REQUIRED_OBJECT_ARG_FUNCTIONS.has(importedName)) {
+              txRequiredObjectArgFnNames.set(
+                localName,
+                TX_REQUIRED_OBJECT_ARG_FUNCTIONS.get(importedName) ?? []
+              );
+            }
+          } else if (
+            spec.type === 'ImportNamespaceSpecifier' &&
+            spec.local?.type === 'Identifier' &&
+            sourceValue === '@fastgpt-sdk/storage'
           ) {
-            storageFactoryNames.add(spec.local.name);
-          } else if (spec.type === 'ImportNamespaceSpecifier' && spec.local?.type === 'Identifier') {
             storageNamespaceNames.add(spec.local.name);
           }
         }
@@ -333,25 +413,58 @@ export const noS3IoInTransactionRule = {
         const callee = unwrapExpr(node.callee);
         if (!callee) return;
 
-        if (callee.type === 'Identifier' && S3_PHYSICAL_IO_FUNCTIONS.has(callee.name)) {
-          context.report({
-            node,
-            message: NO_S3_IO_IN_TRANSACTION_MESSAGE
-          });
+        if (callee.type === 'Identifier') {
+          if (physicalIoFunctionNames.has(callee.name)) {
+            context.report({
+              node,
+              message: NO_S3_IO_IN_TRANSACTION_MESSAGE
+            });
+            return;
+          }
+          const requiredKeys = txRequiredObjectArgFnNames.get(callee.name);
+          if (requiredKeys && !hasRequiredTxProperty(node.arguments, requiredKeys)) {
+            context.report({
+              node,
+              message: NO_S3_OUTBOX_WITHOUT_TX_MESSAGE
+            });
+          }
           return;
         }
 
         if (
           callee.type === 'MemberExpression' &&
           !callee.computed &&
-          callee.property?.type === 'Identifier' &&
-          S3_BUCKET_PHYSICAL_IO_METHODS.has(callee.property.name) &&
-          isS3ReceiverExpr(callee.object)
+          callee.property?.type === 'Identifier'
         ) {
-          context.report({
-            node,
-            message: NO_S3_IO_IN_TRANSACTION_MESSAGE
-          });
+          const propName = callee.property.name;
+          if (S3_BUCKET_PHYSICAL_IO_METHODS.has(propName) && isS3ReceiverExpr(callee.object)) {
+            context.report({
+              node,
+              message: NO_S3_IO_IN_TRANSACTION_MESSAGE
+            });
+            return;
+          }
+
+          if (isS3ReceiverExpr(callee.object)) {
+            const requiredKeys = TX_REQUIRED_OBJECT_ARG_METHODS.get(propName);
+            if (requiredKeys && !hasRequiredTxProperty(node.arguments, requiredKeys)) {
+              context.report({
+                node,
+                message: NO_S3_OUTBOX_WITHOUT_TX_MESSAGE
+              });
+              return;
+            }
+            const positionalIndex = TX_REQUIRED_POSITIONAL_ARG_METHODS.get(propName);
+            if (
+              positionalIndex !== undefined &&
+              isUndefinedExpr(node.arguments?.[positionalIndex])
+            ) {
+              context.report({
+                node,
+                message: NO_S3_OUTBOX_WITHOUT_TX_MESSAGE
+              });
+            }
+          }
         }
       }
     };

@@ -60,15 +60,6 @@ export class S3SandboxSource extends S3PrivateBucket {
     }
     return response.body;
   }
-
-  /**
-   * 同步删除单个归档对象。
-   *
-   * @deprecated 仅限 4.18.0 迁移脚本使用，运行期业务严禁调用（须走 `scheduleS3Deletion` / TTL Outbox）。
-   */
-  async deleteArchiveObject(params: { key: string }) {
-    await this.removeObject(params.key);
-  }
 }
 
 export function getS3SandboxSource() {

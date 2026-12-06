@@ -102,16 +102,20 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
     await mongoSessionRun(async (session) => {
       const tx = bridgeClientSessionToDbSession(session, 'main');
       // 头像删除（S3 写延迟 TTL / 历史 Mongo 图片删除）与 Skill 包前缀立即删除 Outbox 随最终硬删事务原子提交。
+      const skillPackagePrefixes: string[] = [];
       for (const skill of skills) {
         await removeImageByPath(skill.avatar, session);
         if (skill.type !== AgentSkillTypeEnum.folder) {
-          await scheduleS3Deletion({
-            bucketName: 'private',
-            prefix: getSkillPackagePrefix({ teamId, skillId: String(skill._id) }),
-            delayMs: 0,
-            tx
-          });
+          skillPackagePrefixes.push(getSkillPackagePrefix({ teamId, skillId: String(skill._id) }));
         }
+      }
+      if (skillPackagePrefixes.length > 0) {
+        await scheduleS3Deletion({
+          bucketName: 'private',
+          prefixes: skillPackagePrefixes,
+          delayMs: 0,
+          tx
+        });
       }
 
       await injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({

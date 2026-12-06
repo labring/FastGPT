@@ -8,6 +8,7 @@ import type { DbSession } from '../../../types';
 import {
   CreateS3TtlBatchKeysInputSchema,
   CreateS3TtlInputSchema,
+  CreateS3TtlPrefixesInputSchema,
   CreateS3TtlPrefixInputSchema,
   DeleteS3TtlByKeysInputSchema,
   ExtendS3TtlExpirationInputSchema,
@@ -19,6 +20,7 @@ import {
   S3TtlKeyInputSchema,
   type CreateS3TtlBatchKeysInput,
   type CreateS3TtlInput,
+  type CreateS3TtlPrefixesInput,
   type CreateS3TtlPrefixInput,
   type DeleteS3TtlByKeysInput,
   type ExtendS3TtlExpirationInput,
@@ -109,11 +111,7 @@ export class MongoS3TtlRepository
       });
     }
 
-    const inserted = await this.model.insertMany(docs, {
-      ...txOpts,
-      ordered: true
-    });
-    return this.parseList(inserted.map((row) => row.toObject()));
+    return this.insertChunked({ docs, txOpts });
   }
 
   async createPrefix({
@@ -130,6 +128,26 @@ export class MongoS3TtlRepository
       },
       txOpts
     });
+  }
+
+  async createPrefixes({
+    tx,
+    ...input
+  }: CreateS3TtlPrefixesInput & { tx?: DbSession }): Promise<S3TtlDomainDTO[]> {
+    const txOpts = this.txOpts(tx);
+    const parsed = CreateS3TtlPrefixesInputSchema.parse(input);
+    const prefixKeys = dedupeNonEmptyStrings(parsed.prefixKeys);
+    if (prefixKeys.length === 0) {
+      return [];
+    }
+
+    const docs = prefixKeys.map((prefixKey) => ({
+      bucketName: parsed.bucketName,
+      prefixKey,
+      expiredTime: parsed.expiredTime
+    }));
+
+    return this.insertChunked({ docs, txOpts });
   }
 
   async extendExpirationUpsert({

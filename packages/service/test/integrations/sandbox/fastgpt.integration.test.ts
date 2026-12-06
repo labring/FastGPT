@@ -328,11 +328,8 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
   beforeAll(async () => {
     const sandboxBucketStub: Pick<
       S3SandboxSource,
-      'deleteArchiveObject' | 'uploadArchiveStream' | 'downloadArchiveStream'
+      'uploadArchiveStream' | 'downloadArchiveStream'
     > = {
-      deleteArchiveObject: async ({ key }: { key: string }) => {
-        workspaceArchives.delete(key);
-      },
       // 对象存储使用内存替身；Mongo、Redis、Provider、PVC 和 tar.zst 均执行真实链路。
       uploadArchiveStream: async ({ key, body }: { key: string; body: Buffer | Readable }) => {
         const chunks: Buffer[] = [];

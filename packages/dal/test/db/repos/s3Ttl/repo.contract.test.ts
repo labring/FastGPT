@@ -182,6 +182,29 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
       ).rejects.toThrow();
     }
 
+    // Batch prefixes: empty array is no-op, duplicates collapse, invalid item rejects whole batch
+    expect(
+      await repo.createPrefixes({
+        bucketName: 'fastgpt-private',
+        prefixKeys: [],
+        expiredTime
+      })
+    ).toEqual([]);
+    const batchPrefixRows = await repo.createPrefixes({
+      bucketName: 'fastgpt-private',
+      prefixKeys: ['dataset/ds2/', 'dataset/ds3/', 'dataset/ds2/'],
+      expiredTime
+    });
+    expect(batchPrefixRows).toHaveLength(2);
+    expect(batchPrefixRows.map((row) => row.prefixKey)).toEqual(['dataset/ds2/', 'dataset/ds3/']);
+    await expect(
+      repo.createPrefixes({
+        bucketName: 'fastgpt-private',
+        prefixKeys: ['dataset/ds4/', 'invalid-no-slash'],
+        expiredTime
+      })
+    ).rejects.toThrow();
+
     // findExpired returns mixed minioKey, keys, and prefixKey records cleanly
     const singleRow = await repo.create({
       bucketName: 'fastgpt-private',
@@ -191,7 +214,7 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
     const expired = await repo.findExpired({
       before: new Date('2026-01-02T00:00:00.000Z')
     });
-    expect(expired.items).toHaveLength(4);
+    expect(expired.items).toHaveLength(6);
     expect(expired.items.find((item) => item._id === singleRow._id)?.minioKey).toBe(
       'dataset/ds1/single.txt'
     );
@@ -707,9 +730,6 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
       ] as const) {
         await expect(
           repo.findPendingKeys({ bucketName: 'b', keys: [], tx: badTx })
-        ).rejects.toThrow(DbConfigurationError);
-        await expect(
-          repo.findPendingKeys({ bucketName: 'b', keys: [], tx: badTx })
         ).rejects.toThrow(expectedPattern);
         await expect(
           repo.deleteByKeys({ bucketName: 'b', minioKeys: [], tx: badTx })
@@ -732,6 +752,14 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
           repo.createPrefix({
             bucketName: 'b',
             prefixKey: 'dataset/ds1/',
+            expiredTime: new Date(),
+            tx: badTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.createPrefixes({
+            bucketName: 'b',
+            prefixKeys: [],
             expiredTime: new Date(),
             tx: badTx
           })

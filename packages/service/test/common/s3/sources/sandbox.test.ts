@@ -155,7 +155,7 @@ describe('S3SandboxSource .tar.zst archive helpers', () => {
     expect(source.client.completeMultipartUpload).not.toHaveBeenCalled();
   });
 
-  it('downloads archive stream and deletes archive object via deprecated migration helper', async () => {
+  it('downloads archive stream cleanly', async () => {
     const source = createMockSource();
 
     const stream = await S3SandboxSource.prototype.downloadArchiveStream.call(source, {
@@ -163,10 +163,5 @@ describe('S3SandboxSource .tar.zst archive helpers', () => {
       sandboxId: 'sb-1'
     });
     expect(stream).toBeInstanceOf(Readable);
-
-    await S3SandboxSource.prototype.deleteArchiveObject.call(source, {
-      key: 'sandbox/archive-v2/sb-1/gen1.tar.zst'
-    });
-    expect(source.removeObject).toHaveBeenCalledWith('sandbox/archive-v2/sb-1/gen1.tar.zst');
   });
 });

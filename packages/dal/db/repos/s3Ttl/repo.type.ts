@@ -97,6 +97,13 @@ export const CreateS3TtlPrefixInputSchema = z.object({
 });
 export type CreateS3TtlPrefixInput = z.input<typeof CreateS3TtlPrefixInputSchema>;
 
+export const CreateS3TtlPrefixesInputSchema = z.object({
+  bucketName: z.string().min(1),
+  prefixKeys: z.array(S3TtlPrefixKeySchema).readonly(),
+  expiredTime: PersistedDateSchema
+});
+export type CreateS3TtlPrefixesInput = z.input<typeof CreateS3TtlPrefixesInputSchema>;
+
 export const ExtendS3TtlExpirationInputSchema = S3TtlKeyInputSchema.extend({
   expiredTime: PersistedDateSchema
 });
@@ -150,8 +157,11 @@ export type S3TtlIdParams = {
 
 export type S3TtlRepository = {
   create: (params: CreateS3TtlInput & DbWriteOptions) => Promise<S3TtlDomainDTO>;
-  createBatchKeys: (params: CreateS3TtlBatchKeysInput & DbWriteOptions) => Promise<S3TtlDomainDTO[]>;
+  createBatchKeys: (
+    params: CreateS3TtlBatchKeysInput & DbWriteOptions
+  ) => Promise<S3TtlDomainDTO[]>;
   createPrefix: (params: CreateS3TtlPrefixInput & DbWriteOptions) => Promise<S3TtlDomainDTO>;
+  createPrefixes: (params: CreateS3TtlPrefixesInput & DbWriteOptions) => Promise<S3TtlDomainDTO[]>;
   extendExpirationUpsert: (params: ExtendS3TtlExpirationInput & DbWriteOptions) => Promise<void>;
   expireNowUpsert: (params: ExtendS3TtlExpirationInput & DbWriteOptions) => Promise<S3TtlDomainDTO>;
   finalizeMultipartUpload: (

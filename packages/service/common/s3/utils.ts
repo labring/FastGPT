@@ -172,13 +172,14 @@ export async function registerS3TTL({
   });
 }
 
-export type S3DeletionTarget =
-  | { key: string; keys?: never; prefix?: never }
-  | { keys: readonly string[]; key?: never; prefix?: never }
-  | { prefix: string; key?: never; keys?: never };
+type S3DeletionTarget =
+  | { key: string; keys?: never; prefix?: never; prefixes?: never }
+  | { keys: readonly string[]; key?: never; prefix?: never; prefixes?: never }
+  | { prefix: string; key?: never; keys?: never; prefixes?: never }
+  | { prefixes: readonly string[]; key?: never; keys?: never; prefix?: never };
 
 /**
- * 声明式预约删除 S3 对象（三选一目标：`key` / `keys` / `prefix` × 二选一时机：`delayMs > 0` / `delayMs = 0`）：
+ * 声明式预约删除 S3 对象（目标：`key` / `keys` / `prefix` / `prefixes` × 时机：`delayMs > 0` / `delayMs = 0`）：
  * - 不执行 S3 网络 I/O，随 `tx` 与业务写入原子提交或回滚；
  * - `delayMs > 0`：仅写延迟 TTL，等 Cron 到期回收（单 `key` 走 `$max` upsert 防缩短上传期 TTL）；
  * - `delayMs === 0`：写立即到期 TTL，并在 `tx.afterCommit`（无 `tx` 则当下）仅针对本次记录即时冲刷，失败由 Cron 兜底。
@@ -241,8 +242,18 @@ export async function scheduleS3Deletion({
     if (delayMs === 0) {
       immediateRecords = [created];
     }
+  } else if ('prefixes' in target && target.prefixes !== undefined) {
+    const created = await repo.createPrefixes({
+      prefixKeys: target.prefixes,
+      bucketName: targetBucket,
+      expiredTime,
+      tx
+    });
+    if (delayMs === 0) {
+      immediateRecords = created;
+    }
   } else {
-    throw new Error('scheduleS3Deletion requires exactly one of key, keys, or prefix');
+    throw new Error('scheduleS3Deletion requires exactly one of key, keys, prefix, or prefixes');
   }
 
   if (immediateRecords.length > 0) {

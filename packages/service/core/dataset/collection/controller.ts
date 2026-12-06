@@ -1020,7 +1020,7 @@ export const delCollectionRelatedSource = async ({
 /**
  * 删除集合及关联数据：Mongo 分块、任务、全文和 ACL 必须随调用方事务一起提交或回滚。
  * 同一 session 的数据库操作顺序执行；事务内失败交给外层重试整段回调，不能在已中止事务中局部重试。
- * S3 任务范围随结果返回，由最外层事务提交后派发；向量删除沿用既有行为。
+ * S3 删除意图（prefix / keys）在同一事务内写入 0s Outbox 并在提交后经 `afterCommit` 冲刷；向量删除沿用既有行为。
  */
 export async function delCollection({
   collections,
@@ -1127,11 +1127,11 @@ export async function delCollection({
     // delete collection permission snapshots (same transaction)
     await deleteCollectionPermissions({ teamId, collectionIds, session });
 
-    // 同事务登记 S3 立即删除 Outbox，事务提交后经 afterCommit 精准冲刷。
-    for (const prefix of chunkImagePrefixes) {
+    // 同事务批量登记 S3 立即删除 Outbox，事务提交后经 afterCommit 精准冲刷。
+    if (chunkImagePrefixes.length > 0) {
       await scheduleS3Deletion({
         bucketName: 'private',
-        prefix,
+        prefixes: chunkImagePrefixes,
         delayMs: 0,
         tx
       });

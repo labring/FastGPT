@@ -328,8 +328,6 @@ export default defineConfig([
       'packages/service/common/s3/lifecycle/dispatcher.ts',
       'packages/service/common/s3/queue/delete.ts',
       'packages/service/common/s3/buckets/base.ts',
-      // 保留 @deprecated deleteArchiveObject 封装供 4.18.0 迁移脚本调用
-      'packages/service/common/s3/sources/sandbox/index.ts',
       'packages/service/common/system/systemInstanceConfig/probe.ts',
       // 历史数据升级迁移任务（如 4.18.0 旧归档清理）
       'projects/app/src/migration/tasks/**',

@@ -1,5 +1,4 @@
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import type { DbSession } from '@fastgpt/dal/db/types';
 import { getS3ChatSource } from '../../common/s3/sources/chat';
 import { MongoChatItemResponse } from './chatItemResponseSchema';
 import { MongoChatItem } from './chatItemSchema';
@@ -39,29 +38,12 @@ type ChatResourceRecord = {
   outLinkUid?: string;
 };
 
+/** 单次会话硬删事务处理的最大会话数，避免大批次删除触发 MongoDB 60s 事务超时。 */
+const CHAT_DELETE_TX_BATCH_SIZE = 100;
+
 const getChatResourceUid = (chat: ChatResourceRecord) => {
   const uid = chat.outLinkUid || chat.tmbId;
   return uid ? String(uid) : undefined;
-};
-
-const scheduleChatFilesDeletionBySourcePrefix = async ({
-  sourceType,
-  sourceId,
-  chatId,
-  uId,
-  tx
-}: Pick<DeleteChatResourcesBySourceParams, 'sourceType' | 'sourceId'> & {
-  chatId?: string;
-  uId?: string;
-  tx?: DbSession;
-}) => {
-  await getS3ChatSource().scheduleChatFilesDeletionByPrefix({
-    sourceType,
-    sourceId,
-    chatId,
-    uId,
-    tx
-  });
 };
 
 /**
@@ -126,7 +108,7 @@ export async function deleteChatResourcesBySource({
       async (tx) => {
         const session = bridgeDbSessionToClientSession(tx, 'main');
         await MongoChat.deleteMany(chatQuery, { session });
-        await scheduleChatFilesDeletionBySourcePrefix({
+        await getS3ChatSource().scheduleChatFilesDeletionByPrefix({
           sourceType,
           sourceId,
           tx
@@ -137,27 +119,55 @@ export async function deleteChatResourcesBySource({
     return;
   }
 
-  await runInTransaction(
-    async (tx) => {
-      const session = bridgeDbSessionToClientSession(tx, 'main');
-      await MongoChatItemResponse.deleteMany(chatQuery, { session });
-      await MongoChatItem.deleteMany(chatQuery, { session });
-      // 子表不统一存储成员字段，使用已校验的 chatId 集合清理；主表写入仍约束授权范围。
-      await MongoChat.deleteMany({ ...chatQuery, ...scope }, { session });
+  const chatById = new Map(chatList.map((chat) => [chat.chatId, chat]));
+  const isMemberOrOutLinkScope = scope?.tmbId !== undefined || scope?.outLinkUid !== undefined;
+  const targetChatIds =
+    !isMemberOrOutLinkScope && chatIds?.length
+      ? Array.from(new Set(chatIds))
+      : chatList.map((chat) => chat.chatId);
 
-      for (const chat of chatList) {
-        const uId = getChatResourceUid(chat);
-        if (!uId) continue;
+  if (targetChatIds.length === 0) {
+    // 资源级授权下未命中父会话但可能存在孤立子表记录，保持单事务按原条件兜底清理。
+    await runInTransaction(
+      async (tx) => {
+        const session = bridgeDbSessionToClientSession(tx, 'main');
+        await MongoChatItemResponse.deleteMany(chatQuery, { session });
+        await MongoChatItem.deleteMany(chatQuery, { session });
+        await MongoChat.deleteMany({ ...chatQuery, ...scope }, { session });
+      },
+      { dialect: 'mongo' }
+    );
+    return;
+  }
 
-        await scheduleChatFilesDeletionBySourcePrefix({
-          sourceType,
-          sourceId,
-          chatId: chat.chatId,
-          uId,
-          tx
-        });
-      }
-    },
-    { dialect: 'mongo' }
-  );
+  for (let i = 0; i < targetChatIds.length; i += CHAT_DELETE_TX_BATCH_SIZE) {
+    const batchChatIds = targetChatIds.slice(i, i + CHAT_DELETE_TX_BATCH_SIZE);
+    const batchQuery = {
+      ...sourceQuery,
+      chatId: { $in: batchChatIds }
+    };
+    const batchFileItems = batchChatIds.flatMap((chatId) => {
+      const chat = chatById.get(chatId);
+      const uId = chat ? getChatResourceUid(chat) : undefined;
+      return uId ? [{ sourceType, sourceId, chatId, uId }] : [];
+    });
+
+    await runInTransaction(
+      async (tx) => {
+        const session = bridgeDbSessionToClientSession(tx, 'main');
+        await MongoChatItemResponse.deleteMany(batchQuery, { session });
+        await MongoChatItem.deleteMany(batchQuery, { session });
+        // 子表不统一存储成员字段，使用已校验的 chatId 集合清理；主表写入仍约束授权范围。
+        await MongoChat.deleteMany({ ...batchQuery, ...scope }, { session });
+
+        if (batchFileItems.length > 0) {
+          await getS3ChatSource().scheduleChatFilesDeletionByPrefixes({
+            items: batchFileItems,
+            tx
+          });
+        }
+      },
+      { dialect: 'mongo' }
+    );
+  }
 }

@@ -211,7 +211,7 @@ export class S3ChatSource extends S3PrivateBucket {
   /**
    * 构造指定 Chat 作用域待清理的全部 S3 前缀（规范末尾 `/` 并去重，同时兼容历史未编码与旧 app 路径）。
    */
-  getChatDeletePrefixes(params: DelChatFileByPrefixParams): string[] {
+  private getChatDeletePrefixes(params: DelChatFileByPrefixParams): string[] {
     const { sourceType, sourceId, chatId, uId } = DelChatFileByPrefixSchema.parse(params);
     const toSafePrefix = (raw: string) => {
       const normalized = raw.endsWith('/') ? raw : `${raw}/`;
@@ -241,30 +241,46 @@ export class S3ChatSource extends S3PrivateBucket {
   }
 
   /**
-   * 在当前事务内登记 Chat 前缀的立即删除 Outbox（private + public 双桶），
+   * 在当前事务内批量登记多条 Chat 作用域前缀的立即删除 Outbox（private + public 双桶），
+   * 合并写入与 `afterCommit` 冲刷，避免大批次删除在事务内串行写库。
+   */
+  async scheduleChatFilesDeletionByPrefixes({
+    items,
+    tx
+  }: {
+    items: readonly DelChatFileByPrefixParams[];
+    tx?: DbSession;
+  }): Promise<void> {
+    const prefixes = [...new Set(items.flatMap((item) => this.getChatDeletePrefixes(item)))];
+    if (prefixes.length === 0) return;
+
+    // 同一 MongoDB 事务会话下禁止并发写操作，按序批量写入 private / public 两个桶的 Outbox。
+    await scheduleS3Deletion({
+      bucketName: 'private',
+      prefixes,
+      delayMs: 0,
+      tx
+    });
+    await scheduleS3Deletion({
+      bucketName: 'public',
+      prefixes,
+      delayMs: 0,
+      tx
+    });
+  }
+
+  /**
+   * 在当前事务内登记单个 Chat 作用域前缀的立即删除 Outbox（private + public 双桶），
    * 事务提交后通过 `afterCommit` 精准冲刷，不直接投递队列。
    */
   async scheduleChatFilesDeletionByPrefix(
     params: DelChatFileByPrefixParams & { tx?: DbSession }
-  ): Promise<string[]> {
+  ): Promise<void> {
     const { tx, ...prefixParams } = params;
-    const prefixes = this.getChatDeletePrefixes(prefixParams);
-    // 同一 MongoDB 事务会话下禁止并发写操作，按序写入 private / public 两条 Outbox。
-    for (const prefix of prefixes) {
-      await scheduleS3Deletion({
-        bucketName: 'private',
-        prefix,
-        delayMs: 0,
-        tx
-      });
-      await scheduleS3Deletion({
-        bucketName: 'public',
-        prefix,
-        delayMs: 0,
-        tx
-      });
-    }
-    return prefixes;
+    await this.scheduleChatFilesDeletionByPrefixes({
+      items: [prefixParams],
+      tx
+    });
   }
 
   async uploadChatFile(params: UploadFileParams) {

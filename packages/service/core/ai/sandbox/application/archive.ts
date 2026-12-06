@@ -306,11 +306,17 @@ export async function archiveSandboxResourceWithinLease(params: {
             const newArchive = advancedResource.storage?.archive;
             const previousArchiveKey = previousResource.storage?.archive?.objectKey;
             if (newArchive && newArchive.sizeBytes > 0) {
-              await removeS3TTL({
+              const promoted = await removeS3TTL({
                 key: newArchive.objectKey,
                 bucketName: 'private',
                 tx
               });
+              // 极端慢上传超过 Write-Ahead TTL 时对象可能已被 Cron 回收，必须中止事务，避免后续步骤销毁唯一容器与卷。
+              if ((promoted?.deletedCount ?? 0) < 1) {
+                throw new Error(
+                  `Sandbox archive write-ahead TTL expired before commit: ${newArchive.objectKey}`
+                );
+              }
             }
             if (previousArchiveKey && previousArchiveKey !== newArchive?.objectKey) {
               await scheduleS3Deletion({

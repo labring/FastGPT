@@ -97,52 +97,33 @@ export async function dispatchS3TtlRecord(
     return 'deferred';
   }
 
-  if (file.minioKey) {
-    const keysToDelete = await filterUnreferencedKeys(
-      bucketName,
-      [file.minioKey],
-      getSiteAvatarKeys
-    );
+  const rawKeys = file.minioKey ? [file.minioKey] : file.keys;
+  if (rawKeys && rawKeys.length > 0) {
+    const isSingleKey = Boolean(file.minioKey);
+    const keysToDelete = await filterUnreferencedKeys(bucketName, rawKeys, getSiteAvatarKeys);
     if (keysToDelete === undefined) {
       logger.warn('Deferred avatar TTL cleanup because current site config is unavailable', {
-        key: file.minioKey
+        ...(isSingleKey ? { key: file.minioKey } : { count: rawKeys.length })
       });
       return 'deferred';
     }
     if (keysToDelete.length === 0) {
       await injectRepo(S3TtlRepoToken).deleteById({ id: file._id });
-      logger.info('Kept referenced avatar and removed its TTL', { key: file.minioKey });
+      if (isSingleKey) {
+        logger.info('Kept referenced avatar and removed its TTL', { key: file.minioKey });
+      }
       return 'skipped';
     }
 
-    await addS3DelJob({ bucketName, key: file.minioKey });
-    await injectRepo(S3TtlRepoToken).deleteById({ id: file._id });
-    logger.info('Cleaned expired S3 file', {
-      key: file.minioKey,
-      bucketName,
-      multipart: false
-    });
-    return 'cleaned';
-  }
-
-  if (file.keys && file.keys.length > 0) {
-    const keysToDelete = await filterUnreferencedKeys(bucketName, file.keys, getSiteAvatarKeys);
-    if (keysToDelete === undefined) {
-      logger.warn('Deferred batch avatar TTL cleanup because current site config is unavailable', {
-        count: file.keys.length
-      });
-      return 'deferred';
+    if (isSingleKey) {
+      await addS3DelJob({ bucketName, key: keysToDelete[0] });
+    } else {
+      await addS3DelJob({ bucketName, keys: keysToDelete, dedupeId: file._id });
     }
-    if (keysToDelete.length === 0) {
-      await injectRepo(S3TtlRepoToken).deleteById({ id: file._id });
-      return 'skipped';
-    }
-
-    await addS3DelJob({ bucketName, keys: keysToDelete, dedupeId: file._id });
     await injectRepo(S3TtlRepoToken).deleteById({ id: file._id });
-    logger.info('Cleaned expired S3 file batch', {
+    logger.info(isSingleKey ? 'Cleaned expired S3 file' : 'Cleaned expired S3 file batch', {
       bucketName,
-      count: keysToDelete.length
+      ...(isSingleKey ? { key: keysToDelete[0], multipart: false } : { count: keysToDelete.length })
     });
     return 'cleaned';
   }

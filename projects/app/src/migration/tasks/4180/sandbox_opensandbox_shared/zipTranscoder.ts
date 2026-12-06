@@ -127,7 +127,7 @@ export async function transcodeLegacyZipArchiveWithinLease(params: {
     return committed ? 'migrated' : 'skipped';
   } catch (err) {
     if (!cleanupDoneBeforeCommit && archive.sizeBytes > 0) {
-      await s3Source.deleteArchiveObject({ key: archive.objectKey }).catch(() => undefined);
+      await s3Source.removeObject(archive.objectKey).catch(() => undefined);
     }
     throw err;
   }

@@ -8,6 +8,7 @@ import { S3_TTL_BATCH_KEYS_CHUNK_SIZE } from '@fastgpt/dal/db/repos/s3Ttl/repo.t
 import { s3FileDeleteMQService, type S3MQJobData } from '@fastgpt/dal/redis/bullmq';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { S3Buckets, S3_OBJECT_DELETE_DELAY_MS } from '@fastgpt/service/common/s3/config/constants';
+import * as siteAvatarReferences from '@fastgpt/service/common/s3/siteAvatarReferences';
 import { buildSandboxArchiveObjectKey } from '@fastgpt/service/common/s3/sources/sandbox';
 import { removeS3TTL, scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
 
@@ -486,5 +487,76 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     // 复用既有 TTL 原地到期并冲刷，绝不残留第二条 1h TTL 导致重复派发。
     expect(dispatched).toEqual([{ bucketName: privateBucketName, key: tempKey }]);
     expect(await s3TtlCollection().countDocuments({ minioKey: tempKey })).toBe(0);
+  });
+
+  it('preserves longer existing upload TTL via $max, flushes batch prefixes cleanly, and skips referenced site avatar on 0s public flush', async () => {
+    // 1. 已有 1h 上传 TTL 时，60s 延迟删除走 $max 不得缩短原到期时间。
+    const longLivedKey = 'dataset/ds-max/upload.txt';
+    const oneHourLater = new Date(Date.now() + 3600_000);
+    await injectRepo(S3TtlRepoToken).create({
+      bucketName: privateBucketName,
+      minioKey: longLivedKey,
+      expiredTime: oneHourLater
+    });
+    await scheduleS3Deletion({
+      bucketName: 'private',
+      key: longLivedKey,
+      delayMs: S3_OBJECT_DELETE_DELAY_MS
+    });
+    const maxDoc = await s3TtlCollection().findOne({ minioKey: longLivedKey });
+    expect(maxDoc?.expiredTime?.getTime()).toBe(oneHourLater.getTime());
+
+    // 2. 批量 prefixes 在单事务写入后提交即时冲刷并去重。
+    const dispatched: S3MQJobData[] = [];
+    vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(async (data) => {
+      dispatched.push(data);
+    });
+    await runInTransaction(
+      async (tx) => {
+        await scheduleS3Deletion({
+          bucketName: 'private',
+          prefixes: ['dataset/ds-p1/', 'dataset/ds-p2/', 'dataset/ds-p1/'],
+          delayMs: 0,
+          tx
+        });
+      },
+      { dialect: 'mongo' }
+    );
+    expect(dispatched).toEqual([
+      { bucketName: privateBucketName, prefix: 'dataset/ds-p1/' },
+      { bucketName: privateBucketName, prefix: 'dataset/ds-p2/' }
+    ]);
+    expect(await s3TtlCollection().countDocuments({ prefixKey: { $exists: true } })).toBe(0);
+
+    // 3. public 桶被站点配置引用的头像经 0s 即时冲刷时必须跳过投递并清除 TTL。
+    const publicBucketName = S3Buckets.public;
+    const publicStorage = createVitestStorageMock({ vi, bucketName: publicBucketName });
+    const publicBucket = new S3BaseBucket(publicStorage, undefined);
+    global.s3BucketMap = {
+      ...global.s3BucketMap,
+      [publicBucketName]: publicBucket
+    };
+    const siteAvatarKey = 'avatar/site/logo.png';
+    await publicStorage.uploadObject({ key: siteAvatarKey, body: Buffer.from('logo') });
+    vi.spyOn(siteAvatarReferences, 'getCurrentSiteAvatarKeys').mockResolvedValue(
+      new Set([siteAvatarKey])
+    );
+
+    dispatched.length = 0;
+    await scheduleS3Deletion({
+      bucketName: 'public',
+      key: siteAvatarKey,
+      delayMs: 0
+    });
+    expect(dispatched).toEqual([]);
+    expect(
+      await s3TtlCollection().countDocuments({
+        bucketName: publicBucketName,
+        minioKey: siteAvatarKey
+      })
+    ).toBe(0);
+    expect(await publicStorage.checkObjectExists({ key: siteAvatarKey })).toMatchObject({
+      exists: true
+    });
   });
 });
