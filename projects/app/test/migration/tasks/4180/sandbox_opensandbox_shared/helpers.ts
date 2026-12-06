@@ -45,7 +45,7 @@ export const createSandboxS3SourceMock = (state: SandboxS3MockState) => ({
     }
     return state.objects.has(key);
   }),
-  deleteArchiveObject: vi.fn(async ({ key }: { key: string }) => {
+  removeObject: vi.fn(async (key: string) => {
     state.deleteArchiveObjectSpy?.(key);
     state.objects.delete(key);
   }),

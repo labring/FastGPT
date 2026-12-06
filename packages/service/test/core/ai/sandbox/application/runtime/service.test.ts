@@ -76,9 +76,7 @@ vi.mock('@fastgpt/service/common/s3/sources/sandbox', () => ({
     `sandbox/${sandboxId}/${generation}.tar.zst`,
   getS3SandboxSource: () => ({
     downloadArchiveStream: mocks.downloadArchiveStream,
-    uploadArchiveStream: vi.fn(),
-    deleteArchiveObject: vi.fn(),
-    deleteSandboxArchives: vi.fn()
+    uploadArchiveStream: vi.fn()
   })
 }));
 vi.mock('@fastgpt/service/common/logger', () => ({

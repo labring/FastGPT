@@ -249,7 +249,11 @@ describe
         }
       }
       for (const sandboxId of createdSandboxIds.splice(0)) {
-        await s3Sandbox.deleteSandboxArchives({ sandboxId }).catch(() => undefined);
+        await s3Sandbox.client
+          .deleteObjectsByPrefix({
+            prefix: `${SANDBOX_ARCHIVE_PREFIX}/${encodeURIComponent(sandboxId)}/`
+          })
+          .catch(() => undefined);
       }
       for (const key of createdS3SandboxKeys.splice(0)) {
         await s3Sandbox.removeObject(key).catch(() => undefined);

@@ -161,4 +161,19 @@ describe('S3AvatarSource', () => {
     );
     expect(isObjectExists).not.toHaveBeenCalled();
   });
+
+  it('scheduleAvatarDeletion 默认统一使用 60 秒宽限期（与所有头像一致）', async () => {
+    const { source, removeObject } = createAvatarSource();
+    const extendTtl = vi
+      .fn<S3TtlRepository['extendExpirationUpsert']>()
+      .mockResolvedValue(undefined);
+    s3TtlRepoOverrides.extendExpirationUpsert = extendTtl;
+
+    const before = Date.now();
+    await source.scheduleAvatarDeletion({ avatar: '/api/system/img/avatar/site/logo.png' });
+    const after = Date.now();
+
+    expectDeletionScheduled({ extendTtl, minioKey: 'avatar/site/logo.png', before, after });
+    expect(removeObject).not.toHaveBeenCalled();
+  });
 });

@@ -8,7 +8,7 @@ import { RedisLeaseUnavailableError, type RedisLeaseContext } from '@fastgpt/dal
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { batchRun, batchRunSettled } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
-import { getS3SandboxSource } from '../../../../common/s3/sources/sandbox';
+import { scheduleS3Deletion } from '../../../../common/s3/utils';
 import {
   getAgentSandboxLifecycleConcurrency,
   isAgentSandboxOpenSandboxConfigured
@@ -256,15 +256,6 @@ export async function deleteSandboxResourceWithinLease({
           await deleteSessionVolume(claimName);
         }
       }
-    },
-    {
-      fromPhase: 'volumeDeleted',
-      toPhase: 'archiveDeleted',
-      run: async ({ resource: claimed }) => {
-        await getS3SandboxSource().deleteSandboxArchives({
-          sandboxId: claimed.sandboxId
-        });
-      }
     }
   ];
 
@@ -274,7 +265,24 @@ export async function deleteSandboxResourceWithinLease({
     definition: {
       status: SandboxInstanceStatusEnum.deleting,
       steps,
-      finish: { type: 'delete' }
+      // 滚动升级兼容：允许续跑升级前已推进到 `archiveDeleted` 阶段的删除记录，避免重放前置容器/卷删除。
+      legacyTerminalPhases: ['archiveDeleted'],
+      finish: {
+        type: 'delete',
+        onDeleteTx: async ({ resource, tx }) => {
+          const archive = resource.storage?.archive;
+          // 仅登记当前被删实例已提交的唯一代次 objectKey，严禁按可复用的 sandboxId 前缀删除，
+          // 避免旧删除任务延后执行时误删重建沙盒的新归档；未提交代次由上传期 Write-Ahead TTL 兜底。
+          if (archive?.objectKey && archive.sizeBytes > 0) {
+            await scheduleS3Deletion({
+              bucketName: 'private',
+              key: archive.objectKey,
+              delayMs: 0,
+              tx
+            });
+          }
+        }
+      }
     }
   });
 }

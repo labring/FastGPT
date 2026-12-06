@@ -23,14 +23,52 @@ export const S3MultipartTtlWriteSchema = z.object({
 });
 export type S3MultipartTtlWriteInput = z.input<typeof S3MultipartTtlWriteSchema>;
 
-/** S3 临时对象过期回收记录的领域 DTO。 */
-export const S3TtlDomainSchema = z.object({
-  _id: EntityIdSchema,
-  bucketName: z.string(),
-  minioKey: z.string(),
-  expiredTime: PersistedDateSchema,
-  multipart: optionalNullToUndefined(S3MultipartTtlReadSchema)
-});
+/** 单条批量删除 TTL 记录承载的最大 key 数量（远低于 BSON 16MB 与 S3 DeleteObjects 1000 上限）。 */
+export const S3_TTL_BATCH_KEYS_CHUNK_SIZE = 500;
+
+/** 前缀删除键校验：禁止空串、前导斜杠、路径穿越或顶层单段前缀，强制末尾 `/` 防止误删相邻 ID。 */
+export const S3TtlPrefixKeySchema = z
+  .string()
+  .min(1)
+  .refine((value) => value.endsWith('/'), 'prefixKey must end with "/"')
+  .refine((value) => !value.startsWith('/'), 'prefixKey must not start with "/"')
+  .refine((value) => {
+    const segments = value.slice(0, -1).split('/');
+    return (
+      segments.length >= 2 &&
+      segments.every((segment) => segment.length > 0 && segment !== '.' && segment !== '..')
+    );
+  }, 'prefixKey must contain at least 2 valid path segments');
+
+/** S3 临时对象与事务性删除意图（Outbox）的领域 DTO。 */
+export const S3TtlDomainSchema = z
+  .object({
+    _id: EntityIdSchema,
+    bucketName: z.string(),
+    minioKey: optionalNullToUndefined(z.string()),
+    keys: optionalNullToUndefined(z.array(z.string())),
+    prefixKey: optionalNullToUndefined(z.string()),
+    expiredTime: PersistedDateSchema,
+    multipart: optionalNullToUndefined(S3MultipartTtlReadSchema)
+  })
+  .superRefine((doc, ctx) => {
+    const hasMinioKey = typeof doc.minioKey === 'string' && doc.minioKey.length > 0;
+    const hasKeys = Array.isArray(doc.keys) && doc.keys.length > 0;
+    const hasPrefixKey = typeof doc.prefixKey === 'string' && doc.prefixKey.length > 0;
+    const targetCount = Number(hasMinioKey) + Number(hasKeys) + Number(hasPrefixKey);
+    if (targetCount !== 1) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'S3 TTL record must have exactly one of minioKey, keys, or prefixKey'
+      });
+    }
+    if (doc.multipart !== undefined && !hasMinioKey) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'S3 multipart TTL record requires minioKey'
+      });
+    }
+  });
 export type S3TtlDomainDTO = z.infer<typeof S3TtlDomainSchema>;
 
 export const S3TtlKeyInputSchema = z.object({
@@ -45,16 +83,31 @@ export const CreateS3TtlInputSchema = S3TtlKeyInputSchema.extend({
 });
 export type CreateS3TtlInput = z.input<typeof CreateS3TtlInputSchema>;
 
+export const CreateS3TtlBatchKeysInputSchema = z.object({
+  bucketName: z.string().min(1),
+  keys: z.array(z.string()).readonly(),
+  expiredTime: PersistedDateSchema
+});
+export type CreateS3TtlBatchKeysInput = z.input<typeof CreateS3TtlBatchKeysInputSchema>;
+
+export const CreateS3TtlPrefixInputSchema = z.object({
+  bucketName: z.string().min(1),
+  prefixKey: S3TtlPrefixKeySchema,
+  expiredTime: PersistedDateSchema
+});
+export type CreateS3TtlPrefixInput = z.input<typeof CreateS3TtlPrefixInputSchema>;
+
+export const CreateS3TtlPrefixesInputSchema = z.object({
+  bucketName: z.string().min(1),
+  prefixKeys: z.array(S3TtlPrefixKeySchema).readonly(),
+  expiredTime: PersistedDateSchema
+});
+export type CreateS3TtlPrefixesInput = z.input<typeof CreateS3TtlPrefixesInputSchema>;
+
 export const ExtendS3TtlExpirationInputSchema = S3TtlKeyInputSchema.extend({
   expiredTime: PersistedDateSchema
 });
 export type ExtendS3TtlExpirationInput = z.input<typeof ExtendS3TtlExpirationInputSchema>;
-
-export const MarkS3TtlMultipartInputSchema = z.object({
-  id: z.string().min(1),
-  uploadId: S3MultipartTtlWriteSchema.shape.uploadId
-});
-export type MarkS3TtlMultipartInput = z.input<typeof MarkS3TtlMultipartInputSchema>;
 
 export const S3MultipartUploadKeyInputSchema = S3TtlKeyInputSchema.extend({
   uploadId: S3MultipartTtlWriteSchema.shape.uploadId
@@ -102,11 +155,31 @@ export type S3TtlIdParams = {
   id: string;
 } & DbWriteOptions;
 
+/**
+ * 业务转正（`removeS3TTL`）命中了已被回收调度器原子认领（`deleting: true`）的临时对象时抛出。
+ * 区分于“原本就没有 TTL 的永久文件（返回 deletedCount = 0 幂等复用）”，阻止事务提交已注定被删除的文件引用。
+ */
+export class S3TtlClaimedForDeletionError extends Error {
+  readonly bucketName: string;
+  readonly keys: readonly string[];
+
+  constructor(bucketName: string, keys: readonly string[]) {
+    super(`S3 TTL already claimed for deletion in ${bucketName}: ${keys.join(', ')}`);
+    this.name = 'S3TtlClaimedForDeletionError';
+    this.bucketName = bucketName;
+    this.keys = keys;
+  }
+}
+
 export type S3TtlRepository = {
   create: (params: CreateS3TtlInput & DbWriteOptions) => Promise<S3TtlDomainDTO>;
+  createBatchKeys: (
+    params: CreateS3TtlBatchKeysInput & DbWriteOptions
+  ) => Promise<S3TtlDomainDTO[]>;
+  createPrefix: (params: CreateS3TtlPrefixInput & DbWriteOptions) => Promise<S3TtlDomainDTO>;
+  createPrefixes: (params: CreateS3TtlPrefixesInput & DbWriteOptions) => Promise<S3TtlDomainDTO[]>;
   extendExpirationUpsert: (params: ExtendS3TtlExpirationInput & DbWriteOptions) => Promise<void>;
-  markMultipartUploadById: (params: MarkS3TtlMultipartInput & DbWriteOptions) => Promise<boolean>;
-  clearMultipartMarkerById: (params: S3TtlIdParams) => Promise<boolean>;
+  expireNowUpsert: (params: ExtendS3TtlExpirationInput & DbWriteOptions) => Promise<S3TtlDomainDTO>;
   finalizeMultipartUpload: (
     params: S3MultipartUploadKeyInput & DbWriteOptions
   ) => Promise<S3MultipartFinalizeStatus>;
@@ -114,6 +187,7 @@ export type S3TtlRepository = {
     params?: FindExpiredS3TtlInput & DbWriteOptions
   ) => Promise<S3TtlExpiredBatchResult>;
   findPendingKeys: (params: FindPendingS3TtlKeysInput & DbWriteOptions) => Promise<string[]>;
+  claimForDeletion: (params: S3TtlIdParams) => Promise<boolean>;
   deleteById: (params: S3TtlIdParams) => Promise<number>;
   deleteByKey: (params: S3TtlKeyInput & DbWriteOptions) => Promise<number>;
   deleteByKeys: (params: DeleteS3TtlByKeysInput & DbWriteOptions) => Promise<number>;

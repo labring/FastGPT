@@ -17,7 +17,7 @@ vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
 const cleanupMocks = vi.hoisted(() => ({
   deleteAppSandboxes: vi.fn().mockResolvedValue(undefined),
-  deleteChatFilesByPrefix: vi.fn().mockResolvedValue(undefined),
+  scheduleChatFilesDeletionByPrefix: vi.fn().mockResolvedValue([]),
   removeImageByPath: vi.fn().mockResolvedValue(undefined)
 }));
 
@@ -25,7 +25,9 @@ vi.mock('@fastgpt/service/core/ai/sandbox/interface/resource/sourceCleanup', () 
   deleteAppSandboxes: cleanupMocks.deleteAppSandboxes
 }));
 vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
-  getS3ChatSource: () => ({ deleteChatFilesByPrefix: cleanupMocks.deleteChatFilesByPrefix })
+  getS3ChatSource: () => ({
+    scheduleChatFilesDeletionByPrefix: cleanupMocks.scheduleChatFilesDeletionByPrefix
+  })
 }));
 vi.mock('@fastgpt/service/common/file/image/controller', () => ({
   removeImageByPath: cleanupMocks.removeImageByPath

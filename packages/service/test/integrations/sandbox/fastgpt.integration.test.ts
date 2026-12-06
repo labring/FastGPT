@@ -21,6 +21,7 @@ import { RedisLeaseWaitTimeoutError } from '@fastgpt/dal/redis/caches/lease';
 import { OPEN_SANDBOX_CONTAINER_RUNTIME_DIR } from '@fastgpt/global/core/ai/sandbox/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
+import * as s3Utils from '@fastgpt/service/common/s3/utils';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import {
@@ -76,21 +77,6 @@ const integrationProvider = getSandboxIntegrationProvider();
 const timingBudgets = getSandboxIntegrationTimingBudgets();
 const originalSandboxBucket = global.sandboxBucket;
 const workspaceArchives = new Map<string, Buffer>();
-const deleteWorkspaceArchiveNow = vi.fn(
-  async ({ sandboxId, currentObjectKey }: { sandboxId: string; currentObjectKey?: string }) => {
-    if (currentObjectKey) {
-      workspaceArchives.delete(currentObjectKey);
-    }
-    for (const key of Array.from(workspaceArchives.keys())) {
-      if (
-        key.startsWith(`${SANDBOX_ARCHIVE_PREFIX}/${encodeURIComponent(sandboxId)}/`) ||
-        key.startsWith(`${SANDBOX_ARCHIVE_PREFIX}/${sandboxId}/`)
-      ) {
-        workspaceArchives.delete(key);
-      }
-    }
-  }
-);
 const downloadWorkspaceArchive = vi.fn(async ({ key }: { key: string; sandboxId: string }) => {
   const body = workspaceArchives.get(key);
   if (!body) throw new Error('Integration archive missing');
@@ -342,30 +328,8 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
   beforeAll(async () => {
     const sandboxBucketStub: Pick<
       S3SandboxSource,
-      | 'deleteSandboxArchives'
-      | 'deleteArchiveObject'
-      | 'deleteSupersededSandboxArchives'
-      | 'uploadArchiveStream'
-      | 'downloadArchiveStream'
+      'uploadArchiveStream' | 'downloadArchiveStream'
     > = {
-      deleteSandboxArchives: deleteWorkspaceArchiveNow,
-      deleteArchiveObject: async ({ key }: { key: string }) => {
-        workspaceArchives.delete(key);
-      },
-      deleteSupersededSandboxArchives: async ({
-        sandboxId,
-        keepObjectKey
-      }: {
-        sandboxId: string;
-        keepObjectKey?: string;
-      }) => {
-        const prefix = `${SANDBOX_ARCHIVE_PREFIX}/${sandboxId}/`;
-        for (const key of Array.from(workspaceArchives.keys())) {
-          if (key.startsWith(prefix) && key !== keepObjectKey) {
-            workspaceArchives.delete(key);
-          }
-        }
-      },
       // 对象存储使用内存替身；Mongo、Redis、Provider、PVC 和 tar.zst 均执行真实链路。
       uploadArchiveStream: async ({ key, body }: { key: string; body: Buffer | Readable }) => {
         const chunks: Buffer[] = [];
@@ -1173,18 +1137,21 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
             getSandboxClient(query)
           )
         ).value;
-        deleteWorkspaceArchiveNow.mockRejectedValueOnce(
-          new Error('injected archive cleanup error')
-        );
-
-        await expect(
-          measureOperation(
-            'lifecycle.delete.expected-error',
-            timingBudgets.cleanupMs,
-            () => deleteSandboxResource({ provider, sandboxId: query.sandboxId }),
-            true
-          )
-        ).rejects.toThrow('injected archive cleanup error');
+        const scheduleSpy = vi
+          .spyOn(s3Utils, 'scheduleS3Deletion')
+          .mockRejectedValueOnce(new Error('injected archive cleanup error'));
+        try {
+          await expect(
+            measureOperation(
+              'lifecycle.delete.expected-error',
+              timingBudgets.cleanupMs,
+              () => deleteSandboxResource({ provider, sandboxId: query.sandboxId }),
+              true
+            )
+          ).rejects.toThrow('injected archive cleanup error');
+        } finally {
+          scheduleSpy.mockRestore();
+        }
         expect(
           await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean()
         ).toMatchObject({

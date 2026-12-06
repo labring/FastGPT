@@ -19,11 +19,7 @@ import {
   MAX_SKILL_MD_ENTRY_BYTES,
   type SkillMdFileInput
 } from '../../../skill/package/runtimeMetadata';
-import {
-  deleteSkillPackage,
-  type SkillStorageInfo,
-  uploadSkillPackageStream
-} from '../../../skill/package/storage';
+import { type SkillStorageInfo, uploadSkillPackageStream } from '../../../skill/package/storage';
 import { findSkillMdEntries } from '../../../skill/utils';
 import type { RuntimeSkillMetadataType } from '@fastgpt/global/core/ai/skill/type';
 import {
@@ -419,7 +415,7 @@ async function openSkillEditPackStream(params: {
  * 将编辑态 sandbox 工作区流式打包为 `.tar.zst` 并上传 S3，同时单遍提取可部署结构校验与 `SKILL.md` 元数据。
  *
  * 同一份字节流同时写给 S3 上传与主站解析（`pipe` 自动按较慢一侧背压）；任一侧失败立即中止另一侧，
- * 并清理已上传但未绑定版本的 S3 对象。
+ * 未绑定版本的临时 S3 对象由上传前登记的临时 TTL 自动回收。
  */
 export async function packageAndUploadSkillTarZstInSandbox(params: {
   teamId: string;
@@ -530,9 +526,7 @@ export async function packageAndUploadSkillTarZstInSandbox(params: {
     if (uploadResult.status === 'fulfilled' && inspectResult.status === 'fulfilled') {
       return { storageInfo: uploadResult.value, runtimeSkills: inspectResult.value };
     }
-    if (uploadResult.status === 'fulfilled') {
-      await deleteSkillPackage(uploadResult.value.key).catch(() => undefined);
-    }
+    // uploadSkillPackageStream 上传前已写入 1h 兜底 TTL，校验失败时不物理删 S3，由 TTL 自动回收。
     throw primaryError;
   } catch (error) {
     const mapped = mapSkillArchiveError(error);

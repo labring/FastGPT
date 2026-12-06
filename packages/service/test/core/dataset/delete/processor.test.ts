@@ -29,6 +29,7 @@ import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { S3PrivateBucket } from '@fastgpt/service/common/s3/buckets/private';
 import * as imageController from '@fastgpt/service/common/file/image/controller';
+import { clearExpiredMinioFiles } from '@fastgpt/service/common/s3/lifecycle/cleanup';
 import { s3FileDeleteMQService } from '@fastgpt/dal/redis/bullmq';
 
 const mocks = vi.hoisted(() => ({ removeIndexes: vi.fn(), addDeleteJob: vi.fn() }));
@@ -498,14 +499,11 @@ describe('datasetDeleteProcessor', () => {
       deleteTime: new Date()
     });
     const removeAvatarSpy = vi.spyOn(imageController, 'removeImageByPath');
-    const enqueueSpy = vi
-      .spyOn(s3FileDeleteMQService, 'addJob')
-      .mockRejectedValueOnce(new Error('queue offline'))
-      .mockResolvedValue(undefined);
+    mocks.removeIndexes.mockRejectedValueOnce(new Error('vector offline'));
     const job = createDeleteJob({ teamId: user.teamId, datasetId: String(dataset._id) });
 
     try {
-      await expect(datasetDeleteProcessor(job)).rejects.toThrow('queue offline');
+      await expect(datasetDeleteProcessor(job)).rejects.toThrow('vector offline');
       expect(removeAvatarSpy).not.toHaveBeenCalled();
 
       await datasetDeleteProcessor(job);
@@ -513,7 +511,6 @@ describe('datasetDeleteProcessor', () => {
       expect(await MongoDataset.findById(dataset._id).lean()).toBeNull();
     } finally {
       removeAvatarSpy.mockRestore();
-      enqueueSpy.mockRestore();
     }
   });
 });
@@ -578,18 +575,29 @@ describe('deleteTeamAllDatasets', () => {
 
       // 账号/团队元数据被删除后，Dataset 和 S3 worker 仍须仅依靠任务范围继续执行。
       await MongoTeam.deleteOne({ _id: user.teamId });
-      for (const data of jobs)
-        await expect(
-          datasetDeleteProcessor({ data } as Parameters<typeof datasetDeleteProcessor>[0])
-        ).rejects.toThrow('queue offline');
-      // 未确认目录入队前保留软删除的库文档；无需在 TTL 中登记业务清理记录。
-      expect(await MongoDataset.countDocuments({ teamId: user.teamId })).toBe(3);
-      expect(await MongoDatasetCollection.countDocuments({ teamId: user.teamId })).toBe(0);
-      expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
-      enqueue.mockClear().mockResolvedValue(undefined);
+      // Redis/队列离线时，删除事务仍可原子提交并持久化 0s Outbox 前缀记录，不阻塞数据库清理。
       for (const data of jobs)
         await datasetDeleteProcessor({ data } as Parameters<typeof datasetDeleteProcessor>[0]);
       expect(await MongoDataset.countDocuments({ teamId: user.teamId })).toBe(0);
+      expect(await MongoDatasetCollection.countDocuments({ teamId: user.teamId })).toBe(0);
+      const pendingOutbox = await connectionMongo.connection
+        .db!.collection('s3_ttls')
+        .find({ prefixKey: { $exists: true } })
+        .toArray();
+      expect(pendingOutbox.map((doc) => doc.prefixKey).sort()).toEqual(
+        [
+          `dataset/${String(folder._id)}/`,
+          `dataset/${child.scope.datasetId}/`,
+          `dataset/${independent.scope.datasetId}/`
+        ].sort()
+      );
+      for (const { key } of images) {
+        expect(await bucket.client.getObjectMetadata({ key })).toBeTruthy();
+      }
+
+      // 队列恢复后，Cron（clearExpiredMinioFiles）补发残留 Outbox 记录并由 worker 完成物理清理。
+      enqueue.mockClear().mockResolvedValue(undefined);
+      await clearExpiredMinioFiles();
       expect(enqueue).toHaveBeenCalledTimes(3);
       for (const { prefix, key } of images) {
         expect(enqueue).toHaveBeenCalledWith({ bucketName: S3Buckets.private, prefix });

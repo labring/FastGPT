@@ -1,10 +1,13 @@
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import type { ClientSession } from 'mongoose';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { bridgeClientSessionToDbSession } from '../../../mongo/sessionRun';
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
-import { getFileS3Key, isS3ObjectKey, resolveS3TtlTx, scheduleS3Deletion } from '../../utils';
+import {
+  getFileS3Key,
+  isS3ObjectKey,
+  removeS3TTL,
+  resolveS3TtlTx,
+  scheduleS3Deletion
+} from '../../utils';
 import { S3PublicBucket } from '../../buckets/public';
 import { S3_OBJECT_DELETE_DELAY_MS } from '../../config/constants';
 import { avatarAllowedExtensions, createUploadConstraints } from '../../utils/uploadConstraints';
@@ -16,9 +19,6 @@ export class SiteAvatarReferenceUnavailableError extends Error {
     this.name = 'SiteAvatarReferenceUnavailableError';
   }
 }
-
-/** 站点图片失去引用后的回收宽限期：留出撤销/改回以及旧异步清理完成的时间。 */
-export const SITE_AVATAR_DELETE_DELAY_MS = 24 * 60 * 60 * 1000;
 
 export class S3AvatarSource extends S3PublicBucket {
   constructor() {
@@ -68,13 +68,12 @@ export class S3AvatarSource extends S3PublicBucket {
   }
 
   async removeAvatarTTL(avatar: string, session?: ClientSession): Promise<void> {
-    const tx = bridgeClientSessionToDbSession(session, 'main');
     const key = this.extractManagedKey(avatar);
     if (!key) return;
-    await injectRepo(S3TtlRepoToken).deleteByKey({
-      minioKey: key,
-      bucketName: this.bucketName,
-      tx
+    await removeS3TTL({
+      key,
+      bucketName: 'public',
+      session
     });
   }
 
@@ -85,7 +84,7 @@ export class S3AvatarSource extends S3PublicBucket {
    */
   async scheduleAvatarDeletion({
     avatar,
-    delayMs = SITE_AVATAR_DELETE_DELAY_MS,
+    delayMs = S3_OBJECT_DELETE_DELAY_MS,
     session,
     tx
   }: {

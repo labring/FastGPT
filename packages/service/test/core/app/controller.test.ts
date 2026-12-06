@@ -29,7 +29,7 @@ vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
 const mocks = vi.hoisted(() => ({
   deleteAppSandboxes: vi.fn<() => Promise<void>>(),
-  deleteChatFilesByPrefix: vi.fn<() => Promise<void>>(),
+  scheduleChatFilesDeletionByPrefix: vi.fn(),
   removeImageByPath: vi.fn<() => Promise<void>>(),
   removeEvaluationJob: vi.fn<(evalId: string) => Promise<void>>()
 }));
@@ -38,7 +38,9 @@ vi.mock('@fastgpt/service/core/ai/sandbox/interface/resource/sourceCleanup', () 
   deleteAppSandboxes: mocks.deleteAppSandboxes
 }));
 vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
-  getS3ChatSource: () => ({ deleteChatFilesByPrefix: mocks.deleteChatFilesByPrefix })
+  getS3ChatSource: () => ({
+    scheduleChatFilesDeletionByPrefix: mocks.scheduleChatFilesDeletionByPrefix
+  })
 }));
 vi.mock('@fastgpt/service/common/file/image/controller', () => ({
   removeImageByPath: mocks.removeImageByPath
@@ -90,7 +92,7 @@ describe('deleteAppDataProcessor', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.deleteAppSandboxes.mockResolvedValue(undefined);
-    mocks.deleteChatFilesByPrefix.mockResolvedValue(undefined);
+    mocks.scheduleChatFilesDeletionByPrefix.mockResolvedValue([]);
     mocks.removeImageByPath.mockResolvedValue(undefined);
     mocks.removeEvaluationJob.mockResolvedValue(undefined);
   });
@@ -155,18 +157,21 @@ describe('deleteAppDataProcessor', () => {
         ]);
       expect(await MongoApp.exists({ _id: sourceId })).toBeNull();
       expect(mocks.deleteAppSandboxes).toHaveBeenCalledExactlyOnceWith(sourceId);
-      expect(mocks.deleteChatFilesByPrefix).toHaveBeenCalledTimes(3);
-      expect(mocks.deleteChatFilesByPrefix).toHaveBeenCalledWith({
+      expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledTimes(3);
+      expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledWith({
         sourceType: ChatSourceTypeEnum.app,
-        sourceId
+        sourceId,
+        tx: expect.anything()
       });
-      expect(mocks.deleteChatFilesByPrefix).toHaveBeenCalledWith({
+      expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledWith({
         sourceType: ChatSourceTypeEnum.workflowBuilder,
-        sourceId
+        sourceId,
+        tx: expect.anything()
       });
-      expect(mocks.deleteChatFilesByPrefix).toHaveBeenCalledWith({
+      expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledWith({
         sourceType: ChatSourceTypeEnum.chatAgentHelper,
-        sourceId
+        sourceId,
+        tx: expect.anything()
       });
     }
   );
@@ -193,22 +198,23 @@ describe('deleteAppDataProcessor', () => {
       ]) {
         await createChatTree({ sourceId, sourceType, chatId: sourceType });
       }
-      mocks.deleteChatFilesByPrefix.mockImplementation(async ({ sourceType }) => {
+      mocks.scheduleChatFilesDeletionByPrefix.mockImplementation(async ({ sourceType }) => {
         if (sourceType === failedSource) throw new Error('file cleanup failed');
+        return [];
       });
 
       await expect(deleteAppDataProcessor({ app: app.toObject(), teamId })).rejects.toThrow(
         'file cleanup failed'
       );
       expect(await MongoApp.exists({ _id: sourceId })).not.toBeNull();
-      expect(mocks.deleteChatFilesByPrefix).toHaveBeenCalledTimes(firstAttemptCalls);
+      expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledTimes(firstAttemptCalls);
       expect(mocks.removeImageByPath).not.toHaveBeenCalled();
 
-      mocks.deleteChatFilesByPrefix.mockResolvedValue(undefined);
+      mocks.scheduleChatFilesDeletionByPrefix.mockResolvedValue([]);
       await deleteAppDataProcessor({ app: app.toObject(), teamId });
       expect(await MongoApp.exists({ _id: sourceId })).toBeNull();
       expect(mocks.removeImageByPath).toHaveBeenCalledExactlyOnceWith(avatar);
-      expect(mocks.deleteChatFilesByPrefix).toHaveBeenCalledTimes(firstAttemptCalls + 3);
+      expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledTimes(firstAttemptCalls + 3);
       expect(await MongoChat.countDocuments({ appId: sourceId })).toBe(0);
       expect(await MongoChatItem.countDocuments({ appId: sourceId })).toBe(0);
       expect(await MongoChatItemResponse.countDocuments({ appId: sourceId })).toBe(0);

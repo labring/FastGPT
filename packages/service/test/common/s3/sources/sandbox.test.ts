@@ -155,7 +155,7 @@ describe('S3SandboxSource .tar.zst archive helpers', () => {
     expect(source.client.completeMultipartUpload).not.toHaveBeenCalled();
   });
 
-  it('downloads and deletes v2 prefix objects without touching legacy sandbox/archive/ prefix', async () => {
+  it('downloads archive stream cleanly', async () => {
     const source = createMockSource();
 
     const stream = await S3SandboxSource.prototype.downloadArchiveStream.call(source, {
@@ -163,66 +163,5 @@ describe('S3SandboxSource .tar.zst archive helpers', () => {
       sandboxId: 'sb-1'
     });
     expect(stream).toBeInstanceOf(Readable);
-
-    await S3SandboxSource.prototype.deleteArchiveObject.call(source, {
-      key: 'sandbox/archive-v2/sb-1/gen1.tar.zst'
-    });
-    expect(source.removeObject).toHaveBeenCalledWith('sandbox/archive-v2/sb-1/gen1.tar.zst');
-
-    await S3SandboxSource.prototype.deleteSandboxArchives.call(source, {
-      sandboxId: 'sb:1'
-    });
-    expect(source.client.deleteObjectsByPrefix).toHaveBeenCalledExactlyOnceWith({
-      prefix: 'sandbox/archive-v2/sb%3A1/'
-    });
-    expect(source.removeObject).toHaveBeenCalledTimes(1);
-  });
-
-  it('deletes all superseded keys under the v2 prefix except keepObjectKey', async () => {
-    const source = createMockSource();
-    const keepKey = 'sandbox/archive-v2/sb%3A1/gen-new.tar.zst';
-    source.client.listObjects.mockResolvedValueOnce({
-      keys: [
-        keepKey,
-        'sandbox/archive-v2/sb%3A1/gen-old.tar.zst',
-        'sandbox/archive-v2/sb%3A1/stale.tmp'
-      ]
-    });
-
-    await S3SandboxSource.prototype.deleteSupersededSandboxArchives.call(source, {
-      sandboxId: 'sb:1',
-      keepObjectKey: keepKey
-    });
-
-    expect(source.client.listObjects).toHaveBeenCalledExactlyOnceWith({
-      prefix: 'sandbox/archive-v2/sb%3A1/'
-    });
-    expect(source.client.deleteObjectsByMultiKeys).toHaveBeenCalledExactlyOnceWith({
-      keys: ['sandbox/archive-v2/sb%3A1/gen-old.tar.zst', 'sandbox/archive-v2/sb%3A1/stale.tmp']
-    });
-  });
-
-  it('rejects invalid sandboxId values for archive prefix deletion without calling S3', async () => {
-    const invalidIds = ['', '   ', '.', '..', 'sb/1', 'sb\\1'];
-
-    for (const invalidId of invalidIds) {
-      const source = createMockSource();
-
-      await expect(
-        S3SandboxSource.prototype.deleteSandboxArchives.call(source, {
-          sandboxId: invalidId
-        })
-      ).rejects.toThrow('Invalid sandboxId for archive prefix');
-      await expect(
-        S3SandboxSource.prototype.deleteSupersededSandboxArchives.call(source, {
-          sandboxId: invalidId
-        })
-      ).rejects.toThrow('Invalid sandboxId for archive prefix');
-
-      expect(source.removeObject).not.toHaveBeenCalled();
-      expect(source.client.listObjects).not.toHaveBeenCalled();
-      expect(source.client.deleteObjectsByPrefix).not.toHaveBeenCalled();
-      expect(source.client.deleteObjectsByMultiKeys).not.toHaveBeenCalled();
-    }
   });
 });

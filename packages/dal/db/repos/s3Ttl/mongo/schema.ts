@@ -30,9 +30,19 @@ export const S3TtlMongoSchema = new Schema(
       type: String,
       required: true
     },
+    // minioKey / keys / prefixKey 三选一互斥；存量记录全部为 minioKey。
     minioKey: {
       type: String,
-      required: true
+      required: false
+    },
+    keys: {
+      type: [String],
+      required: false,
+      default: undefined
+    },
+    prefixKey: {
+      type: String,
+      required: false
     },
     expiredTime: {
       type: Date,
@@ -40,6 +50,11 @@ export const S3TtlMongoSchema = new Schema(
     },
     multipart: {
       type: S3MultipartTtlMongoSchema,
+      required: false
+    },
+    /** 已被回收调度器原子认领进入删除投递阶段；置为 true 后禁止被 `removeS3TTL` 业务转正。 */
+    deleting: {
+      type: Boolean,
       required: false
     }
   },

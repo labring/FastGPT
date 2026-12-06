@@ -3,13 +3,29 @@ import type { S3TtlRepository } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { S3Buckets } from '../../../../common/s3/config/constants';
 
-const { s3TtlRepoOverrides } = vi.hoisted(
+const { s3TtlRepoOverrides, flushS3TtlRecordsMock } = vi.hoisted(
   (): {
     s3TtlRepoOverrides: Partial<
-      Pick<S3TtlRepository, 'create' | 'findPendingKeys' | 'deleteByKey' | 'deleteByKeys'>
+      Pick<
+        S3TtlRepository,
+        | 'create'
+        | 'createBatchKeys'
+        | 'createPrefix'
+        | 'createPrefixes'
+        | 'extendExpirationUpsert'
+        | 'expireNowUpsert'
+        | 'findPendingKeys'
+        | 'deleteByKey'
+        | 'deleteByKeys'
+      >
     >;
-  } => ({ s3TtlRepoOverrides: {} })
+    flushS3TtlRecordsMock: ReturnType<typeof vi.fn>;
+  } => ({ s3TtlRepoOverrides: {}, flushS3TtlRecordsMock: vi.fn().mockResolvedValue(undefined) })
 );
+
+vi.mock('../../../../common/s3/lifecycle/dispatcher', () => ({
+  flushS3TtlRecords: flushS3TtlRecordsMock
+}));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
@@ -28,12 +44,13 @@ vi.resetModules();
 const { connectionMongo } = await import('../../../../common/mongo');
 const { DbConfigurationError } = await import('@fastgpt/dal/db/errors');
 const { createManagedDbSession } = await import('@fastgpt/dal/db/transaction');
-const { findPendingS3TTLKeys, registerS3TTL, removeS3TTL } =
+const { findPendingS3TTLKeys, registerS3TTL, removeS3TTL, scheduleS3Deletion } =
   await import('../../../../common/s3/utils');
 
 describe('s3 TTL utils wrappers', () => {
   afterEach(() => {
     resetDalRepoOverrides(s3TtlRepoOverrides);
+    flushS3TtlRecordsMock.mockClear();
     vi.restoreAllMocks();
   });
 
@@ -106,6 +123,129 @@ describe('s3 TTL utils wrappers', () => {
       managedA.dispose();
       await nativeA.endSession();
       await nativeB.endSession();
+    }
+  });
+
+  it('supports orthogonal key/keys/prefix x delayed/immediate deletion and flushes via afterCommit only on delayMs=0', async () => {
+    const expiredTime = new Date('2026-01-01T00:00:00.000Z');
+    const extendSpy = vi.fn<S3TtlRepository['extendExpirationUpsert']>().mockResolvedValue();
+    const expireNowSpy = vi.fn<S3TtlRepository['expireNowUpsert']>().mockResolvedValue({
+      _id: '65f000000000000000000010',
+      bucketName: S3Buckets.private,
+      minioKey: 'dataset/d1/single.txt',
+      expiredTime
+    });
+    const batchSpy = vi.fn<S3TtlRepository['createBatchKeys']>().mockResolvedValue([
+      {
+        _id: '65f000000000000000000011',
+        bucketName: S3Buckets.private,
+        keys: ['dataset/d1/a.txt'],
+        expiredTime
+      }
+    ]);
+    const prefixSpy = vi.fn<S3TtlRepository['createPrefix']>().mockResolvedValue({
+      _id: '65f000000000000000000012',
+      bucketName: S3Buckets.private,
+      prefixKey: 'dataset/d1/',
+      expiredTime
+    });
+    const prefixesSpy = vi
+      .fn<S3TtlRepository['createPrefixes']>()
+      .mockImplementation(async ({ prefixKeys }) =>
+        prefixKeys.map((prefixKey, idx) => ({
+          _id: `65f00000000000000000002${idx}`,
+          bucketName: S3Buckets.private,
+          prefixKey,
+          expiredTime
+        }))
+      );
+    s3TtlRepoOverrides.extendExpirationUpsert = extendSpy;
+    s3TtlRepoOverrides.expireNowUpsert = expireNowSpy;
+    s3TtlRepoOverrides.createBatchKeys = batchSpy;
+    s3TtlRepoOverrides.createPrefix = prefixSpy;
+    s3TtlRepoOverrides.createPrefixes = prefixesSpy;
+
+    const nativeSession = await connectionMongo.startSession();
+    const managed = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: nativeSession
+    });
+
+    try {
+      // 1. Delayed single key -> extendExpirationUpsert, no immediate flush
+      await scheduleS3Deletion({
+        bucketName: 'private',
+        key: 'dataset/d1/delayed.txt',
+        delayMs: 60_000,
+        tx: managed.session
+      });
+      expect(extendSpy).toHaveBeenCalledOnce();
+      expect(flushS3TtlRecordsMock).not.toHaveBeenCalled();
+
+      // 2. Immediate single/batch/prefix/prefixes inside tx -> queued on afterCommit, not flushed before commit
+      await scheduleS3Deletion({
+        bucketName: 'private',
+        key: 'dataset/d1/single.txt',
+        delayMs: 0,
+        tx: managed.session
+      });
+      await scheduleS3Deletion({
+        bucketName: 'private',
+        keys: ['dataset/d1/a.txt'],
+        delayMs: 0,
+        tx: managed.session
+      });
+      await scheduleS3Deletion({
+        bucketName: 'private',
+        prefix: 'dataset/d1/',
+        delayMs: 0,
+        tx: managed.session
+      });
+      await scheduleS3Deletion({
+        bucketName: 'private',
+        prefixes: ['dataset/d2/', 'dataset/d3/'],
+        delayMs: 0,
+        tx: managed.session
+      });
+      expect(flushS3TtlRecordsMock).not.toHaveBeenCalled();
+
+      // 3. Empty key / keys / prefixes produce no immediate flush
+      batchSpy.mockResolvedValueOnce([]);
+      await scheduleS3Deletion({ bucketName: 'private', key: '', delayMs: 0, tx: managed.session });
+      await scheduleS3Deletion({
+        bucketName: 'private',
+        keys: [],
+        delayMs: 0,
+        tx: managed.session
+      });
+      await scheduleS3Deletion({
+        bucketName: 'private',
+        prefixes: [],
+        delayMs: 0,
+        tx: managed.session
+      });
+
+      // 4. Commit runs all 4 registered afterCommit callbacks
+      await managed.flushAfterCommit();
+      expect(flushS3TtlRecordsMock).toHaveBeenCalledTimes(4);
+
+      // 5. Immediate outside tx -> flushes directly
+      flushS3TtlRecordsMock.mockClear();
+      await scheduleS3Deletion({
+        bucketName: 'private',
+        prefix: 'dataset/d1/',
+        delayMs: 0
+      });
+      expect(flushS3TtlRecordsMock).toHaveBeenCalledOnce();
+
+      // 6. Negative delayMs rejected
+      await expect(
+        scheduleS3Deletion({ bucketName: 'private', key: 'k', delayMs: -1 })
+      ).rejects.toThrow(/Invalid delayMs/);
+    } finally {
+      managed.dispose();
+      await nativeSession.endSession();
     }
   });
 });

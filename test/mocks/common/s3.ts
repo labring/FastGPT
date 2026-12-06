@@ -67,7 +67,6 @@ const createMockS3Bucket = (bucketName = 'mock-bucket') => {
       };
     }),
     copy: vi.fn((params: MockCopyParams) => copyWithMockTtl({ client, bucketName, ...params })),
-    addDeleteJob: vi.fn().mockResolvedValue(undefined),
     createPostPresignedUrl: vi.fn().mockResolvedValue({
       url: 'http://localhost:9000/mock-bucket',
       fields: { key: 'mock-key' },
@@ -213,7 +212,6 @@ const createMockBucketClass = (defaultName: string) => {
     async copy(params: MockCopyParams) {
       await copyWithMockTtl({ client: this.client, bucketName: this.bucketName, ...params });
     }
-    async addDeleteJob() {}
     async createPostPresignedUrl(params: any, options?: any) {
       return {
         url: 'http://localhost:9000/mock-bucket',
@@ -284,8 +282,7 @@ vi.mock('@fastgpt/service/common/s3/sources/dataset/index', () => ({
       url: 'http://localhost:9000/mock-bucket',
       fields: { key: 'mock-key' },
       maxSize: 500 * 1024 * 1024
-    }),
-    deleteDatasetFile: vi.fn().mockResolvedValue(undefined)
+    })
   })),
   S3DatasetSource: vi.fn()
 }));
@@ -301,7 +298,8 @@ vi.mock('@fastgpt/service/common/s3/sources/chat/index', () => ({
     createGetChatFileURL: vi.fn(async ({ key }: { key: string }) => ({
       url: `http://localhost:9000/mock-bucket/${key}`
     })),
-    deleteChatFilesByPrefix: vi.fn().mockResolvedValue(undefined),
+    scheduleChatFilesDeletionByPrefix: vi.fn().mockResolvedValue(undefined),
+    scheduleChatFilesDeletionByPrefixes: vi.fn().mockResolvedValue(undefined),
     deleteChatFile: vi.fn().mockResolvedValue(undefined)
   })),
   createChatFilePreviewUrlGetter: vi.fn(
@@ -319,10 +317,4 @@ vi.mock('@fastgpt/service/common/s3', () => ({
     } as any;
   }),
   initS3MQWorker: vi.fn().mockResolvedValue(undefined)
-}));
-
-// Mock S3 MQ (Message Queue) operations
-vi.mock('@fastgpt/service/common/s3/queue/delete', () => ({
-  prefixDel: vi.fn().mockResolvedValue(undefined),
-  addDeleteJob: vi.fn().mockResolvedValue(undefined)
 }));

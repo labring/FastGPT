@@ -3,12 +3,10 @@ import {
   unescapeMarkdownImageUrl
 } from '@fastgpt/global/common/string/markdown';
 import { createOpaqueS3FileKey } from '../../../../common/s3/opaqueKey';
-import { S3Buckets } from '../../../../common/s3/config/constants';
 import {
   forEachDocumentImageAndGap,
   forEachFallbackMarkdownLink
 } from '../../../../common/s3/utils/textReferences';
-import type { S3MQJobData } from '@fastgpt/dal/redis/bullmq/services/s3FileDelete';
 
 /** 单条分块数据（q + a）允许的最大内联图片数量，供写入预检与事务终态守卫共用。 */
 export const MAX_INLINE_IMAGES_PER_DATA_ITEM = 3;
@@ -118,16 +116,15 @@ export const createChunkImageKey = ({
   return createOpaqueS3FileKey({ prefix: prefix.slice(0, -1).split('/'), filename }).objectKey;
 };
 
-/** 业务层根据真实集合范围生成目录任务；由最外层事务提交后交给现有 S3 队列。 */
-export const getChunkImageCleanupJobs = (
+/** 业务层根据真实集合范围生成待清理的 chunk-images 目录前缀（由当前事务写入 s3_ttls Outbox）。 */
+export const getChunkImageCleanupPrefixes = (
   scopes: { datasetId: string; chunkImagePrefixId?: string }[]
-): S3MQJobData[] =>
-  [
-    ...new Set(
-      scopes.flatMap(({ datasetId, chunkImagePrefixId }) =>
-        chunkImagePrefixId
-          ? [getChunkImagePrefix({ datasetId: String(datasetId), chunkImagePrefixId })]
-          : []
-      )
+): string[] => [
+  ...new Set(
+    scopes.flatMap(({ datasetId, chunkImagePrefixId }) =>
+      chunkImagePrefixId
+        ? [getChunkImagePrefix({ datasetId: String(datasetId), chunkImagePrefixId })]
+        : []
     )
-  ].map((prefix) => ({ bucketName: S3Buckets.private, prefix }));
+  )
+];
