@@ -308,11 +308,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-          cache-dependency-glob: sdk/python/uv.lock
+      - name: Install uv
+        run: |
+          python -m pip install --upgrade uv
+          uv --version
 
       - name: Verify and build Python SDK
         working-directory: sdk/python
@@ -325,9 +324,8 @@ jobs:
           uv build
 
       - name: Publish fastgpt-sdk to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: sdk/python/dist
+        working-directory: sdk/python
+        run: uv publish --trusted-publishing always dist/*
 
   go:
     name: Go SDK (Mirror & pkg.go.dev)
