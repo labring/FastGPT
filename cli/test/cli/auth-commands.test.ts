@@ -13,7 +13,8 @@ import {
   type ConfigRepository
 } from '../../src/infra/config/config-repository';
 import { withCredentialLock } from '../../src/infra/secrets/credential-lock';
-import { createDefaultSecretStore, type SecretStore } from '../../src/infra/secrets/secret-store';
+import { createDefaultSecretStore } from '../../src/infra/secrets/secret-store';
+import type { SecretStore } from '../../src/infra/secrets/types';
 import { encodeSessionCredential } from '../../src/domain/auth/session-credentials';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 

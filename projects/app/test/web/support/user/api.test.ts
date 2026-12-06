@@ -58,13 +58,13 @@ describe('user api', () => {
       browserSession.observe({ ...session, sessionId: 'user:new-device' }, { login: true });
       release();
       await logout;
-      expect(POST).toHaveBeenCalledWith(
-        '/support/user/account/session/logout',
-        {},
-        {
+      expect(POST).toHaveBeenCalledWith({
+        url: '/support/user/account/session/logout',
+        data: {},
+        config: {
           headers: { 'x-fastgpt-session-context': 'user:old-device.1' }
         }
-      );
+      });
     } finally {
       waiting.mockRestore();
       browserSession.observe(null, { login: true });

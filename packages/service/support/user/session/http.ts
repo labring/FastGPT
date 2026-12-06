@@ -5,7 +5,7 @@ import {
   FASTGPT_WEB_REQUEST_VALUE
 } from '@fastgpt/global/common/system/constants';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
-import { serviceEnv } from '../../../env';
+import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import Cookie from 'cookie';
 import { createHash } from 'node:crypto';
 import {
@@ -91,6 +91,15 @@ export const getPublicSessionCredentials = (
   return { token: credentials.token, session: credentials.session };
 };
 
+const parseOptionalOrigin = (value?: string) => {
+  if (!value) return undefined;
+  try {
+    return new URL(value).origin;
+  } catch {
+    return undefined;
+  }
+};
+
 /** Session Cookie 的 GET / POST 均要求 Web 标记并校验已提供的浏览器来源，独立于旧 GET-only CSRF。 */
 export const assertSessionRequestOrigin = (req: NodeHttpRequest) => {
   if (isNativeSessionTransport(req)) return;
@@ -103,11 +112,14 @@ export const assertSessionRequestOrigin = (req: NodeHttpRequest) => {
   if (!source) return;
   try {
     const sourceUrl = new URL(source);
-    const configuredOrigin = new URL(serviceEnv.FE_DOMAIN).origin;
-    if (sourceUrl.origin !== configuredOrigin && sourceUrl.host !== req.headers.host)
-      throw new Error('Origin mismatch');
     if (!['http:', 'https:'].includes(sourceUrl.protocol))
       throw new Error('Invalid origin protocol');
+    const configuredOrigin = parseOptionalOrigin(getSystemInstanceConfig().site.publicUrl);
+    if (
+      (!configuredOrigin || sourceUrl.origin !== configuredOrigin) &&
+      sourceUrl.host !== req.headers.host
+    )
+      throw new Error('Origin mismatch');
   } catch {
     throw new Error(SessionErrEnum.csrfInvalid);
   }

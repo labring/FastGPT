@@ -1,5 +1,6 @@
 import type {
   CliConfigFile,
+  CliProfileConfig,
   ConfigLoadResult,
   ConfigRepository
 } from '../../../infra/config/config-repository';
@@ -17,6 +18,7 @@ import {
 
 export type DoctorResolvedAuth = {
   profileName: string;
+  profile?: Pick<CliProfileConfig, 'baseUrl'>;
   baseUrl: string;
   credential?: ResolvedCredential;
   warnings: string[];

@@ -1,6 +1,7 @@
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { getLogger, LogCategories } from '../../common/logger';
+import { serviceEnv } from '../../env';
 import { getSystemInstanceConfig } from '../../common/system/systemInstanceConfig/runtime';
 import { logInstanceConfigRead } from '../../common/system/migrationCoverageLog';
 import { SessionCache, type SessionData } from '@fastgpt/dal/redis/caches';

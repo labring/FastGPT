@@ -15,11 +15,16 @@ import {
   sessionTokenCache,
   getUserSessionCount,
   authUserSession,
-  rekeyUserSession
+  rekeyUserSession,
+  userSessionTokenService
 } from '@fastgpt/service/support/user/session';
 import { SESSION_CONTEXT_HEADER } from '@fastgpt/global/support/user/session/constants';
 import { serviceEnv } from '@fastgpt/service/env';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
+import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
+import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import {
   refreshSessionHandler,
@@ -43,7 +48,6 @@ import {
   updatePassword
 } from '@fastgpt/service/support/user/account/password/service';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
-import { userSessionTokenService } from '@fastgpt/service/support/user/session';
 import { UserSessionTokenService } from '@fastgpt/service/support/user/session/service';
 import { SessionTokenCache } from '@fastgpt/dal/redis/caches/sessionToken';
 import { RedisCacheAdapter } from '@fastgpt/dal/redis/adapter';
@@ -79,7 +83,9 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     const databaseName = new URL(uri).pathname.slice(1);
     if (!databaseName.startsWith('fastgpt_session_test_'))
       throw new Error('Refusing a non-session-test Mongo database');
+    configureDalRuntime({ dialect: 'mongo', mainWriteUrl: uri });
     await connectionMongo.connect(uri, { serverSelectionTimeoutMS: 5000, maxPoolSize: 5 });
+    global.systemInstanceConfig = resolveSystemInstanceConfig();
     const user = await MongoUser.create({
       username: `session-${runId}`,
       status: UserStatusEnum.active
@@ -166,7 +172,8 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
       await MongoTeamMember.deleteMany({ _id: tmbId });
       await MongoTeam.deleteMany({ _id: teamId });
       await MongoUser.deleteMany({ _id: userId });
-      await MongoOpenApi.deleteMany({ teamId });
+      await injectRepo(OpenApiRepoToken).deleteByTeam({ teamId });
+      await closeDbRuntime();
       await connectionMongo.disconnect();
     }
     await closeRedisRuntime();
@@ -551,9 +558,9 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
   });
 
   it('evicts the oldest stable device without leaving a Refresh capable of reviving it', async () => {
-    const originalLimit = serviceEnv.MAX_LOGIN_SESSION;
+    const originalLimit = global.systemInstanceConfig.security.maxLoginSession;
     try {
-      serviceEnv.MAX_LOGIN_SESSION = 2;
+      global.systemInstanceConfig.security.maxLoginSession = 2;
       const first = await createUserSession({ userId, teamId, tmbId, isRoot: false });
       const second = await createUserSession({ userId, teamId, tmbId, isRoot: false });
       const third = await createUserSession({ userId, teamId, tmbId, isRoot: false });
@@ -574,7 +581,7 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
       expect(retry.body.statusText).toBe(SessionErrEnum.revoked);
       expect(await getUserSessionCount(userId)).toBe(2);
     } finally {
-      serviceEnv.MAX_LOGIN_SESSION = originalLimit;
+      global.systemInstanceConfig.security.maxLoginSession = originalLimit;
     }
   });
 
@@ -641,7 +648,9 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     });
     expect(wrongRefresh.body.statusText).toBe(SessionErrEnum.refreshInvalid);
     const apiKey = `fastgpt-session-test-${runId}`;
-    await MongoOpenApi.create({ teamId, tmbId, apiKey, type: ApiKeyTypeEnum.personal });
+    await injectRepo(OpenApiRepoToken).create({
+      data: { teamId, tmbId, apiKey, type: ApiKeyTypeEnum.personal }
+    });
     const keyResult = await request('/key-business', {
       headers: { authorization: `Bearer ${apiKey}` }
     });

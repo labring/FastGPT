@@ -1,7 +1,7 @@
 import { SESSION_PREFRESH_MS } from '@fastgpt/global/support/user/session/constants';
 import type { FastGptHttpClient, HttpRequestAuth } from '../../infra/http/fastgpt-http-client';
 import type { ConfigRepository } from '../../infra/config/config-repository';
-import type { SecretStore } from '../../infra/secrets/secret-store';
+import type { SecretStore } from '../../infra/secrets/types';
 import { withCredentialLock } from '../../infra/secrets/credential-lock';
 import { CliAuthError, CliNetworkError } from '../../shared/errors';
 import { maskSecret } from '../../shared/redact';
@@ -155,6 +155,13 @@ export const createSessionAwareClient = ({
         path: params.path,
         send: (auth) => client.uploadMultipart<T>({ ...params, auth })
       }),
+    uploadBinary: <T>(params: Parameters<FastGptHttpClient['uploadBinary']>[0]) =>
+      invoke<T>({
+        auth: params.auth,
+        path: params.path,
+        send: (auth) => client.uploadBinary<T>({ ...params, auth })
+      }),
+    putPresignedUrl: (params) => client.putPresignedUrl(params),
     streamSse: async function* (params) {
       if (params.auth?.authType !== 'token') {
         yield* client.streamSse(params);

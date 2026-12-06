@@ -5,7 +5,7 @@ import {
   randomBytes,
   timingSafeEqual
 } from 'node:crypto';
-import { z } from 'zod';
+import { IntSchema } from '@fastgpt/global/common/zod';
 import { SessionTokenCache, type SessionTokenData } from '@fastgpt/dal/redis/caches/sessionToken';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import {
@@ -65,11 +65,9 @@ export class UserSessionTokenService {
     // Next 构建阶段跳过 env 校验，策略可能仍是 undefined / string；保留数字默认值并继续拒绝非法配置。
     for (const key of Object.keys(this.policy) as (keyof UserSessionPolicy)[]) {
       const value: unknown = policy[key];
-      this.policy[key] = z.coerce
-        .number()
-        .int()
-        .positive()
-        .parse(value === undefined || value === '' ? this.policy[key] : value);
+      this.policy[key] = IntSchema.positive().parse(
+        value === undefined || value === '' ? this.policy[key] : value
+      );
     }
     const extendableTtlMs =
       Math.min(this.policy.accessTtlSeconds, this.policy.refreshTtlSeconds) * 1000;

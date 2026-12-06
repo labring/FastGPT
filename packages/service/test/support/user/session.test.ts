@@ -44,11 +44,13 @@ import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 let authUserSession: typeof import('@fastgpt/service/support/user/session').authUserSession;
 let createUserSession: typeof import('@fastgpt/service/support/user/session').createUserSession;
 let delUserAllSession: typeof import('@fastgpt/service/support/user/session').delUserAllSession;
+let serviceEnv: typeof import('@fastgpt/service/env').serviceEnv;
 let originalMaxLoginSession: number;
 
 beforeAll(async () => {
   // test/setup.ts imports the auth chain before this file, so reset it before loading the service.
   vi.resetModules();
+  ({ serviceEnv } = await import('@fastgpt/service/env'));
   const sessionModule = await import('@fastgpt/service/support/user/session');
   authUserSession = sessionModule.authUserSession;
   createUserSession = sessionModule.createUserSession;

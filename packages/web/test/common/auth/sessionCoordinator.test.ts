@@ -439,4 +439,25 @@ describe('browser session pre-refresh coordination', () => {
       await expect(coordinator.beforeRequest()).resolves.toMatchObject({ contextVersion: 2 });
     }
   );
+
+  it('rejects with AbortError when an older AbortSignal without reason aborts while waiting', async () => {
+    let resolveRefresh!: (value: { session: SessionLifecycle }) => void;
+    const coordinator = new SessionCoordinator({
+      now: () => 0,
+      request: () =>
+        new Promise((resolve) => {
+          resolveRefresh = resolve;
+        })
+    });
+    coordinator.observe({ ...lifecycle(), accessExpiresAt: 31_000 });
+    const controller = new AbortController();
+    Object.defineProperty(controller.signal, 'reason', {
+      configurable: true,
+      get: () => undefined
+    });
+    const waiting = coordinator.beforeRequest({ signal: controller.signal });
+    controller.abort();
+    await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+    resolveRefresh({ session: { ...lifecycle(), generation: 2 } });
+  });
 });

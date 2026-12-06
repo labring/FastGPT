@@ -143,7 +143,7 @@ describe('request utils', () => {
               started();
             })
         );
-      const pending = GET('/test/retried').catch((error) => error);
+      const pending = GET({ url: '/test/retried' }).catch((error) => error);
       try {
         await retryStarted;
         if (newLogin) {
@@ -170,12 +170,14 @@ describe('request utils', () => {
       .spyOn(instance, 'request')
       .mockResolvedValue({ data: { code: 200, data: { country: '中国' } } });
     try {
-      await expect(GET('https://qifu-api.baidubce.com/ip/local/geo/v1/district')).resolves.toEqual({
+      await expect(
+        GET({ url: 'https://qifu-api.baidubce.com/ip/local/geo/v1/district' })
+      ).resolves.toEqual({
         country: '中国'
       });
       expect(send).toHaveBeenCalledOnce();
       expect(send.mock.calls[0][0].headers).not.toHaveProperty('x-fastgpt-session-context');
-      await expect(GET('https://fastgpt.test/api/private')).rejects.toThrow(
+      await expect(GET({ url: 'https://fastgpt.test/api/private' })).rejects.toThrow(
         'Ignore request from an old session context'
       );
       expect(send).toHaveBeenCalledOnce();
@@ -219,12 +221,12 @@ describe('request utils', () => {
         }
         return { data: { code: 200, data: 'current' } };
       });
-      const old = GET('/test/old').then(
+      const old = GET({ url: '/test/old' }).then(
         () => undefined,
         (error) => error
       );
       await oldStarted;
-      const changing = POST('/support/user/account/password/update', {});
+      const changing = POST({ url: '/support/user/account/password/update', data: {} });
       await changeStarted;
       try {
         if (order === 'before') failOld({ code: 401, statusText: 'unAuthorization' });
@@ -235,7 +237,7 @@ describe('request utils', () => {
         expect(await old).toBeInstanceOf(ToastHandledError);
         expect(clearToken).not.toHaveBeenCalled();
         expect(mockLocation.replace).not.toHaveBeenCalled();
-        await expect(GET('/test/current')).resolves.toBe('current');
+        await expect(GET({ url: '/test/current' })).resolves.toBe('current');
       } finally {
         release();
         failOld({ code: 401, statusText: 'unAuthorization' });
@@ -257,12 +259,17 @@ describe('request utils', () => {
       try {
         const data = { outLinkAuthData: query ? JSON.stringify(auth) : auth };
         await expect(
-          query ? GET('/core/chat/outLink/init', data) : POST('/core/ai/sandbox/getTicket', data)
+          query
+            ? GET({ url: '/core/chat/outLink/init', params: data })
+            : POST({ url: '/core/ai/sandbox/getTicket', data })
         ).resolves.toBe('shared');
         expect(send).toHaveBeenCalledOnce();
         expect(send.mock.calls[0][0].headers).not.toHaveProperty('x-fastgpt-session-context');
         await expect(
-          POST('/core/ai/sandbox/getTicket', { outLinkAuthData: { shareId: 'incomplete' } })
+          POST({
+            url: '/core/ai/sandbox/getTicket',
+            data: { outLinkAuthData: { shareId: 'incomplete' } }
+          })
         ).rejects.toThrow('Ignore request from an old session context');
         expect(send).toHaveBeenCalledOnce();
       } finally {
@@ -307,9 +314,9 @@ describe('request utils', () => {
       }
       throw { code: 409, statusText: 'session_context_changed' };
     });
-    const changing = POST('/support/user/account/password/update', {});
+    const changing = POST({ url: '/support/user/account/password/update', data: {} });
     await started;
-    const overlap = GET('/test/read');
+    const overlap = GET({ url: '/test/read' });
     const rejected = expect(overlap).rejects.toThrow('Ignore request from an old session context');
     try {
       await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
@@ -340,8 +347,8 @@ describe('request utils', () => {
         data: { code: 200, data: { feConfigs: { systemTitle: 'Recovered' } } }
       });
     try {
-      await expect(GET('/common/system/getInitData')).rejects.toThrow('offline');
-      await expect(GET('/common/system/getInitData')).resolves.toMatchObject({
+      await expect(GET({ url: '/common/system/getInitData' })).rejects.toThrow('offline');
+      await expect(GET({ url: '/common/system/getInitData' })).resolves.toMatchObject({
         feConfigs: { systemTitle: 'Recovered' }
       });
       expect(send).toHaveBeenCalledTimes(2);
@@ -375,7 +382,7 @@ describe('request utils', () => {
       .spyOn(instance, 'request')
       .mockResolvedValue({ data: { code: 200, data: 'must not execute' } });
     try {
-      await expect(POST('/test/write', { intent: 'old context' })).rejects.toThrow(
+      await expect(POST({ url: '/test/write', data: { intent: 'old context' } })).rejects.toThrow(
         'Ignore request from an old session context'
       );
       expect(send).not.toHaveBeenCalled();
@@ -391,7 +398,10 @@ describe('request utils', () => {
     const send = vi.spyOn(instance, 'request');
     try {
       await expect(
-        POST('/proApi/support/user/inform/sendAuthCode', { type: 'bindNotification' })
+        POST({
+          url: '/proApi/support/user/inform/sendAuthCode',
+          data: { type: 'bindNotification' }
+        })
       ).rejects.toThrow('Ignore request from an old session context');
       expect(send).not.toHaveBeenCalled();
     } finally {
@@ -400,7 +410,7 @@ describe('request utils', () => {
     }
   });
 
-  it.each(['register', 'findPassword'])(
+  it.each(['login', 'register', 'findPassword'])(
     'sends anonymous %s codes after login-page cleanup',
     async (type) => {
       browserSession.stop();
@@ -408,9 +418,9 @@ describe('request utils', () => {
         .spyOn(instance, 'request')
         .mockResolvedValue({ data: { code: 200, data: 'sent' } });
       try {
-        await expect(POST('/proApi/support/user/inform/sendAuthCode', { type })).resolves.toBe(
-          'sent'
-        );
+        await expect(
+          POST({ url: '/proApi/support/user/inform/sendAuthCode', data: { type } })
+        ).resolves.toBe('sent');
         expect(send).toHaveBeenCalledOnce();
       } finally {
         send.mockRestore();

@@ -16,13 +16,18 @@ export type SessionRequestSnapshot = {
   refreshFailure?: unknown;
 };
 
+/** 保留显式取消原因，并为不支持 AbortSignal.reason 的旧浏览器兜底构造 AbortError。 */
+const getSessionRequestAbortError = (signal: AbortSignal) => {
+  if (signal.reason !== undefined && signal.reason !== null) return signal.reason;
+  const error = new Error('Session request aborted');
+  error.name = 'AbortError';
+  return error;
+};
+
 /** 使用所有受支持浏览器都有的 aborted 状态检查取消，保留原因并兼容没有 reason 的旧实现。 */
 export const throwIfSessionRequestAborted = (signal?: AbortSignal) => {
   if (!signal?.aborted) return;
-  if (signal.reason !== undefined && signal.reason !== null) throw signal.reason;
-  const error = new Error('Session request aborted');
-  error.name = 'AbortError';
-  throw error;
+  throw getSessionRequestAbortError(signal);
 };
 
 /** 非认证上下文约束，防止跨标签页 Cookie 已变化时旧请求在新团队 / 新账号下执行。 */
@@ -321,7 +326,7 @@ export class SessionCoordinator {
     return new Promise((resolve, reject) => {
       const onAbort = () => {
         signal.removeEventListener('abort', onAbort);
-        reject(signal.reason);
+        reject(getSessionRequestAbortError(signal));
       };
       signal.addEventListener('abort', onAbort, { once: true });
       promise.then(

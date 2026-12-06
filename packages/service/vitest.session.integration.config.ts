@@ -19,7 +19,6 @@ export default defineConfig({
       FILE_TOKEN_KEY: 'session-integration-only-file-key',
       AES256_SECRET_KEY: 'session-integration-only-encryption-key',
       INVOKE_TOKEN_SECRET: 'session-integration-only-invoke-secret-32',
-      FE_DOMAIN: 'http://127.0.0.1',
       MONGODB_URI: process.env.SESSION_TEST_MONGODB_URI ?? '',
       REDIS_URL: process.env.REDIS_INTEGRATION_URL ?? ''
     },

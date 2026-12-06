@@ -1,20 +1,50 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSessionFetch } from '@fastgpt/web/common/auth/sessionFetch';
+import { SessionCoordinator } from '@fastgpt/web/common/auth/sessionCoordinator';
 import { downloadSandbox, readSandboxFile } from '@/pageComponents/chat/SandboxEditor/api';
 
-const transport = vi.hoisted(() => ({ session: vi.fn(), raw: vi.fn() }));
-vi.mock('@fastgpt/web/common/auth/session', () => ({ fetchWithSession: transport.session }));
+const transport = vi.hoisted(() => ({
+  raw: vi.fn(),
+  beforeRequest: vi.fn()
+}));
+vi.mock('@fastgpt/web/common/auth/session', () => {
+  const coordinator = new SessionCoordinator({
+    now: () => 0,
+    request: async () => ({ session: null })
+  });
+  const origBeforeRequest = coordinator.beforeRequest.bind(coordinator);
+  coordinator.beforeRequest = (...args) => {
+    transport.beforeRequest(...args);
+    return origBeforeRequest(...args);
+  };
+  const sessionFetch = createSessionFetch({
+    coordinator,
+    fetchImpl: (...args) => transport.raw(...args)
+  });
+  return {
+    fetchWithSession: ((input, init) =>
+      sessionFetch(
+        typeof input === 'string' && input.startsWith('/')
+          ? new URL(input, 'https://fastgpt.test').toString()
+          : input,
+        init
+      )) as typeof fetch
+  };
+});
 vi.mock('@/web/common/api/request', () => ({ POST: vi.fn(), POSTRawFile: vi.fn() }));
 
-const anchor = { href: '', download: '', click: vi.fn(), remove: vi.fn() };
+const anchor = { href: '', download: '', click: vi.fn() };
 beforeEach(() => {
   vi.clearAllMocks();
-  transport.session.mockImplementation(async () => new Response('file bytes'));
   transport.raw.mockImplementation(async () => new Response('file bytes'));
-  vi.stubGlobal('fetch', transport.raw);
   vi.stubGlobal('window', {
+    location: { origin: 'https://fastgpt.test', href: 'https://fastgpt.test/chat' },
     URL: { createObjectURL: vi.fn(() => 'blob:file'), revokeObjectURL: vi.fn() }
   });
-  vi.stubGlobal('document', { createElement: vi.fn(() => anchor), body: { appendChild: vi.fn() } });
+  vi.stubGlobal('document', {
+    createElement: vi.fn(() => anchor),
+    body: { appendChild: vi.fn(), removeChild: vi.fn() }
+  });
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -38,10 +68,10 @@ describe('sandbox file transport', () => {
         await downloadSandbox(data);
         expect(anchor.click).toHaveBeenCalledOnce();
       }
-      const chosen = share ? transport.raw : transport.session;
-      expect(chosen).toHaveBeenCalledOnce();
-      expect(share ? transport.session : transport.raw).not.toHaveBeenCalled();
-      const body = JSON.parse(chosen.mock.calls[0][1].body);
+      expect(transport.raw).toHaveBeenCalledOnce();
+      expect(transport.beforeRequest).toHaveBeenCalledTimes(share ? 0 : 1);
+      const req = transport.raw.mock.calls[0][0] as Request;
+      const body = await req.json();
       expect(body.appId).toBe(share ? undefined : data.appId);
       expect(body.path).toBe('file.txt');
     }

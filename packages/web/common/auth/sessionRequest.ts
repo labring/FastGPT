@@ -32,13 +32,13 @@ export const shouldCoordinateSession = (
   if (/\/(?:proApi\/)?common\/system\/getInitData(?:\?|$)/.test(url)) return false;
   // 模型价格页使用无需鉴权的公开目录；用户模型 catalog / summary 仍进入 Session 协调。
   if (/\/core\/ai\/model\/list(?:\?|$)/.test(url)) return false;
-  // 同一个发送入口也服务于登录态下的绑定通知；仅注册和找回密码绕过 Session 协调。
+  // 同一个发送入口也服务于登录态下的绑定通知；仅匿名登录、注册和找回密码绕过 Session 协调。
   if (
     /\/(?:proApi\/)?support\/user\/inform\/sendAuthCode(?:\?|$)/.test(url) &&
     data &&
     typeof data === 'object' &&
     'type' in data &&
-    (data.type === 'register' || data.type === 'findPassword')
+    (data.type === 'login' || data.type === 'register' || data.type === 'findPassword')
   )
     return false;
   if (
