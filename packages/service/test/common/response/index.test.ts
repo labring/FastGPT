@@ -55,7 +55,8 @@ type JsonResResponse = Parameters<typeof jsonRes>[0];
 const createMockJsonResponse = (): JsonResResponse => {
   const partial: Partial<JsonResResponse> = {
     status: vi.fn<JsonResResponse['status']>().mockReturnThis(),
-    json: vi.fn<JsonResResponse['json']>()
+    json: vi.fn<JsonResResponse['json']>(),
+    setHeader: vi.fn<JsonResResponse['setHeader']>()
   };
   return partial as JsonResResponse;
 };
@@ -667,9 +668,11 @@ describe('getSseErrorResponse logging', () => {
   it('keeps specified SSE error fields including httpStatus consistent without clearing newer session cookies', () => {
     const authError = new UserError(ERROR_ENUM.unAuthorization);
     const authResponse = getSseErrorResponse(authError);
+    const authRes = createMockJsonResponse();
+    jsonRes(authRes, { error: authError });
 
     expect(JSON.parse(authResponse.data)).toEqual(ERROR_RESPONSE[ERROR_ENUM.unAuthorization]);
-    expect(authResponse.shouldClearCookie).toBe(false);
+    expect(authRes.setHeader).not.toHaveBeenCalledWith('Set-Cookie', expect.anything());
     expect(logger.error).not.toHaveBeenCalled();
 
     const initError = new UserError(SandboxErrEnum.agentSandboxInitializing);
@@ -705,7 +708,7 @@ describe('Provider error response messages', () => {
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({ code: 500, message: expected, data: null })
     );
-    expect(processError({ error }).shouldClearCookie).toBe(false);
+    expect(res.setHeader).not.toHaveBeenCalledWith('Set-Cookie', expect.anything());
     expect(JSON.parse(getSseErrorResponse(error).data).message).toBe(expected);
   });
 

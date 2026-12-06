@@ -89,7 +89,7 @@ describe('token auth cancellation access', () => {
       teamId: 'team-1',
       tmbId: 'tmb-1',
       sessionId: 'user-1:token-1',
-      sessionCreatedAt: session.createdAt
+      session: session.session
     });
     expect(mocks.authUserSession).toHaveBeenCalledExactlyOnceWith('user-1:token-1');
     expect(mocks.assertCancellation).not.toHaveBeenCalled();

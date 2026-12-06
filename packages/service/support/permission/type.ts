@@ -46,7 +46,6 @@ export type AuthResponseType<T extends Permission = Permission> = {
   boundAppId?: string;
   sourceName?: string;
   sessionId?: string;
-  sessionCreatedAt?: number;
   session?: SessionLifecycle;
   isRoot: boolean;
   permission: T;

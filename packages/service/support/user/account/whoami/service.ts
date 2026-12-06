@@ -15,7 +15,6 @@ import { getAppByApiKey } from '../../../openapi/auth';
 import { resolveApiKeyScope } from '../../../openapi/utils';
 import type { AuthResponseType } from '../../../permission/type';
 import { MongoUser } from '../../schema';
-import { sessionTokenCache, userSessionTokenService } from '../../session';
 import { getTmbInfoByTmbId } from '../../team/controller';
 import { MongoTeamMember } from '../../team/teamMemberSchema';
 import { MongoTeam } from '../../team/teamSchema';
@@ -64,18 +63,8 @@ export async function getWhoamiDetail({
   };
 
   if (certificate.authType === AuthUserTypeEnum.token) {
-    // 1. 解析会话生命周期；优先复用 parseHeaderCert 已附带的生命周期，缺省时按 sessionId 从 Redis 补查。
-    const lifecycle = await (async () => {
-      if (certificate.session) {
-        return certificate.session;
-      }
-      if (!certificate.sessionId) {
-        return undefined;
-      }
-      const data = await sessionTokenCache.get(certificate.sessionId).catch(() => undefined);
-      return data ? userSessionTokenService.lifecycle(certificate.sessionId, data) : undefined;
-    })();
-
+    // 1. 直接复用 parseHeaderCert 已验证并附带的会话生命周期，不重复查 Redis。
+    const lifecycle = certificate.session;
     if (!lifecycle) {
       return Promise.reject(ERROR_ENUM.unAuthorization);
     }

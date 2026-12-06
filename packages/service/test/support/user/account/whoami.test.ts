@@ -13,7 +13,6 @@ import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { sessionTokenCache } from '@fastgpt/service/support/user/session';
 import type { SessionLifecycle } from '@fastgpt/global/support/user/session/type';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
@@ -58,7 +57,6 @@ describe('getWhoamiDetail', () => {
         authType: AuthUserTypeEnum.token,
         isRoot: false,
         sessionId: ownerLifecycle.sessionId,
-        sessionCreatedAt: createdAt,
         session: ownerLifecycle
       }
     });
@@ -98,7 +96,6 @@ describe('getWhoamiDetail', () => {
         authType: AuthUserTypeEnum.token,
         isRoot: false,
         sessionId: memberLifecycle.sessionId,
-        sessionCreatedAt: createdAt,
         session: memberLifecycle
       }
     });
@@ -118,26 +115,12 @@ describe('getWhoamiDetail', () => {
     });
   });
 
-  it('upgrades permission summary to owner for root sessions and falls back to sessionTokenCache when session is omitted', async () => {
+  it('upgrades permission summary to owner for root sessions', async () => {
     const {
       members: [member]
     } = await getFakeUsers(1);
     const createdAt = 1_762_752_111_000;
-    const refreshExpiresAt = createdAt + 7 * 24 * 60 * 60 * 1000;
-    vi.spyOn(sessionTokenCache, 'get').mockResolvedValueOnce({
-      userId: member.userId,
-      teamId: member.teamId,
-      tmbId: member.tmbId,
-      isRoot: true,
-      createdAt,
-      accessHash: 'a'.repeat(64),
-      accessExpiresAt: createdAt + 900_000,
-      refreshHash: 'b'.repeat(64),
-      refreshExpiresAt,
-      absoluteExpiresAt: createdAt + 30 * 24 * 60 * 60 * 1000,
-      generation: 1,
-      contextVersion: 1
-    });
+    const rootLifecycle = makeLifecycle(`${member.userId}:sess-root`, createdAt);
 
     const result = await getWhoamiDetail({
       certificate: {
@@ -146,7 +129,8 @@ describe('getWhoamiDetail', () => {
         tmbId: member.tmbId,
         authType: AuthUserTypeEnum.token,
         isRoot: true,
-        sessionId: `${member.userId}:sess-root`
+        sessionId: rootLifecycle.sessionId,
+        session: rootLifecycle
       }
     });
 
@@ -161,9 +145,8 @@ describe('getWhoamiDetail', () => {
         }
       },
       session: {
-        sessionId: `${member.userId}:sess-root`,
-        createdAt,
-        expiresAt: refreshExpiresAt
+        ...rootLifecycle,
+        expiresAt: rootLifecycle.refreshExpiresAt
       }
     });
   });
@@ -186,7 +169,6 @@ describe('getWhoamiDetail', () => {
       })
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
 
-    vi.spyOn(sessionTokenCache, 'get').mockResolvedValueOnce(undefined);
     await expect(
       getWhoamiDetail({
         certificate: {

@@ -330,10 +330,7 @@ export const SwitchTeamBodySchema = z
   });
 export type SwitchTeamBodyType = z.infer<typeof SwitchTeamBodySchema>;
 
-export const SwitchTeamResponseSchema = z.union([
-  z.string().meta({ description: '浏览器兼容返回 Access 字符串，凭证经 Cookie 更新' }),
-  IssuedSessionCredentialsSchema
-]);
+export const SwitchTeamResponseSchema = IssuedSessionCredentialsSchema;
 export type SwitchTeamResponseType = z.infer<typeof SwitchTeamResponseSchema>;
 
 /* ============================================================================

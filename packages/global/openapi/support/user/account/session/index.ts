@@ -26,7 +26,7 @@ export const SessionPath: OpenAPIPath = {
       tags: [DevApiTagsMap.userLogin],
       responses: {
         200: {
-          description: '旧单 Token 的 session 为 null',
+          description: '返回当前登录会话的公开生命周期',
           content: { 'application/json': { schema: SessionStatusResponseSchema } }
         }
       }

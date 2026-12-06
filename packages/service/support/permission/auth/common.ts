@@ -133,7 +133,6 @@ export async function parseHeaderCert({
     isRoot,
     sourceName,
     sessionId,
-    sessionCreatedAt,
     session,
     legacyAppId,
     parsedAppId,
@@ -174,7 +173,6 @@ export async function parseHeaderCert({
         authType: AuthUserTypeEnum.token,
         isRoot: sessionData.isRoot,
         sessionId: sessionData.sessionId,
-        sessionCreatedAt: sessionData.createdAt,
         session: sessionData.session
       };
     }
@@ -230,7 +228,6 @@ export async function parseHeaderCert({
     apikey: openApiKey,
     isRoot: !!isRoot,
     sessionId,
-    sessionCreatedAt,
     session
   };
 }
@@ -361,9 +358,9 @@ export const clearSupersededSessionCookies = (
  * 只清理认证凭据，保留无认证能力的定位 Cookie 到其自然过期或下次登录覆盖。
  * 已删除的 Redis 会话不会因迟到刷新回包复活；不删除固定定位名，避免旧退出回包清掉其他页的新登录。
  */
-export const clearCookie = (res: NodeHttpResponse, req?: NodeHttpRequest) => {
+export const clearCookie = (res: NodeHttpResponse, req: NodeHttpRequest) => {
   const groups = new Set<string>();
-  for (const name of Object.keys(Cookie.parse(req?.headers.cookie ?? ''))) {
+  for (const name of Object.keys(Cookie.parse(req.headers.cookie ?? ''))) {
     const match = /^fastgpt_(?:access|refresh)_([a-f0-9]{32}_[1-9]\d*)$/.exec(name);
     if (match) groups.add(match[1]);
   }

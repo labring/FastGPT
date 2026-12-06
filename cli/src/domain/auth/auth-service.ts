@@ -324,11 +324,9 @@ export function createAuthService({
                   caCertPath: global.caCert
                 });
                 await client.request({
-                  method: auth.refreshToken ? 'POST' : 'GET',
-                  path: auth.refreshToken
-                    ? '/support/user/account/session/logout'
-                    : '/support/user/account/loginout',
-                  ...(auth.refreshToken ? { body: { refreshToken: auth.refreshToken } } : {}),
+                  method: 'POST',
+                  path: '/support/user/account/session/logout',
+                  body: auth.refreshToken ? { refreshToken: auth.refreshToken } : {},
                   auth
                 });
                 serverRevoked = true;

@@ -30,12 +30,12 @@ Keep API keys on a trusted server. Identity proxy is optional and requires endpo
 
 Each endpoint declares the credentials it accepts. Check the authentication method for each endpoint in the [System OpenAPI Reference Overview](/en/openapi/api-reference) or your deployment's `/apidoc/systemopenapi` or `/apidoc/devapi` before integrating.
 
-| Credential                 | Transport Location                       | Permission Scope                                                                                     | Recommended Scenario                                                       |
-| -------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| **Personal API key**       | `Authorization: Bearer <apiKey>`         | Accesses permitted team resources as the issuing member on endpoints that accept personal API keys   | Backend integrations, automated jobs, model calls                          |
-| **App API key** (v4.18.0+) | `Authorization: Bearer <apiKey>`         | Bound to one app for its chat and chat management endpoints; authorization comes from the key itself | Integrating a specific app and identifying business users with `customUid` |
-| **User Session Token**     | Cookie `fastgpt_token` or `token` header | Current member permissions, subject to endpoint authorization and session checks                     | Web UI communication, same-origin management APIs                          |
-| **Root Key**               | Header `rootkey: <ROOT_KEY>`             | Administrative operations on endpoints that explicitly enable root authentication                    | Cross-team maintenance, model status probing, migrations                   |
+| Credential                 | Transport Location                                                                                | Permission Scope                                                                                     | Recommended Scenario                                                       |
+| -------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| **Personal API key**       | `Authorization: Bearer <apiKey>`                                                                  | Accesses permitted team resources as the issuing member on endpoints that accept personal API keys   | Backend integrations, automated jobs, model calls                          |
+| **App API key** (v4.18.0+) | `Authorization: Bearer <apiKey>`                                                                  | Bound to one app for its chat and chat management endpoints; authorization comes from the key itself | Integrating a specific app and identifying business users with `customUid` |
+| **User Session Token**     | Session cookies (`fastgpt_session` with scoped HttpOnly Access/Refresh cookies) or `token` header | Current member permissions, subject to endpoint authorization and session checks                     | Web UI communication, same-origin management APIs                          |
+| **Root Key**               | Header `rootkey: <ROOT_KEY>`                                                                      | Administrative operations on endpoints that explicitly enable root authentication                    | Cross-team maintenance, model status probing, migrations                   |
 
 ## Core Integration Workflows
 

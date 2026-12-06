@@ -739,10 +739,7 @@ describe('CLI auth command integration', () => {
           }
         });
       }
-      if (
-        url.endsWith('/support/user/account/session/logout') ||
-        url.endsWith('/support/user/account/loginout')
-      ) {
+      if (url.endsWith('/support/user/account/session/logout')) {
         return jsonResp(null);
       }
 
