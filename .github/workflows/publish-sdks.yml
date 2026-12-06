@@ -35,6 +35,7 @@ on:
 concurrency:
   group: publish-sdks
   cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -92,8 +93,8 @@ jobs:
               exit 1
             fi
             git fetch --depth 1 origin main
-            if ! git diff --quiet HEAD FETCH_HEAD -- cli packages/global packages/workflow-core; then
-              echo "::error::Tag ${REF_NAME} CLI sources differ from main. Cut cli-v* tags from main."
+            if ! git diff --quiet HEAD FETCH_HEAD -- cli packages/global packages/workflow-core package.json pnpm-lock.yaml pnpm-workspace.yaml; then
+              echo "::error::Tag ${REF_NAME} CLI or workspace build inputs differ from main. Cut cli-v* tags from main."
               exit 1
             fi
           fi
@@ -192,8 +193,8 @@ jobs:
               exit 1
             fi
             git fetch --depth 1 origin main
-            if ! git diff --quiet HEAD FETCH_HEAD -- sdk/client; then
-              echo "::error::Tag ${REF_NAME} sdk/client differs from main. Cut sdk-ts-v* tags from main."
+            if ! git diff --quiet HEAD FETCH_HEAD -- sdk/client package.json pnpm-lock.yaml pnpm-workspace.yaml; then
+              echo "::error::Tag ${REF_NAME} TypeScript SDK or workspace build inputs differ from main. Cut sdk-ts-v* tags from main."
               exit 1
             fi
           fi
