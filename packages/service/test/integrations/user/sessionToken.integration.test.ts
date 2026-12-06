@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { RedisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { SessionTokenCache } from '@fastgpt/dal/redis/session/account/sessionToken';
-import { UserSessionTokenService } from '@fastgpt/service/support/user/session/service';
+import { UserSessionTokenService } from '@fastgpt/service/support/user/session/tokenService';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 
 describe('user session credentials against real Redis', () => {

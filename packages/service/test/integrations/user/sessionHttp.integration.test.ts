@@ -33,7 +33,7 @@ import {
   refreshSessionHandler,
   sessionStatusHandler,
   logoutSessionHandler
-} from '@fastgpt/service/support/user/account/session/controller';
+} from '@fastgpt/service/support/user/session/controller';
 import { createApiEntry } from '@fastgpt/service/common/http/entry';
 import { apiI18n } from '@/service/middleware/i18n';
 import { closeRedisRuntime } from '@fastgpt/dal/redis/runtime';
@@ -50,7 +50,7 @@ import {
   updatePassword
 } from '@fastgpt/service/support/user/account/password/service';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
-import { UserSessionTokenService } from '@fastgpt/service/support/user/session/service';
+import { UserSessionTokenService } from '@fastgpt/service/support/user/session/tokenService';
 import { SessionTokenCache } from '@fastgpt/dal/redis/session/account/sessionToken';
 import { RedisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 

@@ -1,14 +1,14 @@
-import type { NodeApiRequest, NodeHttpResponse } from '../../../../types/http';
+import type { NodeApiRequest, NodeHttpResponse } from '../../../types/http';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import {
   RefreshSessionResponseSchema,
   SessionStatusResponseSchema
 } from '@fastgpt/global/openapi/support/user/account/session/api';
-import { checkIPRateLimit } from '../../../../common/rateLimit/interface/ip';
-import { getClientIpFromRequest } from '../../../../common/security/clientIp';
-import { authCert, setCookie } from '../../../permission/auth/common';
-import { assertSessionRequestOrigin } from '../../session/http';
+import { checkIPRateLimit } from '../../../common/rateLimit/interface/ip';
+import { getClientIpFromRequest } from '../../../common/security/clientIp';
+import { authCert, setCookie } from '../../permission/auth/common';
+import { assertSessionRequestOrigin } from './http';
 import { logoutUserSessions, readSessionCredentials, refreshUserSession } from './service';
 
 /** App 与 Pro 共用刷新边界，独立校验 RT 和浏览器来源，不先验证已过期的 Access。 */
