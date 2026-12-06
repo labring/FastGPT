@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => {
   return { tokenCache };
 });
 
-vi.mock('@fastgpt/dal/redis/caches/sessionToken', () => ({
+vi.mock('@fastgpt/dal/redis/session/account/sessionToken', () => ({
   SessionTokenCache: class {
     constructor() {
       return mocks.tokenCache;

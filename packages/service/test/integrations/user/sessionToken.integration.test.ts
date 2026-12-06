@@ -2,7 +2,7 @@ import Redis from 'ioredis';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { RedisCacheAdapter } from '@fastgpt/dal/redis/adapter';
-import { SessionTokenCache } from '@fastgpt/dal/redis/caches/sessionToken';
+import { SessionTokenCache } from '@fastgpt/dal/redis/session/account/sessionToken';
 import { UserSessionTokenService } from '@fastgpt/service/support/user/session/service';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 

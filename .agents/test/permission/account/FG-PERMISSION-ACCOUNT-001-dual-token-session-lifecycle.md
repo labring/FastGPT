@@ -12,7 +12,7 @@ types: [api, ui, integration]
 tags: [登录, 双Token, 自动续约, 并发, 覆盖基础场景, 覆盖异常场景, 覆盖边界场景]
 evidence: [response, cache, database, ui, log]
 sources:
-  - packages/dal/redis/caches/sessionToken.ts
+  - packages/dal/redis/session/account/sessionToken.ts
   - packages/service/support/user/session.ts
   - packages/service/support/permission/auth/common.ts
   - projects/app/src/web/common/api/request.ts

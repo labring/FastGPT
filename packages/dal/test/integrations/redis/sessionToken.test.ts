@@ -2,7 +2,7 @@ import Redis from 'ioredis';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { RedisCacheAdapter } from '@fastgpt/dal/redis/adapter';
-import { SessionTokenCache } from '@fastgpt/dal/redis/caches/sessionToken';
+import { SessionTokenCache } from '@fastgpt/dal/redis/session/account/sessionToken';
 
 const redisUrl = process.env.REDIS_INTEGRATION_URL;
 const describeWithRedis = redisUrl ? describe : describe.skip;

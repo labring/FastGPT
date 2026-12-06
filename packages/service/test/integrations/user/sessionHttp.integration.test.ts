@@ -51,7 +51,7 @@ import {
 } from '@fastgpt/service/support/user/account/password/service';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
 import { UserSessionTokenService } from '@fastgpt/service/support/user/session/service';
-import { SessionTokenCache } from '@fastgpt/dal/redis/caches/sessionToken';
+import { SessionTokenCache } from '@fastgpt/dal/redis/session/account/sessionToken';
 import { RedisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 
 describe('Session HTTP pipeline with real Mongo and Redis', () => {
