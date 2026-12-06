@@ -43,7 +43,6 @@ import {
   stripUserContentFileUrls
 } from './utils/prepare';
 import { persistChatFiles } from './utils/persistChatFiles';
-export { persistChatFiles } from './utils/persistChatFiles';
 import { buildChatSourceQuery, buildChatSourceWriteFields, type ChatSourceParams } from './source';
 import { mergeWorkflowMemories } from '../workflow/memory/utils';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
