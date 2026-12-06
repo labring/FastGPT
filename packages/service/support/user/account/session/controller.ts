@@ -50,7 +50,7 @@ export const refreshSessionHandler = async (req: NodeApiRequest, res: NodeHttpRe
   else
     clearSupersededSessionCookies(res, {
       request: req,
-      lifecycle: result.session ?? undefined
+      lifecycle: result.session
     });
   res.setHeader('x-fastgpt-session', JSON.stringify(result.session));
   return RefreshSessionResponseSchema.parse({
@@ -62,7 +62,7 @@ export const refreshSessionHandler = async (req: NodeApiRequest, res: NodeHttpRe
   });
 };
 
-/** 页面重载后恢复预刷新元数据；旧登录返回 null，不获得长期 Refresh。 */
+/** 页面重载后恢复预刷新所需的公开会话生命周期。 */
 export const sessionStatusHandler = async (req: NodeApiRequest, res: NodeHttpResponse) => {
   if (req.method !== 'GET') {
     res.setHeader('Allow', 'GET');
@@ -75,8 +75,9 @@ export const sessionStatusHandler = async (req: NodeApiRequest, res: NodeHttpRes
     authToken: true,
     allowAccountCancellation: true
   });
+  if (!lifecycle) throw new Error(SessionErrEnum.accessInvalid);
   clearSupersededSessionCookies(res, { request: req, lifecycle });
-  return SessionStatusResponseSchema.parse({ session: lifecycle ?? null });
+  return SessionStatusResponseSchema.parse({ session: lifecycle });
 };
 
 /** Refresh-only 退出和原生客户端退出共用同一撤销语义。 */

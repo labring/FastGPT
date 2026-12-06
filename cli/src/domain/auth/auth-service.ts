@@ -8,7 +8,7 @@ import {
   isTemporarySessionRefreshError
 } from './session-credentials';
 import { withCredentialLock } from '../../infra/secrets/credential-lock';
-import { IssuedSessionCredentialsSchema } from '@fastgpt/global/support/user/session/type';
+import { SessionCredentialsSchema } from '@fastgpt/global/support/user/session/type';
 import { DEFAULT_PROFILE_NAME, type ConfigRepository } from '../../infra/config/config-repository';
 import type { HttpClientFactory } from '../../infra/http/fastgpt-http-client';
 import type { SecretStore } from '../../infra/secrets/types';
@@ -727,18 +727,13 @@ export function createAuthService({
             await renew();
             return sendSwitch();
           });
-          const nextAuth =
-            typeof result === 'string'
-              ? { authType: 'token' as const, secret: result, session: undefined }
-              : (() => {
-                  const pair = IssuedSessionCredentialsSchema.parse(result);
-                  return {
-                    authType: 'token' as const,
-                    secret: pair.token,
-                    refreshToken: pair.refreshToken,
-                    session: pair.session
-                  };
-                })();
+          const pair = SessionCredentialsSchema.parse(result);
+          const nextAuth = {
+            authType: 'token' as const,
+            secret: pair.token,
+            refreshToken: pair.refreshToken,
+            session: pair.session
+          };
           const nextToken = nextAuth.secret;
           if (!nextToken.trim()) {
             throw new CliArgumentError(
@@ -760,9 +755,9 @@ export function createAuthService({
                   ...profile,
                   team: undefined,
                   maskedSecret: maskSecret(nextToken),
-                  sessionExpiresAt: nextAuth.session?.refreshExpiresAt,
-                  accessExpiresAt: nextAuth.session?.accessExpiresAt,
-                  absoluteExpiresAt: nextAuth.session?.absoluteExpiresAt,
+                  sessionExpiresAt: nextAuth.session.refreshExpiresAt,
+                  accessExpiresAt: nextAuth.session.accessExpiresAt,
+                  absoluteExpiresAt: nextAuth.session.absoluteExpiresAt,
                   refreshRetryAt: undefined,
                   updatedAt: Date.now()
                 }

@@ -83,7 +83,7 @@ const isTerminalSessionError = (error: unknown) =>
  * 多标签页由服务端原子轮换和幂等处理，正确性不依赖浏览器锁或广播。
  */
 export class SessionCoordinator {
-  private session: SessionLifecycle | null | undefined;
+  private session: SessionLifecycle | undefined;
   private deadline = 0;
   private epoch = 0;
   private stopped = false;
@@ -98,7 +98,7 @@ export class SessionCoordinator {
   private readonly request: (
     action: 'status' | 'refresh',
     context?: SessionRequestSnapshot
-  ) => Promise<{ session: SessionLifecycle | null }>;
+  ) => Promise<{ session: SessionLifecycle }>;
 
   constructor({
     request,
@@ -108,7 +108,7 @@ export class SessionCoordinator {
     request: (
       action: 'status' | 'refresh',
       context?: SessionRequestSnapshot
-    ) => Promise<{ session: SessionLifecycle | null }>;
+    ) => Promise<{ session: SessionLifecycle }>;
     now?: () => number;
     onContextChanged?: () => void;
   }) {
@@ -154,38 +154,27 @@ export class SessionCoordinator {
 
   /** 仅跟踪已进入 HTTP 发送阶段的上下文变更，避免其自身预刷新等待自身形成死锁。 */
   async trackContextMutation<T>(send: () => Promise<T>): Promise<T> {
-    const epoch = this.epoch;
     let finish!: () => void;
     const pending = new Promise<void>((resolve) => {
       finish = resolve;
     });
     this.contextMutations.set(pending, this.session?.sessionId);
     try {
-      const result = await send();
-      // 旧 Token 重签只返回 null 生命周期，也必须废弃旧请求；不能因此把旧登录提升为双 Token。
-      if (!this.stopped && this.epoch === epoch && this.session === null) {
-        this.epoch++;
-        this.initializePromise = undefined;
-        this.refreshPromise = undefined;
-      }
-      return result;
+      return await send();
     } finally {
       this.contextMutations.delete(pending);
       finish();
     }
   }
 
-  private observeRemoteSession(session: SessionLifecycle | null, elapsedMs: number) {
+  private observeRemoteSession(lifecycle: SessionLifecycle, elapsedMs: number) {
     if (
-      this.session !== undefined &&
-      ((this.session === null) !== (session === null) ||
-        (this.session &&
-          session &&
-          (this.session.sessionId !== session.sessionId ||
-            this.session.contextVersion !== session.contextVersion)))
+      this.session &&
+      (this.session.sessionId !== lifecycle.sessionId ||
+        this.session.contextVersion !== lifecycle.contextVersion)
     )
       this.rejectRemoteContextChange();
-    this.observe(session, { elapsedMs });
+    this.observe(lifecycle, { elapsedMs });
   }
 
   /** 接收公开元数据；迟到的旧代响应不能回退本地时间或安全上下文。 */
@@ -194,13 +183,12 @@ export class SessionCoordinator {
     { login = false, elapsedMs = 0 }: { login?: boolean; elapsedMs?: number } = {}
   ) {
     if (this.stopped && !login) return;
-    const parsed = value === null ? null : SessionLifecycleSchema.safeParse(value);
-    if (parsed !== null && !parsed.success) return;
-    const next = parsed === null ? null : parsed.data;
+    const parsed = SessionLifecycleSchema.safeParse(value);
+    if (!parsed.success) return;
+    const next = parsed.data;
     // 迟到的普通响应不能覆盖显式新登录；外部身份变化由 status / refresh 触发整页重载。
-    if (!login && this.session && (!next || next.sessionId !== this.session.sessionId)) return;
+    if (!login && this.session && next.sessionId !== this.session.sessionId) return;
     if (
-      next &&
       this.session?.sessionId === next.sessionId &&
       (next.contextVersion < this.session.contextVersion ||
         (next.contextVersion === this.session.contextVersion &&
@@ -210,7 +198,6 @@ export class SessionCoordinator {
     if (
       login ||
       (this.session &&
-        next &&
         (this.session.sessionId !== next.sessionId ||
           this.session.contextVersion !== next.contextVersion))
     ) {
@@ -220,21 +207,18 @@ export class SessionCoordinator {
       this.refreshPromise = undefined;
     }
     if (login) {
-      // 显式新登录解除上一登录的等待；旧 Token 无 sessionId，不能仅靠 undefined 区分归属。
+      // 显式新登录解除上一登录的等待，避免旧账号的在途变更阻塞新登录。
       this.contextMutations.clear();
       this.stopped = false;
       this.stoppedContext = undefined;
     }
     const sameGeneration =
       !login &&
-      next &&
       this.session &&
       next.sessionId === this.session.sessionId &&
       next.contextVersion === this.session.contextVersion &&
       next.generation === this.session.generation;
-    const deadline = next
-      ? this.now() + Math.max(0, next.accessExpiresAt - next.serverTime - elapsedMs)
-      : 0;
+    const deadline = this.now() + Math.max(0, next.accessExpiresAt - next.serverTime - elapsedMs);
     // 同一代迟到响应可能携带较旧 serverTime，只允许缩短本地剩余时间，不能凭此延长。
     this.deadline = sameGeneration ? Math.min(this.deadline, deadline) : deadline;
     this.session = next;
@@ -438,7 +422,7 @@ export class SessionCoordinator {
     error: unknown,
     { snapshot, signal }: { snapshot: SessionRequestSnapshot; signal?: AbortSignal }
   ): Promise<boolean> {
-    // 旧 Token 没有公开 sessionId，仍须在任何失败进入退出逻辑前检查本页凭证变更。
+    // 任何失败进入退出逻辑前都须等待本页凭证变更并校验发起时快照。
     await this.assertFailureContext(snapshot, signal);
     if (getSessionErrorReason(error) === SessionErrEnum.contextChanged) {
       return this.rejectRemoteContextChange();

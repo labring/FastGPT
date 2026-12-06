@@ -1,9 +1,20 @@
 import { z } from 'zod';
 import { asRedisLogicalKey, redisCacheAdapter, type RedisCacheAdapter } from '../adapter';
-import { SessionDataSchema } from './session';
 import { RedisInvalidResponseError } from '../runtime/errors';
+import { NonNegativeSafeIntegerSchema } from '../runtime/schema';
 
 const DigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
+
+/** Session 业务数据的类型和写入校验合同。 */
+export const SessionDataSchema = z.object({
+  userId: z.string().min(1),
+  teamId: z.string().min(1),
+  tmbId: z.string().min(1),
+  isRoot: z.boolean(),
+  createdAt: NonNegativeSafeIntegerSchema,
+  ip: z.string().nullable().optional()
+});
+export type SessionData = z.infer<typeof SessionDataSchema>;
 
 /** 一个设备的稳定会话；凭证只保存摘要，原始登录时间不随刷新改变。 */
 export const SessionTokenDataSchema = SessionDataSchema.extend({

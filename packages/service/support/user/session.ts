@@ -1,23 +1,17 @@
-import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
-import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { getLogger, LogCategories } from '../../common/logger';
 import { serviceEnv } from '../../env';
 import { getSystemInstanceConfig } from '../../common/system/systemInstanceConfig/runtime';
 import { logInstanceConfigRead } from '../../common/system/migrationCoverageLog';
-import { SessionCache, type SessionData } from '@fastgpt/dal/redis/caches';
-import { SessionTokenCache } from '@fastgpt/dal/redis/caches/sessionToken';
+import { SessionTokenCache, type SessionData } from '@fastgpt/dal/redis/caches/sessionToken';
 import { UserSessionTokenService } from './session/service';
 import type {
-  IssuedSessionCredentials,
+  SessionCredentials,
   SessionLifecycle
 } from '@fastgpt/global/support/user/session/type';
-import { SESSION_REFRESH_TTL_SECONDS } from '@fastgpt/global/support/user/session/constants';
-import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 
 const logger = getLogger(LogCategories.MODULE.USER.ACCOUNT);
 type SessionType = SessionData;
 
-const sessionCache = new SessionCache({ logger });
 export const sessionTokenCache = new SessionTokenCache();
 export const userSessionTokenService = new UserSessionTokenService({
   cache: sessionTokenCache,
@@ -29,11 +23,8 @@ export const userSessionTokenService = new UserSessionTokenService({
   }
 });
 
-/** 兼容期合并两代设备会话，刷新辅助 Key 不计入登录数量。 */
-const listUserSessions = async (userId: string) => [
-  ...(await sessionCache.listByUser(String(userId))),
-  ...(await sessionTokenCache.listByUser(String(userId)))
-];
+/** 枚举用户当前活跃设备会话，刷新辅助 Key 不计入登录数量。 */
+const listUserSessions = (userId: string) => sessionTokenCache.listByUser(String(userId));
 
 export const delUserAllSession = async (userId: string, whiteList?: (string | undefined)[]) => {
   const sessions = await listUserSessions(userId);
@@ -90,68 +81,44 @@ export const createUserSession = async ({
   tmbId: string;
   isRoot: boolean;
   ip?: string | null;
-}): Promise<IssuedSessionCredentials> => {
-  if (serviceEnv.AUTH_DUAL_TOKEN_ENABLED) {
-    const credentials = await userSessionTokenService.create({
-      userId: String(userId),
-      teamId: String(teamId),
-      tmbId: String(tmbId),
-      isRoot,
-      ip
-    });
-    void delRedundantSession(userId);
-    return credentials;
-  }
-  const key = `${String(userId)}:${getNanoid(32)}`;
-
-  await sessionCache.set({
-    sessionId: key,
-    data: {
-      userId: String(userId),
-      teamId: String(teamId),
-      tmbId: String(tmbId),
-      isRoot,
-      createdAt: new Date().getTime(),
-      ip
-    }
+}): Promise<SessionCredentials> => {
+  const credentials = await userSessionTokenService.create({
+    userId: String(userId),
+    teamId: String(teamId),
+    tmbId: String(tmbId),
+    isRoot,
+    ip
   });
-
   void delRedundantSession(userId);
-
-  return { token: key };
+  return credentials;
 };
 
-/** 普通请求只接受 Access 或历史单 Token，返回稳定会话身份及公开生命周期。 */
+/** 普通请求只接受有效 Access Token，返回稳定会话身份及公开生命周期。 */
 export const authUserSession = async (
   key: string
-): Promise<SessionType & { sessionId: string; session?: SessionLifecycle }> => {
-  if (key.startsWith('at.')) {
-    const data = await userSessionTokenService.auth(key);
-    return {
+): Promise<SessionType & { sessionId: string; session: SessionLifecycle }> => {
+  const data = await userSessionTokenService.auth(key);
+  return {
+    ...data,
+    session: userSessionTokenService.lifecycle(data.sessionId, {
       ...data,
-      session: userSessionTokenService.lifecycle(data.sessionId, {
-        ...data,
-        generation: data.accessGeneration,
-        accessExpiresAt: data.authenticatedAccessExpiresAt
-      })
-    };
-  }
-  const data = await sessionCache.get(key);
-  if (!data) return Promise.reject(ERROR_ENUM.unAuthorization);
-  return { ...data, sessionId: key };
+      generation: data.accessGeneration,
+      accessExpiresAt: data.authenticatedAccessExpiresAt
+    })
+  };
 };
 
 /** 删除单个登录会话，供团队切换等场景替换旧令牌时清理无用会话。 */
 export const delUserSession = async (sessionId?: string) => {
   if (!sessionId) return;
-  await Promise.all([sessionCache.delete(sessionId), sessionTokenCache.delete(sessionId)]);
+  await sessionTokenCache.delete(sessionId);
 };
 
 /**
- * 认证后的改密 / 切团队复用稳定新会话；历史登录只重签剩余期限的旧凭证，不提升 RT 资格。
+ * 认证后的改密 / 切团队复用稳定会话并递增上下文版本。
  * 调用方需持有用户锁并先验证当前会话与目标成员，避免跨数据库安全操作交错。
  */
-export const rekeyUserSession = async ({
+export const rekeyUserSession = ({
   sessionId,
   teamId,
   tmbId
@@ -159,20 +126,4 @@ export const rekeyUserSession = async ({
   sessionId: string;
   teamId?: string;
   tmbId?: string;
-}): Promise<IssuedSessionCredentials> => {
-  if (await sessionTokenCache.get(sessionId))
-    return userSessionTokenService.rekey({ sessionId, teamId, tmbId });
-  const legacy = await sessionCache.get(sessionId);
-  const remainingSeconds = legacy
-    ? Math.ceil((legacy.createdAt + SESSION_REFRESH_TTL_SECONDS * 1000 - Date.now()) / 1000)
-    : 0;
-  if (!legacy || remainingSeconds <= 0) throw new Error(SessionErrEnum.revoked);
-  const token = `${legacy.userId}:${getNanoid(32)}`;
-  await sessionCache.set({
-    sessionId: token,
-    data: { ...legacy, teamId: teamId ?? legacy.teamId, tmbId: tmbId ?? legacy.tmbId },
-    ttlSeconds: remainingSeconds
-  });
-  await sessionCache.delete(sessionId);
-  return { token };
-};
+}): Promise<SessionCredentials> => userSessionTokenService.rekey({ sessionId, teamId, tmbId });

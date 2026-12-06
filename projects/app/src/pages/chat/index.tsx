@@ -302,9 +302,7 @@ export async function getServerSideProps(context: any) {
   const appId = context?.query?.appId || '';
   // 定位 Cookie 只触发服务端会话恢复，不构成鉴权；AT 已过期时仍可用路径内的 RT 恢复。
   const cookies = context.req?.cookies;
-  const shouldInitUserInfo = Boolean(
-    cookies?.fastgpt_token || cookies?.[SESSION_SELECTOR_COOKIE_NAME]
-  );
+  const shouldInitUserInfo = Boolean(cookies?.[SESSION_SELECTOR_COOKIE_NAME]);
 
   const chatQuoteReaderConfig = await (async () => {
     try {

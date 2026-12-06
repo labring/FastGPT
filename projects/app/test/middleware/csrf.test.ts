@@ -7,23 +7,25 @@ const request = (headers: Record<string, string>) => ({
   headers
 });
 
+const scopedAccessCookie = `fastgpt_access_${'a'.repeat(32)}_1=session-1`;
+
 describe('web request CSRF guard', () => {
   it('requires the Web header for GET login Cookie requests', () => {
-    const req = request({ cookie: 'fastgpt_token=session-1' });
+    const req = request({ cookie: scopedAccessCookie });
 
     expect(shouldValidateWebRequest(req)).toBe(true);
     expect(isValidWebRequest(req)).toBe(false);
     expect(
       isValidWebRequest(
         request({
-          cookie: 'fastgpt_token=session-1',
+          cookie: scopedAccessCookie,
           [FASTGPT_WEB_REQUEST_HEADER]: '1'
         })
       )
     ).toBe(true);
   });
 
-  it('does not require the Web header for requests without a login Cookie', () => {
+  it('does not require the Web header for requests without a valid scoped login Cookie', () => {
     expect(isValidWebRequest({ headers: { authorization: 'Bearer api-key' } })).toBe(true);
     expect(isValidWebRequest({ headers: { rootkey: 'root-key' } })).toBe(true);
     expect(isValidWebRequest(request({}))).toBe(true);
@@ -31,6 +33,12 @@ describe('web request CSRF guard', () => {
     expect(isValidWebRequest(request({ cookie: 'fastgpt_session=revoked-public-selector' }))).toBe(
       true
     );
+    expect(shouldValidateWebRequest(request({ cookie: 'fastgpt_token=legacy-session' }))).toBe(
+      false
+    );
+    expect(
+      shouldValidateWebRequest(request({ cookie: 'fastgpt_refresh_token=legacy-refresh' }))
+    ).toBe(false);
   });
 
   it.each(['access', 'refresh'])(
@@ -56,7 +64,7 @@ describe('web request CSRF guard', () => {
         method: 'GET',
         url: '/api/core/app/update',
         headers: {
-          cookie: 'fastgpt_token=session-1',
+          cookie: scopedAccessCookie,
           host: 'fastgpt.example.com'
         }
       } as any,
@@ -79,15 +87,15 @@ describe('web request CSRF guard', () => {
     for (const req of [
       {
         method: 'POST',
-        headers: { cookie: 'fastgpt_token=session-1' }
+        headers: { cookie: scopedAccessCookie }
       },
       {
         method: 'GET',
-        headers: { cookie: 'fastgpt_token=session-1', authorization: 'Bearer api-key' }
+        headers: { cookie: scopedAccessCookie, authorization: 'Bearer api-key' }
       },
       {
         method: 'GET',
-        headers: { cookie: 'fastgpt_token=session-1', rootkey: 'root-key' }
+        headers: { cookie: scopedAccessCookie, rootkey: 'root-key' }
       }
     ]) {
       const res = createResponse();
@@ -97,7 +105,7 @@ describe('web request CSRF guard', () => {
   });
   it('supports standard Headers and rejects an empty Web header', () => {
     const headers = new Headers({
-      cookie: 'fastgpt_token=session-1',
+      cookie: scopedAccessCookie,
       [FASTGPT_WEB_REQUEST_HEADER]: '  '
     });
 
@@ -113,7 +121,7 @@ describe('web request CSRF guard', () => {
     try {
       const request = new Request(
         'https://fastgpt.example.com/api/support/user/account/preLogin?username=root',
-        { headers: { cookie: 'fastgpt_token=session-1' } }
+        { headers: { cookie: scopedAccessCookie } }
       );
       const { onRequestBuilt } = getScalarOpenApiReferenceConfig('/api/apidoc/devapi.json');
       await onRequestBuilt({ request });

@@ -46,7 +46,7 @@ export const LoginSuccessResponseSchema = z.object({
     example: 'eyJhbGciOiJIUzI1NiIs...',
     description: '登录令牌'
   }),
-  session: SessionLifecycleSchema.optional(),
+  session: SessionLifecycleSchema,
   refreshToken: z
     .string()
     .optional()

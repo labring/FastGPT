@@ -38,8 +38,7 @@ export const browserSession = new SessionCoordinator({
       const body = await response.json();
       if (!response.ok || body.code !== 200) throw body;
       return {
-        session:
-          body.data?.session === null ? null : SessionLifecycleSchema.parse(body.data?.session)
+        session: SessionLifecycleSchema.parse(body.data?.session)
       };
     } finally {
       clearTimeout(timer);
@@ -66,9 +65,8 @@ export const observeSessionHeader = (
 ) => {
   if (typeof value !== 'string') return;
   try {
-    const parsed = JSON.parse(value);
-    const session = parsed === null ? null : SessionLifecycleSchema.parse(parsed);
-    browserSession.observe(session, { login });
+    const lifecycle = SessionLifecycleSchema.parse(JSON.parse(value));
+    browserSession.observe(lifecycle, { login });
     // 即使旧 Access 已过期且用户频繁重新登录，也不能让旧 Refresh 一直积累到 Header 上限。
     if (login && typeof window !== 'undefined') void browserSession.synchronize().catch(() => {});
   } catch {

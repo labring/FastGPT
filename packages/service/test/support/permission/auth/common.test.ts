@@ -23,7 +23,17 @@ describe('token auth cancellation access', () => {
     teamId: 'team-1',
     tmbId: 'tmb-1',
     isRoot: false,
-    createdAt: 1000
+    createdAt: 1000,
+    session: {
+      sessionId: 'user-1:token-1',
+      serverTime: 1000,
+      createdAt: 1000,
+      accessExpiresAt: 901_000,
+      refreshExpiresAt: 604_801_000,
+      absoluteExpiresAt: 2_592_001_000,
+      generation: 1,
+      contextVersion: 1
+    }
   };
 
   const loadParseHeaderCert = async () => {
@@ -208,77 +218,95 @@ describe('auth cookie', () => {
     }
   );
 
-  it.each([false, true])(
-    'does not clean the browser-selected newer login using old Header credentials (legacy=%s)',
-    (legacy) => {
-      const { response, setHeader } = createResponse();
-      const now = Date.now();
-      clearSupersededSessionCookies(response, {
-        request: {
-          headers: {
-            cookie: `fastgpt_session=new:device; fastgpt_refresh_${'b'.repeat(32)}_1=rt.new`
-          }
-        } as NodeHttpRequest,
-        lifecycle: legacy
-          ? undefined
-          : {
-              sessionId: 'old:device',
-              contextVersion: 1,
-              generation: 1,
-              serverTime: now,
-              createdAt: now,
-              accessExpiresAt: now + 900_000,
-              refreshExpiresAt: now + 604_800_000,
-              absoluteExpiresAt: now + 2_592_000_000
-            }
-      });
-      expect(setHeader).not.toHaveBeenCalled();
-    }
-  );
+  it('does not clean the browser-selected newer login using old Header credentials', () => {
+    const { response, setHeader } = createResponse();
+    const now = Date.now();
+    clearSupersededSessionCookies(response, {
+      request: {
+        headers: {
+          cookie: `fastgpt_session=new:device; fastgpt_refresh_${'b'.repeat(32)}_1=rt.new`
+        }
+      } as NodeHttpRequest,
+      lifecycle: {
+        sessionId: 'old:device',
+        contextVersion: 1,
+        generation: 1,
+        serverTime: now,
+        createdAt: now,
+        accessExpiresAt: now + 900_000,
+        refreshExpiresAt: now + 604_800_000,
+        absoluteExpiresAt: now + 2_592_000_000
+      }
+    });
+    expect(setHeader).not.toHaveBeenCalled();
+  });
+
+  const makeCredentials = () => {
+    const now = Date.now();
+    return {
+      token: 'at.user:device.1.1.' + 'a'.repeat(43),
+      refreshToken: 'rt.user:device.1.1.' + 'b'.repeat(43),
+      session: {
+        sessionId: 'user:device',
+        contextVersion: 1,
+        generation: 1,
+        serverTime: now,
+        createdAt: now,
+        accessExpiresAt: now + 900_000,
+        refreshExpiresAt: now + 604_800_000,
+        absoluteExpiresAt: now + 2_592_000_000
+      }
+    };
+  };
 
   it('默认不添加 Secure 属性以兼容 HTTP 自部署环境', () => {
     getTestInstanceConfig().security.authCookieSecure = false;
     const { response, setHeader } = createResponse();
 
-    setCookie(response, 'test-token');
+    setCookie(response, { ...makeCredentials(), selectSession: true });
 
-    expect(setHeader).toHaveBeenCalledWith('Set-Cookie', [
-      'fastgpt_token=test-token; Max-Age=604800; Path=/; HttpOnly; SameSite=Strict'
-    ]);
+    const headers = setHeader.mock.calls.find(([name]) => name === 'Set-Cookie')![1] as string[];
+    expect(headers).toHaveLength(3);
+    expect(
+      headers.every((header) => header.includes('HttpOnly') && !header.includes('; Secure;'))
+    ).toBe(true);
   });
 
   it('启用配置后为登录 Cookie 添加 Secure 属性', () => {
     getTestInstanceConfig().security.authCookieSecure = true;
     const { response, setHeader } = createResponse();
 
-    setCookie(response, 'test-token');
+    setCookie(response, { ...makeCredentials(), selectSession: true });
 
-    expect(setHeader).toHaveBeenCalledWith('Set-Cookie', [
-      'fastgpt_token=test-token; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Strict'
-    ]);
+    const headers = setHeader.mock.calls.find(([name]) => name === 'Set-Cookie')![1] as string[];
+    expect(headers).toHaveLength(3);
+    expect(headers.every((header) => header.includes('HttpOnly; Secure; SameSite=Strict'))).toBe(
+      true
+    );
   });
 
   it('同一模块按最新配置签发 Cookie，不需要重新加载模块', () => {
     for (const secure of [false, true, false]) {
       const { response } = createResponse();
       getTestInstanceConfig().security.authCookieSecure = secure;
-      setCookie(response, 'test-token');
+      setCookie(response, makeCredentials());
       const value = String(response.getHeader('Set-Cookie') ?? '');
       expect(value.includes('; Secure;')).toBe(secure);
     }
   });
 
-  it('清理 Cookie 时复用 Secure 配置', () => {
+  it('清理 Cookie 时复用 Secure 配置并成对过期同组 Access 与 Refresh', () => {
     getTestInstanceConfig().security.authCookieSecure = true;
     const { response, setHeader } = createResponse();
+    const tag = 'a'.repeat(32);
 
-    clearCookie(response);
+    clearCookie(response, {
+      headers: { cookie: `fastgpt_access_${tag}_1=at.old` }
+    } as NodeHttpRequest);
 
-    expect(setHeader).toHaveBeenCalledWith(
-      'Set-Cookie',
-      expect.arrayContaining([
-        'fastgpt_token=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict'
-      ])
-    );
+    expect(setHeader).toHaveBeenCalledWith('Set-Cookie', [
+      `fastgpt_access_${tag}_1=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict`,
+      `fastgpt_refresh_${tag}_1=; Max-Age=0; Path=/api/support/user/account/session; HttpOnly; Secure; SameSite=Strict`
+    ]);
   });
 });

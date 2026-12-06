@@ -89,8 +89,20 @@ describe('PUT /api/admin/team/switch', () => {
     ]);
 
     vi.clearAllMocks();
+    const now = Date.now();
     vi.mocked(sessionService.rekeyUserSession).mockResolvedValue({
-      token: `${String(rootUser._id)}:rekeyed`
+      token: `${String(rootUser._id)}:rekeyed`,
+      refreshToken: `rt.${String(rootUser._id)}:stable.2.2.${'r'.repeat(43)}`,
+      session: {
+        sessionId: `${String(rootUser._id)}:stable`,
+        serverTime: now,
+        createdAt: now,
+        accessExpiresAt: now + 900_000,
+        refreshExpiresAt: now + 604_800_000,
+        absoluteExpiresAt: now + 2_592_000_000,
+        generation: 2,
+        contextVersion: 2
+      }
     });
   });
 

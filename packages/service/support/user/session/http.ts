@@ -1,4 +1,7 @@
-import type { IssuedSessionCredentials } from '@fastgpt/global/support/user/session/type';
+import type {
+  IssuedSessionCredentials,
+  SessionCredentials
+} from '@fastgpt/global/support/user/session/type';
 import type { NodeHttpRequest } from '../../../types/http';
 import {
   FASTGPT_WEB_REQUEST_HEADER,
@@ -10,7 +13,6 @@ import Cookie from 'cookie';
 import { createHash } from 'node:crypto';
 import {
   SESSION_SELECTOR_COOKIE_NAME,
-  SESSION_REFRESH_COOKIE_NAME,
   SESSION_CONTEXT_HEADER
 } from '@fastgpt/global/support/user/session/constants';
 import { sessionTokenCache } from '../session';
@@ -41,8 +43,8 @@ export const readSelectedSessionCookies = async (req: NodeHttpRequest) => {
   if (!sessionId)
     return {
       cookies,
-      accessToken: cookies.fastgpt_token,
-      refreshToken: cookies[SESSION_REFRESH_COOKIE_NAME]
+      accessToken: undefined,
+      refreshToken: undefined
     };
   if (!/^[\w-]+:[\w-]+$/.test(sessionId)) throw new Error(SessionErrEnum.accessInvalid);
   const data = await sessionTokenCache.get(sessionId);
@@ -84,9 +86,9 @@ export const isNativeSessionTransport = (req: NodeHttpRequest) =>
 
 /** 浏览器仅获得 Access 和公开生命周期，Refresh 仅写 HttpOnly Cookie；原生客户端收到完整凭证。 */
 export const getPublicSessionCredentials = (
-  credentials: IssuedSessionCredentials,
+  credentials: SessionCredentials,
   req: NodeHttpRequest
-) => {
+): IssuedSessionCredentials => {
   if (isNativeSessionTransport(req)) return credentials;
   return { token: credentials.token, session: credentials.session };
 };

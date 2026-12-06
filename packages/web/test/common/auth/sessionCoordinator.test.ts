@@ -14,9 +14,9 @@ describe('browser session pre-refresh coordination', () => {
     generation: 1,
     contextVersion: 1
   });
-  it('preserves ordinary legacy authentication failures when a credential mutation itself fails', async () => {
-    const coordinator = new SessionCoordinator({ request: async () => ({ session: null }) });
-    coordinator.observe(null);
+  it('preserves ordinary authentication failures when a credential mutation itself fails', async () => {
+    const coordinator = new SessionCoordinator({ request: async () => ({ session: lifecycle() }) });
+    coordinator.observe(lifecycle());
     const snapshot = await coordinator.beforeRequest();
     await expect(
       coordinator.trackContextMutation(async () => {
@@ -333,23 +333,6 @@ describe('browser session pre-refresh coordination', () => {
     expect(reloads).toBe(1);
   });
 
-  it.each([true, false])(
-    'reloads across a legacy / modern Cookie identity transition (legacy first: %s)',
-    async (legacyFirst) => {
-      let reloads = 0;
-      const coordinator = new SessionCoordinator({
-        now: () => 0,
-        onContextChanged: () => {
-          reloads++;
-        },
-        request: async () => ({ session: legacyFirst ? lifecycle() : null })
-      });
-      coordinator.observe(legacyFirst ? null : lifecycle());
-      await expect(coordinator.synchronize()).rejects.toThrow('context changed');
-      expect(reloads).toBe(1);
-    }
-  );
-
   it('discards old successful reads while accepting the committed team response and ordinary rotation', async () => {
     const coordinator = new SessionCoordinator({ request: async () => ({ session: lifecycle() }) });
     coordinator.observe(lifecycle());
@@ -367,7 +350,6 @@ describe('browser session pre-refresh coordination', () => {
       'context changed'
     );
     coordinator.observe(switched);
-    coordinator.observe(null);
     expect(coordinator.contextHeaders).toEqual({
       'x-fastgpt-session-context': 'user:new-device.1'
     });

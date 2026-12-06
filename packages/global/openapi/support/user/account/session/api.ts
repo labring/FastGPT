@@ -34,8 +34,8 @@ export type RefreshSessionResponse = z.infer<typeof RefreshSessionResponseSchema
  * API: 查询当前登录会话生命周期
  * Route: GET /api/support/user/account/session/status
  * Method: GET
- * Description: 返回预刷新所需的公开时间；历史单 Token 会话返回 session=null，不自动升级其续约资格。
+ * Description: 返回预刷新所需的公开会话生命周期时间。
  * Tags: ['用户登录']
  * ============================================================================ */
-export const SessionStatusResponseSchema = z.object({ session: SessionLifecycleSchema.nullable() });
+export const SessionStatusResponseSchema = z.object({ session: SessionLifecycleSchema });
 export type SessionStatusResponse = z.infer<typeof SessionStatusResponseSchema>;

@@ -275,7 +275,7 @@ describe('proApi response forwarding', () => {
     // 已有登录 Cookie 但缺少 Web 标记时，保留 NextAPI 的 CSRF 拦截。
     const response = await sendRequest({
       method: 'GET',
-      headers: { Cookie: 'fastgpt_token=token' }
+      headers: { Cookie: `fastgpt_access_${'a'.repeat(32)}_1=token` }
     });
 
     expect(response.status).toBe(403);

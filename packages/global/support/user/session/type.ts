@@ -21,9 +21,8 @@ export const SessionCredentialsSchema = z.object({
 });
 export type SessionCredentials = z.infer<typeof SessionCredentialsSchema>;
 
-/** 签发兼容期允许旧单 Token；一旦存在 session，新签发必须同时具备 Refresh。 */
+/** 接口对外返回的会话凭证；浏览器仅经 HttpOnly Cookie 接收 Refresh，原生客户端返回完整凭证对。 */
 export const IssuedSessionCredentialsSchema = SessionCredentialsSchema.partial({
-  refreshToken: true,
-  session: true
+  refreshToken: true
 });
 export type IssuedSessionCredentials = z.infer<typeof IssuedSessionCredentialsSchema>;

@@ -46,7 +46,7 @@ beforeAll(async () => {
 
 describe('chat page session recovery bootstrap', () => {
   it.each([
-    { cookies: { fastgpt_token: 'legacy' }, recover: true },
+    { cookies: { fastgpt_token: 'legacy' }, recover: false },
     { cookies: { fastgpt_session: 'user:device' }, recover: true },
     { cookies: {}, recover: false }
   ])(

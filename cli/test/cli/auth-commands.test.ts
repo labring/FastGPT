@@ -270,7 +270,7 @@ describe('CLI auth command integration', () => {
           default: { baseUrl: 'https://cloud.fastgpt.cn/api', authType: 'token', updatedAt: now }
         }
       });
-      const token = dual ? `at.${session.sessionId}.1.1.${'a'.repeat(43)}` : 'legacy-session';
+      const token = `at.${session.sessionId}.1.1.${'a'.repeat(43)}`;
       await secrets.setSecret(
         'default',
         dual
@@ -307,15 +307,11 @@ describe('CLI auth command integration', () => {
           }
           if (request.url.endsWith('/team/switch')) {
             currentSession = { ...currentSession, contextVersion: 2, generation: 3 };
-            return jsonResp(
-              dual
-                ? {
-                    token: `at.${session.sessionId}.2.3.${'e'.repeat(43)}`,
-                    refreshToken: `rt.${session.sessionId}.2.3.${'f'.repeat(43)}`,
-                    session: currentSession
-                  }
-                : 'legacy-replacement'
-            );
+            return jsonResp({
+              token: `at.${session.sessionId}.2.3.${'e'.repeat(43)}`,
+              refreshToken: `rt.${session.sessionId}.2.3.${'f'.repeat(43)}`,
+              session: currentSession
+            });
           }
           return jsonResp({
             authType: 'token',
@@ -664,6 +660,17 @@ describe('CLI auth command integration', () => {
     const expectedSha = createHash('sha256').update(rawPassword, 'utf8').digest('hex');
     const seenCaptchaPaths: string[] = [];
     let activeTeamId = OBJECT_ID_TEAM;
+    const now = Date.now();
+    let currentLifecycle = {
+      sessionId: `${OBJECT_ID_USER}:dev`,
+      serverTime: now,
+      createdAt: now,
+      accessExpiresAt: now + 900_000,
+      refreshExpiresAt: now + 7 * 86400 * 1000,
+      absoluteExpiresAt: now + 30 * 86400 * 1000,
+      generation: 1,
+      contextVersion: 1
+    };
 
     const mockFetch: CliFetchFn = async (input) => {
       const url = input instanceof Request ? input.url : String(input);
@@ -693,12 +700,22 @@ describe('CLI auth command integration', () => {
       }
       if (url.endsWith('/support/user/account/login/verification/verify')) {
         expect(body).toEqual({ challenge: 'chal-1', code: '654321' });
-        return jsonResp({ user: sampleUser, token: `${OBJECT_ID_USER}:tok-2fa` });
+        return jsonResp({
+          user: sampleUser,
+          token: `at.${OBJECT_ID_USER}:dev.1.1.${'a'.repeat(39)}-2fa`,
+          refreshToken: `rt.${OBJECT_ID_USER}:dev.1.1.${'b'.repeat(43)}`,
+          session: currentLifecycle
+        });
       }
       if (url.endsWith('/proApi/support/user/team/switch')) {
         expect(body).toEqual({ teamId: OBJECT_ID_TEAM_2 });
         activeTeamId = OBJECT_ID_TEAM_2;
-        return jsonResp(`${OBJECT_ID_USER}:tok-team2`);
+        currentLifecycle = { ...currentLifecycle, contextVersion: 2, generation: 2 };
+        return jsonResp({
+          token: `at.${OBJECT_ID_USER}:dev.2.2.${'c'.repeat(43)}`,
+          refreshToken: `rt.${OBJECT_ID_USER}:dev.2.2.${'d'.repeat(43)}`,
+          session: currentLifecycle
+        });
       }
       if (url.endsWith('/support/user/account/whoami')) {
         return jsonResp({
@@ -717,12 +734,15 @@ describe('CLI auth command integration', () => {
           },
           isRoot: false,
           session: {
-            createdAt: Date.now(),
-            expiresAt: Date.now() + 7 * 86400 * 1000
+            ...currentLifecycle,
+            expiresAt: currentLifecycle.refreshExpiresAt
           }
         });
       }
-      if (url.endsWith('/support/user/account/loginout')) {
+      if (
+        url.endsWith('/support/user/account/session/logout') ||
+        url.endsWith('/support/user/account/loginout')
+      ) {
         return jsonResp(null);
       }
 

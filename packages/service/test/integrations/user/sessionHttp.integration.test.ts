@@ -42,7 +42,7 @@ import {
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { getSessionCookieNames } from '@fastgpt/service/support/user/session/http';
 import type { NodeApiRequest, NodeApiResponse } from '@fastgpt/service/types/http';
-import type { IssuedSessionCredentials } from '@fastgpt/global/support/user/session/type';
+import type { SessionCredentials } from '@fastgpt/global/support/user/session/type';
 import {
   createPasswordChangeSession,
   updatePassword
@@ -60,9 +60,9 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
   let teamId: string;
   let tmbId: string;
 
-  const cookie = (pair: IssuedSessionCredentials, includeAccess = true) => {
-    const names = getSessionCookieNames(pair.session!.sessionId, pair.session!.contextVersion);
-    return `fastgpt_session=${pair.session!.sessionId}; ${includeAccess ? `${names.access}=${pair.token}; ` : ''}${names.refresh}=${pair.refreshToken}`;
+  const cookie = (pair: SessionCredentials, includeAccess = true) => {
+    const names = getSessionCookieNames(pair.session.sessionId, pair.session.contextVersion);
+    return `fastgpt_session=${pair.session.sessionId}; ${includeAccess ? `${names.access}=${pair.token}; ` : ''}${names.refresh}=${pair.refreshToken}`;
   };
 
   const request = async (path: string, options: RequestInit = {}) => {
@@ -217,7 +217,7 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
       headers: { cookie: refreshCookie }
     });
     expect(logout.response.status).toBe(200);
-    expect(logout.response.headers.getSetCookie().length).toBeGreaterThanOrEqual(3);
+    expect(logout.response.headers.getSetCookie()).toHaveLength(2);
     expect(logout.response.headers.getSetCookie().every((c) => c.includes('Max-Age=0'))).toBe(true);
     await expect(sessionTokenCache.get(pair.session!.sessionId)).resolves.toBeUndefined();
     const retry = await request('/refresh', {
@@ -595,58 +595,41 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     await expect(authUserSession(pair.token)).resolves.toMatchObject({ userId });
   });
 
-  it('keeps legacy remaining lifetime, counts both generations and preserves API Key / rootkey authentication', async () => {
-    const enabled = serviceEnv.AUTH_DUAL_TOKEN_ENABLED;
-    let legacy: IssuedSessionCredentials;
-    try {
-      serviceEnv.AUTH_DUAL_TOKEN_ENABLED = false;
-      legacy = await createUserSession({ userId, teamId, tmbId, isRoot: false });
-    } finally {
-      serviceEnv.AUTH_DUAL_TOKEN_ENABLED = enabled;
-    }
-    expect(legacy!.refreshToken).toBeUndefined();
-    const legacyStatus = await request('/status', { headers: { token: legacy!.token } });
-    expect(legacyStatus.body.data.session).toBeNull();
-    const legacyClient = new Redis(process.env.REDIS_INTEGRATION_URL!, { maxRetriesPerRequest: 1 });
-    try {
-      const originalToken = legacy!.token;
-      const originalCreatedAt = Date.now() - 6 * 86_400_000;
-      await legacyClient.hset(`fastgpt:session:${originalToken}`, 'createdAt', originalCreatedAt);
-      await legacyClient.pexpire(`fastgpt:session:${originalToken}`, 86_400_000);
-      legacy = await rekeyUserSession({ sessionId: originalToken });
-      expect(legacy.refreshToken).toBeUndefined();
-      expect(legacy.session).toBeUndefined();
-      expect((await authUserSession(legacy.token)).createdAt).toBe(originalCreatedAt);
-      const remaining = await legacyClient.ttl(`fastgpt:session:${legacy.token}`);
-      expect(remaining).toBeGreaterThan(86_390);
-      expect(remaining).toBeLessThanOrEqual(86_400);
-      await expect(authUserSession(originalToken)).rejects.toBe('unAuthorization');
-    } finally {
-      await legacyClient.quit();
-    }
+  it('rejects legacy single tokens and mismatched credential purposes while preserving API Key and rootkey auth', async () => {
     const pair = await createUserSession({ userId, teamId, tmbId, isRoot: false });
+    const other = await createUserSession({ userId, teamId, tmbId, isRoot: false });
     expect(await getUserSessionCount(userId)).toBe(2);
-    const promotion = await request('/refresh', {
-      method: 'POST',
-      body: '{}',
-      headers: { token: legacy!.token }
-    });
-    expect(promotion.body.statusText).toBe(SessionErrEnum.refreshInvalid);
-    await delUserAllSession(userId, [pair.session!.sessionId]);
+    await delUserAllSession(userId, [pair.session.sessionId]);
     expect(await getUserSessionCount(userId)).toBe(1);
-    await expect(authUserSession(legacy!.token)).rejects.toBe('unAuthorization');
+    await expect(authUserSession(other.token)).rejects.toThrow(SessionErrEnum.revoked);
     await expect(authUserSession(pair.token)).resolves.toMatchObject({
-      sessionId: pair.session!.sessionId
+      sessionId: pair.session.sessionId
     });
-    await expect(authUserSession(pair.session!.sessionId)).rejects.toBe('unAuthorization');
-    const rtBusiness = await request('/business', { headers: { token: pair.refreshToken! } });
+    // 旧单 Token Cookie 与裸 sessionId 均不再被接受。
+    const legacyCookie = await request('/business', {
+      headers: { cookie: `fastgpt_token=${userId}:legacy` }
+    });
+    expect(legacyCookie.response.status).toBe(401);
+    expect(legacyCookie.body.statusText).toBe(SessionErrEnum.accessMissing);
+    const legacyHeader = await request('/business', {
+      headers: { token: `${userId}:legacy` }
+    });
+    expect(legacyHeader.response.status).toBe(401);
+    expect(legacyHeader.body.statusText).toBe(SessionErrEnum.accessInvalid);
+    await expect(authUserSession(pair.session.sessionId)).rejects.toThrow(
+      SessionErrEnum.accessInvalid
+    );
+    const rtBusiness = await request('/business', { headers: { token: pair.refreshToken } });
     expect(rtBusiness.response.status).toBe(401);
-    const wrongRefresh = await request('/refresh', {
+    expect(rtBusiness.body.statusText).toBe(SessionErrEnum.accessInvalid);
+    const atRefresh = await request('/refresh', {
       method: 'POST',
       body: '{}',
-      headers: { cookie: `fastgpt_refresh_token=${pair.token}` }
+      headers: {
+        cookie: `fastgpt_session=${pair.session.sessionId}; ${getSessionCookieNames(pair.session.sessionId, 1).refresh}=${pair.token}`
+      }
     });
-    expect(wrongRefresh.body.statusText).toBe(SessionErrEnum.refreshInvalid);
+    expect(atRefresh.body.statusText).toBe(SessionErrEnum.refreshInvalid);
     const apiKey = `fastgpt-session-test-${runId}`;
     await injectRepo(OpenApiRepoToken).create({
       data: { teamId, tmbId, apiKey, type: ApiKeyTypeEnum.personal }

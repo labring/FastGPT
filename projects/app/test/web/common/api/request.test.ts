@@ -87,6 +87,22 @@ vi.stubGlobal('window', {
 vi.stubGlobal('location', mockLocation);
 
 describe('request utils', () => {
+  const makeSession = (sessionId = 'test:device', overrides: Record<string, number> = {}) => {
+    const now = Date.now();
+    return {
+      sessionId,
+      contextVersion: 1,
+      generation: 1,
+      serverTime: now,
+      createdAt: now,
+      accessExpiresAt: now + 900_000,
+      refreshExpiresAt: now + 604_800_000,
+      absoluteExpiresAt: now + 2_592_000_000,
+      ...overrides
+    };
+  };
+  const resetSession = () => browserSession.observe(makeSession(), { login: true });
+
   it('keeps the public model-price catalogue available after returning from login', async () => {
     browserSession.stop();
     const catalog = { models: [{ model: 'public-model' }], providers: [] };
@@ -101,7 +117,7 @@ describe('request utils', () => {
       expect(send).toHaveBeenCalledTimes(2);
     } finally {
       send.mockRestore();
-      browserSession.observe(null, { login: true });
+      resetSession();
     }
   });
 
@@ -159,7 +175,7 @@ describe('request utils', () => {
       } finally {
         send.mockRestore();
         refresh.mockRestore();
-        browserSession.observe(null, { login: true });
+        resetSession();
       }
     }
   );
@@ -183,14 +199,15 @@ describe('request utils', () => {
       expect(send).toHaveBeenCalledOnce();
     } finally {
       send.mockRestore();
-      browserSession.observe(null, { login: true });
+      resetSession();
     }
   });
 
   it.each(['before', 'after'] as const)(
-    'ignores a legacy 401 arriving %s a password rekey response installs its Cookie',
+    'ignores an old 401 arriving %s a password rekey response installs its Cookie',
     async (order) => {
-      browserSession.observe(null, { login: true });
+      const initial = makeSession('user:rekey');
+      browserSession.observe(initial, { login: true });
       let failOld!: (reason: unknown) => void;
       let release!: () => void;
       let oldArrived!: () => void;
@@ -216,7 +233,9 @@ describe('request utils', () => {
           return responseSuccess({
             data: { code: 200, data: 'changed' },
             config,
-            headers: { 'x-fastgpt-session': 'null' }
+            headers: {
+              'x-fastgpt-session': JSON.stringify({ ...initial, contextVersion: 2, generation: 2 })
+            }
           } as Parameters<typeof responseSuccess>[0]);
         }
         return { data: { code: 200, data: 'current' } };
@@ -243,7 +262,7 @@ describe('request utils', () => {
         failOld({ code: 401, statusText: 'unAuthorization' });
         await Promise.allSettled([old, changing]);
         send.mockRestore();
-        browserSession.observe(null, { login: true });
+        resetSession();
       }
     }
   );
@@ -274,7 +293,7 @@ describe('request utils', () => {
         expect(send).toHaveBeenCalledOnce();
       } finally {
         send.mockRestore();
-        browserSession.observe(null, { login: true });
+        resetSession();
       }
     }
   );
@@ -334,7 +353,7 @@ describe('request utils', () => {
       release();
       await Promise.allSettled([changing, overlap]);
       send.mockRestore();
-      browserSession.observe(null, { login: true });
+      resetSession();
     }
   });
 
@@ -354,28 +373,15 @@ describe('request utils', () => {
       expect(send).toHaveBeenCalledTimes(2);
     } finally {
       send.mockRestore();
-      browserSession.observe(null, { login: true });
+      resetSession();
     }
   });
 
-  it('rejects before dispatch if login changes while an unknown-session snapshot is being prepared', async () => {
-    browserSession.observe(null, { login: true });
+  it('rejects before dispatch if login changes while a session snapshot is being prepared', async () => {
+    resetSession();
     const snapshot = await browserSession.beforeRequest();
     const prepare = vi.spyOn(browserSession, 'beforeRequest').mockImplementation(async () => {
-      const now = Date.now();
-      browserSession.observe(
-        {
-          sessionId: 'user:new-device',
-          serverTime: now,
-          createdAt: now,
-          accessExpiresAt: now + 900_000,
-          refreshExpiresAt: now + 604_800_000,
-          absoluteExpiresAt: now + 2_592_000_000,
-          generation: 1,
-          contextVersion: 1
-        },
-        { login: true }
-      );
+      browserSession.observe(makeSession('user:new-device'), { login: true });
       return snapshot;
     });
     const send = vi
@@ -389,7 +395,7 @@ describe('request utils', () => {
     } finally {
       prepare.mockRestore();
       send.mockRestore();
-      browserSession.observe(null, { login: true });
+      resetSession();
     }
   });
 
@@ -406,7 +412,7 @@ describe('request utils', () => {
       expect(send).not.toHaveBeenCalled();
     } finally {
       send.mockRestore();
-      browserSession.observe(null, { login: true });
+      resetSession();
     }
   });
 
@@ -424,7 +430,7 @@ describe('request utils', () => {
         expect(send).toHaveBeenCalledOnce();
       } finally {
         send.mockRestore();
-        browserSession.observe(null, { login: true });
+        resetSession();
       }
     }
   );

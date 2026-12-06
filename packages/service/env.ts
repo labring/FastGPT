@@ -219,9 +219,6 @@ export const serviceEnv = createEnv({
     NEXT_PUBLIC_BASE_URL: z.string().default(''),
 
     //==================== 安全配置 ====================
-    AUTH_DUAL_TOKEN_ENABLED: BoolSchema.default(true).meta({
-      description: '为新登录签发 Access / Refresh；关闭时仍兼容读取已签发的双 Token 会话'
-    }),
     AUTH_ACCESS_TTL_SECONDS: IntSchema.min(120)
       .default(900)
       .meta({ description: 'Access 有效秒数，至少覆盖预刷新与幂等窗口（各 60 秒）' }),

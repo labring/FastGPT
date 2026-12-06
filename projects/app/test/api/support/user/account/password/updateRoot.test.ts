@@ -15,9 +15,23 @@ import { delUserAllSession, rekeyUserSession } from '@fastgpt/service/support/us
 
 vi.mock('@fastgpt/service/support/user/session', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
+  const now = Date.now();
   return {
     ...actual,
-    rekeyUserSession: vi.fn().mockResolvedValue({ token: 'rekeyed-session' }),
+    rekeyUserSession: vi.fn().mockResolvedValue({
+      token: 'rekeyed-session',
+      refreshToken: 'rt.rekeyed-session',
+      session: {
+        sessionId: 'current-session',
+        serverTime: now,
+        createdAt: now,
+        accessExpiresAt: now + 900_000,
+        refreshExpiresAt: now + 604_800_000,
+        absoluteExpiresAt: now + 2_592_000_000,
+        generation: 2,
+        contextVersion: 2
+      }
+    }),
     delUserAllSession: vi.fn().mockResolvedValue(undefined)
   };
 });

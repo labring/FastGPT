@@ -15,12 +15,11 @@ import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import {
   SESSION_API_PATH,
-  SESSION_REFRESH_COOKIE_NAME,
   SESSION_SELECTOR_COOKIE_NAME,
   SESSION_CONTEXT_HEADER
 } from '@fastgpt/global/support/user/session/constants';
 import type {
-  IssuedSessionCredentials,
+  SessionCredentials,
   SessionLifecycle
 } from '@fastgpt/global/support/user/session/type';
 import {
@@ -66,7 +65,7 @@ export async function parseHeaderCert({
     const identity = await authUserSession(cookieToken);
     assertSessionContext(req.headers[SESSION_CONTEXT_HEADER], {
       sessionId: identity.sessionId,
-      contextVersion: identity.session?.contextVersion
+      contextVersion: identity.session.contextVersion
     });
     return identity;
   }
@@ -236,8 +235,6 @@ export async function parseHeaderCert({
   };
 }
 
-export const TokenName = 'fastgpt_token';
-
 /** 统一生成登录 Cookie 属性，确保写入与清理行为一致。 */
 const getAuthCookieOptions = () => ({
   path: '/',
@@ -264,59 +261,45 @@ const getExistingSetCookieHeaders = (res: NodeHttpResponse) => {
  */
 export const setCookie = (
   res: NodeHttpResponse,
-  value:
-    | string
-    | (IssuedSessionCredentials & { request?: NodeHttpRequest; selectSession?: boolean })
+  credentials: SessionCredentials & { request?: NodeHttpRequest; selectSession?: boolean }
 ) => {
-  const credentials = typeof value === 'string' ? { token: value } : value;
   const headers = getExistingSetCookieHeaders(res);
   const now = Date.now();
   const refreshPath = getRefreshCookiePath();
-  if (credentials.session && credentials.refreshToken) {
-    const names = getSessionCookieNames(
-      credentials.session.sessionId,
-      credentials.session.contextVersion
-    );
+  const names = getSessionCookieNames(
+    credentials.session.sessionId,
+    credentials.session.contextVersion
+  );
+  headers.push(
+    Cookie.serialize(names.access, credentials.token, {
+      ...getAuthCookieOptions(),
+      maxAge: Math.max(0, Math.ceil((credentials.session.accessExpiresAt - now) / 1000))
+    })
+  );
+  headers.push(
+    Cookie.serialize(names.refresh, credentials.refreshToken, {
+      ...getAuthCookieOptions(),
+      path: refreshPath,
+      maxAge: Math.max(0, Math.ceil((credentials.session.refreshExpiresAt - now) / 1000))
+    })
+  );
+  // 只有明确的新登录可以选择设备。普通刷新、改密和切团队均不能覆盖其他页的新登录定位。
+  if (credentials.selectSession)
     headers.push(
-      Cookie.serialize(names.access, credentials.token, {
+      Cookie.serialize(SESSION_SELECTOR_COOKIE_NAME, credentials.session.sessionId, {
         ...getAuthCookieOptions(),
-        maxAge: Math.max(0, Math.ceil((credentials.session.accessExpiresAt - now) / 1000))
+        maxAge: Math.max(0, Math.ceil((credentials.session.absoluteExpiresAt - now) / 1000))
       })
     );
-    headers.push(
-      Cookie.serialize(names.refresh, credentials.refreshToken, {
-        ...getAuthCookieOptions(),
-        path: refreshPath,
-        maxAge: Math.max(0, Math.ceil((credentials.session.refreshExpiresAt - now) / 1000))
-      })
-    );
-    // 只有明确的新登录可以选择设备。普通刷新、改密和切团队均不能覆盖其他页的新登录定位。
-    if (credentials.selectSession)
-      headers.push(
-        Cookie.serialize(SESSION_SELECTOR_COOKIE_NAME, credentials.session.sessionId, {
-          ...getAuthCookieOptions(),
-          maxAge: Math.max(0, Math.ceil((credentials.session.absoluteExpiresAt - now) / 1000))
-        })
-      );
-  } else {
-    headers.push(
-      Cookie.serialize(TokenName, credentials.token, { ...getAuthCookieOptions(), maxAge: 604800 })
-    );
-    if (credentials.selectSession)
-      headers.push(
-        Cookie.serialize(SESSION_SELECTOR_COOKIE_NAME, '', { ...getAuthCookieOptions(), maxAge: 0 })
-      );
-  }
-  if (credentials.session || credentials.selectSession)
-    headers.push(
-      ...getSupersededSessionCookieHeaders({
-        request: credentials.request,
-        lifecycle: credentials.session,
-        selectSession: credentials.selectSession
-      })
-    );
+  headers.push(
+    ...getSupersededSessionCookieHeaders({
+      request: credentials.request,
+      lifecycle: credentials.session,
+      selectSession: credentials.selectSession
+    })
+  );
   res.setHeader('Set-Cookie', headers);
-  res.setHeader('x-fastgpt-session', JSON.stringify(credentials.session ?? null));
+  res.setHeader('x-fastgpt-session', JSON.stringify(credentials.session));
 };
 
 /**
@@ -329,28 +312,25 @@ const getSupersededSessionCookieHeaders = ({
   selectSession = false
 }: {
   request?: NodeHttpRequest;
-  lifecycle?: SessionLifecycle;
+  lifecycle: SessionLifecycle;
   selectSession?: boolean;
 }) => {
   const cookies = Cookie.parse(request?.headers.cookie ?? '');
   // 显式新登录才可替换 selector；旧 Header 凭证不能清理浏览器已经选择的另一个登录。
   const selected = cookies[SESSION_SELECTOR_COOKIE_NAME];
-  if (!selectSession && selected && selected !== lifecycle?.sessionId) return [];
-  const current = lifecycle
-    ? {
-        ...getSessionCookieNames(lifecycle.sessionId, lifecycle.contextVersion),
-        contextVersion: lifecycle.contextVersion
-      }
-    : undefined;
+  if (!selectSession && selected && selected !== lifecycle.sessionId) return [];
+  const current = {
+    ...getSessionCookieNames(lifecycle.sessionId, lifecycle.contextVersion),
+    contextVersion: lifecycle.contextVersion
+  };
   const groups = new Set<string>();
   // 改密 / 切团队的路径收不到 Refresh，当前上下文的前一组仍须成对清理。
-  if (current && current.contextVersion > 1)
-    groups.add(`${current.tag}_${current.contextVersion - 1}`);
+  if (current.contextVersion > 1) groups.add(`${current.tag}_${current.contextVersion - 1}`);
   for (const name of Object.keys(cookies)) {
     const match = /^fastgpt_(?:access|refresh)_([a-f0-9]{32})_([1-9]\d*)$/.exec(name);
     if (!match) continue;
     // 同设备只删除更早的安全上下文；其他标签都已被当前 selector 替换。
-    if (current && match[1] === current.tag && Number(match[2]) >= current.contextVersion) continue;
+    if (match[1] === current.tag && Number(match[2]) >= current.contextVersion) continue;
     groups.add(`${match[1]}_${match[2]}`);
   }
   return [...groups].flatMap((group) =>
@@ -369,7 +349,7 @@ export const clearSupersededSessionCookies = (
   res: NodeHttpResponse,
   props: {
     request: NodeHttpRequest;
-    lifecycle?: SessionLifecycle;
+    lifecycle: SessionLifecycle;
   }
 ) => {
   const expired = getSupersededSessionCookieHeaders(props);
@@ -382,21 +362,22 @@ export const clearSupersededSessionCookies = (
  * 已删除的 Redis 会话不会因迟到刷新回包复活；不删除固定定位名，避免旧退出回包清掉其他页的新登录。
  */
 export const clearCookie = (res: NodeHttpResponse, req?: NodeHttpRequest) => {
-  const names = new Set([TokenName, SESSION_REFRESH_COOKIE_NAME]);
+  const groups = new Set<string>();
   for (const name of Object.keys(Cookie.parse(req?.headers.cookie ?? ''))) {
-    if (/^fastgpt_(access|refresh)_[a-f0-9]{32}_[1-9]\d*$/.test(name)) names.add(name);
+    const match = /^fastgpt_(?:access|refresh)_([a-f0-9]{32}_[1-9]\d*)$/.exec(name);
+    if (match) groups.add(match[1]);
   }
+  if (!groups.size) return;
   res.setHeader('Set-Cookie', [
     ...getExistingSetCookieHeaders(res),
-    ...Array.from(names, (name) =>
-      Cookie.serialize(name, '', {
-        ...getAuthCookieOptions(),
-        path:
-          name === SESSION_REFRESH_COOKIE_NAME || name.startsWith('fastgpt_refresh_')
-            ? getRefreshCookiePath()
-            : '/',
-        maxAge: 0
-      })
+    ...[...groups].flatMap((group) =>
+      ['access', 'refresh'].map((kind) =>
+        Cookie.serialize(`fastgpt_${kind}_${group}`, '', {
+          ...getAuthCookieOptions(),
+          path: kind === 'refresh' ? getRefreshCookiePath() : '/',
+          maxAge: 0
+        })
+      )
     )
   ]);
 };

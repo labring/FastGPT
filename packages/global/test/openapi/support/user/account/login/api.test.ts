@@ -212,7 +212,17 @@ describe('user account OpenAPI contracts', () => {
           },
           permission: {}
         },
-        token: longToken
+        token: longToken,
+        session: {
+          sessionId: `${objectId}:device`,
+          serverTime: 1762752000000,
+          createdAt: 1762752000000,
+          accessExpiresAt: 1762752900000,
+          refreshExpiresAt: 1763356800000,
+          absoluteExpiresAt: 1765344000000,
+          generation: 1,
+          contextVersion: 1
+        }
       }).token
     ).toBe(longToken);
   });
@@ -313,7 +323,17 @@ describe('user account OpenAPI contracts', () => {
       expect(OpenAPIUserSchema.parse(userDetails).team.memberName).toBe(expected);
       const { user } = LoginSuccessResponseSchema.parse({
         user: userDetails,
-        token: 'login-token'
+        token: 'login-token',
+        session: {
+          sessionId: `${objectId}:device`,
+          serverTime: 1762752000000,
+          createdAt: 1762752000000,
+          accessExpiresAt: 1762752900000,
+          refreshExpiresAt: 1763356800000,
+          absoluteExpiresAt: 1765344000000,
+          generation: 1,
+          contextVersion: 1
+        }
       });
       expect(user.team.memberName).toBe(expected);
       expect(user.team.isSetMemberName).toBe(false);

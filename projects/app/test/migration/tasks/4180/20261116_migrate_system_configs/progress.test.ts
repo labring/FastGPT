@@ -447,7 +447,24 @@ describe('system configuration migration with the real runner', () => {
       ).resolves.toEqual({ code: expect.any(String) });
       const setHeader = vi.fn();
       const getHeader = vi.fn();
-      Reflect.apply(setCookie, undefined, [{ getHeader, setHeader }, 'test-session']);
+      const now = Date.now();
+      Reflect.apply(setCookie, undefined, [
+        { getHeader, setHeader },
+        {
+          token: `at.user:test.1.1.${'a'.repeat(43)}`,
+          refreshToken: `rt.user:test.1.1.${'b'.repeat(43)}`,
+          session: {
+            sessionId: 'user:test',
+            serverTime: now,
+            createdAt: now,
+            accessExpiresAt: now + 900_000,
+            refreshExpiresAt: now + 604_800_000,
+            absoluteExpiresAt: now + 2_592_000_000,
+            generation: 1,
+            contextVersion: 1
+          }
+        }
+      ]);
       expect(setHeader).toHaveBeenCalledWith(
         'Set-Cookie',
         expect.arrayContaining([expect.stringContaining('HttpOnly')])

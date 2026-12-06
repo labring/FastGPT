@@ -51,7 +51,7 @@ related: []
 | C4 | API / Cookie；本轮用户 | 真实 HTTP 登录、刷新、Access 缺失后的恢复及 Refresh-only 退出；校验双认证 Cookie 和公开定位 Cookie 属性、CSRF、方法限制、错误分类和无缓存；延迟旧认证错误响应。 |
 | C5 | UI / 请求恢复；浏览器双页面 | 操作登录页进入认证页面；将 AT 调至阈值内，发并发业务请求；恢复前台、重载、断网再恢复；验证页内请求合并、跨标签幂等、取消、有限重试及 SSE 握手和输出后行为。 |
 | C6 | Pro / CLI；本轮凭证 | Pro 登录和切团队经过 App 代理，验证多 Set-Cookie；CLI 登录、续约、并发进程、切团队、退出及凭据脱敏和持久化。 |
-| C7 | 兼容 / 权限边界；隔离旧会话与 API Key | 旧 Session 按原期限调用；验证新旧会话混合计数和全部撤销；使用 RT 访问业务、AT 调刷新、公开 sessionId 冒充凭证；API Key 与 rootkey 路径对照。 |
+| C7 | 权限边界；旧 Token 拒绝与 API Key 对照 | 提交旧 `fastgpt_token` Cookie、旧单 Token Header 与裸 `sessionId`；使用 RT 访问业务、AT 调刷新；验证 API Key 与 rootkey 路径对照。 |
 
 ## 预期结果
 
@@ -63,4 +63,4 @@ related: []
 | C4 | 登录写入独立双认证 Cookie 和公开定位；Refresh 只用于指定会话接口，Access 失效不清新 Cookie；刷新未被 Access 鉴权拦住；非法来源和方法拒绝；网络 / Redis 故障不冒充凭证失效。 | 实际 HTTP 状态 / code / statusText、脱敏 Set-Cookie 属性和业务响应。 |
 | C5 | 阈值内先刷新再发业务；同页共享刷新，跨标签不加锁仍一致；旧响应不误退出；原请求最多重试一次，取消后不发送；SSE 输出后不重提生成或扣费。 | 浏览器请求时序、页面观察、请求计数与实际生成 / 持久化副作用。 |
 | C6 | Pro 代理完整转发两条 Cookie；CLI 安全保存并更新凭证对，可刷新会话不被本地旧过期检查拦截；并发更新不丢凭据，退出后均失效。 | 实际 Pro HTTP、CLI 命令结果和脱敏存储观察。 |
-| C7 | 旧登录不被自动提升为长期 RT；混合计数 / 撤销正确；凭证用途互斥，知道 ID 不能认证；API Key / rootkey 原有认证语义不变。 | 真实兼容调用、设备精确集合及拒绝响应。 |
+| C7 | 旧单 Token Cookie / Header 均被拒绝；凭证用途互斥，知道 ID 不能认证；API Key / rootkey 原有认证语义不变。 | 真实拒绝响应与 API Key / rootkey 鉴权结果。 |

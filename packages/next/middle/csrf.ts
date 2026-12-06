@@ -21,20 +21,14 @@ const getHeader = (headers: RequestHeaders, name: string) => {
   return Array.isArray(value) ? value.join(',') : value;
 };
 
-const hasCookie = (cookie: string | undefined, name: string) =>
-  cookie?.split(';').some((item) => item.trim().startsWith(`${name}=`)) ?? false;
-
 /** 判断登录 Cookie 请求是否需要 Web 请求标记。 */
 export const shouldValidateWebRequest = (req: WebRequest) => {
   const cookie = getHeader(req.headers, 'cookie');
   // 退出后保留的公开定位没有认证能力，不能让匿名 API 被误判为 Cookie 登录请求。
   return (
-    hasCookie(cookie, 'fastgpt_token') ||
-    hasCookie(cookie, 'fastgpt_refresh_token') ||
-    (cookie
+    cookie
       ?.split(';')
-      .some((item) => /^fastgpt_(access|refresh)_[a-f0-9]{32}_[1-9]\d*=/.test(item.trim())) ??
-      false)
+      .some((item) => /^fastgpt_(access|refresh)_[a-f0-9]{32}_[1-9]\d*=/.test(item.trim())) ?? false
   );
 };
 

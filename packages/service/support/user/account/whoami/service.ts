@@ -1,4 +1,3 @@
-import { SESSION_TTL_SECONDS } from '@fastgpt/dal/redis/caches';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import type { WhoamiResponseType } from '@fastgpt/global/openapi/support/user/account/whoami/api';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
@@ -16,7 +15,7 @@ import { getAppByApiKey } from '../../../openapi/auth';
 import { resolveApiKeyScope } from '../../../openapi/utils';
 import type { AuthResponseType } from '../../../permission/type';
 import { MongoUser } from '../../schema';
-import { authUserSession } from '../../session';
+import { sessionTokenCache, userSessionTokenService } from '../../session';
 import { getTmbInfoByTmbId } from '../../team/controller';
 import { MongoTeamMember } from '../../team/teamMemberSchema';
 import { MongoTeam } from '../../team/teamSchema';
@@ -65,28 +64,23 @@ export async function getWhoamiDetail({
   };
 
   if (certificate.authType === AuthUserTypeEnum.token) {
-    // 1. 解析会话生命周期时间；优先复用 parseHeaderCert 已读取的 createdAt，避免重复访问 Redis。
-    const createdAt = await (async () => {
-      if (certificate.sessionCreatedAt !== undefined) {
-        return certificate.sessionCreatedAt;
+    // 1. 解析会话生命周期；优先复用 parseHeaderCert 已附带的生命周期，缺省时按 sessionId 从 Redis 补查。
+    const lifecycle = await (async () => {
+      if (certificate.session) {
+        return certificate.session;
       }
       if (!certificate.sessionId) {
         return undefined;
       }
-      try {
-        const session = await authUserSession(certificate.sessionId);
-        return session.createdAt;
-      } catch {
-        return undefined;
-      }
+      const data = await sessionTokenCache.get(certificate.sessionId).catch(() => undefined);
+      return data ? userSessionTokenService.lifecycle(certificate.sessionId, data) : undefined;
     })();
 
-    if (createdAt === undefined) {
+    if (!lifecycle) {
       return Promise.reject(ERROR_ENUM.unAuthorization);
     }
 
-    const expiresAt =
-      certificate.session?.refreshExpiresAt ?? createdAt + SESSION_TTL_SECONDS * 1000;
+    const expiresAt = lifecycle.refreshExpiresAt;
 
     // 2. 严格校验当前会话绑定的用户与团队成员，不使用 getUserFallbackTeam 静默切换团队。
     const [user, tmb] = await Promise.all([
@@ -124,8 +118,7 @@ export async function getWhoamiDetail({
       },
       isRoot: certificate.isRoot,
       session: {
-        ...certificate.session,
-        createdAt,
+        ...lifecycle,
         expiresAt
       }
     };

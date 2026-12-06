@@ -55,14 +55,10 @@ export const WhoamiTeamSchema = z.object({
 });
 export type WhoamiTeamType = z.infer<typeof WhoamiTeamSchema>;
 
-export const WhoamiSessionSchema = SessionLifecycleSchema.partial().extend({
-  createdAt: z.number().int().nonnegative().meta({
-    example: 1762752000000,
-    description: '会话创建时间戳（毫秒）'
-  }),
+export const WhoamiSessionSchema = SessionLifecycleSchema.extend({
   expiresAt: z.number().int().nonnegative().meta({
     example: 1763356800000,
-    description: '当前会话可续约截止时间（毫秒）；旧登录按原 7 天期限'
+    description: '当前会话可续约截止时间（毫秒）'
   })
 });
 export type WhoamiSessionType = z.infer<typeof WhoamiSessionSchema>;
