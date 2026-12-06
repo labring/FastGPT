@@ -9,6 +9,7 @@ import {
 import { UserSessionTokenService } from './session/service';
 import type {
   SessionCredentials,
+  SessionDeviceInfo,
   SessionLifecycle
 } from '@fastgpt/global/support/user/session/type';
 
@@ -72,20 +73,23 @@ export const createUserSession = async ({
   teamId,
   tmbId,
   isRoot,
-  ip
+  ip,
+  device
 }: {
   userId: string;
   teamId: string;
   tmbId: string;
   isRoot: boolean;
   ip?: string | null;
+  device?: SessionDeviceInfo;
 }): Promise<SessionCredentials> => {
   const credentials = await userSessionTokenService.create({
     userId: String(userId),
     teamId: String(teamId),
     tmbId: String(tmbId),
     isRoot,
-    ip
+    ip,
+    ...(device ? { device } : {})
   });
   void delRedundantSession(userId);
   return credentials;

@@ -4,6 +4,7 @@ import {
 } from '@test/utils/instanceConfigSnapshot';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
+import { parseSessionDeviceInfo } from '@fastgpt/service/support/user/session/device';
 
 // 重新加载模块时保留完整测试快照；会话限制只由配置值驱动。
 (global as any).systemInstanceConfig = createDefaultInstanceConfig();
@@ -147,5 +148,85 @@ describe('user session service', () => {
     await expect(
       createUserSession({ userId: 'user-1', teamId: 'team-1', tmbId: 'tmb-1', isRoot: false })
     ).rejects.toBe(error);
+  });
+
+  it('parses structured CLI, browser, API, and fallback device info from request headers', () => {
+    expect(
+      parseSessionDeviceInfo({
+        headers: {
+          'x-fastgpt-client': 'fastgpt-cli/0.1.0-beta.7 (darwin-arm64; node/v22.23.2)',
+          'user-agent': 'undici'
+        }
+      } as any)
+    ).toEqual({
+      clientType: 'cli',
+      clientName: 'FastGPT CLI',
+      clientVersion: '0.1.0-beta.7',
+      os: 'macOS',
+      arch: 'arm64',
+      runtime: 'node/v22.23.2',
+      deviceKind: 'cli'
+    });
+
+    expect(
+      parseSessionDeviceInfo({
+        headers: {
+          'user-agent':
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+        }
+      } as any)
+    ).toEqual({
+      clientType: 'browser',
+      clientName: 'Chrome',
+      clientVersion: '131.0.0.0',
+      os: 'macOS',
+      deviceKind: 'desktop'
+    });
+
+    expect(
+      parseSessionDeviceInfo({
+        headers: {
+          'user-agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.2903.51'
+        }
+      } as any)
+    ).toEqual({
+      clientType: 'browser',
+      clientName: 'Edge',
+      clientVersion: '131.0.2903.51',
+      os: 'Windows',
+      deviceKind: 'desktop'
+    });
+
+    expect(
+      parseSessionDeviceInfo({
+        headers: {
+          'user-agent':
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1'
+        }
+      } as any)
+    ).toEqual({
+      clientType: 'browser',
+      clientName: 'Safari',
+      clientVersion: '18.1',
+      os: 'iOS',
+      deviceKind: 'mobile'
+    });
+
+    expect(
+      parseSessionDeviceInfo({
+        headers: { 'user-agent': 'curl/8.7.1' }
+      } as any)
+    ).toEqual({
+      clientType: 'api',
+      clientName: 'curl',
+      clientVersion: '8.7.1',
+      deviceKind: 'unknown'
+    });
+
+    expect(parseSessionDeviceInfo({ headers: {} } as any)).toEqual({
+      clientType: 'unknown',
+      deviceKind: 'unknown'
+    });
   });
 });

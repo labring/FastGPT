@@ -1,5 +1,47 @@
 import { z } from 'zod';
 
+export const SessionClientTypeEnum = z.enum(['browser', 'cli', 'api', 'unknown']);
+export type SessionClientType = z.infer<typeof SessionClientTypeEnum>;
+
+export const SessionDeviceKindEnum = z.enum(['desktop', 'mobile', 'tablet', 'cli', 'unknown']);
+export type SessionDeviceKind = z.infer<typeof SessionDeviceKindEnum>;
+
+/** 结构化的会话签发设备与客户端信息，供后续活跃设备列表展示。 */
+export const SessionDeviceInfoSchema = z.object({
+  clientType: SessionClientTypeEnum.meta({
+    description: '签发来源类型：browser / cli / api / unknown'
+  }),
+  clientName: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .meta({ description: '浏览器或客户端名称，如 Chrome / Safari / FastGPT CLI' }),
+  clientVersion: z.string().min(1).max(32).optional().meta({ description: '浏览器或客户端版本号' }),
+  os: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .meta({ description: '操作系统，如 macOS / Windows / Linux / iOS / Android' }),
+  arch: z
+    .string()
+    .min(1)
+    .max(32)
+    .optional()
+    .meta({ description: 'CPU 架构（主要供 CLI 展示，如 arm64 / x64）' }),
+  runtime: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .meta({ description: '运行环境（主要供 CLI 展示，如 node/v22.23.2 / bun/1.2）' }),
+  deviceKind: SessionDeviceKindEnum.meta({
+    description: '设备形态：desktop / mobile / tablet / cli / unknown'
+  })
+});
+export type SessionDeviceInfo = z.infer<typeof SessionDeviceInfoSchema>;
+
 /** 可公开的会话时间与上下文；不包含任何 Token 或摘要。 */
 export const SessionLifecycleSchema = z.object({
   sessionId: z.string().min(1).meta({ description: '稳定的设备会话 ID，不能作为认证凭证' }),

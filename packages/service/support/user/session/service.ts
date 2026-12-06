@@ -151,7 +151,9 @@ export class UserSessionTokenService {
   }
 
   /** 创建新的设备登录。调用层完成账户验证后才能调用，随机 ID 从不复用。 */
-  async create(identity: Pick<SessionTokenData, 'userId' | 'teamId' | 'tmbId' | 'isRoot' | 'ip'>) {
+  async create(
+    identity: Pick<SessionTokenData, 'userId' | 'teamId' | 'tmbId' | 'isRoot' | 'ip' | 'device'>
+  ) {
     const now = this.now();
     const sessionId = `${identity.userId}:${randomBytes(24).toString('base64url')}`;
     const absoluteExpiresAt = now + this.policy.absoluteTtlSeconds * 1000;

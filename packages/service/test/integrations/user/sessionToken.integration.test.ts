@@ -52,18 +52,31 @@ describe('user session credentials against real Redis', () => {
   );
 
   it('authenticates only Access and refreshes into the same device without extending the absolute cap', async () => {
+    const device = {
+      clientType: 'cli' as const,
+      clientName: 'FastGPT CLI',
+      clientVersion: '0.1.0-beta.7',
+      os: 'macOS',
+      arch: 'arm64',
+      runtime: 'node/v22.23.2',
+      deviceKind: 'cli' as const
+    };
     const initial = await service.create({
       userId,
       teamId: 'team-1',
       tmbId: 'tmb-1',
-      isRoot: true
+      isRoot: true,
+      ip: '203.0.113.10',
+      device
     });
     expect(initial.token).not.toBe(initial.refreshToken);
     expect(initial.session.accessExpiresAt - now).toBe(900_000);
     expect(initial.session.refreshExpiresAt - now).toBe(604_800_000);
     await expect(service.auth(initial.token)).resolves.toMatchObject({
       sessionId: initial.session.sessionId,
-      isRoot: true
+      isRoot: true,
+      ip: '203.0.113.10',
+      device
     });
     await expect(service.auth(initial.refreshToken)).rejects.toThrow(SessionErrEnum.accessInvalid);
     await expect(service.auth(initial.session.sessionId)).rejects.toThrow(
@@ -83,7 +96,11 @@ describe('user session credentials against real Redis', () => {
       generation: 2
     });
     expect(renewed.credentials!.session.refreshExpiresAt).toBe(now + 604_800_000);
-    await expect(service.auth(renewed.credentials!.token)).resolves.toMatchObject({ isRoot: true });
+    await expect(service.auth(renewed.credentials!.token)).resolves.toMatchObject({
+      isRoot: true,
+      ip: '203.0.113.10',
+      device
+    });
     expect(
       (await cache.listByUser(userId)).filter((row) => row.sessionId === initial.session.sessionId)
     ).toHaveLength(1);
