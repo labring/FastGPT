@@ -14,9 +14,12 @@ import {
 const { S3BaseBucket } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/buckets/base')
 >('@fastgpt/service/common/s3/buckets/base');
-const { clearExpiredMinioFiles, flushS3TtlRecords } = await vi.importActual<
+const { clearExpiredMinioFiles } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/lifecycle/cleanup')
 >('@fastgpt/service/common/s3/lifecycle/cleanup');
+const { flushS3TtlRecords } = await vi.importActual<
+  typeof import('@fastgpt/service/common/s3/lifecycle/dispatcher')
+>('@fastgpt/service/common/s3/lifecycle/dispatcher');
 
 const bucketName = 'fastgpt-private';
 const fileKey = 'dataset/team-1/expired-file.bin';

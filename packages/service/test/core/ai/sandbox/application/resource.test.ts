@@ -86,9 +86,7 @@ vi.mock(
 
 vi.mock('@fastgpt/service/common/s3/sources/sandbox', () => ({
   buildSandboxArchiveObjectKey: (sandboxId: string, generation: string) =>
-    `sandbox/${sandboxId}/${generation}.tar.zst`,
-  getSandboxArchivePrefix: (sandboxId: string) =>
-    `sandbox/archive-v2/${encodeURIComponent(sandboxId)}/`
+    `sandbox/${sandboxId}/${generation}.tar.zst`
 }));
 
 vi.mock('@fastgpt/service/common/s3/utils', async (importOriginal) => {

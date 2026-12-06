@@ -1,5 +1,5 @@
 import {
-  getSandboxArchivePrefix,
+  SANDBOX_ARCHIVE_PREFIX,
   type S3SandboxSource
 } from '@fastgpt/service/common/s3/sources/sandbox';
 import { deleteSandboxResource } from '@fastgpt/service/core/ai/sandbox/application/resource';
@@ -29,7 +29,9 @@ export const cleanupAppSandbox = async (
     await MongoSandboxInstance.deleteOne({ _id: doc._id }).catch(() => undefined);
   }
   await s3Sandbox.client
-    .deleteObjectsByPrefix({ prefix: getSandboxArchivePrefix(query.sandboxId) })
+    .deleteObjectsByPrefix({
+      prefix: `${SANDBOX_ARCHIVE_PREFIX}/${encodeURIComponent(query.sandboxId)}/`
+    })
     .catch(() => undefined);
   await MongoApp.deleteOne({ _id: query.sourceId }).catch(() => undefined);
 };

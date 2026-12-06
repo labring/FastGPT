@@ -145,7 +145,7 @@ export const resolveS3TtlTx = ({
   if (session !== undefined && tx !== undefined) {
     const txClientSession = bridgeDbSessionToClientSession(tx, 'main');
     if (txClientSession !== session) {
-      throw new DbConfigurationError('Conflicting session and tx passed to removeS3TTL');
+      throw new DbConfigurationError('Conflicting session and tx passed to S3 TTL operation');
     }
     return tx;
   }

@@ -20,6 +20,27 @@ export const createLazySiteAvatarKeysLoader = () => {
 };
 
 /**
+ * 过滤掉当前仍被站点配置引用的头像 key，避免延迟或并发删除误删在线站点资源。
+ * 返回 `undefined` 表示站点配置暂不可用，调用方应保留记录延后重试。
+ */
+async function filterUnreferencedKeys(
+  bucketName: string,
+  keys: readonly string[],
+  getSiteAvatarKeys: () => Promise<Set<string> | undefined>
+): Promise<string[] | undefined> {
+  if (!keys.some((item) => isSiteAvatarObject(bucketName, item))) {
+    return [...keys];
+  }
+  const currentAvatarKeys = await getSiteAvatarKeys();
+  if (currentAvatarKeys === undefined) {
+    return undefined;
+  }
+  return keys.filter(
+    (item) => !isSiteAvatarObject(bucketName, item) || !currentAvatarKeys.has(item)
+  );
+}
+
+/**
  * 分发单条已到期的 S3 TTL Outbox 记录（本模块不引入 cron 调度器，供即时冲刷与定时清理共用）：
  * - Multipart 记录先 Abort 远端分片；
  * - minioKey / keys / prefixKey 统一投递 BullMQ 删除队列（单次投递成功后再按 _id 删除记录）；
@@ -42,13 +63,9 @@ export async function dispatchS3TtlRecord(
       throw new Error('Invalid Multipart TTL record: uploadId is missing');
     }
     if (!bucket) {
-      logger.warn('S3 bucket not found for expired multipart file', {
+      logger.warn('Deferred expired multipart S3 cleanup because bucket is unavailable', {
         bucketName,
         key: file.minioKey
-      });
-      logger.info('Deferred expired S3 cleanup because bucket is unavailable', {
-        key: file.minioKey,
-        bucketName
       });
       return 'deferred';
     }
@@ -70,36 +87,32 @@ export async function dispatchS3TtlRecord(
   }
 
   if (!bucket) {
-    logger.warn('S3 bucket not found for expired file', {
+    // 存储尚未初始化时保留记录，不能把未成功投递的对象当作已回收。
+    logger.warn('Deferred expired S3 cleanup because bucket is unavailable', {
       bucketName,
       key: file.minioKey,
       keysCount: file.keys?.length,
       prefixKey: file.prefixKey
     });
-    // 存储尚未初始化时保留记录，不能把未成功投递的对象当作已回收。
-    logger.info('Deferred expired S3 cleanup because bucket is unavailable', {
-      key: file.minioKey,
-      keysCount: file.keys?.length,
-      prefixKey: file.prefixKey,
-      bucketName
-    });
     return 'deferred';
   }
 
   if (file.minioKey) {
-    if (isSiteAvatarObject(bucketName, file.minioKey)) {
-      const currentAvatarKeys = await getSiteAvatarKeys();
-      if (currentAvatarKeys === undefined) {
-        logger.warn('Deferred avatar TTL cleanup because current site config is unavailable', {
-          key: file.minioKey
-        });
-        return 'deferred';
-      }
-      if (currentAvatarKeys.has(file.minioKey)) {
-        await injectRepo(S3TtlRepoToken).deleteById({ id: file._id });
-        logger.info('Kept referenced avatar and removed its TTL', { key: file.minioKey });
-        return 'skipped';
-      }
+    const keysToDelete = await filterUnreferencedKeys(
+      bucketName,
+      [file.minioKey],
+      getSiteAvatarKeys
+    );
+    if (keysToDelete === undefined) {
+      logger.warn('Deferred avatar TTL cleanup because current site config is unavailable', {
+        key: file.minioKey
+      });
+      return 'deferred';
+    }
+    if (keysToDelete.length === 0) {
+      await injectRepo(S3TtlRepoToken).deleteById({ id: file._id });
+      logger.info('Kept referenced avatar and removed its TTL', { key: file.minioKey });
+      return 'skipped';
     }
 
     await addS3DelJob({ bucketName, key: file.minioKey });
@@ -113,23 +126,16 @@ export async function dispatchS3TtlRecord(
   }
 
   if (file.keys && file.keys.length > 0) {
-    let keysToDelete = file.keys;
-    if (keysToDelete.some((item) => isSiteAvatarObject(bucketName, item))) {
-      const currentAvatarKeys = await getSiteAvatarKeys();
-      if (currentAvatarKeys === undefined) {
-        logger.warn(
-          'Deferred batch avatar TTL cleanup because current site config is unavailable',
-          { count: keysToDelete.length }
-        );
-        return 'deferred';
-      }
-      keysToDelete = keysToDelete.filter(
-        (item) => !isSiteAvatarObject(bucketName, item) || !currentAvatarKeys.has(item)
-      );
-      if (keysToDelete.length === 0) {
-        await injectRepo(S3TtlRepoToken).deleteById({ id: file._id });
-        return 'skipped';
-      }
+    const keysToDelete = await filterUnreferencedKeys(bucketName, file.keys, getSiteAvatarKeys);
+    if (keysToDelete === undefined) {
+      logger.warn('Deferred batch avatar TTL cleanup because current site config is unavailable', {
+        count: file.keys.length
+      });
+      return 'deferred';
+    }
+    if (keysToDelete.length === 0) {
+      await injectRepo(S3TtlRepoToken).deleteById({ id: file._id });
+      return 'skipped';
     }
 
     await addS3DelJob({ bucketName, keys: keysToDelete, dedupeId: file._id });

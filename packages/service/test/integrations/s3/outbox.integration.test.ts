@@ -14,9 +14,12 @@ import { removeS3TTL, scheduleS3Deletion } from '@fastgpt/service/common/s3/util
 const { S3BaseBucket } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/buckets/base')
 >('@fastgpt/service/common/s3/buckets/base');
-const { clearExpiredMinioFiles, flushS3TtlRecords } = await vi.importActual<
+const { clearExpiredMinioFiles } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/lifecycle/cleanup')
 >('@fastgpt/service/common/s3/lifecycle/cleanup');
+const { flushS3TtlRecords } = await vi.importActual<
+  typeof import('@fastgpt/service/common/s3/lifecycle/dispatcher')
+>('@fastgpt/service/common/s3/lifecycle/dispatcher');
 const { executeS3DeleteJob } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/queue/delete')
 >('@fastgpt/service/common/s3/queue/delete');

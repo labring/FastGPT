@@ -246,7 +246,7 @@ export class S3BaseBucket {
     }
 
     if (ownedObject) {
-      const record = await injectRepo(S3TtlRepoToken).create({
+      const record = await injectRepo(S3TtlRepoToken).expireNowUpsert({
         minioKey: key,
         bucketName: this.bucketName,
         expiredTime: new Date()

@@ -5,13 +5,7 @@ import { getLogger, LogCategories } from '../../logger';
 import { setCron } from '../../system/cron';
 import { checkTimerLock } from '../../system/timerLock/utils';
 import { TimerIdEnum } from '../../system/timerLock/constants';
-import {
-  createLazySiteAvatarKeysLoader,
-  dispatchS3TtlRecord,
-  flushS3TtlRecords
-} from './dispatcher';
-
-export { flushS3TtlRecords };
+import { createLazySiteAvatarKeysLoader, dispatchS3TtlRecord } from './dispatcher';
 
 const logger = getLogger(LogCategories.INFRA.S3);
 

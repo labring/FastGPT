@@ -9,7 +9,7 @@ import { buffer } from 'node:stream/consumers';
 import zlib from 'node:zlib';
 import { createTarZstStream, type TarEntry } from '@fastgpt/service/common/file/tarZst';
 import {
-  getSandboxArchivePrefix,
+  SANDBOX_ARCHIVE_PREFIX,
   SANDBOX_ARCHIVE_PREFIX,
   S3SandboxSource
 } from '@fastgpt/service/common/s3/sources/sandbox';
@@ -251,7 +251,9 @@ describe
       }
       for (const sandboxId of createdSandboxIds.splice(0)) {
         await s3Sandbox.client
-          .deleteObjectsByPrefix({ prefix: getSandboxArchivePrefix(sandboxId) })
+          .deleteObjectsByPrefix({
+            prefix: `${SANDBOX_ARCHIVE_PREFIX}/${encodeURIComponent(sandboxId)}/`
+          })
           .catch(() => undefined);
       }
       for (const key of createdS3SandboxKeys.splice(0)) {

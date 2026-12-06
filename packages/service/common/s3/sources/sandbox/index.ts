@@ -19,25 +19,6 @@ export const SANDBOX_ARCHIVE_UPLOAD_TTL_HOURS = 2;
 export const buildSandboxArchiveObjectKey = (sandboxId: string, generation: string): string =>
   `${SANDBOX_ARCHIVE_PREFIX}/${encodeURIComponent(sandboxId)}/${generation}.tar.zst`;
 
-/**
- * 构造并校验指定逻辑沙盒的 `sandbox/archive-v2/<sandboxId>/` 归档前缀。
- *
- * 严格限定在新前缀下且拒绝空值/路径穿越，严禁触及 4.17.x 旧前缀 `sandbox/archive/`。
- */
-export const getSandboxArchivePrefix = (sandboxId: string): string => {
-  const normalizedSandboxId = sandboxId.trim();
-  if (
-    !normalizedSandboxId ||
-    normalizedSandboxId === '.' ||
-    normalizedSandboxId === '..' ||
-    normalizedSandboxId.includes('/') ||
-    normalizedSandboxId.includes('\\')
-  ) {
-    throw new Error(`Invalid sandboxId for archive prefix: ${sandboxId}`);
-  }
-  return `${SANDBOX_ARCHIVE_PREFIX}/${encodeURIComponent(normalizedSandboxId)}/`;
-};
-
 export class S3SandboxSource extends S3PrivateBucket {
   /**
    * 流式上传 `.tar.zst` Workspace 归档。

@@ -6,7 +6,6 @@ vi.unmock('@fastgpt/service/common/s3/buckets/private');
 
 import {
   buildSandboxArchiveObjectKey,
-  getSandboxArchivePrefix,
   LEGACY_SANDBOX_ARCHIVE_PREFIX,
   SANDBOX_ARCHIVE_PREFIX,
   S3SandboxSource
@@ -156,7 +155,7 @@ describe('S3SandboxSource .tar.zst archive helpers', () => {
     expect(source.client.completeMultipartUpload).not.toHaveBeenCalled();
   });
 
-  it('downloads archive stream and builds validated v2 prefix without touching legacy sandbox/archive/', async () => {
+  it('downloads archive stream and deletes archive object via deprecated migration helper', async () => {
     const source = createMockSource();
 
     const stream = await S3SandboxSource.prototype.downloadArchiveStream.call(source, {
@@ -169,17 +168,5 @@ describe('S3SandboxSource .tar.zst archive helpers', () => {
       key: 'sandbox/archive-v2/sb-1/gen1.tar.zst'
     });
     expect(source.removeObject).toHaveBeenCalledWith('sandbox/archive-v2/sb-1/gen1.tar.zst');
-
-    expect(getSandboxArchivePrefix('sb:1')).toBe('sandbox/archive-v2/sb%3A1/');
-  });
-
-  it('rejects invalid sandboxId values for archive prefix without calling S3', () => {
-    const invalidIds = ['', '   ', '.', '..', 'sb/1', 'sb\\1'];
-
-    for (const invalidId of invalidIds) {
-      expect(() => getSandboxArchivePrefix(invalidId)).toThrow(
-        'Invalid sandboxId for archive prefix'
-      );
-    }
   });
 });
