@@ -241,13 +241,21 @@ export const queryExtension = async ({
     }
 
     // Intercept the content of [] and retain []
-    const jsonStr = answer
-      .substring(start, end + 1)
-      .replace(/(\\n|\\)/g, '')
-      .replace(/  /g, '');
+    const jsonStr = answer.substring(start, end + 1);
+    /**
+     * 合法 JSON 原样解析，保留检索词中的转义引号、反斜杠和连续空格。
+     * 解析失败时（如模型把整段引号转义成 [\"a\"]），沿用旧的清理方式去掉转义符和连续空格后再解析。
+     */
+    const parseQueries = () => {
+      try {
+        return json5.parse(jsonStr);
+      } catch {
+        return json5.parse(jsonStr.replace(/(\\n|\\)/g, '').replace(/  /g, ''));
+      }
+    };
 
     try {
-      let queries = json5.parse(jsonStr) as string[];
+      let queries = parseQueries() as string[];
 
       if (!Array.isArray(queries) || queries.length === 0) {
         return {
