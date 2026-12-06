@@ -241,16 +241,19 @@ FASTGPT_LOCAL_COMPOSE_PATH=./docker-compose.yml bash install.sh
 
 If Agent/Skill Sandbox is enabled, also replace the sandbox-related images in the Compose file and update **Default Container Image** under **Admin → Subservices → Agent Sandbox** (or `AGENT_SANDBOX_OPENSANDBOX_IMAGE` on V4.17.x and earlier) so OpenSandbox pulls the matching image. See [OpenSandbox Configuration](/en/self-host/config/sandbox/opensandbox) for details.
 
-### 2. Modify Environment Variables
+### 2. Configure Access URLs and Key Settings
 
-You must set `FE_DOMAIN` in `fastgpt-app` to the complete external URL accessible to client browsers, such as `https://fastgpt.example.com`. It includes a scheme, host, and optional port.
+You must configure the complete public or LAN URL that client browsers use to reach FastGPT, including the scheme, host, and optional port (for example, `https://fastgpt.example.com`):
+
+- **V4.18.0 and later**: For a fresh empty-database start, prefill `site.publicUrl` under `configs.fastgpt-default-config` in `docker-compose.yml` (mounted at `/app/projects/app/defaultConfig.json` and imported once during initial setup). After startup, maintain it under **Admin → System settings → Core settings → Main Site URL**.
+- **V4.17.x and earlier**: Set `FE_DOMAIN` in the `fastgpt-app` environment variables.
 
 When Agent/Skill Sandbox is enabled, configure the proxy URLs and shared secret (forwarded by your reverse proxy to the Sandbox Proxy host port, default `3006`):
 
-- **V4.18.0 and later**: Configure **WebSocket proxy URL** (`ws://` or `wss://`, e.g., `wss://sandbox-proxy.example.com`), **File preview proxy URL** (`http://` or `https://`, e.g., `https://sandbox-proxy.example.com`), and **Shared proxy secret** (at least 32 characters, matching `AGENT_SANDBOX_PROXY_SECRET` on `fastgpt-agent-sandbox-proxy`) under **Admin → Subservices → Agent Sandbox → Proxy connection** (`AGENT_SANDBOX_PROXY_URL` and `AGENT_SANDBOX_PREVIEW_PROXY_URL` in Compose are imported once during initial setup or upgrade migration).
+- **V4.18.0 and later**: For a fresh empty-database start, prefill `wsUrl`, `previewUrl`, and `secret` under `subservice.agentSandbox.proxy` in `configs.fastgpt-default-config`. After startup, configure **WebSocket proxy URL** (`ws://` or `wss://`, e.g., `wss://sandbox-proxy.example.com`), **File preview proxy URL** (`http://` or `https://`, e.g., `https://sandbox-proxy.example.com`), and **Shared proxy secret** (at least 32 characters, matching `AGENT_SANDBOX_PROXY_SECRET` on `fastgpt-agent-sandbox-proxy`) under **Admin → Subservices → Agent Sandbox → Proxy connection** (when upgrading from an earlier version, existing `AGENT_SANDBOX_PROXY_URL` and `AGENT_SANDBOX_PREVIEW_PROXY_URL` values in Compose are imported once during upgrade migration).
 - **V4.16.x–V4.17.x**: Configure `AGENT_SANDBOX_PROXY_URL` and `AGENT_SANDBOX_PREVIEW_PROXY_URL` in Compose.
 
-The interactive install script prompts for these addresses before the final confirmation.
+The interactive install script prompts for these addresses before final confirmation and writes them into the configuration file automatically.
 
 For `Zilliz version`, you also need credentials — see [Obtain Zilliz Cloud Credentials](#8-obtain-zilliz-cloud-credentials-for-zilliz-compose-templates). Other versions can skip to the next step.
 
@@ -259,7 +262,7 @@ For `Zilliz version`, you also need credentials — see [Obtain Zilliz Cloud Cre
 The following services must be reachable. For direct access, open the host ports printed by the script; with a reverse proxy, the proxy owns the public ports:
 
 1. Port 3000 by default (FastGPT main service; change the host port with `FASTGPT_PORT`)
-2. Port 9000 (S3 object storage service; in default `short-proxy` mode FastGPT proxies private files, while `short-redirect` mode or direct browser access to public bucket assets such as plugin logos requires configuring `STORAGE_EXTERNAL_ENDPOINT` in Compose and opening port 9000)
+2. Port 9000 (S3 object storage service; in default `short-proxy` (Proxy access) mode, private file downloads proxied through FastGPT do not require exposing port 9000 and the external endpoint field stays hidden, while resources served directly from the public bucket (such as plugin logos via `/api/system/plugin/…`) still need a browser-reachable object storage address via a reverse proxy or exposed port 9000. If you switch to `short-redirect` (Redirect access) mode for direct client downloads from the bundled object storage, select **Redirect access** for **File Download Mode** under **Admin → System settings → Core settings → File System** and set **File System External Endpoint** in V4.18.0+, or set `STORAGE_EXTERNAL_ENDPOINT` in Compose for V4.17.x and earlier, then open port 9000)
 3. Port 3006 by default (FastGPT Agent Sandbox Proxy service; change the host port with `FASTGPT_SANDBOX_PROXY_PORT`)
 
 ### 4. Start Containers
@@ -311,5 +314,5 @@ Open [Zilliz Cloud](https://zilliz.com.cn/), create an instance, and get the cre
 
 ## Post-Deployment Operations and Troubleshooting
 
-- **Routine Operations**: See [Environment Variables](/en/self-host/config/env) to customize container variables, [Modify and Reset Root Password](/en/self-host/config/root-password) to update administrator credentials, [Upgrade Instructions](/en/self-host/upgrading/upgrade-instruction) before upgrading across releases, and [Migrate MongoDB 5.x to 8.x (Dump/Restore)](/en/self-host/upgrading/mongodb-8) when migrating the bundled MongoDB 5.x container.
+- **Routine Operations**: See [Environment Variables (V4.18.0+)](/en/self-host/config/env4180) to customize container variables (or [Legacy Environment Variables](/en/self-host/config/env) for V4.17.x and earlier), [Modify and Reset Root Password](/en/self-host/config/root-password) to update administrator credentials, [Upgrade Instructions](/en/self-host/upgrading/upgrade-instruction) before upgrading across releases, and [Migrate MongoDB 5.x to 8.x (Dump/Restore)](/en/self-host/upgrading/mongodb-8) when migrating the bundled MongoDB 5.x container.
 - **Troubleshooting**: For component version compatibility, S3 connection errors, MongoDB replica set initialization, `relation "modeldata" does not exist`, `Illegal instruction`, or port conflicts, see [General Troubleshooting](/en/self-host/troubleshooting/faq).
