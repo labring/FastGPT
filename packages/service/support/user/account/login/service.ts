@@ -142,7 +142,7 @@ export const finishPasswordLogin = async ({
     ip: clientIp
   });
 
-  setCookie(res, { ...token, request: req, selectSession: true });
+  setCookie(res, token);
 
   void reportCRMVisitorIdentity({
     visitorId: visitorIdentity.visitorId,

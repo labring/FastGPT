@@ -3,16 +3,11 @@ import {
   type SessionLifecycle
 } from '@fastgpt/global/support/user/session/type';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
-import {
-  SESSION_PREFRESH_MS,
-  SESSION_CONTEXT_HEADER
-} from '@fastgpt/global/support/user/session/constants';
+import { SESSION_PREFRESH_MS } from '@fastgpt/global/support/user/session/constants';
 
 export type SessionRequestSnapshot = {
   epoch: number;
   generation?: number;
-  sessionId?: string;
-  contextVersion?: number;
   refreshFailure?: unknown;
 };
 
@@ -29,20 +24,6 @@ export const throwIfSessionRequestAborted = (signal?: AbortSignal) => {
   if (!signal?.aborted) return;
   throw getSessionRequestAbortError(signal);
 };
-
-/** 非认证上下文约束，防止跨标签页 Cookie 已变化时旧请求在新团队 / 新账号下执行。 */
-export const getSessionContextHeaders = (
-  snapshot?: Pick<SessionRequestSnapshot, 'sessionId' | 'contextVersion'>
-): Record<string, string> =>
-  snapshot?.sessionId && snapshot.contextVersion
-    ? { [SESSION_CONTEXT_HEADER]: `${snapshot.sessionId}.${snapshot.contextVersion}` }
-    : {};
-
-/** 只有显式修改认证上下文的接口，才允许通过自身成功响应提交新的上下文。 */
-export const isSessionContextMutation = (url: string) =>
-  /\/(?:admin\/team\/switch|(?:proApi\/)?support\/user\/(?:team\/switch|account\/password\/(?:activate|update|updateRoot)))(?:\?|$)/.test(
-    url
-  );
 
 /** 旧登录 / 团队上下文的请求应静默结束，不能在新的身份下重新发送。 */
 export class SessionRequestContextChangedError extends Error {
@@ -79,8 +60,8 @@ const isTerminalSessionError = (error: unknown) =>
   ].includes(getSessionErrorReason(error) as SessionErrEnum);
 
 /**
- * 页内认证协调器。AT 到期依据服务端剩余时间换算为本地单调时钟，不持有任何凭证。
- * 多标签页由服务端原子轮换和幂等处理，正确性不依赖浏览器锁或广播。
+ * 页内认证协调器：发前 60s 预刷新 + Access 过期后单次兜底重试。
+ * 多标签页并发刷新由服务端 Redis 60s 幂等窗保证，前端不持有任何凭证。
  */
 export class SessionCoordinator {
   private session: SessionLifecycle | undefined;
@@ -89,15 +70,12 @@ export class SessionCoordinator {
   private stopped = false;
   private refreshPromise?: Promise<void>;
   private initializePromise?: Promise<void>;
-  private readonly contextMutations = new Map<Promise<void>, string | undefined>();
   private retryAt = 0;
   private lastRefreshFailure?: unknown;
-  private stoppedContext?: Pick<SessionLifecycle, 'sessionId' | 'contextVersion'>;
   private readonly onContextChanged?: () => void;
   private readonly now: () => number;
   private readonly request: (
-    action: 'status' | 'refresh',
-    context?: SessionRequestSnapshot
+    action: 'status' | 'refresh'
   ) => Promise<{ session: SessionLifecycle }>;
 
   constructor({
@@ -105,10 +83,7 @@ export class SessionCoordinator {
     now = () => performance.now(),
     onContextChanged
   }: {
-    request: (
-      action: 'status' | 'refresh',
-      context?: SessionRequestSnapshot
-    ) => Promise<{ session: SessionLifecycle }>;
+    request: (action: 'status' | 'refresh') => Promise<{ session: SessionLifecycle }>;
     now?: () => number;
     onContextChanged?: () => void;
   }) {
@@ -122,49 +97,6 @@ export class SessionCoordinator {
     this.stop();
     this.onContextChanged?.();
     throw new SessionRequestContextChangedError();
-  }
-
-  /** 等待同 Session 的本页凭证变更完成；跨账号新登录不等待旧账号的在途响应。 */
-  private async waitForContextMutations(
-    snapshot: SessionRequestSnapshot,
-    signal?: AbortSignal
-  ): Promise<void> {
-    while (true) {
-      this.assertContext(snapshot);
-      const pending = [...this.contextMutations]
-        .filter(([, sessionId]) => sessionId === snapshot.sessionId)
-        .map(([promise]) => promise);
-      if (!pending.length) break;
-      await this.wait(
-        Promise.all(pending).then(() => {}),
-        signal
-      );
-    }
-  }
-
-  /** 本页改密 / 切团队需先安装响应 Cookie；等待后仍是原上下文，才按外部变更重载。 */
-  private async rejectContextChange(
-    snapshot: SessionRequestSnapshot,
-    signal?: AbortSignal
-  ): Promise<never> {
-    await this.waitForContextMutations(snapshot, signal);
-    this.assertContext(snapshot);
-    return this.rejectRemoteContextChange();
-  }
-
-  /** 仅跟踪已进入 HTTP 发送阶段的上下文变更，避免其自身预刷新等待自身形成死锁。 */
-  async trackContextMutation<T>(send: () => Promise<T>): Promise<T> {
-    let finish!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    this.contextMutations.set(pending, this.session?.sessionId);
-    try {
-      return await send();
-    } finally {
-      this.contextMutations.delete(pending);
-      finish();
-    }
   }
 
   private observeRemoteSession(lifecycle: SessionLifecycle, elapsedMs: number) {
@@ -186,7 +118,6 @@ export class SessionCoordinator {
     const parsed = SessionLifecycleSchema.safeParse(value);
     if (!parsed.success) return;
     const next = parsed.data;
-    // 迟到的普通响应不能覆盖显式新登录；外部身份变化由 status / refresh 触发整页重载。
     if (!login && this.session && next.sessionId !== this.session.sessionId) return;
     if (
       this.session?.sessionId === next.sessionId &&
@@ -202,16 +133,10 @@ export class SessionCoordinator {
           this.session.contextVersion !== next.contextVersion))
     ) {
       this.epoch++;
-      // 旧请求仍由自己的快照拒绝，但新上下文不能继续等待旧登录的初始化或刷新。
       this.initializePromise = undefined;
       this.refreshPromise = undefined;
     }
-    if (login) {
-      // 显式新登录解除上一登录的等待，避免旧账号的在途变更阻塞新登录。
-      this.contextMutations.clear();
-      this.stopped = false;
-      this.stoppedContext = undefined;
-    }
+    if (login) this.stopped = false;
     const sameGeneration =
       !login &&
       this.session &&
@@ -219,7 +144,6 @@ export class SessionCoordinator {
       next.contextVersion === this.session.contextVersion &&
       next.generation === this.session.generation;
     const deadline = this.now() + Math.max(0, next.accessExpiresAt - next.serverTime - elapsedMs);
-    // 同一代迟到响应可能携带较旧 serverTime，只允许缩短本地剩余时间，不能凭此延长。
     this.deadline = sameGeneration ? Math.min(this.deadline, deadline) : deadline;
     this.session = next;
     this.lastRefreshFailure = undefined;
@@ -228,12 +152,6 @@ export class SessionCoordinator {
 
   /** 主动退出先阻止新刷新，并使所有旧请求快照失效。 */
   stop() {
-    this.contextMutations.clear();
-    if (this.session)
-      this.stoppedContext = {
-        sessionId: this.session.sessionId,
-        contextVersion: this.session.contextVersion
-      };
     this.stopped = true;
     this.epoch++;
     this.session = undefined;
@@ -243,12 +161,7 @@ export class SessionCoordinator {
     return Boolean(this.session) && !this.stopped;
   }
 
-  /** 主动退出在停止普通请求后仍需携带原上下文，不能撤销其他标签页刚建立的登录。 */
-  get contextHeaders() {
-    return getSessionContextHeaders(this.session ?? this.stoppedContext);
-  }
-
-  /** 主动退出等待页内在途刷新收尾，随后服务端撤销，避免自己的旧刷新回包晚于退出。 */
+  /** 主动退出等待页内在途刷新收尾，避免旧刷新回包晚于退出。 */
   async waitForRefresh() {
     await this.refreshPromise?.catch(() => {});
   }
@@ -257,50 +170,14 @@ export class SessionCoordinator {
     return {
       epoch: this.epoch,
       generation: this.session?.generation,
-      sessionId: this.session?.sessionId,
-      contextVersion: this.session?.contextVersion,
       refreshFailure
     };
   }
 
-  private assertContext(snapshot: SessionRequestSnapshot) {
+  /** 校验发起时的会话 epoch 是否仍有效，防止迟到重试失败误清理新登录态。 */
+  assertContext(snapshot: SessionRequestSnapshot) {
     if (this.stopped || snapshot.epoch !== this.epoch)
       throw new SessionRequestContextChangedError();
-  }
-
-  /** HTTP 真正发送前再次验证准备阶段的快照，覆盖 await 到发送之间的身份变化。 */
-  assertRequestContext(snapshot: SessionRequestSnapshot) {
-    this.assertContext(snapshot);
-  }
-
-  /** 失败交给业务错误处理前等待本页凭证变更并校验原快照；重试失败也不能影响新登录。 */
-  async assertFailureContext(snapshot: SessionRequestSnapshot, signal?: AbortSignal) {
-    await this.waitForContextMutations(snapshot, signal);
-    this.assertContext(snapshot);
-  }
-
-  /**
-   * 成功响应交给业务层前也要校验上下文，防止旧用户 / 团队的数据回写新页面。
-   * 自身改密 / 切团队可以提交新上下文，但其响应必须仍对应当前已观察到的同一 Session。
-   */
-  assertResponseContext(snapshot: SessionRequestSnapshot, committedHeader?: unknown) {
-    if (!this.stopped && snapshot.epoch === this.epoch) return;
-    if (!this.stopped && typeof committedHeader === 'string') {
-      try {
-        const parsed = SessionLifecycleSchema.safeParse(JSON.parse(committedHeader));
-        if (
-          parsed.success &&
-          parsed.data.sessionId === snapshot.sessionId &&
-          parsed.data.sessionId === this.session?.sessionId &&
-          parsed.data.contextVersion === this.session.contextVersion &&
-          parsed.data.contextVersion > (snapshot.contextVersion ?? 0)
-        )
-          return;
-      } catch {
-        /* 损坏的展示元数据不能豁免上下文校验。 */
-      }
-    }
-    this.assertContext(snapshot);
   }
 
   /** 取消单个等待者不能中止所有请求共用的刷新；每个监听均在等待完成后清理。 */
@@ -334,18 +211,18 @@ export class SessionCoordinator {
       return Promise.reject(this.lastRefreshFailure);
     const snapshot = this.snapshot();
     const started = this.now();
-    const pending = this.request('refresh', snapshot)
+    const pending = this.request('refresh')
       .then((result) => {
         this.assertContext(snapshot);
         if (!result.session) throw new Error('Missing refreshed session lifecycle');
         this.observeRemoteSession(result.session, this.now() - started);
       })
-      .catch(async (error) => {
+      .catch((error) => {
         if (
           snapshot.epoch === this.epoch &&
           getSessionErrorReason(error) === SessionErrEnum.contextChanged
         )
-          return this.rejectContextChange(snapshot);
+          this.rejectRemoteContextChange();
         if (snapshot.epoch === this.epoch) {
           this.lastRefreshFailure = error;
           this.retryAt = this.now() + 3000;
@@ -372,9 +249,8 @@ export class SessionCoordinator {
       })
       .catch(async (error) => {
         this.assertContext(snapshot);
-        // 初始化也可能遇到已提交但尚未安装 Cookie 的重签，必须复用本页等待与跨页重载语义。
         if (getSessionErrorReason(error) === SessionErrEnum.contextChanged)
-          return this.rejectContextChange(snapshot);
+          this.rejectRemoteContextChange();
         if (isRecoverableSessionError(error)) return this.refresh();
         throw error;
       })
@@ -400,7 +276,6 @@ export class SessionCoordinator {
       try {
         await this.wait(this.refresh(), signal);
       } catch (error) {
-        // 只允许原身份在自身 AT 仍有效时降级，不能借新登录的期限放行旧业务。
         this.assertContext(initialContext);
         if (
           signal?.aborted ||
@@ -422,26 +297,11 @@ export class SessionCoordinator {
     error: unknown,
     { snapshot, signal }: { snapshot: SessionRequestSnapshot; signal?: AbortSignal }
   ): Promise<boolean> {
-    // 任何失败进入退出逻辑前都须等待本页凭证变更并校验发起时快照。
-    await this.assertFailureContext(snapshot, signal);
-    if (getSessionErrorReason(error) === SessionErrEnum.contextChanged) {
-      return this.rejectRemoteContextChange();
-    }
-    if (!isRecoverableSessionError(error)) {
-      if (!snapshot.sessionId || !isTerminalSessionError(error)) return false;
-      this.assertContext(snapshot);
-      // Cookie 可能已被其他标签页的新登录替换。先核对当前身份，不能用旧 401 清理新页面状态。
-      try {
-        await this.wait(this.synchronize(), signal);
-      } catch (cause) {
-        if (cause instanceof SessionRequestContextChangedError || signal?.aborted) throw cause;
-        if (!isTerminalSessionError(cause)) throw cause;
-        return false;
-      }
-      this.assertContext(snapshot);
-      return false;
-    }
     this.assertContext(snapshot);
+    if (getSessionErrorReason(error) === SessionErrEnum.contextChanged) {
+      this.rejectRemoteContextChange();
+    }
+    if (!isRecoverableSessionError(error)) return false;
     if (snapshot.refreshFailure) throw snapshot.refreshFailure;
     if (
       snapshot.generation !== undefined &&

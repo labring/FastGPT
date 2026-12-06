@@ -84,8 +84,8 @@ export const AdminSwitchTeamResponseSchema = z.object({
   session: SessionLifecycleSchema,
   refreshToken: z.string().optional().meta({ description: '仅 Header 传输的原生客户端返回' }),
   token: z.string().meta({
-    example: '68ad85a7463006c963799a05:abc123def456',
-    description: '切换团队后生成的新登录会话令牌，同时写入登录 Cookie'
+    example: 'at.68ad85a7463006c963799a05:device.2.2.exampleAccessTokenSecretValue12345678901',
+    description: '切换团队后生成的新短期 Access Token，同时写入登录 Cookie'
   }),
   teamId: ObjectIdSchema.meta({
     example: '68ad85a7463006c963799a06',

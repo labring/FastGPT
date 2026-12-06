@@ -15,12 +15,7 @@ type SessionType = SessionData;
 export const sessionTokenCache = new SessionTokenCache();
 export const userSessionTokenService = new UserSessionTokenService({
   cache: sessionTokenCache,
-  secret: serviceEnv.AES256_SECRET_KEY,
-  policy: {
-    accessTtlSeconds: serviceEnv.AUTH_ACCESS_TTL_SECONDS,
-    refreshTtlSeconds: serviceEnv.AUTH_REFRESH_TTL_SECONDS,
-    absoluteTtlSeconds: serviceEnv.AUTH_SESSION_ABSOLUTE_TTL_SECONDS
-  }
+  secret: serviceEnv.AES256_SECRET_KEY
 });
 
 /** 枚举用户当前活跃设备会话，刷新辅助 Key 不计入登录数量。 */

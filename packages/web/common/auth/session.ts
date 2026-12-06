@@ -1,4 +1,4 @@
-import { SessionCoordinator, getSessionContextHeaders } from './sessionCoordinator';
+import { SessionCoordinator } from './sessionCoordinator';
 import { SessionLifecycleSchema } from '@fastgpt/global/support/user/session/type';
 import {
   SESSION_API_PATH,
@@ -16,7 +16,7 @@ export const browserSession = new SessionCoordinator({
   onContextChanged: () => {
     if (typeof window !== 'undefined') window.location.reload();
   },
-  request: async (action, context) => {
+  request: async (action) => {
     const controller = new AbortController();
     const timer = setTimeout(
       () => controller.abort(new Error('Session request timed out')),
@@ -29,8 +29,7 @@ export const browserSession = new SessionCoordinator({
         cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
-          [FASTGPT_WEB_REQUEST_HEADER]: FASTGPT_WEB_REQUEST_VALUE,
-          ...getSessionContextHeaders(context)
+          [FASTGPT_WEB_REQUEST_HEADER]: FASTGPT_WEB_REQUEST_VALUE
         },
         body: action === 'refresh' ? '{}' : undefined,
         signal: controller.signal
@@ -58,7 +57,7 @@ export const fetchWithSession: typeof fetch = (input, init) => {
   return sessionFetch(input, init);
 };
 
-/** 接收公开元数据；新登录立即初始化窄路径 status，清理只有该路径才能收到的旧 Refresh Cookie。 */
+/** 接收响应头公开生命周期元数据，驱动客户端预刷新时钟校准。 */
 export const observeSessionHeader = (
   value: unknown,
   { login = false }: { login?: boolean } = {}
@@ -67,8 +66,6 @@ export const observeSessionHeader = (
   try {
     const lifecycle = SessionLifecycleSchema.parse(JSON.parse(value));
     browserSession.observe(lifecycle, { login });
-    // 即使旧 Access 已过期且用户频繁重新登录，也不能让旧 Refresh 一直积累到 Header 上限。
-    if (login && typeof window !== 'undefined') void browserSession.synchronize().catch(() => {});
   } catch {
     /* 展示元数据损坏不替代真实服务端鉴权。 */
   }

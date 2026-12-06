@@ -7,44 +7,38 @@ const request = (headers: Record<string, string>) => ({
   headers
 });
 
-const scopedAccessCookie = `fastgpt_access_${'a'.repeat(32)}_1=session-1`;
+const accessCookie = 'fastgpt_access_token=at.session-1';
 
 describe('web request CSRF guard', () => {
   it('requires the Web header for GET login Cookie requests', () => {
-    const req = request({ cookie: scopedAccessCookie });
+    const req = request({ cookie: accessCookie });
 
     expect(shouldValidateWebRequest(req)).toBe(true);
     expect(isValidWebRequest(req)).toBe(false);
     expect(
       isValidWebRequest(
         request({
-          cookie: scopedAccessCookie,
+          cookie: accessCookie,
           [FASTGPT_WEB_REQUEST_HEADER]: '1'
         })
       )
     ).toBe(true);
   });
 
-  it('does not require the Web header for requests without a valid scoped login Cookie', () => {
+  it('does not require the Web header for requests without a valid session Cookie', () => {
     expect(isValidWebRequest({ headers: { authorization: 'Bearer api-key' } })).toBe(true);
     expect(isValidWebRequest({ headers: { rootkey: 'root-key' } })).toBe(true);
     expect(isValidWebRequest(request({}))).toBe(true);
     expect(isValidWebRequest(request({ cookie: 'NEXT_LOCALE=en' }))).toBe(true);
-    expect(isValidWebRequest(request({ cookie: 'fastgpt_session=revoked-public-selector' }))).toBe(
-      true
-    );
     expect(shouldValidateWebRequest(request({ cookie: 'fastgpt_token=legacy-session' }))).toBe(
       false
     );
-    expect(
-      shouldValidateWebRequest(request({ cookie: 'fastgpt_refresh_token=legacy-refresh' }))
-    ).toBe(false);
   });
 
-  it.each(['access', 'refresh'])(
-    'requires the Web marker for a versioned %s credential Cookie',
-    (type) => {
-      const cookie = `fastgpt_${type}_${'a'.repeat(32)}_1=credential`;
+  it.each(['fastgpt_access_token', 'fastgpt_refresh_token'])(
+    'requires the Web marker for %s Cookie',
+    (cookieName) => {
+      const cookie = `${cookieName}=credential`;
       expect(shouldValidateWebRequest(request({ cookie }))).toBe(true);
       expect(isValidWebRequest(request({ cookie }))).toBe(false);
       expect(isValidWebRequest(request({ cookie, [FASTGPT_WEB_REQUEST_HEADER]: '1' }))).toBe(true);
@@ -64,7 +58,7 @@ describe('web request CSRF guard', () => {
         method: 'GET',
         url: '/api/core/app/update',
         headers: {
-          cookie: scopedAccessCookie,
+          cookie: accessCookie,
           host: 'fastgpt.example.com'
         }
       } as any,
@@ -87,15 +81,15 @@ describe('web request CSRF guard', () => {
     for (const req of [
       {
         method: 'POST',
-        headers: { cookie: scopedAccessCookie }
+        headers: { cookie: accessCookie }
       },
       {
         method: 'GET',
-        headers: { cookie: scopedAccessCookie, authorization: 'Bearer api-key' }
+        headers: { cookie: accessCookie, authorization: 'Bearer api-key' }
       },
       {
         method: 'GET',
-        headers: { cookie: scopedAccessCookie, rootkey: 'root-key' }
+        headers: { cookie: accessCookie, rootkey: 'root-key' }
       }
     ]) {
       const res = createResponse();
@@ -103,9 +97,10 @@ describe('web request CSRF guard', () => {
       expect(res.status).not.toHaveBeenCalled();
     }
   });
+
   it('supports standard Headers and rejects an empty Web header', () => {
     const headers = new Headers({
-      cookie: scopedAccessCookie,
+      cookie: accessCookie,
       [FASTGPT_WEB_REQUEST_HEADER]: '  '
     });
 
@@ -120,8 +115,8 @@ describe('web request CSRF guard', () => {
 
     try {
       const request = new Request(
-        'https://fastgpt.example.com/api/support/user/account/preLogin?username=root',
-        { headers: { cookie: scopedAccessCookie } }
+        'https://fastgpt.example.com/api/support/user/account/session/preLogin?username=root',
+        { headers: { cookie: accessCookie } }
       );
       const { onRequestBuilt } = getScalarOpenApiReferenceConfig('/api/apidoc/devapi.json');
       await onRequestBuilt({ request });

@@ -47,10 +47,10 @@ export const shouldCoordinateSession = (
     )
   )
     return false;
-  return !/\/(?:proApi\/)?support\/user\/account\/(?:session\/|preLogin|login[^/]*|captcha\/|register\/|password\/updateByCode)/.test(
+  return !/\/(?:proApi\/)?support\/user\/account\/(?:session\/|captcha\/|register\/|password\/updateByCode)/.test(
     url
   );
 };
 
 export const isSessionLoginResponse = (url: string) =>
-  /\/support\/user\/account\/(?:login[^/]*|register\/|password\/updateByCode)/.test(url);
+  /\/support\/user\/account\/(?:session\/login|register\/|password\/updateByCode)/.test(url);

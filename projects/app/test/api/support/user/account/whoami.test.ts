@@ -13,7 +13,7 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import { createOpenApiKeys } from '@test/utils/openApiFixture';
-import { getSessionCookieNames } from '@fastgpt/service/support/user/session/http';
+import { SESSION_ACCESS_COOKIE_NAME } from '@fastgpt/global/support/user/session/constants';
 import * as sessionService from '@fastgpt/service/support/user/session';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getFakeUsers } from '@test/datas/users';
@@ -91,10 +91,9 @@ describe('GET /api/support/user/account/whoami', () => {
     expect(authSessionSpy).toHaveBeenCalledTimes(1);
     expect(pushTrack.dailyUserActive).not.toHaveBeenCalled();
 
-    const names = getSessionCookieNames(sessionId, 1);
     const cookieRes = await Call(whoamiDefaultHandler, {
       headers: {
-        cookie: `fastgpt_session=${sessionId}; ${names.access}=${accessToken}`
+        cookie: `${SESSION_ACCESS_COOKIE_NAME}=${accessToken}`
       }
     });
     expect(cookieRes.code).toBe(200);

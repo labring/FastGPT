@@ -1,4 +1,4 @@
-import { SESSION_SELECTOR_COOKIE_NAME } from '@fastgpt/global/support/user/session/constants';
+import { SESSION_ACCESS_COOKIE_NAME } from '@fastgpt/global/support/user/session/constants';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import NextHead from '@/components/common/NextHead';
 import { Box, Flex } from '@chakra-ui/react';
@@ -300,9 +300,9 @@ export default Render;
 
 export async function getServerSideProps(context: any) {
   const appId = context?.query?.appId || '';
-  // 定位 Cookie 只触发服务端会话恢复，不构成鉴权；AT 已过期时仍可用路径内的 RT 恢复。
+  // Access Cookie 的 Max-Age 与 Refresh 对齐；即使 Access 已过 15 分钟，仍触发 SSR 初始化并由 RT 静默续约。
   const cookies = context.req?.cookies;
-  const shouldInitUserInfo = Boolean(cookies?.[SESSION_SELECTOR_COOKIE_NAME]);
+  const shouldInitUserInfo = Boolean(cookies?.[SESSION_ACCESS_COOKIE_NAME]);
 
   const chatQuoteReaderConfig = await (async () => {
     try {

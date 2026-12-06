@@ -52,14 +52,14 @@ export function createPasswordLoginStrategy(): LoginStrategy {
       try {
         const preLoginRaw = await client.request<unknown>({
           method: 'GET',
-          path: '/support/user/account/preLogin',
+          path: '/support/user/account/session/preLogin',
           query: { username }
         });
         const { code: preLoginCode } = PreLoginResponseSchema.parse(preLoginRaw);
 
         const loginRaw = await client.request<unknown>({
           method: 'POST',
-          path: '/support/user/account/loginByPassword',
+          path: '/support/user/account/session/loginByPassword',
           body: {
             username,
             password: sha256Hex(rawPassword),
@@ -93,7 +93,7 @@ export function createPasswordLoginStrategy(): LoginStrategy {
       // 4. 拉取并交由 UI 预览图片验证码，发送短信/邮件验证码后完成 verify。
       const captchaRaw = await client.request<unknown>({
         method: 'POST',
-        path: '/support/user/account/login/verification/captcha',
+        path: '/support/user/account/session/login/verification/captcha',
         body: { challenge: loginResult.challenge }
       });
       const { captchaImage } = LoginVerificationCaptchaResponseSchema.parse(captchaRaw);
@@ -107,7 +107,7 @@ export function createPasswordLoginStrategy(): LoginStrategy {
 
         await client.request<unknown>({
           method: 'POST',
-          path: '/support/user/account/login/verification/sendCode',
+          path: '/support/user/account/session/login/verification/sendCode',
           body: {
             challenge: loginResult.challenge,
             captcha: captchaCode
@@ -126,7 +126,7 @@ export function createPasswordLoginStrategy(): LoginStrategy {
 
       const verifiedRaw = await client.request<unknown>({
         method: 'POST',
-        path: '/support/user/account/login/verification/verify',
+        path: '/support/user/account/session/login/verification/verify',
         body: {
           challenge: loginResult.challenge,
           code: verificationCode

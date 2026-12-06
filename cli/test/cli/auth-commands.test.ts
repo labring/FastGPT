@@ -676,10 +676,10 @@ describe('CLI auth command integration', () => {
       const url = input instanceof Request ? input.url : String(input);
       const body = input instanceof Request && input.body ? await input.clone().json() : undefined;
 
-      if (url.includes('/support/user/account/preLogin')) {
+      if (url.includes('/support/user/account/session/preLogin')) {
         return jsonResp({ code: 'pre-123' });
       }
-      if (url.endsWith('/support/user/account/loginByPassword')) {
+      if (url.endsWith('/support/user/account/session/loginByPassword')) {
         expect(body.password).toBe(expectedSha);
         expect(body.code).toBe('pre-123');
         return jsonResp({
@@ -691,14 +691,14 @@ describe('CLI auth command integration', () => {
           expiredAt: '2026-11-10T16:00:00.000Z'
         });
       }
-      if (url.endsWith('/support/user/account/login/verification/captcha')) {
+      if (url.endsWith('/support/user/account/session/login/verification/captcha')) {
         return jsonResp({ captchaImage: 'data:image/png;base64,iVBORw0KGgo=' });
       }
-      if (url.endsWith('/support/user/account/login/verification/sendCode')) {
+      if (url.endsWith('/support/user/account/session/login/verification/sendCode')) {
         expect(body).toEqual({ challenge: 'chal-1', captcha: 'ABCD' });
         return jsonResp({ message: 'sent' });
       }
-      if (url.endsWith('/support/user/account/login/verification/verify')) {
+      if (url.endsWith('/support/user/account/session/login/verification/verify')) {
         expect(body).toEqual({ challenge: 'chal-1', code: '654321' });
         return jsonResp({
           user: sampleUser,

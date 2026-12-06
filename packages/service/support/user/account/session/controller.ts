@@ -1,6 +1,5 @@
 import type { NodeApiRequest, NodeHttpResponse } from '../../../../types/http';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
-import { SESSION_CONTEXT_HEADER } from '@fastgpt/global/support/user/session/constants';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import {
   RefreshSessionBodySchema,
@@ -10,11 +9,7 @@ import {
 import { parseApiInput } from '../../../../common/zod/requestParseError';
 import { checkIPRateLimit } from '../../../../common/rateLimit/interface/ip';
 import { getClientIpFromRequest } from '../../../../common/security/clientIp';
-import {
-  authCert,
-  setCookie,
-  clearSupersededSessionCookies
-} from '../../../permission/auth/common';
+import { authCert, setCookie } from '../../../permission/auth/common';
 import { assertSessionRequestOrigin } from '../../session/http';
 import { logoutUserSessions, readSessionCredentials, refreshUserSession } from './service';
 
@@ -27,10 +22,7 @@ export const refreshSessionHandler = async (req: NodeApiRequest, res: NodeHttpRe
   res.setHeader('Cache-Control', 'no-store');
   assertSessionRequestOrigin(req);
   const body = parseApiInput({ req, bodySchema: RefreshSessionBodySchema }).body;
-  const { refreshToken, accessToken, native } = await readSessionCredentials(
-    req,
-    body.refreshToken
-  );
+  const { refreshToken, accessToken, native } = readSessionCredentials(req, body.refreshToken);
   if (!refreshToken) throw new Error(SessionErrEnum.refreshInvalid);
   if (
     !(await checkIPRateLimit({
@@ -43,15 +35,9 @@ export const refreshSessionHandler = async (req: NodeApiRequest, res: NodeHttpRe
     throw new Error(ERROR_ENUM.tooManyRequest);
   const result = await refreshUserSession({
     refreshToken,
-    accessToken,
-    expectedContext: req.headers[SESSION_CONTEXT_HEADER]
+    accessToken
   });
-  if (result.credentials) setCookie(res, { ...result.credentials, request: req });
-  else
-    clearSupersededSessionCookies(res, {
-      request: req,
-      lifecycle: result.session
-    });
+  if (result.credentials) setCookie(res, result.credentials);
   res.setHeader('x-fastgpt-session', JSON.stringify(result.session));
   return RefreshSessionResponseSchema.parse({
     status: result.status,
@@ -76,7 +62,6 @@ export const sessionStatusHandler = async (req: NodeApiRequest, res: NodeHttpRes
     allowAccountCancellation: true
   });
   if (!lifecycle) throw new Error(SessionErrEnum.accessInvalid);
-  clearSupersededSessionCookies(res, { request: req, lifecycle });
   return SessionStatusResponseSchema.parse({ session: lifecycle });
 };
 

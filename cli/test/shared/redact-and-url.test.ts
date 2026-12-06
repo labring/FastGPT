@@ -5,14 +5,16 @@ import { maskSecret, redactText, redactValue } from '../../src/shared/redact';
 import { isLoopbackHost, normalizeBaseUrl, resolveServerAssetUrl } from '../../src/shared/url';
 
 describe('shared utilities', () => {
-  it('redacts raw and encoded dual-token credentials in versioned Cookie text', () => {
+  it('redacts raw and encoded dual-token credentials in session Cookie text', () => {
     const token = `rt.user:device.1.2.${'a'.repeat(43)}`;
     const encoded = encodeURIComponent(token);
-    const name = `fastgpt_refresh_${'b'.repeat(32)}_1`;
-    const result = redactText(`Set-Cookie: ${name}=${encoded}; HttpOnly; credential=${encoded}`);
+    const result = redactText(
+      `Set-Cookie: fastgpt_access_token=at.u:d.1.2.${'b'.repeat(43)}; fastgpt_refresh_token=${encoded}; HttpOnly; credential=${encoded}`
+    );
     expect(result.includes(token)).toBe(false);
     expect(result.includes(encoded)).toBe(false);
-    expect(result).toContain(`${name}=[REDACTED]`);
+    expect(result).toContain('fastgpt_access_token=[REDACTED]');
+    expect(result).toContain('fastgpt_refresh_token=[REDACTED]');
     expect(result).toContain('credential=[REDACTED]');
   });
 

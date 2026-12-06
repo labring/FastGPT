@@ -18,7 +18,10 @@ import {
   rekeyUserSession,
   userSessionTokenService
 } from '@fastgpt/service/support/user/session';
-import { SESSION_CONTEXT_HEADER } from '@fastgpt/global/support/user/session/constants';
+import {
+  SESSION_ACCESS_COOKIE_NAME,
+  SESSION_REFRESH_COOKIE_NAME
+} from '@fastgpt/global/support/user/session/constants';
 import { serviceEnv } from '@fastgpt/service/env';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
@@ -40,7 +43,6 @@ import {
   FASTGPT_WEB_REQUEST_VALUE
 } from '@fastgpt/global/common/system/constants';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
-import { getSessionCookieNames } from '@fastgpt/service/support/user/session/http';
 import type { NodeApiRequest, NodeApiResponse } from '@fastgpt/service/types/http';
 import type { SessionCredentials } from '@fastgpt/global/support/user/session/type';
 import {
@@ -60,10 +62,8 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
   let teamId: string;
   let tmbId: string;
 
-  const cookie = (pair: SessionCredentials, includeAccess = true) => {
-    const names = getSessionCookieNames(pair.session.sessionId, pair.session.contextVersion);
-    return `fastgpt_session=${pair.session.sessionId}; ${includeAccess ? `${names.access}=${pair.token}; ` : ''}${names.refresh}=${pair.refreshToken}`;
-  };
+  const cookie = (pair: SessionCredentials, includeAccess = true) =>
+    `${includeAccess ? `${SESSION_ACCESS_COOKIE_NAME}=${pair.token}; ` : ''}${SESSION_REFRESH_COOKIE_NAME}=${pair.refreshToken}`;
 
   const request = async (path: string, options: RequestInit = {}) => {
     const response = await fetch(`${baseUrl}${path}`, {
@@ -123,7 +123,6 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
         try {
           await client.connect();
           await client.ping();
-          // 只断开本次测试自己的连接，模拟实际传输故障，不停止远端 Redis。
           client.disconnect();
           const service = new UserSessionTokenService({
             secret: 'isolated-cache-failure',
@@ -184,11 +183,11 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     await MongoUser.updateOne({ _id: userId }, { status: UserStatusEnum.active });
   });
 
-  it('recovers without Access, writes two scoped HttpOnly cookies, and revokes via Refresh-only logout', async () => {
+  it('recovers without Access, writes two fixed HttpOnly cookies, and revokes via Refresh-only logout', async () => {
     const pair = await createUserSession({ userId, teamId, tmbId, isRoot: false });
     const status = await request('/status', { headers: { cookie: cookie(pair) } });
     expect(status.response.status).toBe(200);
-    expect(status.body.data.session.sessionId).toBe(pair.session!.sessionId);
+    expect(status.body.data.session.sessionId).toBe(pair.session.sessionId);
     const missing = await request('/business');
     expect(missing.response.status).toBe(401);
     expect(missing.body.statusText).toBe(SessionErrEnum.accessMissing);
@@ -204,13 +203,13 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     expect(renewed.body.data).not.toHaveProperty('refreshToken');
     const cookies = renewed.response.headers.getSetCookie();
     expect(cookies.length).toBe(2);
-    expect(/^fastgpt_access_[a-f0-9]{32}_1=at\./.test(cookies[0])).toBe(true);
+    expect(cookies[0].startsWith(`${SESSION_ACCESS_COOKIE_NAME}=at.`)).toBe(true);
     expect(cookies[0].includes('HttpOnly')).toBe(true);
-    expect(/^fastgpt_refresh_[a-f0-9]{32}_1=rt\./.test(cookies[1])).toBe(true);
+    expect(cookies[1].startsWith(`${SESSION_REFRESH_COOKIE_NAME}=rt.`)).toBe(true);
     expect(cookies[1].includes('Path=/api/support/user/account/session')).toBe(true);
     expect(cookies[1].includes('HttpOnly')).toBe(true);
     expect(renewed.response.headers.get('cache-control')).toBe('no-store');
-    const refreshCookie = `fastgpt_session=${pair.session!.sessionId}; ${cookies[1].split(';')[0]}`;
+    const refreshCookie = cookies[1].split(';')[0];
     const logout = await request('/logout', {
       method: 'POST',
       body: '{}',
@@ -219,7 +218,7 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     expect(logout.response.status).toBe(200);
     expect(logout.response.headers.getSetCookie()).toHaveLength(2);
     expect(logout.response.headers.getSetCookie().every((c) => c.includes('Max-Age=0'))).toBe(true);
-    await expect(sessionTokenCache.get(pair.session!.sessionId)).resolves.toBeUndefined();
+    await expect(sessionTokenCache.get(pair.session.sessionId)).resolves.toBeUndefined();
     const retry = await request('/refresh', {
       method: 'POST',
       body: '{}',
@@ -229,45 +228,6 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     expect(retry.body.statusText).toBe(SessionErrEnum.revoked);
     expect(retry.response.headers.getSetCookie()).toEqual([]);
   });
-
-  it.each(['/status', '/refresh'])(
-    'cleans superseded scoped Refresh cookies at %s after their Access has expired',
-    async (path) => {
-      const old = await createUserSession({ userId, teamId, tmbId, isRoot: false });
-      const current = await createUserSession({ userId, teamId, tmbId, isRoot: false });
-      const oldNames = getSessionCookieNames(old.session!.sessionId, 1);
-      const currentNames = getSessionCookieNames(current.session!.sessionId, 1);
-      const result = await request(path, {
-        ...(path === '/refresh' ? { method: 'POST', body: '{}' } : {}),
-        headers: { cookie: `${cookie(current)}; ${oldNames.refresh}=${old.refreshToken}` }
-      });
-      expect(result.response.status).toBe(200);
-      const expired = result.response.headers
-        .getSetCookie()
-        .filter((header) => header.includes('Max-Age=0'));
-      expect(expired).toEqual(
-        expect.arrayContaining([expect.stringContaining(`${oldNames.refresh}=;`)])
-      );
-      expect(
-        expired.every(
-          (header) =>
-            !header.startsWith(`${currentNames.access}=`) &&
-            !header.startsWith(`${currentNames.refresh}=`) &&
-            !header.startsWith('fastgpt_session=')
-        )
-      ).toBe(true);
-      // 迟到清理只包含旧请求中已观察到的名称，后续新登录的随机标签不会被清掉。
-      const next = await createUserSession({ userId, teamId, tmbId, isRoot: false });
-      const nextNames = getSessionCookieNames(next.session!.sessionId, 1);
-      expect(
-        expired.some(
-          (header) =>
-            header.startsWith(`${nextNames.access}=`) || header.startsWith(`${nextNames.refresh}=`)
-        )
-      ).toBe(false);
-      await expect(authUserSession(current.token)).resolves.toMatchObject({ userId });
-    }
-  );
 
   it('enforces browser origin and RT transport while native clients receive the complete rotated pair', async () => {
     const pair = await createUserSession({ userId, teamId, tmbId, isRoot: false });
@@ -299,7 +259,7 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     const result = (await native.json()).data;
     expect(/^at\./.test(result.token)).toBe(true);
     expect(/^rt\./.test(result.refreshToken)).toBe(true);
-    expect(result.session.sessionId).toBe(pair.session!.sessionId);
+    expect(result.session.sessionId).toBe(pair.session.sessionId);
     expect(await getUserSessionCount(userId)).toBe(1);
     const fresh = await fetch(`${baseUrl}/refresh`, {
       method: 'POST',
@@ -330,7 +290,7 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     await expect(authUserSession(pair.token)).rejects.toThrow(SessionErrEnum.revoked);
   });
 
-  it('returns one successor pair to concurrent HTTP refreshes instead of rejecting lock contenders', async () => {
+  it('returns one successor pair to concurrent HTTP refreshes via the 60s idempotency window', async () => {
     const pair = await createUserSession({ userId, teamId, tmbId, isRoot: false });
     const results = await Promise.all(
       Array.from({ length: 12 }, async () => {
@@ -352,38 +312,12 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     expect(await getUserSessionCount(userId)).toBe(1);
   });
 
-  it('rejects old request contexts even when the browser already carries a newer valid Cookie pair', async () => {
-    const original = await createUserSession({ userId, teamId, tmbId, isRoot: false });
-    const next = await rekeyUserSession({ sessionId: original.session!.sessionId });
-    const headers = {
-      cookie: cookie(next),
-      [SESSION_CONTEXT_HEADER]: `${original.session!.sessionId}.1`
-    };
-    const business = await request('/business', { headers });
-    expect(business.response.status).toBe(409);
-    expect(business.body.statusText).toBe(SessionErrEnum.contextChanged);
-    expect(business.response.headers.getSetCookie()).toEqual([]);
-    const refresh = await request('/refresh', { method: 'POST', body: '{}', headers });
-    expect(refresh.response.status).toBe(409);
-    expect(refresh.body.statusText).toBe(SessionErrEnum.contextChanged);
-    const valid = await request('/business', {
-      headers: {
-        cookie: cookie(next),
-        [SESSION_CONTEXT_HEADER]: `${next.session!.sessionId}.${next.session!.contextVersion}`
-      }
-    });
-    expect(valid.response.status).toBe(200);
-    expect((await sessionTokenCache.get(next.session!.sessionId))?.generation).toBe(
-      next.session!.generation
-    );
-  });
-
   it('keeps password authorization across ordinary refresh and rekeys only the surviving device after a real password transaction', async () => {
     const original = await createUserSession({ userId, teamId, tmbId, isRoot: false });
     const other = await createUserSession({ userId, teamId, tmbId, isRoot: false });
     const authorization = await createPasswordChangeSession({
       userId,
-      loginSessionId: original.session!.sessionId
+      loginSessionId: original.session.sessionId
     });
     const response = await fetch(`${baseUrl}/refresh`, {
       method: 'POST',
@@ -405,10 +339,10 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
       await delUserAllSession(userId, [refreshed.session.sessionId]);
       return rekeyUserSession({ sessionId: refreshed.session.sessionId });
     });
-    expect(next.session!.sessionId).toBe(original.session!.sessionId);
-    expect(next.session!.createdAt).toBe(original.session!.createdAt);
-    expect(next.session!.absoluteExpiresAt).toBe(original.session!.absoluteExpiresAt);
-    expect(next.session!.contextVersion).toBe(2);
+    expect(next.session.sessionId).toBe(original.session.sessionId);
+    expect(next.session.createdAt).toBe(original.session.createdAt);
+    expect(next.session.absoluteExpiresAt).toBe(original.session.absoluteExpiresAt);
+    expect(next.session.contextVersion).toBe(2);
     await expect(authUserSession(other.token)).rejects.toThrow(SessionErrEnum.revoked);
     await expect(authUserSession(refreshed.token)).rejects.toThrow(SessionErrEnum.contextChanged);
     await expect(userSessionTokenService.verifyRefresh(refreshed.refreshToken)).rejects.toThrow(
@@ -419,38 +353,31 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
       updatePassword({
         sessionId: authorization.sessionId,
         userId,
-        loginSessionId: next.session!.sessionId,
+        loginSessionId: next.session.sessionId,
         newPassword: `another-${runId}`
       })
     ).rejects.toBeDefined();
     expect(await getUserSessionCount(userId)).toBe(1);
   });
 
-  it.each([true, false])(
-    'identifies stale cookies before credential lookup (context header=%s)',
-    async (withContext) => {
-      const original = await createUserSession({ userId, teamId, tmbId, isRoot: false });
-      const next = await withUserLock(userId, async () =>
-        rekeyUserSession({ sessionId: original.session!.sessionId })
-      );
-      const headers = {
-        cookie: cookie(original),
-        ...(withContext ? { [SESSION_CONTEXT_HEADER]: `${original.session!.sessionId}.1` } : {})
-      };
-      for (const path of ['/business', '/refresh']) {
-        const result = await request(path, {
-          method: path === '/refresh' ? 'POST' : 'GET',
-          ...(path === '/refresh' ? { body: '{}' } : {}),
-          headers
-        });
-        expect(result.response.status).toBe(409);
-        expect(result.body.statusText).toBe(SessionErrEnum.contextChanged);
-        expect(result.response.headers.getSetCookie()).toEqual([]);
-      }
-      const current = await request('/business', { headers: { cookie: cookie(next) } });
-      expect(current.response.status).toBe(200);
+  it('rejects stale credentials after contextVersion rekey with 409 contextChanged', async () => {
+    const original = await createUserSession({ userId, teamId, tmbId, isRoot: false });
+    const next = await withUserLock(userId, async () =>
+      rekeyUserSession({ sessionId: original.session.sessionId })
+    );
+    for (const path of ['/business', '/refresh']) {
+      const result = await request(path, {
+        method: path === '/refresh' ? 'POST' : 'GET',
+        ...(path === '/refresh' ? { body: '{}' } : {}),
+        headers: { cookie: cookie(original) }
+      });
+      expect(result.response.status).toBe(409);
+      expect(result.body.statusText).toBe(SessionErrEnum.contextChanged);
+      expect(result.response.headers.getSetCookie()).toEqual([]);
     }
-  );
+    const current = await request('/business', { headers: { cookie: cookie(next) } });
+    expect(current.response.status).toBe(200);
+  });
 
   it('never revives a device when HTTP logout races an HTTP refresh using the same Refresh', async () => {
     const pair = await createUserSession({ userId, teamId, tmbId, isRoot: false });
@@ -462,99 +389,10 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     ]);
     expect([200, 401]).toContain(renewal.status);
     expect(logout.status).toBe(200);
-    await expect(sessionTokenCache.get(pair.session!.sessionId)).resolves.toBeUndefined();
+    await expect(sessionTokenCache.get(pair.session.sessionId)).resolves.toBeUndefined();
     const retry = await fetch(`${baseUrl}/refresh`, { method: 'POST', headers, body });
     expect(retry.status).toBe(401);
     expect(await getUserSessionCount(userId)).toBe(0);
-  });
-
-  it.each(['refresh-cookie', 'access-header'] as const)(
-    'rejects a queued %s logout after its security context changes under the user lock',
-    async (transport) => {
-      const original = await createUserSession({ userId, teamId, tmbId, isRoot: false });
-      let notifyAuthenticated!: () => void;
-      const authenticated = new Promise<void>((resolve) => {
-        notifyAuthenticated = resolve;
-      });
-      const method = transport === 'refresh-cookie' ? 'authRefreshForRevocation' : 'auth';
-      const authenticate = userSessionTokenService[method].bind(userSessionTokenService);
-      const spy = vi.spyOn(userSessionTokenService, method).mockImplementation(async (token) => {
-        const identity = await authenticate(token);
-        notifyAuthenticated();
-        return identity;
-      });
-      let pendingLogout!: ReturnType<typeof request>;
-      try {
-        const next = await withUserLock(userId, async () => {
-          pendingLogout = request('/logout', {
-            method: 'POST',
-            body: '{}',
-            headers: {
-              ...(transport === 'refresh-cookie'
-                ? { cookie: cookie(original, false) }
-                : { token: original.token }),
-              [SESSION_CONTEXT_HEADER]: `${original.session!.sessionId}.1`
-            }
-          });
-          // 确保退出已通过锁外认证，再模拟改密或切团队持锁重签，稳定覆盖等待窗口。
-          await authenticated;
-          return rekeyUserSession({ sessionId: original.session!.sessionId });
-        });
-        const logout = await pendingLogout;
-        expect(logout.response.status).toBe(409);
-        expect(logout.body.statusText).toBe(SessionErrEnum.contextChanged);
-        expect(logout.response.headers.getSetCookie()).toEqual([]);
-        await expect(authUserSession(next.token)).resolves.toMatchObject({ userId });
-        await expect(
-          userSessionTokenService.verifyRefresh(next.refreshToken!)
-        ).resolves.toMatchObject({
-          userId
-        });
-        expect(await getUserSessionCount(userId)).toBe(1);
-      } finally {
-        spy.mockRestore();
-      }
-    }
-  );
-
-  it('does not let a late logout response remove the selector of a newer login', async () => {
-    const original = await createUserSession({ userId, teamId, tmbId, isRoot: false });
-    const logout = await request('/logout', {
-      method: 'POST',
-      body: '{}',
-      headers: { cookie: cookie(original) }
-    });
-    expect(logout.response.status).toBe(200);
-    const next = await createUserSession({ userId, teamId, tmbId, isRoot: false });
-    const jar = new Map(
-      cookie(next)
-        .split('; ')
-        .map((part) => {
-          const index = part.indexOf('=');
-          return [part.slice(0, index), part.slice(index + 1)];
-        })
-    );
-    // 新登录已写入浏览器后，才应用旧退出响应的 Cookie 清理；顺序不应使新登录失效。
-    for (const header of logout.response.headers.getSetCookie()) {
-      if (header.includes('Max-Age=0')) jar.delete(header.slice(0, header.indexOf('=')));
-    }
-    const current = await request('/business', {
-      headers: { cookie: Array.from(jar, ([key, value]) => `${key}=${value}`).join('; ') }
-    });
-    expect(current.response.status).toBe(200);
-    expect(current.body.data.sessionId).toBe(next.session!.sessionId);
-    await expect(sessionTokenCache.get(original.session!.sessionId)).resolves.toBeUndefined();
-    const staleLogout = await request('/logout', {
-      method: 'POST',
-      body: '{}',
-      headers: {
-        cookie: cookie(next),
-        [SESSION_CONTEXT_HEADER]: `${original.session!.sessionId}.1`
-      }
-    });
-    expect(staleLogout.response.status).toBe(409);
-    expect(staleLogout.response.headers.getSetCookie()).toEqual([]);
-    await expect(authUserSession(next.token)).resolves.toMatchObject({ userId });
   });
 
   it('evicts the oldest stable device without leaving a Refresh capable of reviving it', async () => {
@@ -567,10 +405,10 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
       await vi.waitFor(async () => expect(await getUserSessionCount(userId)).toBe(2));
       await expect(authUserSession(first.token)).rejects.toThrow(SessionErrEnum.revoked);
       await expect(authUserSession(second.token)).resolves.toMatchObject({
-        sessionId: second.session!.sessionId
+        sessionId: second.session.sessionId
       });
       await expect(authUserSession(third.token)).resolves.toMatchObject({
-        sessionId: third.session!.sessionId
+        sessionId: third.session.sessionId
       });
       const retry = await request('/refresh', {
         method: 'POST',
@@ -605,7 +443,6 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     await expect(authUserSession(pair.token)).resolves.toMatchObject({
       sessionId: pair.session.sessionId
     });
-    // 旧单 Token Cookie 与裸 sessionId 均不再被接受。
     const legacyCookie = await request('/business', {
       headers: { cookie: `fastgpt_token=${userId}:legacy` }
     });
@@ -626,7 +463,7 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
       method: 'POST',
       body: '{}',
       headers: {
-        cookie: `fastgpt_session=${pair.session.sessionId}; ${getSessionCookieNames(pair.session.sessionId, 1).refresh}=${pair.token}`
+        cookie: `${SESSION_REFRESH_COOKIE_NAME}=${pair.token}`
       }
     });
     expect(atRefresh.body.statusText).toBe(SessionErrEnum.refreshInvalid);

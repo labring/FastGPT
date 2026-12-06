@@ -299,8 +299,11 @@ export async function appKeyWorld(context) {
     temporary.push(async () => {
       const state = await readFile(privatePath, 'utf8').catch(() => undefined);
       if (state) {
-        await fetch(c.fixture.baseUrl + '/api/support/user/account/loginout', {
+        await fetch(c.fixture.baseUrl + '/api/support/user/account/session/logout', {
+          method: 'POST',
           headers: {
+            'fastgpt-web-request': '1',
+            Origin: new URL(c.fixture.baseUrl).origin,
             Cookie: JSON.parse(state)
               .cookies.map((cookie) => `${cookie.name}=${cookie.value}`)
               .join('; ')
@@ -361,11 +364,11 @@ export async function appKeyWorld(context) {
     try {
       const pre = await (
         await session.get(
-          '/api/support/user/account/preLogin?username=' + encodeURIComponent(username)
+          '/api/support/user/account/session/preLogin?username=' + encodeURIComponent(username)
         )
       ).json();
       const login = await (
-        await session.post('/api/support/user/account/loginByPassword', {
+        await session.post('/api/support/user/account/session/loginByPassword', {
           data: { username, password: hash(password), code: pre.data?.code, language: 'zh-CN' }
         })
       ).json();

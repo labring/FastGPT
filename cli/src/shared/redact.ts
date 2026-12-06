@@ -29,10 +29,7 @@ export function redactText(input: string): string {
   return input
     .replace(/\b(?:at|rt)\.[\w-]+(?::|%3a)[\w-]+\.\d+\.\d+\.[\w-]{43}\b/gi, '[REDACTED]')
     .replace(/(Bearer\s+)[^\s"',;]+/gi, '$1[REDACTED]')
-    .replace(
-      /(fastgpt_(?:(?:refresh_)?token|(?:access|refresh)_[a-f0-9]{32}_[1-9]\d*)=)[^\s"',;]+/gi,
-      '$1[REDACTED]'
-    )
+    .replace(/(fastgpt_(?:(?:access|refresh)_)?token=)[^\s"',;]+/gi, '$1[REDACTED]')
     .replace(/([?&]apiKey=)[^&\s"']+/gi, '$1REDACTED')
     .replace(/\bfastgpt-[A-Za-z0-9_-]{24,}\b/g, (matched) => maskSecret(matched))
     .replace(

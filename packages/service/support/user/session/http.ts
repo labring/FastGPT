@@ -10,71 +10,18 @@ import {
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import Cookie from 'cookie';
-import { createHash } from 'node:crypto';
 import {
-  SESSION_SELECTOR_COOKIE_NAME,
-  SESSION_CONTEXT_HEADER
+  SESSION_ACCESS_COOKIE_NAME,
+  SESSION_REFRESH_COOKIE_NAME
 } from '@fastgpt/global/support/user/session/constants';
-import { sessionTokenCache } from '../session';
 
-/** 公开版本只用于收窄已认证请求，不能作为认证凭证；不匹配时业务必须尚未执行。 */
-export const assertSessionContext = (
-  expected: string | string[] | undefined,
-  identity: { sessionId: string; contextVersion?: number }
-) => {
-  if (expected !== undefined && expected !== `${identity.sessionId}.${identity.contextVersion}`)
-    throw new Error(SessionErrEnum.contextChanged);
-};
-
-/** Cookie 名按稳定设备和安全上下文隔离；普通轮换保持同名，旧上下文回包无法覆盖新凭证。 */
-export const getSessionCookieNames = (sessionId: string, contextVersion: number) => {
-  const tag = createHash('sha256').update(sessionId).digest('hex').slice(0, 32);
-  return {
-    access: `fastgpt_access_${tag}_${contextVersion}`,
-    refresh: `fastgpt_refresh_${tag}_${contextVersion}`,
-    tag
-  };
-};
-
-/** 定位 Cookie 本身没有认证能力，必须读取当前上下文对应的凭证并由核心服务校验摘要。 */
-export const readSelectedSessionCookies = async (req: NodeHttpRequest) => {
+/** 同步读取固定名称的双凭证 Cookie，零 Redis 预读开销；真实有效性与版本由核心服务校验。 */
+export const readSessionCookies = (req: NodeHttpRequest) => {
   const cookies = Cookie.parse(req.headers.cookie ?? '');
-  const sessionId = cookies[SESSION_SELECTOR_COOKIE_NAME];
-  if (!sessionId)
-    return {
-      cookies,
-      accessToken: undefined,
-      refreshToken: undefined
-    };
-  if (!/^[\w-]+:[\w-]+$/.test(sessionId)) throw new Error(SessionErrEnum.accessInvalid);
-  const data = await sessionTokenCache.get(sessionId);
-  if (!data) throw new Error(SessionErrEnum.revoked);
-  // 重签已提交但新 Cookie 尚未安装时，旧请求属于上下文变化，不能误报凭证缺失导致退出。
-  assertSessionContext(req.headers[SESSION_CONTEXT_HEADER], {
-    sessionId,
-    contextVersion: data.contextVersion
-  });
-  const names = getSessionCookieNames(sessionId, data.contextVersion);
-  const access = cookies[names.access];
-  const refresh = cookies[names.refresh];
-  if (
-    !access &&
-    !refresh &&
-    Object.keys(cookies).some(
-      (name) =>
-        name !== names.access &&
-        name !== names.refresh &&
-        (name.startsWith(`fastgpt_access_${names.tag}_`) ||
-          name.startsWith(`fastgpt_refresh_${names.tag}_`))
-    )
-  )
-    throw new Error(SessionErrEnum.contextChanged);
   return {
     cookies,
-    accessToken: access?.startsWith(`at.${sessionId}.${data.contextVersion}.`) ? access : undefined,
-    refreshToken: refresh?.startsWith(`rt.${sessionId}.${data.contextVersion}.`)
-      ? refresh
-      : undefined
+    accessToken: cookies[SESSION_ACCESS_COOKIE_NAME],
+    refreshToken: cookies[SESSION_REFRESH_COOKIE_NAME]
   };
 };
 

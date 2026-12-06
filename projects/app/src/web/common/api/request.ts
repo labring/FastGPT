@@ -21,12 +21,7 @@ import {
   shouldCoordinateSession,
   isSessionLoginResponse
 } from '@fastgpt/web/common/auth/sessionRequest';
-import {
-  SessionRequestContextChangedError,
-  getSessionContextHeaders,
-  isSessionContextMutation,
-  type SessionRequestSnapshot
-} from '@fastgpt/web/common/auth/sessionCoordinator';
+import { SessionRequestContextChangedError } from '@fastgpt/web/common/auth/sessionCoordinator';
 import {
   FASTGPT_WEB_REQUEST_HEADER,
   FASTGPT_WEB_REQUEST_VALUE
@@ -318,40 +313,19 @@ function request({
     return existingRequest;
   }
 
-  const send = (snapshot?: SessionRequestSnapshot) => {
-    if (snapshot) browserSession.assertRequestContext(snapshot);
-    const dispatch = () =>
-      instance
-        .request({
-          baseURL: getWebReqUrl('/api'),
-          url,
-          method,
-          data: shouldSendBody ? data : undefined,
-          params: shouldSendBody ? undefined : data,
-          signal: cancelToken?.signal ?? abortSignal,
-          withCredentials,
-          ...config,
-          headers: { ...config.headers, ...getSessionContextHeaders(snapshot) }
-        })
-        .then(async (res) => {
-          const result = await checkRes(res.data);
-          if (snapshot)
-            browserSession.assertResponseContext(
-              snapshot,
-              isSessionContextMutation(url) ? res.headers['x-fastgpt-session'] : undefined
-            );
-          return result;
-        });
-    const pending = isSessionContextMutation(url)
-      ? browserSession.trackContextMutation(dispatch)
-      : dispatch();
-    return pending.catch(async (error) => {
-      // 在 mutation 自己完成后再等待同页其他变更，避免等待自身；首发和唯一一次重试都须检查快照。
-      if (snapshot)
-        await browserSession.assertFailureContext(snapshot, cancelToken?.signal ?? abortSignal);
-      throw error;
-    });
-  };
+  const send = () =>
+    instance
+      .request({
+        baseURL: getWebReqUrl('/api'),
+        url,
+        method,
+        data: shouldSendBody ? data : undefined,
+        params: shouldSendBody ? undefined : data,
+        signal: cancelToken?.signal ?? abortSignal,
+        withCredentials,
+        ...config
+      })
+      .then((res) => checkRes(res.data));
 
   const perform = async () => {
     if (
@@ -367,7 +341,7 @@ function request({
       signal: cancelToken?.signal ?? abortSignal
     });
     try {
-      return await send(snapshot);
+      return await send();
     } catch (error) {
       if (
         await browserSession.recover(error, {
@@ -375,7 +349,10 @@ function request({
           signal: cancelToken?.signal ?? abortSignal
         })
       )
-        return send(snapshot);
+        return send().catch((retryError) => {
+          browserSession.assertContext(snapshot);
+          throw retryError;
+        });
       throw error;
     }
   };

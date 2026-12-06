@@ -56,19 +56,18 @@ export class UserSessionTokenService {
       .digest();
     this.now = now;
     this.policy = {
-      accessTtlSeconds: SESSION_ACCESS_TTL_SECONDS,
-      refreshTtlSeconds: SESSION_REFRESH_TTL_SECONDS,
-      absoluteTtlSeconds: SESSION_ABSOLUTE_TTL_SECONDS,
-      preRefreshMs: SESSION_PREFRESH_MS,
-      replayTtlMs: SESSION_REFRESH_REPLAY_MS
+      accessTtlSeconds: IntSchema.positive().parse(
+        policy.accessTtlSeconds ?? SESSION_ACCESS_TTL_SECONDS
+      ),
+      refreshTtlSeconds: IntSchema.positive().parse(
+        policy.refreshTtlSeconds ?? SESSION_REFRESH_TTL_SECONDS
+      ),
+      absoluteTtlSeconds: IntSchema.positive().parse(
+        policy.absoluteTtlSeconds ?? SESSION_ABSOLUTE_TTL_SECONDS
+      ),
+      preRefreshMs: IntSchema.positive().parse(policy.preRefreshMs ?? SESSION_PREFRESH_MS),
+      replayTtlMs: IntSchema.positive().parse(policy.replayTtlMs ?? SESSION_REFRESH_REPLAY_MS)
     };
-    // Next 构建阶段跳过 env 校验，策略可能仍是 undefined / string；保留数字默认值并继续拒绝非法配置。
-    for (const key of Object.keys(this.policy) as (keyof UserSessionPolicy)[]) {
-      const value: unknown = policy[key];
-      this.policy[key] = IntSchema.positive().parse(
-        value === undefined || value === '' ? this.policy[key] : value
-      );
-    }
     const extendableTtlMs =
       Math.min(this.policy.accessTtlSeconds, this.policy.refreshTtlSeconds) * 1000;
     if (

@@ -192,7 +192,6 @@ describe('request utils', () => {
         country: '中国'
       });
       expect(send).toHaveBeenCalledOnce();
-      expect(send.mock.calls[0][0].headers).not.toHaveProperty('x-fastgpt-session-context');
       await expect(GET({ url: 'https://fastgpt.test/api/private' })).rejects.toThrow(
         'Ignore request from an old session context'
       );
@@ -203,69 +202,52 @@ describe('request utils', () => {
     }
   });
 
-  it.each(['before', 'after'] as const)(
-    'ignores an old 401 arriving %s a password rekey response installs its Cookie',
-    async (order) => {
-      const initial = makeSession('user:rekey');
-      browserSession.observe(initial, { login: true });
-      let failOld!: (reason: unknown) => void;
-      let release!: () => void;
-      let oldArrived!: () => void;
-      let changeArrived!: () => void;
-      const oldStarted = new Promise<void>((resolve) => {
-        oldArrived = resolve;
-      });
-      const changeStarted = new Promise<void>((resolve) => {
-        changeArrived = resolve;
-      });
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const send = vi.spyOn(instance, 'request').mockImplementation(async (config) => {
-        if (config.url === '/test/old')
-          return new Promise((_, reject) => {
-            failOld = reject;
-            oldArrived();
-          });
-        if (config.url?.endsWith('/password/update')) {
-          changeArrived();
-          await held;
-          return responseSuccess({
-            data: { code: 200, data: 'changed' },
-            config,
-            headers: {
-              'x-fastgpt-session': JSON.stringify({ ...initial, contextVersion: 2, generation: 2 })
-            }
-          } as Parameters<typeof responseSuccess>[0]);
-        }
-        return { data: { code: 200, data: 'current' } };
-      });
-      const old = GET({ url: '/test/old' }).then(
-        () => undefined,
-        (error) => error
-      );
-      await oldStarted;
-      const changing = POST({ url: '/support/user/account/password/update', data: {} });
-      await changeStarted;
-      try {
-        if (order === 'before') failOld({ code: 401, statusText: 'unAuthorization' });
-        await Promise.resolve();
-        release();
-        await expect(changing).resolves.toBe('changed');
-        if (order === 'after') failOld({ code: 401, statusText: 'unAuthorization' });
-        expect(await old).toBeInstanceOf(ToastHandledError);
-        expect(clearToken).not.toHaveBeenCalled();
-        expect(mockLocation.replace).not.toHaveBeenCalled();
-        await expect(GET({ url: '/test/current' })).resolves.toBe('current');
-      } finally {
-        release();
-        failOld({ code: 401, statusText: 'unAuthorization' });
-        await Promise.allSettled([old, changing]);
-        send.mockRestore();
-        resetSession();
+  it('ignores an old 401 arriving after a password rekey response updates session metadata', async () => {
+    const initial = makeSession('user:rekey');
+    browserSession.observe(initial, { login: true });
+    let failOld!: (reason: unknown) => void;
+    let oldArrived!: () => void;
+    const oldStarted = new Promise<void>((resolve) => {
+      oldArrived = resolve;
+    });
+    const send = vi.spyOn(instance, 'request').mockImplementation(async (config) => {
+      if (config.url === '/test/old')
+        return new Promise((_, reject) => {
+          failOld = reject;
+          oldArrived();
+        });
+      if (config.url?.endsWith('/password/update')) {
+        return responseSuccess({
+          data: { code: 200, data: 'changed' },
+          config,
+          headers: {
+            'x-fastgpt-session': JSON.stringify({ ...initial, contextVersion: 2, generation: 2 })
+          }
+        } as Parameters<typeof responseSuccess>[0]);
       }
+      return { data: { code: 200, data: 'current' } };
+    });
+    const old = GET({ url: '/test/old' }).then(
+      () => undefined,
+      (error) => error
+    );
+    await oldStarted;
+    try {
+      await expect(POST({ url: '/support/user/account/password/update', data: {} })).resolves.toBe(
+        'changed'
+      );
+      failOld({ code: 401, statusText: 'unAuthorization' });
+      expect(await old).toBeInstanceOf(ToastHandledError);
+      expect(clearToken).not.toHaveBeenCalled();
+      expect(mockLocation.replace).not.toHaveBeenCalled();
+      await expect(GET({ url: '/test/current' })).resolves.toBe('current');
+    } finally {
+      failOld({ code: 401, statusText: 'unAuthorization' });
+      await Promise.allSettled([old]);
+      send.mockRestore();
+      resetSession();
     }
-  );
+  });
 
   it.each([false, true])(
     'allows independent share requests after session cleanup (query=%s)',
@@ -283,7 +265,6 @@ describe('request utils', () => {
             : POST({ url: '/core/ai/sandbox/getTicket', data })
         ).resolves.toBe('shared');
         expect(send).toHaveBeenCalledOnce();
-        expect(send.mock.calls[0][0].headers).not.toHaveProperty('x-fastgpt-session-context');
         await expect(
           POST({
             url: '/core/ai/sandbox/getTicket',
@@ -297,65 +278,6 @@ describe('request utils', () => {
       }
     }
   );
-
-  it('keeps a successful password response usable when an overlapping request sees stale cookies', async () => {
-    const now = Date.now();
-    const session = {
-      sessionId: 'user:password',
-      serverTime: now,
-      createdAt: now,
-      accessExpiresAt: now + 900_000,
-      refreshExpiresAt: now + 604_800_000,
-      absoluteExpiresAt: now + 2_592_000_000,
-      generation: 1,
-      contextVersion: 1
-    };
-    browserSession.observe(session, { login: true });
-    let release!: () => void;
-    let arrived!: () => void;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const started = new Promise<void>((resolve) => {
-      arrived = resolve;
-    });
-    const send = vi.spyOn(instance, 'request').mockImplementation(async (config) => {
-      if (config.url?.endsWith('/password/update')) {
-        arrived();
-        await held;
-        return responseSuccess({
-          data: { code: 200, data: 'changed' },
-          config,
-          headers: {
-            'x-fastgpt-session': JSON.stringify({ ...session, generation: 2, contextVersion: 2 })
-          }
-        } as Parameters<typeof responseSuccess>[0]);
-      }
-      throw { code: 409, statusText: 'session_context_changed' };
-    });
-    const changing = POST({ url: '/support/user/account/password/update', data: {} });
-    await started;
-    const overlap = GET({ url: '/test/read' });
-    const rejected = expect(overlap).rejects.toThrow('Ignore request from an old session context');
-    try {
-      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
-      expect(mockLocation.reload).not.toHaveBeenCalled();
-      release();
-      await expect(changing).resolves.toBe('changed');
-      await rejected;
-      expect(mockLocation.reload).not.toHaveBeenCalled();
-      expect(clearToken).not.toHaveBeenCalled();
-      expect(browserSession.hasSession).toBe(true);
-      expect(browserSession.contextHeaders).toEqual({
-        'x-fastgpt-session-context': 'user:password.2'
-      });
-    } finally {
-      release();
-      await Promise.allSettled([changing, overlap]);
-      send.mockRestore();
-      resetSession();
-    }
-  });
 
   it('allows public initialization and network recovery while logged out', async () => {
     browserSession.stop();
@@ -372,28 +294,6 @@ describe('request utils', () => {
       });
       expect(send).toHaveBeenCalledTimes(2);
     } finally {
-      send.mockRestore();
-      resetSession();
-    }
-  });
-
-  it('rejects before dispatch if login changes while a session snapshot is being prepared', async () => {
-    resetSession();
-    const snapshot = await browserSession.beforeRequest();
-    const prepare = vi.spyOn(browserSession, 'beforeRequest').mockImplementation(async () => {
-      browserSession.observe(makeSession('user:new-device'), { login: true });
-      return snapshot;
-    });
-    const send = vi
-      .spyOn(instance, 'request')
-      .mockResolvedValue({ data: { code: 200, data: 'must not execute' } });
-    try {
-      await expect(POST({ url: '/test/write', data: { intent: 'old context' } })).rejects.toThrow(
-        'Ignore request from an old session context'
-      );
-      expect(send).not.toHaveBeenCalled();
-    } finally {
-      prepare.mockRestore();
       send.mockRestore();
       resetSession();
     }

@@ -23,10 +23,10 @@ import {
 } from '../../../../../../support/user/account/verification/type';
 
 const captchaPath = '/support/user/account/captcha/getImgCaptcha';
-const ssoAuthorizationPath = '/proApi/support/user/account/login/getAuthURL';
-const wecomRedirectPath = '/proApi/support/user/account/login/wecom/getRedirectUrl';
+const ssoAuthorizationPath = '/proApi/support/user/account/session/login/getAuthURL';
+const wecomRedirectPath = '/proApi/support/user/account/session/login/wecom/getRedirectUrl';
 const updatePasswordByCodePath = '/proApi/support/user/account/password/updateByCode';
-const loginByCodePath = '/proApi/support/user/account/login/code';
+const loginByCodePath = '/proApi/support/user/account/session/login/code';
 const objectId = '68ad85a7463006c963799a05';
 const objectIdLike = { toString: () => objectId };
 
@@ -342,7 +342,8 @@ describe('user account OpenAPI contracts', () => {
 
   it('documents the normalized OAuth member name as a string', () => {
     const response =
-      openAPIDocument.paths?.['/proApi/support/user/account/login/oauth']?.post?.responses?.['200'];
+      openAPIDocument.paths?.['/proApi/support/user/account/session/login/oauth']?.post
+        ?.responses?.['200'];
     const memberNamePath = [
       'content',
       'application/json',

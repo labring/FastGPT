@@ -57,7 +57,7 @@ async function handler(
     await MongoUser.updateOne({ _id: userId }, { $set: { lastLoginTmbId: tmb._id } });
     return rekeyUserSession({ sessionId, teamId: targetTeamId, tmbId: targetTmbId });
   });
-  setCookie(res, { ...credentials, request: req });
+  setCookie(res, credentials);
 
   // 4. 异步记录跨团队切换审计日志。
   void addAuditLog({

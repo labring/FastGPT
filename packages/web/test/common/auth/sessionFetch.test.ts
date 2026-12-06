@@ -52,39 +52,6 @@ describe('session-aware fetch and SSE handshake', () => {
     }
   });
 
-  it('returns a new login stream while a previous session mutation is pending', async () => {
-    const previous = makeSession('user:old-login');
-    const coordinator = new SessionCoordinator({ request: async () => ({ session: previous }) });
-    coordinator.observe(previous, { login: true });
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const oldMutation = coordinator.trackContextMutation(() => held);
-    coordinator.stop();
-    coordinator.observe(makeSession('user:new-login'), { login: true });
-    const fetcher = createSessionFetch({
-      coordinator,
-      fetchImpl: async () =>
-        new Response('event: answer\ndata: current\n\n', {
-          headers: { 'content-type': 'text/event-stream' }
-        })
-    });
-    let delivered = false;
-    const current = fetcher('https://fastgpt.test/api/v2/chat/completions').then((response) => {
-      delivered = true;
-      return response;
-    });
-    try {
-      // 新登录必须自行完成，不能靠旧登录的慢请求结束后才恢复。
-      await vi.waitFor(() => expect(delivered).toBe(true));
-      expect(await (await current).text()).toContain('current');
-    } finally {
-      release();
-      await Promise.allSettled([oldMutation, current]);
-    }
-  });
-
   it.each(['body', 'query'] as const)(
     'does not bind independent share %s requests to a stopped user session',
     async (transport) => {
@@ -114,7 +81,6 @@ describe('session-aware fetch and SSE handshake', () => {
       expect(await response.text()).toContain('shared');
       expect(fetchImpl).toHaveBeenCalledOnce();
       const sent = fetchImpl.mock.calls[0][0] as Request;
-      expect(sent.headers.has('x-fastgpt-session-context')).toBe(false);
       if (transport === 'body') expect(await sent.json()).toEqual({ outLinkAuthData: auth });
       await expect(
         fetcher('https://fastgpt.test/api/v2/chat/completions', {
@@ -202,70 +168,6 @@ describe('session-aware fetch and SSE handshake', () => {
     expect(await (await fetcher('https://fastgpt.test/chat')).text()).toBe(content);
     expect(calls).toBe(1);
     expect(refreshes).toBe(0);
-  });
-
-  it('rejects a successful response held across a newer login', async () => {
-    const coordinator = createCoordinator(() => {});
-    let release!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let arrived!: () => void;
-    const started = new Promise<void>((resolve) => {
-      arrived = resolve;
-    });
-    const fetcher = createSessionFetch({
-      coordinator,
-      fetchImpl: async () => {
-        arrived();
-        await pending;
-        return new Response('old user data');
-      }
-    });
-    const response = fetcher('https://fastgpt.test/read');
-    const rejection = expect(response).rejects.toThrow('context changed');
-    await started;
-    coordinator.observe(
-      {
-        sessionId: 'user:new-device',
-        serverTime: 1000,
-        createdAt: 1000,
-        accessExpiresAt: 901_000,
-        refreshExpiresAt: 1_000_000,
-        absoluteExpiresAt: 2_000_000,
-        generation: 1,
-        contextVersion: 1
-      },
-      { login: true }
-    );
-    release();
-    await rejection;
-  });
-  it('checks the prepared epoch before sending an initially unknown-session request', async () => {
-    const coordinator = createCoordinator(() => {});
-    const snapshot = await coordinator.beforeRequest();
-    vi.spyOn(coordinator, 'beforeRequest').mockImplementation(async () => {
-      coordinator.observe(
-        {
-          sessionId: 'user:new-device',
-          serverTime: 1000,
-          createdAt: 1000,
-          accessExpiresAt: 901_000,
-          refreshExpiresAt: 1_000_000,
-          absoluteExpiresAt: 2_000_000,
-          generation: 1,
-          contextVersion: 1
-        },
-        { login: true }
-      );
-      return snapshot;
-    });
-    const send = vi.fn(async () => new Response('must not execute'));
-    const fetcher = createSessionFetch({ coordinator, fetchImpl: send });
-    await expect(
-      fetcher('https://fastgpt.test/write', { method: 'POST', body: 'old payload' })
-    ).rejects.toThrow('context changed');
-    expect(send).not.toHaveBeenCalled();
   });
 
   it.each(['login', 'team'] as const)(

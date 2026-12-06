@@ -65,5 +65,5 @@ Authorization: Bearer <apiKey>
 ## 在线调试（Scalar）与 Dev API 说明
 
 - **Scalar 在线调试台**：每篇接口参考页的「端点概览」均附带直达云服务 Scalar 调试台的锚点链接，可在同源环境下填入 API Key 直接测试请求。私有化部署实例请访问 `<instance>/apidoc/systemopenapi`（原始 JSON 位于 `<instance>/api/apidoc/systemopenapi.json`）。
-- **Dev API（内部开发与管理员接口）**：面向源码二开、前端内部交互与 Root 运维管理，依赖登录会话 Cookie（`fastgpt_session` 及作用域 Access / Refresh Cookie）、`token` 头或 `rootkey`。为避免与 API Key 开放接口混用鉴权方式，Dev API 不收录于公开静态文档与默认 AI 语料，需在你所部署的实例上访问 `<instance>/apidoc/devapi`（或云服务对应 `/apidoc/devapi`）查阅。
+- **Dev API（内部开发与管理员接口）**：面向源码二开、前端内部交互与 Root 运维管理，依赖登录会话 Cookie（`fastgpt_access_token` / `fastgpt_refresh_token`）、`token` 头或 `rootkey`。为避免与 API Key 开放接口混用鉴权方式，Dev API 不收录于公开静态文档与默认 AI 语料，需在你所部署的实例上访问 `<instance>/apidoc/devapi`（或云服务对应 `/apidoc/devapi`）查阅。
 - **历史接口迁移**：旧版手写参数归档见[历史 API 参数与迁移](/zh-CN/openapi/legacy)。

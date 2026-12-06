@@ -47,7 +47,7 @@ beforeAll(async () => {
 describe('chat page session recovery bootstrap', () => {
   it.each([
     { cookies: { fastgpt_token: 'legacy' }, recover: false },
-    { cookies: { fastgpt_session: 'user:device' }, recover: true },
+    { cookies: { fastgpt_access_token: 'at.user:device.1.1.secret' }, recover: true },
     { cookies: {}, recover: false }
   ])(
     'recovers a known login after direct navigation or reload: $cookies',

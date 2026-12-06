@@ -124,7 +124,9 @@ export async function prepareDevEnvironment({
       // 这些用户由本轮新建；登出只影响各自唯一的测试 session。
       for (const [role, session] of sessions) {
         try {
-          await session.get('/api/support/user/account/loginout');
+          await session.post('/api/support/user/account/session/logout', {
+            headers: { Origin: new URL(baseUrl).origin }
+          });
         } catch (error) {
           errors.push(role + ': ' + error.name);
         }
@@ -230,11 +232,11 @@ export async function prepareDevEnvironment({
       sessions.set(role, session);
       const pre = await business(
         session,
-        '/api/support/user/account/preLogin?username=' + actor.username,
+        '/api/support/user/account/session/preLogin?username=' + actor.username,
         undefined,
         'get'
       );
-      await business(session, '/api/support/user/account/loginByPassword', {
+      await business(session, '/api/support/user/account/session/loginByPassword', {
         username: actor.username,
         password: hash(password),
         code: pre?.code,
@@ -352,11 +354,11 @@ export async function prepareDevEnvironment({
           session = context(role);
         const pre = await business(
           session,
-          '/api/support/user/account/preLogin?username=' + actor.username,
+          '/api/support/user/account/session/preLogin?username=' + actor.username,
           undefined,
           'get'
         );
-        await business(session, '/api/support/user/account/loginByPassword', {
+        await business(session, '/api/support/user/account/session/loginByPassword', {
           username: actor.username,
           password: hash(password),
           code: pre?.code,

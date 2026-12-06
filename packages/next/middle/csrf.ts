@@ -1,5 +1,9 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { FASTGPT_WEB_REQUEST_HEADER } from '../../global/common/system/constants';
+import {
+  SESSION_ACCESS_COOKIE_NAME,
+  SESSION_REFRESH_COOKIE_NAME
+} from '../../global/support/user/session/constants';
 
 type RequestHeaders = Headers | Record<string, string | string[] | undefined>;
 type WebRequest = {
@@ -24,11 +28,14 @@ const getHeader = (headers: RequestHeaders, name: string) => {
 /** 判断登录 Cookie 请求是否需要 Web 请求标记。 */
 export const shouldValidateWebRequest = (req: WebRequest) => {
   const cookie = getHeader(req.headers, 'cookie');
-  // 退出后保留的公开定位没有认证能力，不能让匿名 API 被误判为 Cookie 登录请求。
   return (
-    cookie
-      ?.split(';')
-      .some((item) => /^fastgpt_(access|refresh)_[a-f0-9]{32}_[1-9]\d*=/.test(item.trim())) ?? false
+    cookie?.split(';').some((item) => {
+      const trimmed = item.trim();
+      return (
+        trimmed.startsWith(`${SESSION_ACCESS_COOKIE_NAME}=`) ||
+        trimmed.startsWith(`${SESSION_REFRESH_COOKIE_NAME}=`)
+      );
+    }) ?? false
   );
 };
 

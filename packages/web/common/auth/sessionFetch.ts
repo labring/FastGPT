@@ -1,6 +1,6 @@
 import { shouldCoordinateSession } from './sessionRequest';
 import type { SessionCoordinator } from './sessionCoordinator';
-import { getSessionContextHeaders, throwIfSessionRequestAborted } from './sessionCoordinator';
+import { throwIfSessionRequestAborted } from './sessionCoordinator';
 
 /**
  * fetch / SSE 共用认证恢复。只识别 HTTP JSON 拒绝或 SSE 首事件的明确 Access 错误，
@@ -18,7 +18,6 @@ export const createSessionFetch =
     const template = new Request(input, init);
     const headers = new Headers(template.headers);
     let data: unknown;
-    // 现有 SSE / JSON 请求显式传入字符串 Body；同步检查不消费上传流，也不引入发送前身份切换窗口。
     if (
       typeof init?.body === 'string' &&
       headers.get('content-type')?.includes('application/json')
@@ -32,8 +31,6 @@ export const createSessionFetch =
     if (!shouldCoordinateSession(template.url, { headers: Object.fromEntries(headers), data }))
       return fetchImpl(template);
     const snapshot = await coordinator.beforeRequest({ signal: template.signal });
-    for (const [key, value] of Object.entries(getSessionContextHeaders(snapshot)))
-      template.headers.set(key, value);
 
     /** 只检查首帧，遇到正常业务事件或注释即交还流，避免等待模型输出而阻塞 onopen。 */
     const inspectResponse = async (
@@ -114,24 +111,10 @@ export const createSessionFetch =
       };
     };
 
-    /** 丢弃尚未交给业务层的旧响应，并释放其流；已经交出的流保持原有不重发约定。 */
-    const validate = (response: Response) => {
-      try {
-        coordinator.assertResponseContext(snapshot);
-        return response;
-      } catch (error) {
-        void response.body?.cancel().catch(() => {});
-        throw error;
-      }
-    };
-    const send = () => {
-      coordinator.assertRequestContext(snapshot);
-      return fetchImpl(template.clone());
-    };
-    const first = await inspectResponse(validate(await send()));
+    const first = await inspectResponse(await fetchImpl(template.clone()));
     if (!(await coordinator.recover(first.error, { snapshot, signal: template.signal })))
-      return validate(first.response);
+      return first.response;
     void first.response.body?.cancel().catch(() => {});
     throwIfSessionRequestAborted(template.signal);
-    return validate(await send());
+    return fetchImpl(template.clone());
   };

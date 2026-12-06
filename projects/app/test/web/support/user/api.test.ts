@@ -34,20 +34,7 @@ describe('user api', () => {
     });
   });
 
-  it('keeps the original logout context while a newer login completes during refresh', async () => {
-    const now = Date.now();
-    const session = {
-      sessionId: 'user:old-device',
-      serverTime: now,
-      createdAt: now,
-      accessExpiresAt: now + 900_000,
-      refreshExpiresAt: now + 604_800_000,
-      absoluteExpiresAt: now + 2_592_000_000,
-      generation: 1,
-      contextVersion: 1
-    };
-    browserSession.observe(session, { login: true });
-    browserSession.stop();
+  it('waits for in-flight refresh before calling session logout', async () => {
     let release!: () => void;
     const pending = new Promise<void>((resolve) => {
       release = resolve;
@@ -55,19 +42,15 @@ describe('user api', () => {
     const waiting = vi.spyOn(browserSession, 'waitForRefresh').mockReturnValue(pending);
     try {
       const logout = api.loginOut();
-      browserSession.observe({ ...session, sessionId: 'user:new-device' }, { login: true });
+      expect(POST).not.toHaveBeenCalled();
       release();
       await logout;
       expect(POST).toHaveBeenCalledWith({
         url: '/support/user/account/session/logout',
-        data: {},
-        config: {
-          headers: { 'x-fastgpt-session-context': 'user:old-device.1' }
-        }
+        data: {}
       });
     } finally {
       waiting.mockRestore();
-      browserSession.observe(null, { login: true });
     }
   });
 
@@ -134,7 +117,7 @@ describe('user api', () => {
     };
     await api.postLoginByCode(data);
     expect(POST).toHaveBeenCalledWith({
-      url: '/proApi/support/user/account/login/code',
+      url: '/proApi/support/user/account/session/login/code',
       data
     });
   });
@@ -161,7 +144,7 @@ describe('user api', () => {
     };
     await api.getWXLoginResult(params);
     expect(POST).toHaveBeenCalledWith({
-      url: '/proApi/support/user/account/login/wx/getResult',
+      url: '/proApi/support/user/account/session/login/wx/getResult',
       data: params,
       config: { maxQuantity: 1 }
     });

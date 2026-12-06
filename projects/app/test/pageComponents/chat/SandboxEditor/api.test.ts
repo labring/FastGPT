@@ -12,7 +12,7 @@ const transport = vi.hoisted(() => ({
 vi.mock('@fastgpt/web/common/auth/session', () => {
   const coordinator = new SessionCoordinator({
     now: () => 0,
-    request: async (path, init) => transport.refresh(path, init)
+    request: async (action) => transport.refresh(action)
   });
   transport.coordinator = coordinator;
   const origBeforeRequest = coordinator.beforeRequest.bind(coordinator);

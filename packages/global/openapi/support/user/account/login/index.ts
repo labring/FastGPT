@@ -26,7 +26,7 @@ import {
 } from './api';
 
 export const LoginPath: OpenAPIPath = {
-  '/support/user/account/login/verification/config': {
+  '/support/user/account/session/login/verification/config': {
     get: {
       summary: '获取登录二次验证开关（Pro 内部接口）',
       description:
@@ -61,7 +61,7 @@ export const LoginPath: OpenAPIPath = {
       }
     }
   },
-  '/support/user/account/preLogin': {
+  '/support/user/account/session/preLogin': {
     get: {
       summary: '预登录获取验证码',
       description:
@@ -82,7 +82,7 @@ export const LoginPath: OpenAPIPath = {
       }
     }
   },
-  '/support/user/account/loginByPassword': {
+  '/support/user/account/session/loginByPassword': {
     post: {
       summary: '用户密码登录',
       description: [
@@ -119,7 +119,7 @@ export const LoginPath: OpenAPIPath = {
       }
     }
   },
-  '/support/user/account/login/verification/captcha': {
+  '/support/user/account/session/login/verification/captcha': {
     post: {
       summary: '获取登录二次验证图片验证码',
       description: '使用登录 Challenge 获取图片验证码，验证码答案用于发送邮箱或短信验证码',
@@ -143,7 +143,7 @@ export const LoginPath: OpenAPIPath = {
       }
     }
   },
-  '/support/user/account/login/verification/sendCode': {
+  '/support/user/account/session/login/verification/sendCode': {
     post: {
       summary: '发送登录二次验证码',
       description: '校验图片验证码后向登录账号的邮箱或手机号发送验证码',
@@ -167,7 +167,7 @@ export const LoginPath: OpenAPIPath = {
       }
     }
   },
-  '/support/user/account/login/verification/verify': {
+  '/support/user/account/session/login/verification/verify': {
     post: {
       summary: '验证登录二次验证码',
       description: '校验登录 Challenge 和邮箱或短信验证码并完成密码登录',
@@ -191,7 +191,7 @@ export const LoginPath: OpenAPIPath = {
       }
     }
   },
-  '/proApi/support/user/account/login/code': {
+  '/proApi/support/user/account/session/login/code': {
     post: {
       summary: '用户验证码登录',
       description: '使用邮箱或手机号验证码登录，未注册账号自动创建空密码账号',
@@ -215,7 +215,7 @@ export const LoginPath: OpenAPIPath = {
       }
     }
   },
-  '/proApi/support/user/account/login/oauth': {
+  '/proApi/support/user/account/session/login/oauth': {
     post: {
       summary: 'OAuth 登录',
       description: '使用第三方 OAuth 授权登录',
@@ -239,7 +239,7 @@ export const LoginPath: OpenAPIPath = {
       }
     }
   },
-  '/proApi/support/user/account/login/getAuthURL': {
+  '/proApi/support/user/account/session/login/getAuthURL': {
     post: {
       summary: '获取 SSO 授权地址',
       description: '根据当前登录回调地址生成 SSO 授权跳转地址',
@@ -263,7 +263,7 @@ export const LoginPath: OpenAPIPath = {
       }
     }
   },
-  '/proApi/support/user/account/login/wecom/getRedirectUrl': {
+  '/proApi/support/user/account/session/login/wecom/getRedirectUrl': {
     post: {
       summary: '获取企业微信登录跳转地址',
       description: '根据登录回调地址和当前终端环境生成企业微信 OAuth 跳转地址',
@@ -287,7 +287,7 @@ export const LoginPath: OpenAPIPath = {
       }
     }
   },
-  '/proApi/support/user/account/login/fastLogin': {
+  '/proApi/support/user/account/session/login/fastLogin': {
     post: {
       summary: '快捷登录',
       description: '使用 Token 和 Code 进行快捷登录',
@@ -311,7 +311,7 @@ export const LoginPath: OpenAPIPath = {
       }
     }
   },
-  '/proApi/support/user/account/login/wx/getQR': {
+  '/proApi/support/user/account/session/login/wx/getQR': {
     get: {
       summary: '获取微信登录二维码',
       description: '获取微信登录二维码',
@@ -328,7 +328,7 @@ export const LoginPath: OpenAPIPath = {
       }
     }
   },
-  '/proApi/support/user/account/login/wx/getResult': {
+  '/proApi/support/user/account/session/login/wx/getResult': {
     post: {
       summary: '获取微信登录结果',
       description: '提交微信登录 Code 以获取登录结果',

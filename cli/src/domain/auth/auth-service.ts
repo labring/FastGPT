@@ -1,12 +1,9 @@
-import { SESSION_PREFRESH_MS } from '@fastgpt/global/support/user/session/constants';
 import {
   encodeSessionCredential,
   decodeSessionCredential,
-  refreshNativeSession,
-  isSameSessionContext,
-  isSessionAccessExpired,
-  isTemporarySessionRefreshError
+  isSameSessionContext
 } from './session-credentials';
+import { prepareLockedProfileAuth, runWithSessionRenewal } from './session-client';
 import { withCredentialLock } from '../../infra/secrets/credential-lock';
 import { SessionCredentialsSchema } from '@fastgpt/global/support/user/session/type';
 import { DEFAULT_PROFILE_NAME, type ConfigRepository } from '../../infra/config/config-repository';
@@ -15,7 +12,7 @@ import type { SecretStore } from '../../infra/secrets/types';
 import type { CaptchaPreviewer } from '../../infra/ui/captcha-preview';
 import type { Prompter } from '../../infra/ui/prompter';
 import { assertValidProfileName } from '../../shared/crypto';
-import { CliArgumentError, CliAuthError, CliNetworkError } from '../../shared/errors';
+import { CliArgumentError } from '../../shared/errors';
 import { maskSecret } from '../../shared/redact';
 import type { CliResult, GlobalCliOptions } from '../../shared/types';
 import {
@@ -618,112 +615,28 @@ export function createAuthService({
             caCertPath: global.caCert
           });
 
-          let currentAuth = resolved.credential!;
-          if (currentAuth.source === 'profile') {
-            const { config } = await configRepo.read();
-            const profile = config.profiles[resolved.profileName];
-            const stored = await secretStore.getSecret(resolved.profileName);
-            // 本命令自行持锁，仍需拒绝解析凭证后、进入锁前已经变化的 Profile。
-            if (
-              !stored ||
-              !profile ||
-              profile.baseUrl !== resolved.profile?.baseUrl ||
-              profile.authType !== 'token'
-            ) {
-              throw new CliAuthError({
-                code: 'AUTH_CONFLICT',
-                message: 'The active profile changed. Run the command again.'
+          const initialAuth = resolved.credential!;
+          const result = await runWithSessionRenewal({
+            prepare: async (current, force) => {
+              if (initialAuth.source !== 'profile') return { auth: current ?? initialAuth };
+              return prepareLockedProfileAuth({
+                client,
+                profileBaseUrl: resolved.profile?.baseUrl ?? resolved.baseUrl,
+                profileName: resolved.profileName,
+                configRepo,
+                secretStore,
+                requested: current ?? initialAuth,
+                force,
+                assertValid
               });
-            }
-            const latest = decodeSessionCredential(stored);
-            if (!isSameSessionContext(currentAuth.secret, latest.secret)) {
-              throw new CliAuthError({
-                code: 'AUTH_CONFLICT',
-                message: 'The login or team context changed. Run the command again.'
-              });
-            }
-            currentAuth = { ...currentAuth, ...latest };
-          }
-          let preRefreshFailure: unknown;
-          /** 在现有凭据锁内续约并保存；仅预刷新临时失败且 AT 仍有效时允许原凭据回退。 */
-          const renew = async (allowFallback = false) => {
-            try {
-              const renewed = await refreshNativeSession({ client, auth: currentAuth });
-              const stored = encodeSessionCredential(renewed);
-              currentAuth = { ...currentAuth, ...decodeSessionCredential(stored) };
-              if (currentAuth.source === 'profile') {
-                assertValid();
-                await secretStore.setSecret(resolved.profileName, stored);
-                const { config } = await configRepo.read();
-                const profile = config.profiles[resolved.profileName];
-                assertValid();
-                await configRepo.write({
-                  ...config,
-                  profiles: {
-                    ...config.profiles,
-                    [resolved.profileName]: {
-                      ...profile,
-                      maskedSecret: maskSecret(currentAuth.secret),
-                      sessionExpiresAt: currentAuth.session?.refreshExpiresAt,
-                      accessExpiresAt: currentAuth.session?.accessExpiresAt,
-                      absoluteExpiresAt: currentAuth.session?.absoluteExpiresAt,
-                      refreshRetryAt: undefined,
-                      updatedAt: Date.now()
-                    }
-                  }
-                });
-              }
-            } catch (error) {
-              if (
-                !allowFallback ||
-                !isTemporarySessionRefreshError(error) ||
-                (currentAuth.localAccessExpiresAt ?? 0) <= Date.now()
-              )
-                throw error;
-              preRefreshFailure = error;
-              if (currentAuth.source === 'profile') {
-                const { config } = await configRepo.read();
-                assertValid();
-                await configRepo.write({
-                  ...config,
-                  profiles: {
-                    ...config.profiles,
-                    [resolved.profileName]: {
-                      ...config.profiles[resolved.profileName],
-                      refreshRetryAt: Date.now() + 3000
-                    }
-                  }
-                });
-              }
-            }
-          };
-          if (
-            currentAuth.refreshToken &&
-            (currentAuth.localAccessExpiresAt ?? 0) - Date.now() <= SESSION_PREFRESH_MS
-          ) {
-            const retryAt =
-              currentAuth.source === 'profile'
-                ? ((await configRepo.read()).config.profiles[resolved.profileName]
-                    ?.refreshRetryAt ?? 0)
-                : 0;
-            if (retryAt > Date.now() && (currentAuth.localAccessExpiresAt ?? 0) > Date.now())
-              preRefreshFailure = new CliNetworkError(
-                'Session renewal is temporarily unavailable. Try again shortly.'
-              );
-            else await renew(true);
-          }
-          const sendSwitch = () =>
-            client.request<unknown>({
-              method: 'PUT',
-              path: '/proApi/support/user/team/switch',
-              body: { teamId: normalizedTeamId },
-              auth: currentAuth
-            });
-          const result = await sendSwitch().catch(async (error) => {
-            if (!currentAuth.refreshToken || !isSessionAccessExpired(error)) throw error;
-            if (preRefreshFailure) throw preRefreshFailure;
-            await renew();
-            return sendSwitch();
+            },
+            send: (auth) =>
+              client.request<unknown>({
+                method: 'PUT',
+                path: '/proApi/support/user/team/switch',
+                body: { teamId: normalizedTeamId },
+                auth
+              })
           });
           const pair = SessionCredentialsSchema.parse(result);
           const nextAuth = {
@@ -739,7 +652,7 @@ export function createAuthService({
             );
           }
 
-          if (currentAuth.source === 'profile') {
+          if (initialAuth.source === 'profile') {
             const { config } = await configRepo.read();
             const profile = config.profiles[resolved.profileName];
             assertValid();
