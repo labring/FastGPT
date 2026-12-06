@@ -2,11 +2,9 @@ import type { NodeApiRequest, NodeHttpResponse } from '../../../../types/http';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import {
-  RefreshSessionBodySchema,
   RefreshSessionResponseSchema,
   SessionStatusResponseSchema
 } from '@fastgpt/global/openapi/support/user/account/session/api';
-import { parseApiInput } from '../../../../common/zod/requestParseError';
 import { checkIPRateLimit } from '../../../../common/rateLimit/interface/ip';
 import { getClientIpFromRequest } from '../../../../common/security/clientIp';
 import { authCert, setCookie } from '../../../permission/auth/common';
@@ -21,8 +19,7 @@ export const refreshSessionHandler = async (req: NodeApiRequest, res: NodeHttpRe
   }
   res.setHeader('Cache-Control', 'no-store');
   assertSessionRequestOrigin(req);
-  const body = parseApiInput({ req, bodySchema: RefreshSessionBodySchema }).body;
-  const { refreshToken, accessToken, native } = readSessionCredentials(req, body.refreshToken);
+  const { refreshToken, accessToken, native } = readSessionCredentials(req);
   if (!refreshToken) throw new Error(SessionErrEnum.refreshInvalid);
   if (
     !(await checkIPRateLimit({
@@ -37,7 +34,7 @@ export const refreshSessionHandler = async (req: NodeApiRequest, res: NodeHttpRe
     refreshToken,
     accessToken
   });
-  if (result.credentials) setCookie(res, result.credentials);
+  if (result.credentials) setCookie({ res, credentials: result.credentials, req });
   res.setHeader('x-fastgpt-session', JSON.stringify(result.session));
   return RefreshSessionResponseSchema.parse({
     status: result.status,
@@ -72,6 +69,5 @@ export const logoutSessionHandler = async (req: NodeApiRequest, res: NodeHttpRes
     throw new Error(SessionErrEnum.methodNotAllowed);
   }
   assertSessionRequestOrigin(req);
-  const { refreshToken } = parseApiInput({ req, bodySchema: RefreshSessionBodySchema }).body;
-  await logoutUserSessions({ req, res, bodyRefreshToken: refreshToken });
+  await logoutUserSessions({ req, res });
 };

@@ -1,20 +1,17 @@
 import type { OpenAPIPath } from '../../../../type';
 import { DevApiTagsMap } from '../../../../tag';
-import {
-  RefreshSessionBodySchema,
-  RefreshSessionResponseSchema,
-  SessionStatusResponseSchema
-} from './api';
+import { RefreshSessionResponseSchema, SessionStatusResponseSchema } from './api';
 
 export const SessionPath: OpenAPIPath = {
   '/support/user/account/session/refresh': {
     post: {
       summary: '自动续约用户会话',
+      description:
+        '浏览器使用 HttpOnly Cookie（fastgpt_access_token / fastgpt_refresh_token）；原生客户端携带 x-fastgpt-session-transport: header 与 token / x-fastgpt-refresh-token 请求头（不下发 Set-Cookie）。Cookie 优先于 Header 且禁止跨通道混用。',
       tags: [DevApiTagsMap.userLogin],
-      requestBody: { content: { 'application/json': { schema: RefreshSessionBodySchema } } },
       responses: {
         200: {
-          description: '返回生命周期；浏览器凭证仅经 Cookie 更新',
+          description: '返回生命周期；浏览器凭证仅经 Cookie 更新，原生 Header 客户端返回完整凭证对',
           content: { 'application/json': { schema: RefreshSessionResponseSchema } }
         }
       }
@@ -35,9 +32,10 @@ export const SessionPath: OpenAPIPath = {
   '/support/user/account/session/logout': {
     post: {
       summary: '退出当前账号的全部设备会话',
+      description:
+        '浏览器使用会话 Cookie 撤销并清理 Cookie；原生客户端携带 x-fastgpt-session-transport: header 与 x-fastgpt-refresh-token / token 请求头撤销（不下发 Set-Cookie）。',
       tags: [DevApiTagsMap.userLogin],
-      requestBody: { content: { 'application/json': { schema: RefreshSessionBodySchema } } },
-      responses: { 200: { description: '已撤销全部会话并清理会话 Cookie' } }
+      responses: { 200: { description: '已撤销全部会话并按传输通道清理会话 Cookie' } }
     }
   }
 };

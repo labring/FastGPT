@@ -4,8 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NodeHttpResponse } from '@fastgpt/service/types/http';
 import {
   SESSION_ACCESS_COOKIE_NAME,
-  SESSION_REFRESH_COOKIE_NAME
+  SESSION_ACCESS_HEADER_NAME,
+  SESSION_REFRESH_COOKIE_NAME,
+  SESSION_REFRESH_HEADER_NAME,
+  SESSION_TRANSPORT_HEADER_NAME
 } from '@fastgpt/global/support/user/session/constants';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { serviceEnv } from '@fastgpt/service/env';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
@@ -97,6 +101,71 @@ describe('token auth cancellation access', () => {
     expect(mocks.authUserSession).toHaveBeenCalledExactlyOnceWith('user-1:token-1');
     expect(mocks.assertCancellation).not.toHaveBeenCalled();
   });
+
+  it('prefers Cookie over Header and never crosses channels when authenticating', async () => {
+    const parseHeaderCert = await loadParseHeaderCert();
+
+    // 1. Cookie 与 Header 同时携带 Access：优先读取 Cookie，Cookie 失败也不回退 Header。
+    mocks.authUserSession.mockResolvedValueOnce(session);
+    await expect(
+      parseHeaderCert({
+        req: {
+          headers: {
+            cookie: `${SESSION_ACCESS_COOKIE_NAME}=cookie-at`,
+            [SESSION_ACCESS_HEADER_NAME]: 'header-at'
+          }
+        } as any,
+        authToken: true,
+        allowAccountCancellation: true
+      })
+    ).resolves.toMatchObject({ userId: 'user-1' });
+    expect(mocks.authUserSession).toHaveBeenLastCalledWith('cookie-at');
+
+    mocks.authUserSession.mockRejectedValueOnce(new Error(SessionErrEnum.accessExpired));
+    await expect(
+      parseHeaderCert({
+        req: {
+          headers: {
+            cookie: `${SESSION_ACCESS_COOKIE_NAME}=expired-cookie-at`,
+            [SESSION_ACCESS_HEADER_NAME]: 'valid-header-at'
+          }
+        } as any,
+        authToken: true,
+        allowAccountCancellation: true
+      })
+    ).rejects.toThrow(SessionErrEnum.accessExpired);
+    expect(mocks.authUserSession).toHaveBeenLastCalledWith('expired-cookie-at');
+
+    // 2. Cookie 仅有 Refresh（缺 Access）且 Header 有 Access：锁定 Cookie 通道，拒绝交叉读取 Header。
+    mocks.authUserSession.mockClear();
+    await expect(
+      parseHeaderCert({
+        req: {
+          headers: {
+            cookie: `${SESSION_REFRESH_COOKIE_NAME}=cookie-rt`,
+            [SESSION_ACCESS_HEADER_NAME]: 'header-at'
+          }
+        } as any,
+        authToken: true,
+        allowAccountCancellation: true
+      })
+    ).rejects.toThrow(SessionErrEnum.accessMissing);
+    expect(mocks.authUserSession).not.toHaveBeenCalled();
+
+    // 3. 无会话 Cookie 且 Header 仅有 Refresh（缺 Access）：拒绝并返回 accessMissing。
+    await expect(
+      parseHeaderCert({
+        req: {
+          headers: {
+            [SESSION_REFRESH_HEADER_NAME]: 'header-rt'
+          }
+        } as any,
+        authToken: true,
+        allowAccountCancellation: true
+      })
+    ).rejects.toThrow(SessionErrEnum.accessMissing);
+    expect(mocks.authUserSession).not.toHaveBeenCalled();
+  });
 });
 
 describe('auth cookie', () => {
@@ -144,7 +213,7 @@ describe('auth cookie', () => {
       serviceEnv.NEXT_PUBLIC_BASE_URL = baseUrl;
       const issued = createResponse();
       const cleared = createResponse();
-      setCookie(issued.response, makeCredentials());
+      setCookie({ res: issued.response, credentials: makeCredentials() });
       clearCookie(cleared.response);
       for (const { setHeader } of [issued, cleared]) {
         const headers = setHeader.mock.calls.find(
@@ -163,7 +232,7 @@ describe('auth cookie', () => {
     getTestInstanceConfig().security.authCookieSecure = false;
     const { response, setHeader } = createResponse();
 
-    setCookie(response, makeCredentials());
+    setCookie({ res: response, credentials: makeCredentials() });
 
     const headers = setHeader.mock.calls.find(([name]) => name === 'Set-Cookie')![1] as string[];
     expect(headers).toHaveLength(2);
@@ -176,7 +245,7 @@ describe('auth cookie', () => {
     getTestInstanceConfig().security.authCookieSecure = true;
     const { response, setHeader } = createResponse();
 
-    setCookie(response, makeCredentials());
+    setCookie({ res: response, credentials: makeCredentials() });
 
     const headers = setHeader.mock.calls.find(([name]) => name === 'Set-Cookie')![1] as string[];
     expect(headers).toHaveLength(2);
@@ -189,7 +258,7 @@ describe('auth cookie', () => {
     for (const secure of [false, true, false]) {
       const { response } = createResponse();
       getTestInstanceConfig().security.authCookieSecure = secure;
-      setCookie(response, makeCredentials());
+      setCookie({ res: response, credentials: makeCredentials() });
       const value = String(response.getHeader('Set-Cookie') ?? '');
       expect(value.includes('; Secure;')).toBe(secure);
     }
@@ -205,5 +274,25 @@ describe('auth cookie', () => {
       `${SESSION_ACCESS_COOKIE_NAME}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict`,
       `${SESSION_REFRESH_COOKIE_NAME}=; Max-Age=0; Path=/api/support/user/account/session; HttpOnly; Secure; SameSite=Strict`
     ]);
+  });
+
+  it('原生 Header 传输不下发或清理 Set-Cookie，仅保留元数据头', () => {
+    const nativeReq = { headers: { [SESSION_TRANSPORT_HEADER_NAME]: 'header' } } as any;
+    const browserReq = {
+      headers: { [SESSION_TRANSPORT_HEADER_NAME]: 'header', origin: 'https://fastgpt.example.com' }
+    } as any;
+
+    const nativeSet = createResponse();
+    setCookie({ res: nativeSet.response, credentials: makeCredentials(), req: nativeReq });
+    expect(nativeSet.response.getHeader('Set-Cookie')).toBeUndefined();
+    expect(nativeSet.response.getHeader('x-fastgpt-session')).toBeTruthy();
+
+    const nativeClear = createResponse();
+    clearCookie(nativeClear.response, nativeReq);
+    expect(nativeClear.response.getHeader('Set-Cookie')).toBeUndefined();
+
+    const browserSet = createResponse();
+    setCookie({ res: browserSet.response, credentials: makeCredentials(), req: browserReq });
+    expect(browserSet.response.getHeader('Set-Cookie')).toHaveLength(2);
   });
 });

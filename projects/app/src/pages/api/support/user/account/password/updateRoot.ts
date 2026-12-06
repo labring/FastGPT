@@ -70,7 +70,7 @@ async function handler(
 
     await delUserAllSession(userId, [sessionId]);
     const credentials = await rekeyUserSession({ sessionId });
-    setCookie(res, credentials);
+    setCookie({ res, credentials, req });
     return credentials;
   });
 

@@ -9,6 +9,7 @@ import type { SessionLifecycle } from '@fastgpt/global/support/user/session/type
 export type ReqHeaderAuthType = {
   cookie?: string;
   token?: string;
+  'x-fastgpt-refresh-token'?: string;
   apikey?: string; // abandon
   rootkey?: string;
   userid?: string;

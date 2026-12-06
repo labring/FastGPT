@@ -38,6 +38,7 @@ describe('shared utilities', () => {
 
     const source = {
       authorization: 'Bearer secret-xyz',
+      'x-fastgpt-refresh-token': 'rt-header-secret-1234',
       nested: { apiKey: 'fastgpt-abcdef123456', note: longKey },
       apiKey: {
         id: 'key-1',
@@ -48,6 +49,7 @@ describe('shared utilities', () => {
     };
     const safeCopy = redactValue(source);
     expect(safeCopy.authorization).toBe('******-xyz');
+    expect(safeCopy['x-fastgpt-refresh-token']).toBe('******1234');
     expect(safeCopy.nested.apiKey).toBe('fastgpt-******3456');
     expect(safeCopy.nested.note).toBe('fastgpt-******abcd');
     expect(safeCopy.apiKey).toEqual({

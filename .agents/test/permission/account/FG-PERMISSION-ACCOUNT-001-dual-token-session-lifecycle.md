@@ -38,7 +38,7 @@ related: []
 - 创建本轮唯一标识的用户、团队及 Session；保存资源 ID 清单，所有清理严格按清单。
 - 时间边界在隔离数据上通过受控时钟或精确修改本轮会话到期时间验证；不改变共享系统时钟。
 - 原始 AT / RT、Cookie、凭证对和加密缓存不进入报告，仅输出摘要、代次、时间及相等性断言。
-- 浏览器使用固定名称的双 HttpOnly 认证 Cookie：`fastgpt_access_token`（`Path=/`，`maxAge` 与刷新周期一致以便过期后仍触发显式续约）与 `fastgpt_refresh_token`（`Path=<basePath>/api/support/user/account/session`）；无额外定位 Cookie，且全量登录入口收拢到 `account/session/*`（微信回调 Webhook 除外）。
+- 浏览器使用固定名称的双 HttpOnly 认证 Cookie：`fastgpt_access_token`（`Path=/`，`maxAge` 与刷新周期一致以便过期后仍触发显式续约）与 `fastgpt_refresh_token`（`Path=<basePath>/api/support/user/account/session`）；CLI 统一使用 Header 通道（`token` / `x-fastgpt-refresh-token` + `x-fastgpt-session-transport: header`，不带且不下发 Cookie）；鉴权器按 Cookie 优先于 Header 单通道解析，禁止跨通道混用。全量登录入口收拢到 `account/session/*`（微信回调 Webhook 除外）。
 - 刷新并发依靠服务端 Redis 60 秒原子轮换与幂等缓存收口；客户端对重试与错误收敛做上下文快照围栏，避免旧请求迟到错误清掉新登录会话。
 - 服务集成使用真实 Redis，账户守卫集成使用真实 Mongo；单元 mock 结果不能替代对应集成证据。
 

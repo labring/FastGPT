@@ -10,16 +10,19 @@ import { withUserLock } from '../../lock';
 import { delUserAllSession, sessionTokenCache, userSessionTokenService } from '../../session';
 import { assertUserCanLogin } from '../cancellation/guard';
 import { authCert, clearCookie } from '../../../permission/auth/common';
-import { isNativeSessionTransport, readSessionCookies } from '../../session/http';
+import { isNativeSessionTransport, readRequestSessionCredentials } from '../../session/http';
 
-/** 仅从当前客户端约定的传输通道获取凭证，拒绝浏览器 Body 中的 Refresh。 */
-export const readSessionCredentials = (req: NodeHttpRequest, bodyRefreshToken?: string) => {
+/**
+ * 按 Cookie 优先于 Header 且单通道不交叉的原则提取会话双凭证；
+ * Header 通道的会话刷新/退出要求显式原生传输（无 Origin / Cookie），避免网页端混入 Header 通道。
+ */
+export const readSessionCredentials = (req: NodeHttpRequest) => {
+  const credentials = readRequestSessionCredentials(req);
   const native = isNativeSessionTransport(req);
-  if (bodyRefreshToken && !native) throw new Error(SessionErrEnum.refreshInvalid);
-  const cookies = native ? undefined : readSessionCookies(req);
-  const accessToken =
-    typeof req.headers.token === 'string' ? req.headers.token : cookies?.accessToken;
-  return { native, accessToken, refreshToken: native ? bodyRefreshToken : cookies?.refreshToken };
+  if (credentials.channel === 'header' && !native) {
+    throw new Error(SessionErrEnum.refreshInvalid);
+  }
+  return { native, ...credentials };
 };
 
 /** 校验账户与绑定团队仍有效；pending 注销允许进入账户自助页面，finalizing 不可续约。 */
@@ -65,15 +68,13 @@ export const refreshUserSession = async ({
 /** 全设备退出在用户锁内重新认证，确保撤销与并发改密/切团队串行执行。 */
 export const logoutUserSessions = async ({
   req,
-  res,
-  bodyRefreshToken
+  res
 }: {
   req: NodeHttpRequest;
   res: NodeHttpResponse;
-  bodyRefreshToken?: string;
 }) => {
   try {
-    const { refreshToken } = readSessionCredentials(req, bodyRefreshToken);
+    const { refreshToken } = readSessionCredentials(req);
     const authenticate = () =>
       refreshToken
         ? userSessionTokenService.authRefreshForRevocation(refreshToken)
@@ -93,7 +94,7 @@ export const logoutUserSessions = async ({
     )
       throw error;
   } finally {
-    clearCookie(res);
+    clearCookie(res, req);
     res.setHeader('Cache-Control', 'no-store');
   }
 };

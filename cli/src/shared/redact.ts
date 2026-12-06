@@ -1,5 +1,5 @@
 const SENSITIVE_KEY_PATTERN =
-  /^(authorization|token|refreshToken|refresh_token|apikey|api_key|password|passwd|secret|cookie|set-cookie|x-api-key|rootkey)$/i;
+  /^(authorization|token|refreshToken|refresh_token|refresh-token|x-fastgpt-refresh-token|apikey|api_key|password|passwd|secret|cookie|set-cookie|x-api-key|rootkey)$/i;
 
 /**
  * 将密钥脱敏为仅保留末 4 位的展示字符串；过短密钥全部遮蔽。
@@ -33,7 +33,7 @@ export function redactText(input: string): string {
     .replace(/([?&]apiKey=)[^&\s"']+/gi, '$1REDACTED')
     .replace(/\bfastgpt-[A-Za-z0-9_-]{24,}\b/g, (matched) => maskSecret(matched))
     .replace(
-      /("(?:token|refreshToken|refresh_token|apiKey|api_key|password|secret|authorization|cookie)"\s*:\s*")[^"]*(")/gi,
+      /("(?:token|refreshToken|refresh_token|refresh-token|x-fastgpt-refresh-token|apiKey|api_key|password|secret|authorization|cookie)"\s*:\s*")[^"]*(")/gi,
       '$1[REDACTED]$2'
     );
 }

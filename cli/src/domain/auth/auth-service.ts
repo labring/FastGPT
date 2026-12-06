@@ -5,6 +5,7 @@ import {
 } from './session-credentials';
 import { prepareLockedProfileAuth, runWithSessionRenewal } from './session-client';
 import { withCredentialLock } from '../../infra/secrets/credential-lock';
+import { SESSION_REFRESH_HEADER_NAME } from '@fastgpt/global/support/user/session/constants';
 import { SessionCredentialsSchema } from '@fastgpt/global/support/user/session/type';
 import { DEFAULT_PROFILE_NAME, type ConfigRepository } from '../../infra/config/config-repository';
 import type { HttpClientFactory } from '../../infra/http/fastgpt-http-client';
@@ -323,7 +324,9 @@ export function createAuthService({
                 await client.request({
                   method: 'POST',
                   path: '/support/user/account/session/logout',
-                  body: auth.refreshToken ? { refreshToken: auth.refreshToken } : {},
+                  ...(auth.refreshToken
+                    ? { headers: { [SESSION_REFRESH_HEADER_NAME]: auth.refreshToken } }
+                    : {}),
                   auth
                 });
                 serverRevoked = true;

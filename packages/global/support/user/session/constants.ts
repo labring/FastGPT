@@ -7,4 +7,7 @@ export const SESSION_REFRESH_REPLAY_MS = 60_000;
 export const SESSION_REFRESH_REQUEST_TIMEOUT_MS = 10_000;
 export const SESSION_ACCESS_COOKIE_NAME = 'fastgpt_access_token';
 export const SESSION_REFRESH_COOKIE_NAME = 'fastgpt_refresh_token';
+export const SESSION_ACCESS_HEADER_NAME = 'token';
+export const SESSION_REFRESH_HEADER_NAME = 'x-fastgpt-refresh-token';
+export const SESSION_TRANSPORT_HEADER_NAME = 'x-fastgpt-session-transport';
 export const SESSION_API_PATH = '/support/user/account/session';

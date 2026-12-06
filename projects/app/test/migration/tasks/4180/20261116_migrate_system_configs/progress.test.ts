@@ -448,9 +448,9 @@ describe('system configuration migration with the real runner', () => {
       const setHeader = vi.fn();
       const getHeader = vi.fn();
       const now = Date.now();
-      Reflect.apply(setCookie, undefined, [
-        { getHeader, setHeader },
-        {
+      setCookie({
+        res: { getHeader, setHeader } as any,
+        credentials: {
           token: `at.user:test.1.1.${'a'.repeat(43)}`,
           refreshToken: `rt.user:test.1.1.${'b'.repeat(43)}`,
           session: {
@@ -464,7 +464,7 @@ describe('system configuration migration with the real runner', () => {
             contextVersion: 1
           }
         }
-      ]);
+      });
       expect(setHeader).toHaveBeenCalledWith(
         'Set-Cookie',
         expect.arrayContaining([expect.stringContaining('HttpOnly')])

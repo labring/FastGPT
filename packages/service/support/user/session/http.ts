@@ -12,24 +12,70 @@ import { getSystemInstanceConfig } from '../../../common/system/systemInstanceCo
 import Cookie from 'cookie';
 import {
   SESSION_ACCESS_COOKIE_NAME,
-  SESSION_REFRESH_COOKIE_NAME
+  SESSION_ACCESS_HEADER_NAME,
+  SESSION_REFRESH_COOKIE_NAME,
+  SESSION_REFRESH_HEADER_NAME,
+  SESSION_TRANSPORT_HEADER_NAME
 } from '@fastgpt/global/support/user/session/constants';
+
+export type SessionTransportChannel = 'cookie' | 'header' | 'none';
+
+const readTrimmedHeader = (req: NodeHttpRequest, name: string): string | undefined => {
+  const value = req.headers?.[name];
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+};
 
 /** 同步读取固定名称的双凭证 Cookie，零 Redis 预读开销；真实有效性与版本由核心服务校验。 */
 export const readSessionCookies = (req: NodeHttpRequest) => {
-  const cookies = Cookie.parse(req.headers.cookie ?? '');
+  const cookies = Cookie.parse(req.headers?.cookie ?? '');
   return {
     cookies,
-    accessToken: cookies[SESSION_ACCESS_COOKIE_NAME],
-    refreshToken: cookies[SESSION_REFRESH_COOKIE_NAME]
+    accessToken: cookies[SESSION_ACCESS_COOKIE_NAME]?.trim() || undefined,
+    refreshToken: cookies[SESSION_REFRESH_COOKIE_NAME]?.trim() || undefined
   };
 };
 
-/** 原生客户端显式选择 Header 传输且不得带浏览器 Origin / Cookie，避免将 RT 暴露给网页响应。 */
+/**
+ * 统一按「Cookie 优先于 Header、单通道封闭不交叉」读取会话双凭证：
+ * 只要 Cookie 中存在任一会话凭证即锁定 Cookie 通道并忽略 Header 凭证；
+ * 仅当 Cookie 中不存在会话凭证时才从 Header 通道读取，杜绝跨通道混用。
+ */
+export const readRequestSessionCredentials = (
+  req: NodeHttpRequest
+): {
+  channel: SessionTransportChannel;
+  accessToken?: string;
+  refreshToken?: string;
+} => {
+  const cookies = readSessionCookies(req);
+  if (cookies.accessToken || cookies.refreshToken) {
+    return {
+      channel: 'cookie',
+      accessToken: cookies.accessToken,
+      refreshToken: cookies.refreshToken
+    };
+  }
+
+  const accessToken = readTrimmedHeader(req, SESSION_ACCESS_HEADER_NAME);
+  const refreshToken = readTrimmedHeader(req, SESSION_REFRESH_HEADER_NAME);
+  if (accessToken || refreshToken) {
+    return {
+      channel: 'header',
+      accessToken,
+      refreshToken
+    };
+  }
+
+  return { channel: 'none' };
+};
+
+/** 原生客户端显式选择 Header 传输且不得带浏览器 Origin / Cookie，避免将 RT 暴露给网页响应或写 Cookie。 */
 export const isNativeSessionTransport = (req: NodeHttpRequest) =>
-  req.headers['x-fastgpt-session-transport'] === 'header' &&
-  !req.headers.origin &&
-  !req.headers.cookie;
+  req.headers?.[SESSION_TRANSPORT_HEADER_NAME] === 'header' &&
+  !req.headers?.origin &&
+  !req.headers?.cookie;
 
 /** 浏览器仅获得 Access 和公开生命周期，Refresh 仅写 HttpOnly Cookie；原生客户端收到完整凭证。 */
 export const getPublicSessionCredentials = (

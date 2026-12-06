@@ -5,7 +5,10 @@ import type { HttpRequestAuth } from '../../shared/types';
 import { CliAuthError, CliError } from '../../shared/errors';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { RefreshSessionResponseSchema } from '@fastgpt/global/openapi/support/user/account/session/api';
-import { SESSION_REFRESH_REQUEST_TIMEOUT_MS } from '@fastgpt/global/support/user/session/constants';
+import {
+  SESSION_REFRESH_HEADER_NAME,
+  SESSION_REFRESH_REQUEST_TIMEOUT_MS
+} from '@fastgpt/global/support/user/session/constants';
 
 const STORED_SESSION_PREFIX = 'fastgpt-session-v1:';
 const StoredSessionSchema = z.object({
@@ -98,7 +101,7 @@ export const refreshNativeSession = async ({
     await client.request({
       method: 'POST',
       path: '/support/user/account/session/refresh',
-      body: { refreshToken: auth.refreshToken },
+      headers: { [SESSION_REFRESH_HEADER_NAME]: auth.refreshToken },
       auth,
       timeoutMs: SESSION_REFRESH_REQUEST_TIMEOUT_MS
     })

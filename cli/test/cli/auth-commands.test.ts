@@ -740,6 +740,10 @@ describe('CLI auth command integration', () => {
         });
       }
       if (url.endsWith('/support/user/account/session/logout')) {
+        const request = input as Request;
+        expect(request.headers.get('x-fastgpt-session-transport')).toBe('header');
+        expect(request.headers.get('x-fastgpt-refresh-token')).toMatch(/^rt\./);
+        expect(request.headers.get('cookie')).toBeNull();
         return jsonResp(null);
       }
 

@@ -1,3 +1,7 @@
+import {
+  SESSION_ACCESS_HEADER_NAME,
+  SESSION_TRANSPORT_HEADER_NAME
+} from '@fastgpt/global/support/user/session/constants';
 import { readFile } from 'node:fs/promises';
 import ky from 'ky';
 import { CliApiError, CliAuthError, CliNetworkError } from '../../shared/errors';
@@ -95,7 +99,8 @@ function getRuntimeTag(): string {
 }
 
 /**
- * 构造 FastGPT 标准认证与追踪请求头；Session 模式下只传 `token` 不带 `Cookie`，避免触发 GET CSRF。
+ * 构造 FastGPT 标准认证与追踪请求头；CLI 统一走 Header 通道（不带 Cookie，避免触发 GET CSRF），
+ * Refresh Token 仅在 /session/refresh 与 /session/logout 请求中按需通过独立请求头附带。
  */
 export function buildAuthHeaders({
   auth,
@@ -109,13 +114,13 @@ export function buildAuthHeaders({
   const headers: Record<string, string> = {
     accept: 'application/json',
     'x-fastgpt-client': `fastgpt-cli/${cliVersion} (${process.platform}-${process.arch}; ${getRuntimeTag()})`,
-    'x-fastgpt-session-transport': 'header',
+    [SESSION_TRANSPORT_HEADER_NAME]: 'header',
     ...extraHeaders
   };
 
   if (auth) {
     if (auth.authType === 'token') {
-      headers.token = auth.secret;
+      headers[SESSION_ACCESS_HEADER_NAME] = auth.secret;
     } else {
       headers.authorization = `Bearer ${auth.secret}`;
     }

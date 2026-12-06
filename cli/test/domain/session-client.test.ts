@@ -181,9 +181,13 @@ describe('CLI persisted dual-token session client', () => {
         if (request.url.endsWith('/session/refresh')) {
           refreshes++;
           expect(request.headers.get('x-fastgpt-session-transport')).toBe('header');
-          expect(await request.json()).toEqual({ refreshToken: auth.refreshToken });
+          expect(request.headers.get('x-fastgpt-refresh-token')).toBe(auth.refreshToken);
+          expect(request.headers.get('cookie')).toBeNull();
+          expect(await request.text()).toBe('');
           return Response.json({ code: 200, data: { status: 'rotated', ...next } });
         }
+        expect(request.headers.get('x-fastgpt-refresh-token')).toBeNull();
+        expect(request.headers.get('cookie')).toBeNull();
         received.push(request.headers.get('token')!);
         return Response.json({ code: 200, data: { ok: true } });
       }

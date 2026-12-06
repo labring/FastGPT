@@ -238,24 +238,62 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     });
     expect(forged.response.status).toBe(403);
     expect(forged.body.statusText).toBe(SessionErrEnum.csrfInvalid);
-    const invalidTransport = await request('/refresh', {
+    // 浏览器 Cookie 通道下禁止借助 Header 携带 Refresh，也不再接受 Body 中的 Refresh。
+    const crossHeaderRefresh = await request('/refresh', {
+      method: 'POST',
+      headers: {
+        cookie: `${SESSION_ACCESS_COOKIE_NAME}=${pair.token}`,
+        'x-fastgpt-refresh-token': pair.refreshToken
+      }
+    });
+    expect(crossHeaderRefresh.body.statusText).toBe(SessionErrEnum.refreshInvalid);
+    const bodyRefreshRejected = await request('/refresh', {
       method: 'POST',
       body: JSON.stringify({ refreshToken: pair.refreshToken }),
-      headers: { cookie: cookie(pair) }
+      headers: { cookie: `${SESSION_ACCESS_COOKIE_NAME}=${pair.token}` }
     });
-    expect(invalidTransport.body.statusText).toBe(SessionErrEnum.refreshInvalid);
+    expect(bodyRefreshRejected.body.statusText).toBe(SessionErrEnum.refreshInvalid);
+
+    // 未声明原生 Header 传输（或带有 Origin / Cookie）时，禁止使用 Header 通道刷新。
+    const headerWithoutTransport = await request('/refresh', {
+      method: 'POST',
+      headers: { 'x-fastgpt-refresh-token': pair.refreshToken }
+    });
+    expect(headerWithoutTransport.body.statusText).toBe(SessionErrEnum.refreshInvalid);
+    const headerWithOrigin = await request('/refresh', {
+      method: 'POST',
+      headers: {
+        origin: new URL(baseUrl).origin,
+        'x-fastgpt-session-transport': 'header',
+        'x-fastgpt-refresh-token': pair.refreshToken
+      }
+    });
+    expect(headerWithOrigin.body.statusText).toBe(SessionErrEnum.refreshInvalid);
+
+    // Cookie 仅有 Refresh + Header 有 Access：业务鉴权与刷新均严格锁死在 Cookie 通道，不交叉借用 Header Access。
+    const crossBusiness = await request('/business', {
+      headers: {
+        cookie: `${SESSION_REFRESH_COOKIE_NAME}=${pair.refreshToken}`,
+        token: pair.token
+      }
+    });
+    expect(crossBusiness.response.status).toBe(401);
+    expect(crossBusiness.body.statusText).toBe(SessionErrEnum.accessMissing);
+
     const wrongMethod = await request('/refresh', { headers: { cookie: cookie(pair) } });
     expect(wrongMethod.response.status).toBe(405);
     expect(wrongMethod.response.headers.get('allow')).toBe('POST');
+
+    // 原生 Header 通道：全量凭据走请求头，响应返回完整凭证对且不下发 Set-Cookie。
     const native = await fetch(`${baseUrl}/refresh`, {
       method: 'POST',
       headers: {
-        'content-type': 'application/json',
-        'x-fastgpt-session-transport': 'header'
-      },
-      body: JSON.stringify({ refreshToken: pair.refreshToken })
+        'x-fastgpt-session-transport': 'header',
+        'x-fastgpt-refresh-token': pair.refreshToken
+      }
     });
     expect(native.status).toBe(200);
+    expect(native.headers.getSetCookie()).toEqual([]);
     const result = (await native.json()).data;
     expect(/^at\./.test(result.token)).toBe(true);
     expect(/^rt\./.test(result.refreshToken)).toBe(true);
@@ -264,11 +302,10 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     const fresh = await fetch(`${baseUrl}/refresh`, {
       method: 'POST',
       headers: {
-        'content-type': 'application/json',
         'x-fastgpt-session-transport': 'header',
-        token: result.token
-      },
-      body: JSON.stringify({ refreshToken: result.refreshToken })
+        token: result.token,
+        'x-fastgpt-refresh-token': result.refreshToken
+      }
     });
     const freshData = (await fresh.json()).data;
     expect(freshData.status).toBe('fresh');
@@ -297,10 +334,9 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
         const response = await fetch(`${baseUrl}/refresh`, {
           method: 'POST',
           headers: {
-            'content-type': 'application/json',
-            'x-fastgpt-session-transport': 'header'
-          },
-          body: JSON.stringify({ refreshToken: pair.refreshToken })
+            'x-fastgpt-session-transport': 'header',
+            'x-fastgpt-refresh-token': pair.refreshToken
+          }
         });
         return { status: response.status, data: (await response.json()).data };
       })
@@ -322,10 +358,9 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
     const response = await fetch(`${baseUrl}/refresh`, {
       method: 'POST',
       headers: {
-        'content-type': 'application/json',
-        'x-fastgpt-session-transport': 'header'
-      },
-      body: JSON.stringify({ refreshToken: original.refreshToken })
+        'x-fastgpt-session-transport': 'header',
+        'x-fastgpt-refresh-token': original.refreshToken
+      }
     });
     expect(response.status).toBe(200);
     const refreshed = (await response.json()).data;
@@ -381,16 +416,19 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
 
   it('never revives a device when HTTP logout races an HTTP refresh using the same Refresh', async () => {
     const pair = await createUserSession({ userId, teamId, tmbId, isRoot: false });
-    const headers = { 'content-type': 'application/json', 'x-fastgpt-session-transport': 'header' };
-    const body = JSON.stringify({ refreshToken: pair.refreshToken });
+    const headers = {
+      'x-fastgpt-session-transport': 'header',
+      'x-fastgpt-refresh-token': pair.refreshToken
+    };
     const [renewal, logout] = await Promise.all([
-      fetch(`${baseUrl}/refresh`, { method: 'POST', headers, body }),
-      fetch(`${baseUrl}/logout`, { method: 'POST', headers, body })
+      fetch(`${baseUrl}/refresh`, { method: 'POST', headers }),
+      fetch(`${baseUrl}/logout`, { method: 'POST', headers })
     ]);
     expect([200, 401]).toContain(renewal.status);
     expect(logout.status).toBe(200);
+    expect(logout.headers.getSetCookie()).toEqual([]);
     await expect(sessionTokenCache.get(pair.session.sessionId)).resolves.toBeUndefined();
-    const retry = await fetch(`${baseUrl}/refresh`, { method: 'POST', headers, body });
+    const retry = await fetch(`${baseUrl}/refresh`, { method: 'POST', headers });
     expect(retry.status).toBe(401);
     expect(await getUserSessionCount(userId)).toBe(0);
   });
