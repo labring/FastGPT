@@ -134,7 +134,10 @@ describe('auth cookie', () => {
         session,
         request
       });
-      clearSupersededSessionCookies(responses[1].response, { request, session });
+      clearSupersededSessionCookies(responses[1].response, {
+        request,
+        lifecycle: session
+      });
       clearCookie(responses[2].response, request);
       for (const { setHeader } of responses) {
         const headers = setHeader.mock.calls.find(
@@ -216,7 +219,7 @@ describe('auth cookie', () => {
             cookie: `fastgpt_session=new:device; fastgpt_refresh_${'b'.repeat(32)}_1=rt.new`
           }
         } as NodeHttpRequest,
-        session: legacy
+        lifecycle: legacy
           ? undefined
           : {
               sessionId: 'old:device',

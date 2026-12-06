@@ -51,11 +51,17 @@ export const browserSession = new SessionCoordinator({
 const sessionFetch = createSessionFetch({ coordinator: browserSession });
 export const fetchWithSession: typeof fetch = (input, init) => {
   const url = input instanceof Request ? input.url : String(input);
-  if (
-    typeof window !== 'undefined' &&
-    new URL(url, window.location.href).origin !== window.location.origin
-  )
-    return fetch(input, init);
+  const href =
+    typeof window !== 'undefined' && /^https?:\/\//i.test(window.location?.href ?? '')
+      ? window.location.href
+      : undefined;
+  if (href) {
+    try {
+      if (new URL(url, href).origin !== new URL(href).origin) return fetch(input, init);
+    } catch {
+      /* 非法 URL 交给传输层报错，不误判为站外放行。 */
+    }
+  }
   return sessionFetch(input, init);
 };
 

@@ -17,18 +17,11 @@ vi.mock('@fastgpt/web/common/auth/session', () => {
     transport.beforeRequest(...args);
     return origBeforeRequest(...args);
   };
-  const sessionFetch = createSessionFetch({
-    coordinator,
-    fetchImpl: (...args) => transport.raw(...args)
-  });
   return {
-    fetchWithSession: ((input, init) =>
-      sessionFetch(
-        typeof input === 'string' && input.startsWith('/')
-          ? new URL(input, 'https://fastgpt.test').toString()
-          : input,
-        init
-      )) as typeof fetch
+    fetchWithSession: createSessionFetch({
+      coordinator,
+      fetchImpl: (...args) => transport.raw(...args)
+    })
   };
 });
 vi.mock('@/web/common/api/request', () => ({ POST: vi.fn(), POSTRawFile: vi.fn() }));

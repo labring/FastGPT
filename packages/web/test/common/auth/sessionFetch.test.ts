@@ -310,4 +310,18 @@ describe('session-aware fetch and SSE handshake', () => {
       expect(send).not.toHaveBeenCalled();
     }
   );
+
+  it('supports relative same-origin paths in Node/JSDOM environments without an HTTP base URL', async () => {
+    const coordinator = createCoordinator(() => {});
+    const send = vi.fn(async (request: Request) => new Response(request.url));
+    const fetcher = createSessionFetch({ coordinator, fetchImpl: send });
+
+    const response = await fetcher('/api/core/chat/sandbox/file?path=notes.txt', {
+      method: 'POST',
+      body: JSON.stringify({ path: 'notes.txt' })
+    });
+
+    expect(send).toHaveBeenCalledOnce();
+    expect(await response.text()).toMatch(/\/api\/core\/chat\/sandbox\/file\?path=notes\.txt$/);
+  });
 });

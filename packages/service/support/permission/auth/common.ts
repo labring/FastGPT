@@ -250,6 +250,15 @@ const getAuthCookieOptions = () => ({
 const getRefreshCookiePath = () =>
   `${stripUrlTrailingSlash(serviceEnv.NEXT_PUBLIC_BASE_URL)}/api${SESSION_API_PATH}`;
 
+const getExistingSetCookieHeaders = (res: NodeHttpResponse) => {
+  const existing = res.getHeader?.('Set-Cookie');
+  return existing === undefined
+    ? []
+    : Array.isArray(existing)
+      ? existing.map(String)
+      : [String(existing)];
+};
+
 /**
  * 写入登录凭证 Cookie；读取当前实例策略，开启后浏览器只会通过 HTTPS 发送凭证。
  */
@@ -260,13 +269,7 @@ export const setCookie = (
     | (IssuedSessionCredentials & { request?: NodeHttpRequest; selectSession?: boolean })
 ) => {
   const credentials = typeof value === 'string' ? { token: value } : value;
-  const existing = res.getHeader('Set-Cookie');
-  const headers =
-    existing === undefined
-      ? []
-      : Array.isArray(existing)
-        ? existing.map(String)
-        : [String(existing)];
+  const headers = getExistingSetCookieHeaders(res);
   const now = Date.now();
   const refreshPath = getRefreshCookiePath();
   if (credentials.session && credentials.refreshToken) {
@@ -308,7 +311,7 @@ export const setCookie = (
     headers.push(
       ...getSupersededSessionCookieHeaders({
         request: credentials.request,
-        session: credentials.session,
+        lifecycle: credentials.session,
         selectSession: credentials.selectSession
       })
     );
@@ -322,21 +325,21 @@ export const setCookie = (
  */
 const getSupersededSessionCookieHeaders = ({
   request,
-  session,
+  lifecycle,
   selectSession = false
 }: {
   request?: NodeHttpRequest;
-  session?: SessionLifecycle;
+  lifecycle?: SessionLifecycle;
   selectSession?: boolean;
 }) => {
   const cookies = Cookie.parse(request?.headers.cookie ?? '');
   // 显式新登录才可替换 selector；旧 Header 凭证不能清理浏览器已经选择的另一个登录。
   const selected = cookies[SESSION_SELECTOR_COOKIE_NAME];
-  if (!selectSession && selected && selected !== session?.sessionId) return [];
-  const current = session
+  if (!selectSession && selected && selected !== lifecycle?.sessionId) return [];
+  const current = lifecycle
     ? {
-        ...getSessionCookieNames(session.sessionId, session.contextVersion),
-        contextVersion: session.contextVersion
+        ...getSessionCookieNames(lifecycle.sessionId, lifecycle.contextVersion),
+        contextVersion: lifecycle.contextVersion
       }
     : undefined;
   const groups = new Set<string>();
@@ -366,20 +369,12 @@ export const clearSupersededSessionCookies = (
   res: NodeHttpResponse,
   props: {
     request: NodeHttpRequest;
-    session?: SessionLifecycle;
+    lifecycle?: SessionLifecycle;
   }
 ) => {
   const expired = getSupersededSessionCookieHeaders(props);
   if (!expired.length) return;
-  const existing = res.getHeader('Set-Cookie');
-  res.setHeader('Set-Cookie', [
-    ...(existing === undefined
-      ? []
-      : Array.isArray(existing)
-        ? existing.map(String)
-        : [String(existing)]),
-    ...expired
-  ]);
+  res.setHeader('Set-Cookie', [...getExistingSetCookieHeaders(res), ...expired]);
 };
 
 /**
@@ -387,17 +382,12 @@ export const clearSupersededSessionCookies = (
  * 已删除的 Redis 会话不会因迟到刷新回包复活；不删除固定定位名，避免旧退出回包清掉其他页的新登录。
  */
 export const clearCookie = (res: NodeHttpResponse, req?: NodeHttpRequest) => {
-  const existing = res.getHeader('Set-Cookie');
   const names = new Set([TokenName, SESSION_REFRESH_COOKIE_NAME]);
   for (const name of Object.keys(Cookie.parse(req?.headers.cookie ?? ''))) {
     if (/^fastgpt_(access|refresh)_[a-f0-9]{32}_[1-9]\d*$/.test(name)) names.add(name);
   }
   res.setHeader('Set-Cookie', [
-    ...(existing === undefined
-      ? []
-      : Array.isArray(existing)
-        ? existing.map(String)
-        : [String(existing)]),
+    ...getExistingSetCookieHeaders(res),
     ...Array.from(names, (name) =>
       Cookie.serialize(name, '', {
         ...getAuthCookieOptions(),

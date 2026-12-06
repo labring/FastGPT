@@ -16,14 +16,18 @@ export type CliExitCodeValue = (typeof CliExitCode)[keyof typeof CliExitCode];
 
 export type AuthCredentialKind = 'token' | 'personalKey' | 'appKey';
 
-export type ResolvedCredential = {
-  source: 'flag' | 'env' | 'profile';
+/** HTTP 传输层鉴权凭据的单一契约来源，ResolvedCredential 在此基础上扩展来源与类型元数据。 */
+export type HttpRequestAuth = {
   authType: 'token' | 'apikey';
   secret: string;
   refreshToken?: string;
   session?: SessionLifecycle;
   localAccessExpiresAt?: number;
   localRefreshExpiresAt?: number;
+};
+
+export type ResolvedCredential = HttpRequestAuth & {
+  source: 'flag' | 'env' | 'profile';
   kind: AuthCredentialKind | 'unknownApiKey';
   apiKeyType?: 'personal' | 'app';
   boundAppId?: string;

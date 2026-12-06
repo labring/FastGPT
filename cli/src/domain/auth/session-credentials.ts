@@ -1,11 +1,10 @@
 import { z } from 'zod';
 import { SessionLifecycleSchema } from '@fastgpt/global/support/user/session/type';
-import type { HttpRequestAuth } from '../../infra/http/fastgpt-http-client';
+import type { FastGptHttpClient, HttpRequestAuth } from '../../infra/http/fastgpt-http-client';
 import { CliAuthError, CliError } from '../../shared/errors';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { RefreshSessionResponseSchema } from '@fastgpt/global/openapi/support/user/account/session/api';
 import { SESSION_REFRESH_REQUEST_TIMEOUT_MS } from '@fastgpt/global/support/user/session/constants';
-import type { FastGptHttpClient } from '../../infra/http/fastgpt-http-client';
 
 const STORED_SESSION_PREFIX = 'fastgpt-session-v1:';
 const StoredSessionSchema = z.object({

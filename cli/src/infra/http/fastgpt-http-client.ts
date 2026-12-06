@@ -2,21 +2,13 @@ import { readFile } from 'node:fs/promises';
 import ky from 'ky';
 import { CliApiError, CliAuthError, CliNetworkError } from '../../shared/errors';
 import { redactText } from '../../shared/redact';
-import type { CliFetchFn } from '../../shared/types';
+import type { CliFetchFn, HttpRequestAuth } from '../../shared/types';
 import { createNodeTlsFetch } from './tls-fetch';
-import type { SessionLifecycle } from '@fastgpt/global/support/user/session/type';
+
+export type { HttpRequestAuth };
 
 export const DEFAULT_TIMEOUT_MS = 15_000;
 export const LONG_OPERATION_TIMEOUT_MS = 120_000;
-
-export type HttpRequestAuth = {
-  authType: 'token' | 'apikey';
-  secret: string;
-  refreshToken?: string;
-  session?: SessionLifecycle;
-  localAccessExpiresAt?: number;
-  localRefreshExpiresAt?: number;
-};
 
 export type SseEvent = {
   event?: string;

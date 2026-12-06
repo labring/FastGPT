@@ -446,8 +446,12 @@ describe('system configuration migration with the real runner', () => {
         })
       ).resolves.toEqual({ code: expect.any(String) });
       const setHeader = vi.fn();
-      Reflect.apply(setCookie, undefined, [{ setHeader }, 'test-session']);
-      expect(setHeader).toHaveBeenCalledWith('Set-Cookie', expect.stringContaining('HttpOnly'));
+      const getHeader = vi.fn();
+      Reflect.apply(setCookie, undefined, [{ getHeader, setHeader }, 'test-session']);
+      expect(setHeader).toHaveBeenCalledWith(
+        'Set-Cookie',
+        expect.arrayContaining([expect.stringContaining('HttpOnly')])
+      );
 
       const view = await systemInstanceConfig.readForEdit('security', 'pro');
       const site = await systemInstanceConfig.readForEdit('site');

@@ -47,7 +47,11 @@ export const refreshSessionHandler = async (req: NodeApiRequest, res: NodeHttpRe
     expectedContext: req.headers[SESSION_CONTEXT_HEADER]
   });
   if (result.credentials) setCookie(res, { ...result.credentials, request: req });
-  else clearSupersededSessionCookies(res, { request: req, session: result.session ?? undefined });
+  else
+    clearSupersededSessionCookies(res, {
+      request: req,
+      lifecycle: result.session ?? undefined
+    });
   res.setHeader('x-fastgpt-session', JSON.stringify(result.session));
   return RefreshSessionResponseSchema.parse({
     status: result.status,
@@ -66,9 +70,13 @@ export const sessionStatusHandler = async (req: NodeApiRequest, res: NodeHttpRes
   }
   res.setHeader('Cache-Control', 'no-store');
   assertSessionRequestOrigin(req);
-  const { session } = await authCert({ req, authToken: true, allowAccountCancellation: true });
-  clearSupersededSessionCookies(res, { request: req, session });
-  return SessionStatusResponseSchema.parse({ session: session ?? null });
+  const { session: lifecycle } = await authCert({
+    req,
+    authToken: true,
+    allowAccountCancellation: true
+  });
+  clearSupersededSessionCookies(res, { request: req, lifecycle });
+  return SessionStatusResponseSchema.parse({ session: lifecycle ?? null });
 };
 
 /** Refresh-only 退出和原生客户端退出共用同一撤销语义。 */

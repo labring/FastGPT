@@ -360,6 +360,7 @@ export const KNOWN_SAFE_FS_TESTS = new Set([
   'cli/test/cli/model-commands.test.ts',
   'cli/test/cli/workflow-commands.test.ts',
   'cli/test/domain/auth-resolver.test.ts',
+  'cli/test/domain/session-client.test.ts',
   'cli/test/domain/workflow-local.test.ts',
   'cli/test/domain/workflow-sync.test.ts',
   'cli/test/infra/config-repository.test.ts',
