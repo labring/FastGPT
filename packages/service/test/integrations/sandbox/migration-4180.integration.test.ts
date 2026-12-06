@@ -10,7 +10,6 @@ import zlib from 'node:zlib';
 import { createTarZstStream, type TarEntry } from '@fastgpt/service/common/file/tarZst';
 import {
   SANDBOX_ARCHIVE_PREFIX,
-  SANDBOX_ARCHIVE_PREFIX,
   S3SandboxSource
 } from '@fastgpt/service/common/s3/sources/sandbox';
 import { S3SkillSource } from '@fastgpt/service/common/s3/sources/skill';

@@ -11,6 +11,7 @@ const { s3TtlRepoOverrides, flushS3TtlRecordsMock } = vi.hoisted(
         | 'create'
         | 'createBatchKeys'
         | 'createPrefix'
+        | 'createPrefixes'
         | 'extendExpirationUpsert'
         | 'expireNowUpsert'
         | 'findPendingKeys'

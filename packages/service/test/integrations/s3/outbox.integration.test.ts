@@ -28,15 +28,23 @@ const { executeS3DeleteJob } = await vi.importActual<
 const privateBucketName = S3Buckets.private;
 const s3TtlCollection = () => connectionMongo.connection.db!.collection('s3_ttls');
 
+class TestOutboxBucket extends S3BaseBucket {
+  public override uploadStreamWithMultipart(
+    params: Parameters<InstanceType<typeof S3BaseBucket>['uploadStreamWithMultipart']>[0]
+  ) {
+    return super.uploadStreamWithMultipart(params);
+  }
+}
+
 describe('S3 Transactional Outbox end-to-end integration', () => {
   let originalS3BucketMap: typeof global.s3BucketMap;
   let storage: ReturnType<typeof createVitestStorageMock>;
-  let bucket: InstanceType<typeof S3BaseBucket>;
+  let bucket: TestOutboxBucket;
 
   beforeEach(async () => {
     originalS3BucketMap = global.s3BucketMap;
     storage = createVitestStorageMock({ vi, bucketName: privateBucketName });
-    bucket = new S3BaseBucket(storage, undefined);
+    bucket = new TestOutboxBucket(storage, undefined);
     global.s3BucketMap = { [privateBucketName]: bucket };
     await s3TtlCollection().deleteMany({});
   });
