@@ -17,11 +17,18 @@ vi.mock('@fastgpt/web/common/auth/session', () => {
     transport.beforeRequest(...args);
     return origBeforeRequest(...args);
   };
+  const sessionFetch = createSessionFetch({
+    coordinator,
+    fetchImpl: (...args) => transport.raw(...args)
+  });
   return {
-    fetchWithSession: createSessionFetch({
-      coordinator,
-      fetchImpl: (...args) => transport.raw(...args)
-    })
+    fetchWithSession: ((input, init) =>
+      sessionFetch(
+        typeof input === 'string' && input.startsWith('/')
+          ? new URL(input, window.location.href).toString()
+          : input,
+        init
+      )) as typeof fetch
   };
 });
 vi.mock('@/web/common/api/request', () => ({ POST: vi.fn(), POSTRawFile: vi.fn() }));
@@ -64,6 +71,9 @@ describe('sandbox file transport', () => {
       expect(transport.raw).toHaveBeenCalledOnce();
       expect(transport.beforeRequest).toHaveBeenCalledTimes(share ? 0 : 1);
       const req = transport.raw.mock.calls[0][0] as Request;
+      const reqUrl = new URL(req.url);
+      expect(reqUrl.origin).toBe('https://fastgpt.test');
+      expect(reqUrl.pathname).toBe('/api/core/ai/sandbox/download');
       const body = await req.json();
       expect(body.appId).toBe(share ? undefined : data.appId);
       expect(body.path).toBe('file.txt');

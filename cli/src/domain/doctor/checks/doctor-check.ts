@@ -4,15 +4,12 @@ import type {
   ConfigLoadResult,
   ConfigRepository
 } from '../../../infra/config/config-repository';
-import type {
-  FastGptHttpClient,
-  HttpClientFactory,
-  HttpRequestAuth
-} from '../../../infra/http/fastgpt-http-client';
+import type { FastGptHttpClient, HttpClientFactory } from '../../../infra/http/fastgpt-http-client';
 import type { SecretStore } from '../../../infra/secrets/types';
 import {
   getCliVersion,
   type GlobalCliOptions,
+  type HttpRequestAuth,
   type ResolvedCredential
 } from '../../../shared/types';
 

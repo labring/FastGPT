@@ -1,4 +1,5 @@
-import type { FastGptHttpClient, HttpRequestAuth } from '../../../infra/http/fastgpt-http-client';
+import type { FastGptHttpClient } from '../../../infra/http/fastgpt-http-client';
+import type { HttpRequestAuth } from '../../../shared/types';
 import type { CaptchaPreviewer } from '../../../infra/ui/captcha-preview';
 import type { Prompter } from '../../../infra/ui/prompter';
 

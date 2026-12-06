@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { SessionLifecycleSchema } from '@fastgpt/global/support/user/session/type';
-import type { FastGptHttpClient, HttpRequestAuth } from '../../infra/http/fastgpt-http-client';
+import type { FastGptHttpClient } from '../../infra/http/fastgpt-http-client';
+import type { HttpRequestAuth } from '../../shared/types';
 import { CliAuthError, CliError } from '../../shared/errors';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { RefreshSessionResponseSchema } from '@fastgpt/global/openapi/support/user/account/session/api';

@@ -2,22 +2,6 @@ import { shouldCoordinateSession } from './sessionRequest';
 import type { SessionCoordinator } from './sessionCoordinator';
 import { getSessionContextHeaders, throwIfSessionRequestAborted } from './sessionCoordinator';
 
-/** 浏览器 Request 原生支持站内相对路径；Node/JSDOM 等无 http(s) 基址测试运行时仅对同源相对路径补基址。 */
-const createRequestTemplate = (input: RequestInfo | URL, init?: RequestInit) => {
-  try {
-    return new Request(input, init);
-  } catch (error) {
-    if (typeof input === 'string' && input.startsWith('/') && !input.startsWith('//')) {
-      const base =
-        typeof window !== 'undefined' && /^https?:\/\//i.test(window.location?.href ?? '')
-          ? window.location.href
-          : 'http://fastgpt.local';
-      return new Request(new URL(input, base), init);
-    }
-    throw error;
-  }
-};
-
 /**
  * fetch / SSE 共用认证恢复。只识别 HTTP JSON 拒绝或 SSE 首事件的明确 Access 错误，
  * 已经交给调用方的流永远不重新提交。保留原始请求模板，最多重试一次。
@@ -31,7 +15,7 @@ export const createSessionFetch =
     fetchImpl?: typeof fetch;
   }): typeof fetch =>
   async (input, init) => {
-    const template = createRequestTemplate(input, init);
+    const template = new Request(input, init);
     const headers = new Headers(template.headers);
     let data: unknown;
     // 现有 SSE / JSON 请求显式传入字符串 Body；同步检查不消费上传流，也不引入发送前身份切换窗口。

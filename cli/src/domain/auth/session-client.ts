@@ -1,5 +1,6 @@
 import { SESSION_PREFRESH_MS } from '@fastgpt/global/support/user/session/constants';
-import type { FastGptHttpClient, HttpRequestAuth } from '../../infra/http/fastgpt-http-client';
+import type { FastGptHttpClient } from '../../infra/http/fastgpt-http-client';
+import type { HttpRequestAuth } from '../../shared/types';
 import type { ConfigRepository } from '../../infra/config/config-repository';
 import type { SecretStore } from '../../infra/secrets/types';
 import { withCredentialLock } from '../../infra/secrets/credential-lock';

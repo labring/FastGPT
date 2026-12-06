@@ -5,8 +5,6 @@ import { redactText } from '../../shared/redact';
 import type { CliFetchFn, HttpRequestAuth } from '../../shared/types';
 import { createNodeTlsFetch } from './tls-fetch';
 
-export type { HttpRequestAuth };
-
 export const DEFAULT_TIMEOUT_MS = 15_000;
 export const LONG_OPERATION_TIMEOUT_MS = 120_000;
 
