@@ -260,7 +260,7 @@ FASTGPT_LOCAL_COMPOSE_PATH=./docker-compose.yml bash install.sh
 以下服务需要被访问到。直连时开放脚本最终输出的宿主机端口；使用反向代理时，公网端口由代理负责：
 
 1. 默认 `3000` 端口（FastGPT 主服务；可通过 `FASTGPT_PORT` 修改宿主机端口）
-2. 9000 端口（S3 对象存储服务；默认 `short-proxy` 模式下私有文件由 FastGPT 代理下载，无需对外开放 9000 端口。若切换为 `short-redirect` 模式或浏览器需直连公开桶加载资源，V4.18.0+ 请在 **管理员 → 系统配置 → 文件与存储策略** 配置公开访问地址，V4.17.x 及更早版本在 Compose 中配置 `STORAGE_EXTERNAL_ENDPOINT`，并开放 9000 端口）
+2. 9000 端口（S3 对象存储服务；默认 `short-proxy` 代理访问模式下文件由 FastGPT 代理下载，无需对外开放 9000 端口，后台也不会展示外部访问端点字段。若需切换为 `short-redirect` 重定向访问模式让客户端直连模板自带对象存储，V4.18.0+ 请在 **管理员 → 系统配置 → 核心配置 → 文件系统** 将「文件下载模式」切换为「重定向访问」后填写「文件系统外部访问端点」，V4.17.x 及更早版本在 Compose 中配置 `STORAGE_EXTERNAL_ENDPOINT`，并开放 9000 端口）
 3. 默认 `3006` 端口（FastGPT Agent Sandbox Proxy 服务；可通过 `FASTGPT_SANDBOX_PROXY_PORT` 修改宿主机端口）
 
 ### 4. 启动容器

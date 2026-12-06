@@ -15,7 +15,7 @@ description: FastGPT Docker Compose self-hosting deployment workflow. Use when a
 - 默认使用脚本非交互模式：最新稳定版（`main`，即 `v4.18.x`）、国内镜像源、自动随机密钥、`PostgreSQL + pgvector` 向量库，并显式传入用户访问地址与 Sandbox 代理地址。
 - 不要覆盖用户已有的 `docker-compose.yml` 或数据卷，除非用户明确同意。
 - 不要在公开输出里泄露除 `root` 初始登录密码外的服务 Token、数据库密码或应用密钥。
-- 如果宿主机已有反向代理、域名或云厂商防火墙，先完成本机部署验证，再提醒用户开放或映射脚本最终输出的宿主机端口。默认 FastGPT / Sandbox Proxy 为 `3000` / `3006`；仅外部直连 S3（如 `short-redirect` 模式）时还需要开放 `9000`。
+- 如果宿主机已有反向代理、域名或云厂商防火墙，先完成本机部署验证，再提醒用户开放或映射脚本最终输出及实际 Compose 服务映射的宿主机端口。默认 FastGPT / Sandbox Proxy 为 `3000` / `3006`；选择 `v4.16` 等包含 `fastgpt-mcp-server` 服务的模板时按 Compose 映射一并列出 MCP 端口（默认 `3003`）；仅外部直连 S3（如 `short-redirect` 模式）时还需要开放 `9000`。
 
 ## 部署流程
 
@@ -133,7 +133,7 @@ description: FastGPT Docker Compose self-hosting deployment workflow. Use when a
 - FastGPT 访问地址：脚本中设置的 `FASTGPT_FE_DOMAIN`。
 - 登录账号：`root`。
 - 登录密码：以脚本最终输出为准。支持账号激活的新版本初始密码为 `123456`，首次登录会强制要求修改密码（请提示用户提前准备新密码）；旧版本则为脚本输出的随机密码或 `docker-compose.yml` 中的 `DEFAULT_ROOT_PSW`。
-- 已开放或需要开放的宿主机端口：以脚本最终输出的 FastGPT / Sandbox Proxy 映射为准（默认 `3000`、`3006`）；仅外部直连 S3（如 `short-redirect` 模式）时还需要 `9000`。
+- 已开放或需要开放的宿主机端口：以脚本最终输出及实际 Compose 服务映射为准（默认 FastGPT `3000`、Sandbox Proxy `3006`）；若当前 Compose 包含 `fastgpt-mcp-server`（如 `v4.16`），一并列出其宿主机端口（默认 `3003`）；仅外部直连 S3（如 `short-redirect` 模式）时还需要 `9000`。
 - 下一步动作：登录后到 `管理员 → 系统资源 → 系统模型` 配置语言模型和索引模型；如需使用系统插件，到插件市场安装；如需公网 HTTPS，配置域名和反向代理。
 
 如果未完全成功，返回当前卡住的容器、关键日志、已尝试的修复动作和下一步需要用户确认的事项。
