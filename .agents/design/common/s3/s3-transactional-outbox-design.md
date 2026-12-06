@@ -43,10 +43,12 @@ type S3TtlDomainDTO = {
 - **索引**：保留既有 `{ expiredTime: 1 }`、`fg_s3_ttls_expired_time_id`（`{ expiredTime: 1, _id: 1 }`）、`{ bucketName: 1, minioKey: 1 }`；`keys`/`prefixKey` 仅写不查，无需额外索引。
 - **并发去重与转正互斥**：
   - `s3FileDeleteMQService.addJob` 为 `keys[]` 支持可选 `dedupeId`（传 `record._id`，生成 `jobId = s3-ttl-<id>`），使 `afterCommit` 与 Cron 并发命中时全部三类任务均可精准去重。
-  - 普通 `minioKey` 记录引入可选标记字段 `deleting?: boolean`（无需额外索引）：`dispatcher.ts` 投递 `addS3DelJob` 前先按 `_id` 原子执行 `claimForDeletion`（`$set: { deleting: true }`），而 `removeS3TTL`（`deleteByKey` / `deleteByKeys`）严格过滤 `deleting: { $ne: true }`。二者在同一 Mongo 文档上原子竞争处理权：转正先胜则 `claimForDeletion` 返回 `false` 跳过入队；回收先胜则 `removeS3TTL` 返回 `deletedCount: 0` 中止业务事务（如沙盒归档保留源 PVC），且即便随后 Redis 投递失败记录仍保留并维持 `deleting: true` 供 Cron 幂等重试。
+  - 普通 `minioKey` 记录引入可选标记字段 `deleting?: boolean`（无需额外索引）：`dispatcher.ts` 投递 `addS3DelJob` 前先按 `_id` 原子执行 `claimForDeletion`（`$set: { deleting: true }`），而 `removeS3TTL`（`deleteByKey` / `deleteByKeys`）先按 `deleting: { $ne: true }` 删除可转正记录，再核查目标 key 是否存在 `deleting: true` 认领记录——命中则抛出 `S3TtlClaimedForDeletionError` 中止业务事务（覆盖聊天附件保存、知识库集合创建、沙盒归档转正等所有调用方），未命中且无记录则返回 `0` 保持永久文件幂等复用。转正先胜则 `claimForDeletion` 返回 `false` 跳过入队；回收先胜且即便随后 Redis 投递失败，记录仍保留并维持 `deleting: true` 供 Cron 幂等重试。
 - **滚动升级与回滚窗口兼容影响**：
   - 向前兼容：新版 `findExpired` 对单条解析异常记错跳过而不阻断整批，存量 `minioKey` 记录 100% 兼容。
-  - 滚动升级 / 回滚窗口：新版写入的 `keys` / `prefixKey` 记录不含 `minioKey`，若集群滚动升级期间旧副本（或回滚至旧版本）的 Cron 扫到此类记录，旧版 `S3TtlDomainSchema`（要求 `minioKey` 必填）会触发 `parseRepoRows` Warn & Skip 并报错日志，不会破坏数据；相关删除意图会安全滞留在 `s3_ttls`，待新版副本接管 Cron 后自动消费完成（不承诺旧版本反向排空新版 `keys`/`prefixKey` 记录）。
+  - 滚动升级 / 回滚窗口：
+    - 新版写入的 `keys` / `prefixKey` 记录不含 `minioKey`，若集群滚动升级期间旧副本（或回滚至旧版本）的 Cron 扫到此类记录，旧版 `S3TtlDomainSchema`（要求 `minioKey` 必填）会触发 `parseRepoRows` Warn & Skip 并报错日志，不会破坏数据；相关删除意图会安全滞留在 `s3_ttls`，待新版副本接管 Cron 后自动消费完成（不承诺旧版本反向排空新版 `keys`/`prefixKey` 记录）。
+    - 归档 `claimForDeletion` 互斥协议要求在 2 小时归档 Write-Ahead TTL 到期前完成滚动替换（常规滚动发布在数分钟内完成；若长周期灰度超过 2 小时，需先下线旧副本 Cron，确保到期归档由新版 Cron 统一按 `claimForDeletion` 认领）。
 
 ### 2.2 统一门面 `scheduleS3Deletion`
 

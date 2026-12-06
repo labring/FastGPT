@@ -155,6 +155,22 @@ export type S3TtlIdParams = {
   id: string;
 } & DbWriteOptions;
 
+/**
+ * 业务转正（`removeS3TTL`）命中了已被回收调度器原子认领（`deleting: true`）的临时对象时抛出。
+ * 区分于“原本就没有 TTL 的永久文件（返回 deletedCount = 0 幂等复用）”，阻止事务提交已注定被删除的文件引用。
+ */
+export class S3TtlClaimedForDeletionError extends Error {
+  readonly bucketName: string;
+  readonly keys: readonly string[];
+
+  constructor(bucketName: string, keys: readonly string[]) {
+    super(`S3 TTL already claimed for deletion in ${bucketName}: ${keys.join(', ')}`);
+    this.name = 'S3TtlClaimedForDeletionError';
+    this.bucketName = bucketName;
+    this.keys = keys;
+  }
+}
+
 export type S3TtlRepository = {
   create: (params: CreateS3TtlInput & DbWriteOptions) => Promise<S3TtlDomainDTO>;
   createBatchKeys: (

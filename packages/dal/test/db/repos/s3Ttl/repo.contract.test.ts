@@ -20,6 +20,7 @@ import { getDbRuntime } from '../../../../db/runtime';
 import { S3TtlRepoToken } from '../../../../db/repos/s3Ttl/repo';
 import {
   S3_TTL_BATCH_KEYS_CHUNK_SIZE,
+  S3TtlClaimedForDeletionError,
   S3TtlDomainSchema,
   type S3TtlDomainDTO,
   type S3TtlExpiredCursor,
@@ -282,7 +283,8 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
     // b2 bucket isolated
     expect(await repo.findPendingKeys({ bucketName: 'b2', keys: ['dup'] })).toEqual(['dup']);
 
-    // claimForDeletion atomically claims a live record so deleteByKey/deleteByKeys cannot promote it,
+    // claimForDeletion atomically claims a live record so deleteByKey/deleteByKeys reject it as conflict
+    // (distinguished from permanent keys with no TTL which still return 0 idempotently),
     // stays idempotent for Cron retry after MQ failure, and returns false once promoted.
     const claimable = await repo.create({
       bucketName: 'b1',
@@ -296,10 +298,17 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
     });
     expect(await repo.claimForDeletion({ id: 'invalid-id' })).toBe(false);
     expect(await repo.claimForDeletion({ id: claimable._id })).toBe(true);
-    // Already claimed: idempotent re-claim succeeds for retry, while promotion returns 0.
+    // Already claimed: idempotent re-claim succeeds for retry, while promotion throws conflict error.
     expect(await repo.claimForDeletion({ id: claimable._id })).toBe(true);
-    expect(await repo.deleteByKey({ bucketName: 'b1', minioKey: 'claim-race' })).toBe(0);
-    expect(await repo.deleteByKeys({ bucketName: 'b1', minioKeys: ['claim-race'] })).toBe(0);
+    await expect(repo.deleteByKey({ bucketName: 'b1', minioKey: 'claim-race' })).rejects.toThrow(
+      S3TtlClaimedForDeletionError
+    );
+    await expect(
+      repo.deleteByKeys({ bucketName: 'b1', minioKeys: ['permanent-no-ttl', 'claim-race'] })
+    ).rejects.toThrow(S3TtlClaimedForDeletionError);
+    // Permanent keys without any TTL row still return 0 idempotently.
+    expect(await repo.deleteByKey({ bucketName: 'b1', minioKey: 'permanent-no-ttl' })).toBe(0);
+    expect(await repo.deleteByKeys({ bucketName: 'b1', minioKeys: ['permanent-no-ttl'] })).toBe(0);
     expect(await repo.deleteById({ id: claimable._id })).toBe(1);
     expect(await repo.claimForDeletion({ id: claimable._id })).toBe(false);
 

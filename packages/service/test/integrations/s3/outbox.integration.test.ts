@@ -4,13 +4,24 @@ import { createVitestStorageMock } from '@fastgpt-sdk/storage';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
-import { S3_TTL_BATCH_KEYS_CHUNK_SIZE } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
+import {
+  S3_TTL_BATCH_KEYS_CHUNK_SIZE,
+  S3TtlClaimedForDeletionError
+} from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import { s3FileDeleteMQService, type S3MQJobData } from '@fastgpt/dal/redis/bullmq';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
+import {
+  ChatRoleEnum,
+  ChatSourceEnum,
+  ChatSourceTypeEnum
+} from '@fastgpt/global/core/chat/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import { S3Buckets, S3_OBJECT_DELETE_DELAY_MS } from '@fastgpt/service/common/s3/config/constants';
 import * as siteAvatarReferences from '@fastgpt/service/common/s3/siteAvatarReferences';
 import { buildSandboxArchiveObjectKey } from '@fastgpt/service/common/s3/sources/sandbox';
 import { removeS3TTL, scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
+import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
+import { persistChatFiles } from '@fastgpt/service/core/chat/saveChat';
 
 const { S3BaseBucket } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/buckets/base')
@@ -637,11 +648,11 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
 
     const retainedDoc = await s3TtlCollection().findOne({ minioKey: retryKey });
     expect(retainedDoc?.deleting).toBe(true);
-    const promotedAfterFailedDispatch = await runInTransaction(
-      async (tx) => removeS3TTL({ key: retryKey, bucketName: 'private', tx }),
-      { dialect: 'mongo' }
-    );
-    expect(promotedAfterFailedDispatch?.deletedCount).toBe(0);
+    await expect(
+      runInTransaction(async (tx) => removeS3TTL({ key: retryKey, bucketName: 'private', tx }), {
+        dialect: 'mongo'
+      })
+    ).rejects.toThrow(S3TtlClaimedForDeletionError);
 
     const retryDispatched: S3MQJobData[] = [];
     const retrySpy = vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(async (data) => {
@@ -692,5 +703,114 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
       exists: true
     });
     expect(await s3TtlCollection().countDocuments({ minioKey: promotedFirstKey })).toBe(0);
+  });
+
+  it('aborts chat save transaction when temp attachment is claimed for deletion after MQ outage, while allowing idempotent reuse of permanent attachments', async () => {
+    const teamId = new Types.ObjectId().toString();
+    const tmbId = new Types.ObjectId().toString();
+    const appId = new Types.ObjectId().toString();
+    const claimedKey = `chat/app/${appId}/${tmbId}/chat-claimed/file/expired.txt`;
+    const permanentKey = `chat/app/${appId}/${tmbId}/chat-perm/file/perm.txt`;
+
+    // 1. 临时聊天附件已过期，Cron 原子认领后首次投递因 Redis 故障失败 -> 文件与 deleting: true TTL 均在库。
+    await bucket.uploadFileByBody({
+      key: claimedKey,
+      body: Buffer.from('temp-attachment'),
+      filename: 'expired.txt',
+      expiredTime: new Date(Date.now() - 1000)
+    });
+    await storage.uploadObject({ key: permanentKey, body: Buffer.from('permanent-attachment') });
+
+    const outageSpy = vi
+      .spyOn(s3FileDeleteMQService, 'addJob')
+      .mockRejectedValueOnce(new Error('redis temporarily down'));
+    await clearExpiredMinioFiles();
+    outageSpy.mockRestore();
+
+    // 2. 聊天保存事务同时写入 MongoChat 与调用 persistChatFiles（批量 removeS3TTL）：
+    //    命中已认领附件时抛出 S3TtlClaimedForDeletionError，整个事务回滚，不留失效消息引用。
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          const session = bridgeDbSessionToClientSession(tx, 'main');
+          await MongoChat.create(
+            [
+              {
+                teamId,
+                tmbId,
+                sourceType: ChatSourceTypeEnum.app,
+                appId,
+                chatId: 'chat-claimed',
+                source: ChatSourceEnum.online,
+                title: 'should rollback'
+              }
+            ],
+            { session }
+          );
+          await persistChatFiles({
+            contents: [
+              {
+                obj: ChatRoleEnum.Human,
+                value: [{ file: { type: 'file', name: 'expired.txt', key: claimedKey } }]
+              }
+            ],
+            session
+          });
+        },
+        { dialect: 'mongo' }
+      )
+    ).rejects.toThrow(S3TtlClaimedForDeletionError);
+    expect(await MongoChat.countDocuments({ appId, chatId: 'chat-claimed' })).toBe(0);
+
+    // 3. Redis 恢复后 Cron 幂等重试并物理删除该过期临时附件，无任何消息指向它。
+    const recoveredJobs: S3MQJobData[] = [];
+    const recoverSpy = vi
+      .spyOn(s3FileDeleteMQService, 'addJob')
+      .mockImplementation(async (data) => {
+        recoveredJobs.push(data);
+      });
+    await clearExpiredMinioFiles();
+    recoverSpy.mockRestore();
+    expect(recoveredJobs).toEqual([{ bucketName: privateBucketName, key: claimedKey }]);
+    for (const job of recoveredJobs) {
+      await executeS3DeleteJob(job);
+    }
+    expect(await storage.checkObjectExists({ key: claimedKey })).toMatchObject({ exists: false });
+
+    // 4. 原本就没有 TTL 的永久附件在聊天保存与单 key 转正中保持幂等成功，文件完好保留。
+    await runInTransaction(
+      async (tx) => {
+        const session = bridgeDbSessionToClientSession(tx, 'main');
+        await MongoChat.create(
+          [
+            {
+              teamId,
+              tmbId,
+              sourceType: ChatSourceTypeEnum.app,
+              appId,
+              chatId: 'chat-perm',
+              source: ChatSourceEnum.online,
+              title: 'permanent reuse'
+            }
+          ],
+          { session }
+        );
+        await persistChatFiles({
+          contents: [
+            {
+              obj: ChatRoleEnum.Human,
+              value: [{ file: { type: 'file', name: 'perm.txt', key: permanentKey } }]
+            }
+          ],
+          session
+        });
+        const singleRes = await removeS3TTL({ key: permanentKey, bucketName: 'private', session });
+        expect(singleRes?.deletedCount).toBe(0);
+      },
+      { dialect: 'mongo' }
+    );
+    expect(await MongoChat.countDocuments({ appId, chatId: 'chat-perm' })).toBe(1);
+    expect(await storage.checkObjectExists({ key: permanentKey })).toMatchObject({ exists: true });
+    await MongoChat.deleteMany({ appId });
   });
 });

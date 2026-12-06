@@ -16,6 +16,7 @@ import {
   FindPendingS3TtlKeysInputSchema,
   S3_TTL_BATCH_KEYS_CHUNK_SIZE,
   S3MultipartUploadKeyInputSchema,
+  S3TtlClaimedForDeletionError,
   S3TtlDomainSchema,
   S3TtlKeyInputSchema,
   type CreateS3TtlBatchKeysInput,
@@ -360,7 +361,7 @@ export class MongoS3TtlRepository
     const txOpts = this.txOpts(tx);
     const parsed = S3TtlKeyInputSchema.parse(input);
     // 严格限定未进入删除认领的非分片对象 TTL（兼容缺失与显式 null），防止误选分片 Abort TTL 或已进入回收队列的对象。
-    return this.deleteOneCount(
+    const deletedCount = await this.deleteOneCount(
       {
         bucketName: parsed.bucketName,
         minioKey: parsed.minioKey,
@@ -368,6 +369,23 @@ export class MongoS3TtlRepository
       },
       txOpts
     );
+    // 区分“本来就是永久文件（返回 0 幂等复用）”与“已被 Cron 认领待删除（deleting: true）”：后者必须抛错中止业务事务。
+    const claimed = await this.model
+      .findOne(
+        {
+          bucketName: parsed.bucketName,
+          minioKey: parsed.minioKey,
+          ...buildNonMultipartTtlFilter(),
+          deleting: true
+        },
+        { _id: 1 },
+        txOpts
+      )
+      .lean();
+    if (claimed) {
+      throw new S3TtlClaimedForDeletionError(parsed.bucketName, [parsed.minioKey]);
+    }
+    return deletedCount;
   }
 
   async deleteByKeys({
@@ -380,7 +398,7 @@ export class MongoS3TtlRepository
     if (keys.length === 0) {
       return 0;
     }
-    return this.deleteManyByInChunks({
+    const deletedCount = await this.deleteManyByInChunks({
       values: keys,
       txOpts,
       buildFilter: (minioKeyFilter) => ({
@@ -389,6 +407,27 @@ export class MongoS3TtlRepository
         ...buildPromotableTtlFilter()
       })
     });
+    // 若批次中任一 key 已被回收调度器认领（deleting: true），直接抛错中止事务，避免提交注定失效的文件引用；
+    // 原本就无 TTL 记录的永久文件不在此列，保持返回 deletedCount 的幂等复用语义。
+    const claimedRows = await this.findManyByInChunks({
+      values: keys,
+      buildFilter: (minioKeyFilter) => ({
+        bucketName: parsed.bucketName,
+        minioKey: minioKeyFilter,
+        ...buildNonMultipartTtlFilter(),
+        deleting: true
+      }),
+      projection: { _id: 0, minioKey: 1 },
+      readSchema: S3_TTL_PENDING_KEY_SCHEMA,
+      readOpts: this.readOpts({ tx })
+    });
+    if (claimedRows.length > 0) {
+      throw new S3TtlClaimedForDeletionError(
+        parsed.bucketName,
+        dedupeNonEmptyStrings(claimedRows.map((row) => row.minioKey))
+      );
+    }
+    return deletedCount;
   }
 
   async deleteMultipartUpload({
