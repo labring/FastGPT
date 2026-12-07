@@ -1,4 +1,3 @@
-import type { TeamAuditEvent } from './constants';
 import z from 'zod';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 import { AppTypeEnum, ToolTypeList } from '../../../core/app/constants';
@@ -437,21 +436,3 @@ export const normalizeAuditListResources = (raw: unknown): AuditListResourceType
 
   return raw.map(normalizeItem).filter((item): item is AuditListResourceType => item !== undefined);
 };
-
-export type TeamAuditSchemaType = {
-  _id: string;
-  teamId: string;
-  timestamp: Date;
-  event: TeamAuditEvent;
-  resources?: AuditResourceType[];
-  metadata?: Record<string, string>;
-} & (
-  | {
-      tmbId: string;
-      scope?: 'member';
-    }
-  | {
-      tmbId?: never;
-      scope: 'system';
-    }
-);

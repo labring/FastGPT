@@ -4,8 +4,13 @@
  * API 层负责鉴权和请求校验；本文件负责定位运行态 edit-debug sandbox、打包工作区、
  * 上传版本包、创建版本记录，并同步运行实例的 versionId 字段。
  */
-import { mongoSessionRun } from '../../../../../common/mongo/sessionRun';
-import { Types } from '../../../../../common/mongo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '../../../../../common/mongo/sessionRun';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import { getEditDebugSandboxId } from '../../../skill/edit/config';
 import { updateCurrentVersion } from '../../../skill/manage';
@@ -13,7 +18,6 @@ import { removeSkillPackageTTL, type SkillStorageInfo } from '../../../skill/pac
 import { withAgentSandboxLease } from '../runtime/entrypoint';
 import { getRunningSkillEditSandbox, packageAndUploadSkillTarZstInSandbox } from './runtime';
 import type { RuntimeSkillMetadataType } from '@fastgpt/global/core/ai/skill/type';
-import { createVersion } from '../../../skill/version';
 import { updateSandboxInstanceRecordBySandboxId } from '../../infrastructure/instance/repository';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
@@ -53,7 +57,7 @@ export async function saveDeploySkillFromSandbox({
         throw new UserError(SkillErrEnum.editSandboxNotRunning);
       }
 
-      const versionId = new Types.ObjectId().toString();
+      const versionId = createEntityId();
       const createdAt = new Date();
       const resolvedVersionName = versionName || formatTime2YMDHMS(createdAt);
 
@@ -94,17 +98,18 @@ export async function saveDeploySkillFromSandbox({
           throw new UserError(SkillErrEnum.unExist);
         }
 
-        await createVersion(
-          {
-            versionId,
+        await injectRepo(AgentSkillsVersionRepoToken).create({
+          data: {
+            id: versionId,
             skillId,
             tmbId,
             versionName: resolvedVersionName,
             storageKey: storageInfo.key,
-            runtimeSkills
+            runtimeSkills,
+            createdAt
           },
-          session
-        );
+          tx: bridgeClientSessionToDbSession(session, 'main')
+        });
         await removeSkillPackageTTL(storageInfo.key, session);
 
         return {

@@ -9,8 +9,13 @@ import { posix } from 'node:path';
 import { Readable } from 'node:stream';
 import type { SandboxClient } from './runtime/client';
 import { readExternalFileBuffer } from '../../../../common/file/read/external';
-import { isAgentSandboxDynamicPvcResizeEnabled } from '../config';
-import { assertSandboxWorkspaceWritable, rethrowSandboxDiskQuotaExceededError } from './quota';
+import { isSandboxDiskFullError } from '../infrastructure/opensandbox/errors';
+import { enqueueSandboxDiskCheck } from './diskCheck';
+import { expandSandboxPvcOnDiskFull } from './pvcResize/service';
+import {
+  assertDockerSandboxWorkspaceWritable,
+  rethrowSandboxDiskQuotaExceededError
+} from './quota';
 
 export type SandboxUrlFile = {
   path: string;
@@ -70,35 +75,47 @@ export async function writeUrlFilesToSandbox({
   const validFiles = files.filter(({ path }) => Boolean(path));
   if (validFiles.length === 0) return;
 
-  const isDynamicPvcResize = isAgentSandboxDynamicPvcResizeEnabled();
-  // Docker 软限制在下载远程文件前提前拦截超限；K8s 动态扩容等下载完成后按总字节数单次扩容到位。
-  if (!isDynamicPvcResize) {
-    await assertSandboxWorkspaceWritable(sandbox);
-  }
+  // Docker 软限制在下载远程文件前提前拦截超限（非 Docker 零开销跳过）；K8s 遇 ENOSPC 自动扩容重试 1 次。
+  await assertDockerSandboxWorkspaceWritable(sandbox);
   const writeEntries = await Promise.all(
     validFiles.map(({ path, url }) => readInputFile(url).then((data) => ({ path, data })))
   );
-  if (isDynamicPvcResize) {
-    const incomingBytes = writeEntries.reduce((sum, entry) => sum + entry.data.byteLength, 0);
-    await assertSandboxWorkspaceWritable(
-      sandbox,
-      incomingBytes > 0 ? { incomingBytes } : undefined
-    );
-  }
-  try {
+  let pendingEntries = writeEntries;
+  const writePending = async () => {
     await prepareSandboxFileParentDirectories(
       sandbox,
-      writeEntries.map(({ path }) => path)
+      pendingEntries.map(({ path }) => path)
     );
-    const results = await sandbox.writeFiles(writeEntries);
-    const failed = results.find((item) => item?.error);
-    if (failed?.error) {
-      throw new Error(`${errorPrefix} ${failed.path}: ${failed.error.message}`, {
-        cause: failed.error
-      });
-    }
+    const results = await sandbox.writeFiles(pendingEntries);
+    const failed = results.filter((item): item is (typeof results)[number] & { error: Error } =>
+      Boolean(item?.error)
+    );
+    if (failed.length === 0) return;
+
+    // 仅按结果索引保留未写入成功的条目，避免部分成功时把已落盘字节计入扩容等待目标或重复覆写。
+    pendingEntries = pendingEntries.filter((_, index) => Boolean(results[index]?.error));
+
+    const primary = failed.find((item) => isSandboxDiskFullError(item.error)) ?? failed[0];
+    throw new Error(`${errorPrefix} ${primary.path}: ${primary.error.message}`, {
+      cause: primary.error
+    });
+  };
+
+  try {
+    await writePending().catch(async (error) => {
+      const incomingBytes = pendingEntries.reduce((sum, entry) => sum + entry.data.byteLength, 0);
+      if (
+        !isSandboxDiskFullError(error) ||
+        !(await expandSandboxPvcOnDiskFull({ sandbox, incomingBytes }))
+      ) {
+        throw error;
+      }
+      await writePending();
+    });
   } catch (error) {
     rethrowSandboxDiskQuotaExceededError(error);
+  } finally {
+    enqueueSandboxDiskCheck(sandbox);
   }
 }
 

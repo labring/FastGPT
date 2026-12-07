@@ -5,8 +5,9 @@ import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/cons
 import { buildSqlFullTextRows } from '@/migration/tasks/4180/20261110_migrate_sql_fulltext/service';
 
 const synonyms = vi.hoisted(() => ({ config: vi.fn(), matcher: vi.fn() }));
-vi.mock('@fastgpt/service/core/dataset/synonym/entity', () => ({
-  getDatasetSynonymConfig: synonyms.config,
+vi.mock('@fastgpt/service/core/dataset/synonym/service', () => ({
+  datasetSynonymService: { getConfig: synonyms.config },
+  getCachedDatasetSynonymConfig: synonyms.config,
   getDatasetSynonymMatcher: synonyms.matcher
 }));
 beforeEach(() => {

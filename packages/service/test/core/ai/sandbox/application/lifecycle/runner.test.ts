@@ -367,4 +367,74 @@ describe('runSandboxLifecycleDeletion', () => {
     ).resolves.toBeUndefined();
     expect(await read()).toBeNull();
   });
+
+  it('rolls back advanceSandboxOperation when onAdvanceTx fails inside the transaction', async () => {
+    const resource = await create();
+    await expect(
+      runSandboxLifecycleOperation({
+        resource,
+        lease,
+        definition: {
+          status: 'stopping',
+          steps: [
+            {
+              fromPhase: 'claimed',
+              toPhase: 'providerStopped',
+              run: async () => ({ versionId: 'should-rollback' }),
+              onAdvanceTx: async () => {
+                throw new Error('tx hook abort');
+              }
+            }
+          ],
+          finish: { type: 'complete', status: 'stopped' }
+        }
+      })
+    ).rejects.toThrow('tx hook abort');
+
+    const latest = await read();
+    expect(latest?.operation?.phase).toBe('claimed');
+    expect(latest?.versionId).toBeUndefined();
+  });
+
+  it('rolls back deleteClaimedSandboxRecord when onDeleteTx fails and supports legacyTerminalPhases', async () => {
+    const resource = await create();
+    await expect(
+      runSandboxLifecycleDeletion({
+        resource,
+        lease,
+        definition: {
+          status: 'deleting',
+          steps: [],
+          finish: {
+            type: 'delete',
+            onDeleteTx: async () => {
+              throw new Error('delete tx abort');
+            }
+          }
+        }
+      })
+    ).rejects.toThrow('delete tx abort');
+    expect(await read()).not.toBeNull();
+
+    const deleting = (await read())!;
+    const legacyClaimed = (await repository.advanceSandboxOperation({
+      resource: deleting,
+      operationId: deleting.operation!.id,
+      status: 'deleting',
+      phase: 'archiveDeleted'
+    }))!;
+    const stepRun = vi.fn();
+    await runSandboxLifecycleDeletion({
+      resource: legacyClaimed,
+      lease,
+      definition: {
+        status: 'deleting',
+        steps: [{ fromPhase: 'claimed', toPhase: 'providerDeleted', run: stepRun }],
+        legacyTerminalPhases: ['archiveDeleted'],
+        finish: { type: 'delete' }
+      }
+    });
+    expect(stepRun).not.toHaveBeenCalled();
+    expect(await read()).toBeNull();
+  });
 });

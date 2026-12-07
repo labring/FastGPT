@@ -24,12 +24,8 @@ const chunkSize = 512;
 
 /** 模拟未配置 SANGFOR_CHUNK_URL 的环境(此时 url 为 undefined,是否报错由服务函数决定)。 */
 const setServiceUrlConfigured = (configured: boolean) => {
-  (serviceEnv as unknown as { SANGFOR_CHUNK_URL?: string }).SANGFOR_CHUNK_URL = configured
-    ? SERVICE_URL
-    : undefined;
-  (serviceEnv as unknown as { SANGFOR_CHUNK_KEY?: string }).SANGFOR_CHUNK_KEY = configured
-    ? SERVICE_KEY
-    : undefined;
+  Reflect.set(serviceEnv, 'SANGFOR_CHUNK_URL', configured ? SERVICE_URL : undefined);
+  Reflect.set(serviceEnv, 'SANGFOR_CHUNK_KEY', configured ? SERVICE_KEY : undefined);
 };
 
 const externalChunks = [

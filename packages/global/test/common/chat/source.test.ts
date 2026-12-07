@@ -5,6 +5,7 @@ import {
   isAuxiliaryGenerationSourceType,
   isDevSandboxSourceType,
   isSandboxSourceType,
+  isUnrestrictedChatFileUploadSourceType,
   requiresExplicitChatSourceType
 } from '@fastgpt/global/common/chat/source';
 
@@ -40,6 +41,11 @@ describe.each([
     name: 'requiresExplicitChatSourceType',
     predicate: requiresExplicitChatSourceType,
     expected: [false, true, true, true]
+  },
+  {
+    name: 'isUnrestrictedChatFileUploadSourceType',
+    predicate: isUnrestrictedChatFileUploadSourceType,
+    expected: [false, false, true, false]
   }
 ])('$name', ({ predicate, expected }) => {
   it.each(sourceTypes.map((sourceType, index) => ({ sourceType, result: expected[index] })))(

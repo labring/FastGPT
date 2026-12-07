@@ -120,10 +120,6 @@ export const SANDBOX_ARCHIVING_ROLLBACK_PHASES = [
   'rollbackProviderReleased'
 ] as const;
 
-// 归档与资源清理批量策略
-export const SANDBOX_ARCHIVE_CONCURRENCY = 2;
-export const SOURCE_DELETE_CONCURRENCY = 10;
-
 // 孤儿持久卷两阶段观察与优雅窗口
 export const ORPHAN_VOLUME_OBSERVATION_TTL_SECONDS = 7_200;
 export const ORPHAN_VOLUME_GRACE_PERIOD_MS = 1_800_000;

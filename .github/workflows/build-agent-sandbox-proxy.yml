@@ -53,6 +53,19 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Update submodules
+        env:
+          PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
+        run: |
+          if [ -f .gitmodules ]; then
+            if [ -z "${PRO_SUBMODULE_TOKEN}" ]; then
+              echo "::error::PRO_SUBMODULE_TOKEN is required to clone the private pro submodule. Add it to this repository's Actions secrets, or run this workflow from a repository that has the secret configured."
+              exit 1
+            fi
+            git config --global url."https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
+            git submodule update --init --recursive -- pro
+          fi
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
         with:
@@ -78,8 +91,8 @@ jobs:
         id: build-ghcr
         uses: docker/build-push-action@v6
         with:
-          context: projects/agent-sandbox-proxy
-          file: projects/agent-sandbox-proxy/Dockerfile
+          context: pro/agent-sandbox-proxy
+          file: pro/agent-sandbox-proxy/Dockerfile
           platforms: linux/${{ matrix.arch }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}

@@ -2,13 +2,12 @@ import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import type { AuthOutLinkChatProps } from '@fastgpt/global/support/outLink/api';
 import { type ShareChatAuthProps } from '@fastgpt/global/support/permission/chat';
 import { authOutLinkValid } from './authLink';
-import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { AuthUserTypeEnum, ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import { type ShareOutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
 import { authOutLinkInit, authOutLinkLimit } from '../../outLink/runtime/auth';
 import { isProVersion } from '../../../common/system/constants';
 import { authAppByTmbId } from '../app/auth';
-import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { NodeHttpRequest } from '../../../types/http';
 import { parseHeaderCert } from '../auth/common';
 import { MongoTeamMember } from '../../user/team/teamMemberSchema';
@@ -104,12 +103,13 @@ export async function authOutLinkChatStart({
     : { uid: outLinkUid };
 
   // 需登录链接下 appAccess.tmbId 是校验过的访客，运行身份（runningUserInfo）与存档
-  // 归属都取访客；免登录链接 appAccess 为 undefined，回退发布者。
+  // 归属都取访客；免登录链接 appAccess 为 undefined，回退发布者但显式标记未校验成员身份。
   return {
     publishSource: { type: ChatSourceEnum.share, id: String(outLinkConfig._id) },
     sourceName: outLinkConfig.name,
     teamId: outLinkConfig.teamId,
     tmbId: appAccess?.tmbId ?? outLinkConfig.tmbId,
+    hasVerifiedMember: Boolean(appAccess?.tmbId),
     authType: AuthUserTypeEnum.token,
     showCite: outLinkConfig.showCite,
     showRunningStatus: outLinkConfig.showRunningStatus,

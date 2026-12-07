@@ -20,9 +20,9 @@ const PermissionTag = ({
 
     const commonLabel = (() => {
       if (permission.isOwner) return t('common:permission.Owner');
-      if (permission.hasManagePer) return t(CommonRoleList['manage'].name as any);
-      if (permission.hasWritePer) return t(CommonRoleList['write'].name as any);
-      if (permission.hasReadPer) return t(CommonRoleList['read'].name as any);
+      if (permission.hasManagePer) return t(CommonRoleList['manage'].name);
+      if (permission.hasWritePer) return t(CommonRoleList['write'].name);
+      if (permission.hasReadPer) return t(CommonRoleList['read'].name);
 
       return;
     })();

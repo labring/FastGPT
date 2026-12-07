@@ -8,7 +8,10 @@ export type CommonMetadataFields = {
 };
 
 /** Translate only system i18n keys; preserve arbitrary user/plugin names containing colons. */
-export const defaultMetadataProcessor = (metadata: CommonMetadataFields = {}, t: any): any => {
+export const defaultMetadataProcessor = (
+  metadata: CommonMetadataFields = {},
+  t: any
+): Record<string, unknown> => {
   const result = { ...metadata };
 
   const labelFields = new Set([
@@ -29,13 +32,11 @@ export const defaultMetadataProcessor = (metadata: CommonMetadataFields = {}, t:
 
   if (metadata.newItemNames) {
     if (Array.isArray(metadata.newItemNames)) {
-      result.newItemNames = metadata.newItemNames
-        .map((itemName: string) => t(itemName as any))
-        .join(',');
+      result.newItemNames = metadata.newItemNames.map((itemName: string) => t(itemName)).join(',');
     } else if (typeof metadata.newItemNames === 'string') {
       result.newItemNames = metadata.newItemNames
         .split(',')
-        .map((itemName: string) => t(itemName as any))
+        .map((itemName: string) => t(itemName))
         .join(',');
     }
   }

@@ -61,7 +61,7 @@ export const createDynamicOptionResolver = ({
       .filter((item) => item !== undefined && item !== null)
       .map((item) =>
         truncateSelectOptionText(
-          String(valueTypeFormat(item, WorkflowIOValueTypeEnum.string)).trim()
+          String(valueTypeFormat({ value: item, valueType: WorkflowIOValueTypeEnum.string })).trim()
         )
       )
       .filter(Boolean)

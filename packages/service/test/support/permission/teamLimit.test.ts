@@ -1,6 +1,7 @@
 import {
   createDefaultInstanceConfig,
-  getTestInstanceConfig
+  getTestInstanceConfig,
+  setTestLicenseActive
 } from '@test/utils/instanceConfigSnapshot';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
@@ -11,8 +12,11 @@ import {
   checkDatasetIndexLimit,
   checkTeamDatasetLimit,
   checkTeamDatasetSyncPermission,
-  checkTeamSandboxPermission
+  checkTeamSandboxPermission,
+  getAppQuotaResource,
+  withTeamResourceQuotaLock
 } from '@fastgpt/service/support/permission/teamLimit';
+import { quotaLock } from '@fastgpt/dal/redis/lease/quotaLock';
 import * as walletUtils from '@fastgpt/service/support/wallet/sub/utils';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
@@ -20,8 +24,8 @@ import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSc
 import * as vectorController from '@fastgpt/service/common/vectorDB/controller';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
-import { AppTypeList } from '@fastgpt/global/core/app/constants';
-import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import { AppTypeEnum, AppTypeList } from '@fastgpt/global/core/app/constants';
+import { effectiveTeamMemberStatuses } from '@fastgpt/global/support/user/team/constant';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
 
@@ -197,7 +201,7 @@ describe('checkTeamMemberLimit', () => {
     await expect(checkTeamMemberLimit(mockTeamId, 50)).resolves.toBeUndefined();
   });
 
-  it('查询时排除已离开的成员', async () => {
+  it('查询时仅统计有效在册状态成员（排除已离开与待确认离开）', async () => {
     const countSpy = vi.spyOn(MongoTeamMember, 'countDocuments').mockResolvedValue(5);
 
     const mockStandard = {
@@ -211,7 +215,7 @@ describe('checkTeamMemberLimit', () => {
 
     expect(countSpy).toHaveBeenCalledWith({
       teamId: mockTeamId,
-      status: { $ne: TeamMemberStatusEnum.leave }
+      status: { $in: [...effectiveTeamMemberStatuses] }
     });
   });
 });
@@ -960,5 +964,75 @@ describe('checkTeamSandboxPermission', () => {
     vi.spyOn(walletUtils, 'getTeamStandPlan').mockResolvedValue(mockStandard as any);
 
     await expect(checkTeamSandboxPermission(mockTeamId)).resolves.toBeUndefined();
+  });
+});
+
+describe('getAppQuotaResource & withTeamResourceQuotaLock', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('maps app, tool, and folder types to distinct quota resources', () => {
+    expect(getAppQuotaResource(AppTypeEnum.simple)).toBe('app');
+    expect(getAppQuotaResource(AppTypeEnum.workflow)).toBe('app');
+    expect(getAppQuotaResource(AppTypeEnum.chatAgent)).toBe('app');
+    expect(getAppQuotaResource(AppTypeEnum.workflowTool)).toBe('tool');
+    expect(getAppQuotaResource(AppTypeEnum.httpToolSet)).toBe('tool');
+    expect(getAppQuotaResource(AppTypeEnum.mcpToolSet)).toBe('tool');
+    expect(getAppQuotaResource(AppTypeEnum.folder)).toBe('appFolder');
+    expect(getAppQuotaResource(AppTypeEnum.toolFolder)).toBe('appFolder');
+  });
+
+  it('uses team scope by default and switches to single instance scope when license limit is enabled', async () => {
+    const withLockSpy = vi
+      .spyOn(quotaLock, 'withLock')
+      .mockImplementation(async (_target, fn) =>
+        fn({ signal: new AbortController().signal, assertValid: () => undefined })
+      );
+
+    await withTeamResourceQuotaLock({ teamId: mockTeamId, resource: 'app' }, async () => 'ok');
+    expect(withLockSpy).toHaveBeenLastCalledWith(
+      { scope: 'team', teamId: mockTeamId, resource: 'app' },
+      expect.any(Function)
+    );
+
+    setTestLicenseActive(true);
+    try {
+      const licenseData = getTestInstanceConfig().license.data;
+      if (!licenseData) {
+        throw new Error('Expected active test license fixture');
+      }
+      licenseData.limits.maxApps = 10;
+      licenseData.limits.maxDatasets = 5;
+      licenseData.maxApps = 10;
+      licenseData.maxDatasets = 5;
+
+      await withTeamResourceQuotaLock({ teamId: mockTeamId, resource: 'app' }, async () => 'ok');
+      expect(withLockSpy).toHaveBeenLastCalledWith(
+        { scope: 'instance', resource: 'app' },
+        expect.any(Function)
+      );
+
+      await withTeamResourceQuotaLock(
+        { teamId: mockTeamId, resource: 'dataset' },
+        async () => 'ok'
+      );
+      expect(withLockSpy).toHaveBeenLastCalledWith(
+        { scope: 'instance', resource: 'dataset' },
+        expect.any(Function)
+      );
+
+      // 文件夹与工具不受实例 License 上限影响，始终使用团队锁。
+      await withTeamResourceQuotaLock(
+        { teamId: mockTeamId, resource: 'appFolder' },
+        async () => 'ok'
+      );
+      expect(withLockSpy).toHaveBeenLastCalledWith(
+        { scope: 'team', teamId: mockTeamId, resource: 'appFolder' },
+        expect.any(Function)
+      );
+    } finally {
+      setTestLicenseActive(false);
+    }
   });
 });

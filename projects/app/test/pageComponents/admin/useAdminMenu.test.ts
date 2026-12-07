@@ -42,16 +42,19 @@ describe('getAdminMenuList', () => {
 
     const topLabels = menus.map((item) => item.label);
 
-    // Code Sandbox、Agent Sandbox 和 MCP SSE 的配置入口与运维看板 Agent 沙盒均对社区版开放。
+    // Code Sandbox、Agent Sandbox 和 MCP SSE 的配置入口与运维管理 Agent 沙盒均对社区版开放。
     expect(topLabels).toEqual([
-      '运维看板',
-      '系统概览',
       '系统资源',
+      '运维管理',
       '子服务',
       '系统配置',
-      '版本升级'
+      '版本升级',
+      '系统概览'
     ]);
-    const opsMenu = menus.find((item) => item.label === '运维看板');
+    expect(menus.filter((item) => item.dividerAfter).map((item) => item.label)).toEqual([
+      '系统配置'
+    ]);
+    const opsMenu = menus.find((item) => item.label === '运维管理');
     expect(opsMenu?.value).toBe('/admin/ops/agent-sandbox');
     expect(opsMenu?.children?.map((child) => child.value)).toEqual(['/admin/ops/agent-sandbox']);
     const subserviceMenu = menus.find((item) => item.label === '子服务');
@@ -100,15 +103,35 @@ describe('getAdminMenuList', () => {
 
     const menuLabels = menus.map((item) => item.label);
 
-    // 商业版必须包含商业化、内容审核与子服务
-    expect(menuLabels).toContain('商业化');
-    expect(menuLabels).toContain('内容审核');
-    expect(menuLabels).toContain('子服务');
-    expect(menuLabels).toContain('数据面板');
-    expect(menuLabels).toContain('运维看板');
-    expect(menuLabels).toContain('系统配置');
+    // 商业版按三大分组排布，并在相邻非空分组之间自动插入分割线
+    expect(menuLabels).toEqual([
+      '数据面板',
+      '运营管理',
+      '用户资源',
+      '系统资源',
+      '运维管理',
+      '子服务',
+      '系统配置',
+      '商业化',
+      '内容审核',
+      '版本升级',
+      '审计日志',
+      '系统概览'
+    ]);
+    expect(menus.filter((item) => item.dividerAfter).map((item) => item.label)).toEqual([
+      '用户资源',
+      '内容审核'
+    ]);
+    expect(menus.at(-1)?.value).toBe('/admin/license');
 
-    const opsMenu = menus.find((item) => item.label === '运维看板');
+    const operationMenu = menus.find((item) => item.label === '运营管理');
+    expect(operationMenu?.children?.map((c) => c.value)).toEqual([
+      '/admin/users',
+      '/admin/teams',
+      '/admin/inform'
+    ]);
+
+    const opsMenu = menus.find((item) => item.label === '运维管理');
     expect(opsMenu?.children?.map((c) => c.value)).toEqual([
       '/admin/ops/performance',
       '/admin/ops/agent-sandbox'
@@ -167,17 +190,23 @@ describe('getAdminMenuList', () => {
     });
 
     const menuLabels = menus.map((item) => item.label);
-    expect(menuLabels).toContain('系统概览');
-    expect(menuLabels).toContain('系统资源');
-    expect(menuLabels).toContain('系统配置');
-    expect(menuLabels).toContain('版本升级');
+    expect(menuLabels).toEqual([
+      '系统资源',
+      '运维管理',
+      '子服务',
+      '系统配置',
+      '版本升级',
+      '系统概览'
+    ]);
+    expect(menus.filter((item) => item.dividerAfter).map((item) => item.label)).toEqual([
+      '系统配置'
+    ]);
+    expect(menus.at(-1)?.value).toBe('/admin/license');
     expect(menuLabels).not.toContain('商业化');
     const routes = menus.flatMap((menu) => (menu.children ?? [menu]).map((item) => item.value));
     for (const route of ['/admin/plans', '/admin/pays', '/admin/invoice', '/admin/settings/pay']) {
       expect(routes).not.toContain(route);
     }
-    expect(menuLabels).toContain('运维看板');
-    expect(menuLabels).toContain('子服务');
     expect(routes).toContain('/admin/ops/agent-sandbox');
     expect(routes).not.toContain('/admin/ops/performance');
     expect(menuLabels).not.toContain('数据面板');

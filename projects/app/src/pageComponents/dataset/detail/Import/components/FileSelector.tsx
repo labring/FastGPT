@@ -91,7 +91,7 @@ const FileSelector = ({
         });
       }
       // size check
-      if (maxSize == null) {
+      if (maxSize === null || maxSize === undefined) {
         return onSelectFiles(files);
       }
       const filterFiles = files.filter((item) => item.file.size <= maxSize);
@@ -213,7 +213,7 @@ const FileSelector = ({
       borderWidth={'1.5px'}
       borderStyle={'dashed'}
       borderRadius={'md'}
-      {...(isMaxSelected || maxSize == null
+      {...(isMaxSelected || maxSize === null || maxSize === undefined
         ? {}
         : {
             cursor: 'pointer',
@@ -237,7 +237,7 @@ const FileSelector = ({
             {t('file:reached_max_file_count')}
           </Box>
         </>
-      ) : maxSize == null ? (
+      ) : maxSize === null || maxSize === undefined ? (
         <>
           <Box fontWeight={'bold'}>{t('common:Loading')}</Box>
           <Box color={'myGray.500'} fontSize={'xs'}>

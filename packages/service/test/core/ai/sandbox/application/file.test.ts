@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { GIB_BYTES, MIB_BYTES } from '@fastgpt/global/core/ai/sandbox/constants';
 import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
 import {
   addDirectoryToArchive,
@@ -10,7 +11,11 @@ import {
   resolveSandboxDownloadTarget,
   writeUrlFilesToSandbox
 } from '@fastgpt/service/core/ai/sandbox/application/file';
+import * as diskCheckModule from '@fastgpt/service/core/ai/sandbox/application/diskCheck';
+import * as ideAgentModule from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
 import * as quotaModule from '@fastgpt/service/core/ai/sandbox/application/quota';
+import * as pvcResizeModule from '@fastgpt/service/core/ai/sandbox/application/pvcResize/service';
+import * as volumeServiceModule from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
 import { OpenSandboxClient } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { resolveSandboxRuntimePath } from '@fastgpt/service/core/ai/sandbox/utils';
@@ -48,25 +53,31 @@ const resolveSessionPath = (
   path: string,
   options?: { allowAbsolutePath?: boolean; allowOutsideWorkspace?: boolean }
 ) =>
-  resolveSandboxRuntimePath(
+  resolveSandboxRuntimePath({
     path,
-    {
+    runtimePaths: {
       workspaceRoot: '/workspace',
       sessionWorkDirectory
     },
     options
-  );
+  });
 
 // ─── helpers ───────────────────────────────────────────────────────────────
+
+type WriteUrlSandbox = Parameters<typeof writeUrlFilesToSandbox>[0]['sandbox'];
+type ArchiveTarget = Parameters<typeof addDirectoryToArchive>[0]['archive'];
 
 function makeSandbox(
   opensandboxOverrides: Partial<SandboxClient['opensandbox']> = {}
 ): SandboxClient {
-  return {
-    opensandbox: opensandboxOverrides,
+  const partial: Partial<SandboxClient> = {
+    opensandbox: opensandboxOverrides as SandboxClient['opensandbox'],
     resolveRuntimePath: vi.fn(resolveSessionPath),
-    runWithRecovery: vi.fn(async (fn: () => Promise<unknown>) => fn())
-  } as unknown as SandboxClient;
+    runWithRecovery: vi.fn(async <T>(fn: () => Promise<T>) =>
+      fn()
+    ) as SandboxClient['runWithRecovery']
+  };
+  return partial as SandboxClient;
 }
 
 function makeDirectoryEntry(
@@ -92,10 +103,10 @@ describe('writeUrlFilesToSandbox', () => {
   });
 
   it('skips entries without a target path', async () => {
-    const sandbox = {
-      createDirectories: vi.fn(),
-      writeFiles: vi.fn()
-    } as unknown as Parameters<typeof writeUrlFilesToSandbox>[0]['sandbox'];
+    const createDirectories = vi.fn<WriteUrlSandbox['createDirectories']>();
+    const writeFiles = vi.fn<WriteUrlSandbox['writeFiles']>();
+    const partialSandbox: Partial<WriteUrlSandbox> = { createDirectories, writeFiles };
+    const sandbox = partialSandbox as WriteUrlSandbox;
 
     await writeUrlFilesToSandbox({
       sandbox,
@@ -103,8 +114,8 @@ describe('writeUrlFilesToSandbox', () => {
     });
 
     expect(axiosMock.get).not.toHaveBeenCalled();
-    expect(sandbox.createDirectories).not.toHaveBeenCalled();
-    expect(sandbox.writeFiles).not.toHaveBeenCalled();
+    expect(createDirectories).not.toHaveBeenCalled();
+    expect(writeFiles).not.toHaveBeenCalled();
   });
 
   it('downloads url files and writes them to sandbox', async () => {
@@ -113,10 +124,10 @@ describe('writeUrlFilesToSandbox', () => {
     axiosMock.get
       .mockResolvedValueOnce({ data: Readable.from([first]), headers: {} })
       .mockResolvedValueOnce({ data: Readable.from([second]), headers: {} });
-    const sandbox = {
-      createDirectories: vi.fn(async () => undefined),
-      writeFiles: vi.fn(async () => [])
-    } as unknown as Parameters<typeof writeUrlFilesToSandbox>[0]['sandbox'];
+    const createDirectories = vi.fn<WriteUrlSandbox['createDirectories']>(async () => undefined);
+    const writeFiles = vi.fn<WriteUrlSandbox['writeFiles']>(async () => []);
+    const partialSandbox: Partial<WriteUrlSandbox> = { createDirectories, writeFiles };
+    const sandbox = partialSandbox as WriteUrlSandbox;
 
     await writeUrlFilesToSandbox({
       sandbox,
@@ -134,13 +145,13 @@ describe('writeUrlFilesToSandbox', () => {
       'https://example.com/b.txt',
       expect.objectContaining({ responseType: 'stream' })
     );
-    expect(sandbox.createDirectories).toHaveBeenCalledWith(['/workspace', '/workspace/reports']);
-    expect(sandbox.writeFiles).toHaveBeenCalledWith([
+    expect(createDirectories).toHaveBeenCalledWith(['/workspace', '/workspace/reports']);
+    expect(writeFiles).toHaveBeenCalledWith([
       { path: '/workspace/a.txt', data: first },
       { path: '/workspace/reports/b.txt', data: second }
     ]);
-    expect(sandbox.createDirectories.mock.invocationCallOrder[0]).toBeLessThan(
-      sandbox.writeFiles.mock.invocationCallOrder[0]
+    expect(createDirectories.mock.invocationCallOrder[0]).toBeLessThan(
+      writeFiles.mock.invocationCallOrder[0]
     );
   });
 
@@ -198,32 +209,94 @@ describe('writeUrlFilesToSandbox', () => {
     expect(axiosMock.get).not.toHaveBeenCalled();
   });
 
-  it('passes post-download incomingBytes under K8s dynamic resize and keeps Docker pre-check', async () => {
+  it('keeps Docker pre-check before download, skips K8s pre-write probe, and retries only failed attachments using remaining bytes', async () => {
     const order: string[] = [];
-    const chunk = Buffer.allocUnsafe(30 * 1024 * 1024);
-    const cfg = getTestInstanceConfig().subservice.agentSandbox.opensandbox;
-    const spy = vi.spyOn(quotaModule, 'assertSandboxWorkspaceWritable');
-    spy.mockImplementation(async (_s, opts) => void order.push(`w:${opts?.incomingBytes ?? 0}`));
-    const read = async () => {
-      order.push('r');
-      return chunk;
-    };
-    const sbx = new OpenSandboxClient({
-      baseUrl: 'http://127.0.0.1:8080',
-      apiKey: 'test-key',
-      sessionId: 'sbx-file-test'
-    });
+    const sizedBuf = (bytes: number) =>
+      Object.defineProperty(Buffer.alloc(0), 'byteLength', { value: bytes });
+    const cfg = getTestInstanceConfig().subservice.agentSandbox;
+    const dockerSpy = vi
+      .spyOn(quotaModule, 'assertDockerSandboxWorkspaceWritable')
+      .mockImplementation(async () => void order.push('docker-precheck'));
+    const enqueueSpy = vi
+      .spyOn(diskCheckModule, 'enqueueSandboxDiskCheck')
+      .mockImplementation(() => undefined);
+    const sbx = new OpenSandboxClient(
+      { baseUrl: 'http://127.0.0.1:8080', apiKey: 'test-key', sessionId: 'sbx-file-test' },
+      {
+        volumes: [
+          {
+            name: 'workspace',
+            pvc: { claimName: 'claim-file-partial' },
+            mountPath: '/home/sandbox'
+          }
+        ]
+      }
+    );
     vi.spyOn(sbx, 'createDirectories').mockResolvedValue(undefined);
-    vi.spyOn(sbx, 'writeFiles').mockResolvedValue([]);
-    const files = Array.from({ length: 8 }, (_, i) => ({ path: `/w/${i}`, url: `https://a/${i}` }));
+    const writeSpy = vi.spyOn(sbx, 'writeFiles').mockResolvedValue([]);
+    const files = [
+      { path: '/w/0', url: 'https://a/0' },
+      { path: '/w/1', url: 'https://a/1' }
+    ];
     try {
-      await writeUrlFilesToSandbox({ sandbox: sbx, files: [files[0]], readInputFile: read });
-      Object.assign(cfg, { runtime: 'kubernetes', enableDynamicPvcResize: true });
-      await writeUrlFilesToSandbox({ sandbox: sbx, files, readInputFile: read });
-      expect(order).toEqual(['w:0', 'r', ...Array(8).fill('r'), `w:${8 * chunk.byteLength}`]);
+      await writeUrlFilesToSandbox({
+        sandbox: sbx,
+        files: [files[0]],
+        readInputFile: async () => (order.push('read'), Buffer.alloc(16))
+      });
+      expect(order).toEqual(['docker-precheck', 'read']);
+      expect(enqueueSpy).toHaveBeenLastCalledWith(sbx);
+
+      // 2 GiB 上限下：700 MiB 成功 + 900 MiB ENOSPC -> 扩容后仅 1230 MiB 可用（< 1600 MiB），须按 900 MiB 生效并仅重试 /w/1。
+      dockerSpy.mockRestore();
+      vi.useFakeTimers();
+      pvcResizeModule.resetSandboxPvcResizeStateForTest();
+      Object.assign(cfg.opensandbox, { runtime: 'kubernetes', enableDynamicPvcResize: true });
+      cfg.common.storageSizeGi = 2;
+      const fs = (totalMiB: number, availableMiB: number) => ({
+        totalBytes: totalMiB * MIB_BYTES,
+        usedBytes: 750 * MIB_BYTES,
+        availableBytes: availableMiB * MIB_BYTES
+      });
+      const fsSpy = vi
+        .spyOn(ideAgentModule, 'getSandboxFilesystemUsage')
+        .mockResolvedValueOnce(fs(990, 200))
+        .mockResolvedValue(fs(1998, 1230));
+      const resizeSpy = vi.spyOn(volumeServiceModule, 'resizeSessionVolume').mockResolvedValue({
+        claimName: 'claim-file-partial',
+        resized: true,
+        capacityBytes: 2 * GIB_BYTES
+      });
+
+      const [buf700, buf900] = [sizedBuf(700 * MIB_BYTES), sizedBuf(900 * MIB_BYTES)];
+      writeSpy
+        .mockResolvedValueOnce([
+          { path: '/w/0', bytesWritten: 700 * MIB_BYTES, error: null },
+          { path: '/w/1', bytesWritten: 0, error: new Error('no space left on device') }
+        ])
+        .mockResolvedValueOnce([{ path: '/w/1', bytesWritten: 900 * MIB_BYTES, error: null }]);
+
+      const promise = writeUrlFilesToSandbox({
+        sandbox: sbx,
+        files,
+        readInputFile: async (url) => (url.endsWith('/0') ? buf700 : buf900)
+      });
+      await vi.runAllTimersAsync();
+      await promise;
+
+      expect(resizeSpy).toHaveBeenCalledWith('claim-file-partial', {
+        storageSize: '2Gi',
+        signal: expect.any(AbortSignal)
+      });
+      expect(fsSpy).toHaveBeenCalledTimes(2);
+      expect(writeSpy).toHaveBeenLastCalledWith([{ path: '/w/1', data: buf900 }]);
+      expect(enqueueSpy).toHaveBeenCalledTimes(2);
     } finally {
-      spy.mockRestore();
-      Object.assign(cfg, { runtime: 'docker', enableDynamicPvcResize: false });
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      pvcResizeModule.resetSandboxPvcResizeStateForTest();
+      Object.assign(cfg.opensandbox, { runtime: 'docker', enableDynamicPvcResize: false });
+      cfg.common.storageSizeGi = 1;
     }
   });
 });
@@ -248,27 +321,41 @@ describe('resolveSandboxRuntimePath', () => {
 
   it('把根路径和相对路径锚定到 workDirectory，默认拒绝绝对路径', () => {
     expect(
-      resolveSandboxRuntimePath('.', {
-        workspaceRoot: '/home/devbox/workspace',
-        sessionWorkDirectory: '/home/devbox/workspace'
+      resolveSandboxRuntimePath({
+        path: '.',
+        runtimePaths: {
+          workspaceRoot: '/home/devbox/workspace',
+          sessionWorkDirectory: '/home/devbox/workspace'
+        }
       })
     ).toBe('/home/devbox/workspace');
     expect(
-      resolveSandboxRuntimePath('', {
-        workspaceRoot: '/home/devbox/workspace',
-        sessionWorkDirectory: '/home/devbox/workspace/'
+      resolveSandboxRuntimePath({
+        path: '',
+        runtimePaths: {
+          workspaceRoot: '/home/devbox/workspace',
+          sessionWorkDirectory: '/home/devbox/workspace/'
+        }
       })
     ).toBe('/home/devbox/workspace');
     expect(
-      resolveSandboxRuntimePath('skills/a/SKILL.md', {
-        workspaceRoot: '/home/devbox/workspace',
-        sessionWorkDirectory: '/home/devbox/workspace'
+      resolveSandboxRuntimePath({
+        path: 'skills/a/SKILL.md',
+        runtimePaths: {
+          workspaceRoot: '/home/devbox/workspace',
+          sessionWorkDirectory: '/home/devbox/workspace'
+        }
       })
     ).toBe('/home/devbox/workspace/skills/a/SKILL.md');
-    expect(resolveSandboxRuntimePath('./src/index.ts', paths)).toBe('/workspace/src/index.ts');
-    expect(() => resolveSandboxRuntimePath('/home/devbox/workspace/src/index.ts', paths)).toThrow(
-      'Absolute sandbox paths are not allowed'
+    expect(resolveSandboxRuntimePath({ path: './src/index.ts', runtimePaths: paths })).toBe(
+      '/workspace/src/index.ts'
     );
+    expect(() =>
+      resolveSandboxRuntimePath({
+        path: '/home/devbox/workspace/src/index.ts',
+        runtimePaths: paths
+      })
+    ).toThrow('Absolute sandbox paths are not allowed');
   });
 });
 
@@ -307,7 +394,7 @@ describe('resolveSandboxDownloadTarget', () => {
   it('在 getFileInfo 遇到可恢复连接异常时通过 SandboxClient 自愈重试', async () => {
     const query = {
       sandboxId: 'sandbox-1',
-      sourceType: ChatSourceTypeEnum.app,
+      sourceType: ChatSourceTypeEnum.app as const,
       sourceId: 'app-1',
       userId: 'user-1',
       chatId: 'chat-1'
@@ -328,24 +415,23 @@ describe('resolveSandboxDownloadTarget', () => {
           makeFileInfoMap('/workspace/sessions/chat-1/file.txt', { isDirectory: false, size: 17 })
         )
     };
-    const initialRuntime = {
-      resource: {
+    const makeMockRuntime = (
+      opensandbox: Partial<PreparedSandboxRuntime['opensandbox']>
+    ): PreparedSandboxRuntime => {
+      const resource: Partial<PreparedSandboxRuntime['resource']> = {
         ...query,
         provider: SANDBOX_PROVIDER,
         status: SandboxInstanceStatusEnum.running,
         teamId: 'team-1'
-      },
-      opensandbox: brokenSandbox
-    } as unknown as PreparedSandboxRuntime;
-    const recoveredRuntime = {
-      resource: {
-        ...query,
-        provider: SANDBOX_PROVIDER,
-        status: SandboxInstanceStatusEnum.running,
-        teamId: 'team-1'
-      },
-      opensandbox: recoveredSandbox
-    } as unknown as PreparedSandboxRuntime;
+      };
+      const partial: Partial<PreparedSandboxRuntime> = {
+        resource: resource as PreparedSandboxRuntime['resource'],
+        opensandbox: opensandbox as PreparedSandboxRuntime['opensandbox']
+      };
+      return partial as PreparedSandboxRuntime;
+    };
+    const initialRuntime = makeMockRuntime(brokenSandbox);
+    const recoveredRuntime = makeMockRuntime(recoveredSandbox);
     let currentRuntime = initialRuntime;
     const prepare = vi.fn(async (_conn, options?: { verifyHealth?: boolean }) => {
       if (options?.verifyHealth) {
@@ -372,8 +458,11 @@ describe('resolveSandboxDownloadTarget', () => {
 // ─── addDirectoryToArchive ─────────────────────────────────────────────────
 
 describe('addDirectoryToArchive', () => {
-  function makeArchive() {
-    return { append: vi.fn() } as unknown as Parameters<typeof addDirectoryToArchive>[0]['archive'];
+  function makeArchive(): ArchiveTarget {
+    const partial: Partial<ArchiveTarget> = {
+      append: vi.fn<ArchiveTarget['append']>().mockReturnThis()
+    };
+    return partial as ArchiveTarget;
   }
 
   it('逐文件把 provider download stream 交给 archive', async () => {

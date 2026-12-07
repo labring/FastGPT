@@ -129,25 +129,28 @@ export const executeS3DeleteJob = async ({ prefix, bucketName, key, keys }: S3MQ
         });
       });
 
-    await batchRun(keysToDelete, async (key) => {
-      if (isOpaqueS3ParsedObjectKey(key) || key.includes('-parsed/')) return;
-      const fileParsedPrefix = getS3ParsedPrefix(key);
-      const result = (await bucket.client
-        .deleteObjectsByPrefix({ prefix: fileParsedPrefix })
-        .catch((error) => {
-          // 只有源 key 本身是 legacy 时才跳过派生前缀删除；
-          // 合法 key 的派生前缀超长等问题仍按原有方式抛出，避免静默遗留孤儿对象。
-          if (!isLegacyStorageKeyError(error) || !isLegacySourceKey(key)) throw error;
-          // 前缀可能来自文件名/内容片段，只记录 hash 与长度，避免敏感内容进入日志。
-          logger.warn('Skip parsed prefix deletion for legacy key', {
-            bucketName,
-            prefixHash: createHash('sha256').update(fileParsedPrefix).digest('hex').slice(0, 16),
-            prefixLength: fileParsedPrefix.length,
-            reason: error.reason
-          });
-          return undefined;
-        })) as { keys?: string[] } | undefined;
-      assertNoFailedKeys(result?.keys, `parsed prefix ${fileParsedPrefix}`);
+    await batchRun({
+      arr: keysToDelete,
+      fn: async (key) => {
+        if (isOpaqueS3ParsedObjectKey(key) || key.includes('-parsed/')) return;
+        const fileParsedPrefix = getS3ParsedPrefix(key);
+        const result = (await bucket.client
+          .deleteObjectsByPrefix({ prefix: fileParsedPrefix })
+          .catch((error) => {
+            // 只有源 key 本身是 legacy 时才跳过派生前缀删除；
+            // 合法 key 的派生前缀超长等问题仍按原有方式抛出，避免静默遗留孤儿对象。
+            if (!isLegacyStorageKeyError(error) || !isLegacySourceKey(key)) throw error;
+            // 前缀可能来自文件名/内容片段，只记录 hash 与长度，避免敏感内容进入日志。
+            logger.warn('Skip parsed prefix deletion for legacy key', {
+              bucketName,
+              prefixHash: createHash('sha256').update(fileParsedPrefix).digest('hex').slice(0, 16),
+              prefixLength: fileParsedPrefix.length,
+              reason: error.reason
+            });
+            return undefined;
+          })) as { keys?: string[] } | undefined;
+        assertNoFailedKeys(result?.keys, `parsed prefix ${fileParsedPrefix}`);
+      }
     });
   }
   if (prefix) {

@@ -14,7 +14,7 @@ import {
   createMongoTestHarness,
   inspectMongoExplainResult,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TTSBufferRepoToken } from '@fastgpt/dal/db/repos/ttsBuffer/repo';
 import {

@@ -32,12 +32,17 @@ import { TabStr } from './constants';
 
 export function registerLexicalTextEntity<
   T extends TextNode | VariableLabelNode | VariableNode | SkillNode
->(
-  editor: LexicalEditor,
-  getMatch: (text: string) => null | EntityMatch,
-  targetNode: Klass<T>,
-  createNode: (textNode: TextNode) => T
-): Array<() => void> {
+>({
+  editor,
+  getMatch,
+  targetNode,
+  createNode
+}: {
+  editor: LexicalEditor;
+  getMatch: (text: string) => null | EntityMatch;
+  targetNode: Klass<T>;
+  createNode: (textNode: TextNode) => T;
+}): Array<() => void> {
   const isTargetNode = (node: LexicalNode | null | undefined): node is T => {
     return node instanceof targetNode;
   };
@@ -144,7 +149,7 @@ export function registerLexicalTextEntity<
       replacementNode.setFormat(nodeToReplace.getFormat());
       nodeToReplace.replace(replacementNode);
 
-      if (currentNode == null) {
+      if (currentNode === null || currentNode === undefined) {
         return;
       }
     }

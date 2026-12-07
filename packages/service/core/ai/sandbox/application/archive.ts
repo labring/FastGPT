@@ -7,7 +7,7 @@
  * - 使用代次 S3 键实现 Copy-on-Write，提交新代次后再异步清理被取代的旧 S3 归档。
  */
 import { randomUUID } from 'node:crypto';
-import { subDays } from 'date-fns';
+import { addHours, subDays } from 'date-fns';
 import {
   LeaseCache,
   RedisLeaseUnavailableError,
@@ -24,25 +24,28 @@ import type {
 import { extractToSandboxDirectory, packSandboxDirectory } from './ideAgent';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
+import { S3_OBJECT_DELETE_DELAY_MS } from '../../../../common/s3/config/constants';
 import {
   buildSandboxArchiveObjectKey,
-  getS3SandboxSource
+  getS3SandboxSource,
+  SANDBOX_ARCHIVE_UPLOAD_TTL_HOURS
 } from '../../../../common/s3/sources/sandbox';
+import { removeS3TTL, scheduleS3Deletion } from '../../../../common/s3/utils';
 import {
   getAgentSandboxCommonConfig,
+  getAgentSandboxLifecycleConcurrency,
   getAgentSandboxSecrets,
   getAgentSandboxStorageSizeGi,
   getInitialSandboxVolumeStorageSize,
   isAgentSandboxDynamicPvcResizeEnabled
 } from '../config';
 import {
-  SANDBOX_ARCHIVE_CONCURRENCY,
   SANDBOX_LEASE_RENEW_INTERVAL_MS,
   SANDBOX_LEASE_TTL_MS,
   SANDBOX_PVC_RESIZE_INITIAL_GI,
   SandboxInstanceStatusEnum
 } from '../constants';
-import { runWithSandboxPvcMaxCapacityRetry } from './pvcResize/service';
+import { runWithSandboxPvcDiskFullRetry } from './pvcResize/service';
 import {
   countSandboxArchiveCandidates,
   findSandboxArchiveCandidates,
@@ -141,8 +144,9 @@ export async function createAndUploadWorkspaceArchive(params: {
   assertValid: () => void;
   signal: AbortSignal;
   excludePatterns?: string[];
+  expiredTime?: Date;
 }): Promise<SandboxArchiveInfoType> {
-  const { signal, sandbox, sandboxId, excludePatterns } = params;
+  const { signal, sandbox, sandboxId, excludePatterns, expiredTime } = params;
   const generation = randomUUID().replaceAll('-', '').slice(0, 12);
   const objectKey = buildSandboxArchiveObjectKey(sandboxId, generation);
   const archiveInfo = (sizeBytes: number): SandboxArchiveInfoType => ({
@@ -165,12 +169,18 @@ export async function createAndUploadWorkspaceArchive(params: {
   const { sizeBytes } = await getS3SandboxSource().uploadArchiveStream({
     key: objectKey,
     body,
-    signal
+    signal,
+    ...(expiredTime ? { expiredTime } : {})
   });
   if (sizeBytes <= 0) {
-    await getS3SandboxSource()
-      .deleteArchiveObject({ key: objectKey })
-      .catch(() => undefined);
+    // 若已写入 Write-Ahead TTL 则交由 TTL 兜底，否则立即登记 0s Outbox 清理空对象，避免直删 S3。
+    if (!expiredTime) {
+      await scheduleS3Deletion({
+        bucketName: 'private',
+        key: objectKey,
+        delayMs: 0
+      }).catch(() => undefined);
+    }
     throw new Error(`Received empty archive stream for sandbox ${sandboxId}`);
   }
   return archiveInfo(sizeBytes);
@@ -201,8 +211,9 @@ async function restoreWorkspaceArchive(params: {
       signal
     });
 
-  await runWithSandboxPvcMaxCapacityRetry({
+  await runWithSandboxPvcDiskFullRetry({
     sandbox,
+    strategy: 'max',
     signal,
     assertValid: params.assertValid,
     run: extractOnce
@@ -280,7 +291,8 @@ export async function archiveSandboxResourceWithinLease(params: {
               sandbox,
               sandboxId: claimed.sandboxId,
               signal: lease.signal,
-              assertValid
+              assertValid,
+              expiredTime: addHours(new Date(), SANDBOX_ARCHIVE_UPLOAD_TTL_HOURS)
             });
             return {
               storage: {
@@ -289,6 +301,31 @@ export async function archiveSandboxResourceWithinLease(params: {
               },
               ...(sandbox.id ? { instanceId: sandbox.id } : {})
             };
+          },
+          onAdvanceTx: async ({ previousResource, advancedResource, tx }) => {
+            const newArchive = advancedResource.storage?.archive;
+            const previousArchiveKey = previousResource.storage?.archive?.objectKey;
+            if (newArchive && newArchive.sizeBytes > 0) {
+              const promoted = await removeS3TTL({
+                key: newArchive.objectKey,
+                bucketName: 'private',
+                tx
+              });
+              // 极端慢上传超过 Write-Ahead TTL 时对象可能已被 Cron 回收，必须中止事务，避免后续步骤销毁唯一容器与卷。
+              if ((promoted?.deletedCount ?? 0) < 1) {
+                throw new Error(
+                  `Sandbox archive write-ahead TTL expired before commit: ${newArchive.objectKey}`
+                );
+              }
+            }
+            if (previousArchiveKey && previousArchiveKey !== newArchive?.objectKey) {
+              await scheduleS3Deletion({
+                bucketName: 'private',
+                key: previousArchiveKey,
+                delayMs: S3_OBJECT_DELETE_DELAY_MS,
+                tx
+              });
+            }
           }
         },
         {
@@ -332,20 +369,6 @@ export async function archiveSandboxResourceWithinLease(params: {
       definition,
       claim: { type: 'claim', matchLastActiveAt: Boolean(expected) }
     });
-
-    try {
-      await getS3SandboxSource().deleteSupersededSandboxArchives({
-        sandboxId: completed.sandboxId,
-        keepObjectKey: completed.storage?.archive?.objectKey,
-        signal: lease.signal
-      });
-    } catch (error) {
-      logger.warn('Failed to cleanup superseded sandbox archive objects', {
-        sandboxId: completed.sandboxId,
-        keepObjectKey: completed.storage?.archive?.objectKey,
-        error
-      });
-    }
 
     return { status: 'success', resource: completed };
   } catch (error) {
@@ -429,7 +452,7 @@ export async function archiveSandboxResource(
 }
 
 /**
- * 按 `(lastActiveAt, _id)` 无状态 keyset 分批扫描并冷归档候选，受 `SANDBOX_ARCHIVE_CONCURRENCY` 限制防止风暴；
+ * 按 `(lastActiveAt, _id)` 无状态 keyset 分批扫描并冷归档候选，受 `common.lifecycleConcurrency` 限制防止风暴；
  * 每次翻页与派发前同步校验扫盘租约，失租立即停止，并彻底规避 Mongo 长游标 10 分钟空闲超时。
  */
 async function archiveSandboxCandidates(params: {
@@ -445,21 +468,24 @@ async function archiveSandboxCandidates(params: {
   while (true) {
     // 同步校验截止时间，避免到期定时器尚未触发时仍凭未 abort 的 signal 派发新批次。
     sweepLease.assertValid();
+    // 每批读取最新并发配置，确保后台调整热生效且拉取量不小于并发上限。
+    const concurrency = getAgentSandboxLifecycleConcurrency();
+    const batchLimit = Math.max(SANDBOX_ARCHIVE_KEYSET_BATCH_SIZE, concurrency);
     const candidates = await findSandboxArchiveCandidates({
       statuses,
       inactiveBefore,
       activeAtOrBefore,
       after,
-      limit: SANDBOX_ARCHIVE_KEYSET_BATCH_SIZE
+      limit: batchLimit
     });
     if (candidates.length === 0) return;
 
     const last = candidates[candidates.length - 1];
     after = { lastActiveAt: last.lastActiveAt, _id: last._id };
 
-    await batchRun(
-      candidates,
-      async (candidate) => {
+    await batchRun({
+      arr: candidates,
+      fn: async (candidate) => {
         sweepLease.assertValid();
         const result = await archiveSingleSandbox({
           sandboxId: candidate.sandboxId,
@@ -474,10 +500,10 @@ async function archiveSandboxCandidates(params: {
         });
         onResult?.(result);
       },
-      SANDBOX_ARCHIVE_CONCURRENCY
-    );
+      batchSize: concurrency
+    });
 
-    if (candidates.length < SANDBOX_ARCHIVE_KEYSET_BATCH_SIZE) {
+    if (candidates.length < batchLimit) {
       return;
     }
   }
@@ -487,7 +513,7 @@ async function archiveSandboxCandidates(params: {
  * 扫描并冷归档超期闲置的 `stopped` 沙盒。
  *
  * 通过可自动续租的分布式扫描租约串行化全局归档轮次：即使某轮积压耗时超过 1 小时、
- * `cron` 整点去重锁到期触发下一轮，也会直接跳过而非叠加第二轮并发扫盘，保证并发上限始终收敛在 `SANDBOX_ARCHIVE_CONCURRENCY`。
+ * `cron` 整点去重锁到期触发下一轮，也会直接跳过而非叠加第二轮并发扫盘，保证并发上限始终收敛在 `common.lifecycleConcurrency`。
  */
 export async function archiveInactiveSandboxes(now = new Date()) {
   let entered = false;

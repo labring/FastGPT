@@ -60,7 +60,7 @@ const UsageTable = () => {
   const sourceOptions = useMemo(
     () =>
       Object.entries(UsageSourceMap).map(([key, value]) => ({
-        label: t(value.label as any),
+        label: t(value.label),
         value: key as UsageSourceEnum
       })),
     [t]
@@ -163,7 +163,7 @@ const UsageTable = () => {
           py={[3, 6]}
           pt={[4, 6]}
           {...accountContentScrollStyles}
-          overflowX={'hidden'}
+          overflowX={['clip', 'hidden']}
           display={'flex'}
           flexDirection={'column'}
         >

@@ -4,7 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   existsSandboxInstanceBySandboxId: vi.fn(),
   assertSandboxSourceActive: vi.fn(),
-  touchRunningSandboxInstance: vi.fn()
+  touchRunningSandboxInstance: vi.fn(),
+  enqueueSandboxDiskCheck: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/core/ai/sandbox/application/diskCheck', () => ({
+  enqueueSandboxDiskCheck: mocks.enqueueSandboxDiskCheck
 }));
 
 vi.mock('@fastgpt/service/core/ai/sandbox/application/sourceGuard', () => ({
@@ -34,7 +39,11 @@ describe('sandbox session interface', () => {
     vi.clearAllMocks();
     mocks.existsSandboxInstanceBySandboxId.mockResolvedValue(true);
     mocks.assertSandboxSourceActive.mockResolvedValue(undefined);
-    mocks.touchRunningSandboxInstance.mockResolvedValue({ sandboxId: query.sandboxId });
+    mocks.touchRunningSandboxInstance.mockResolvedValue({
+      sandboxId: query.sandboxId,
+      sourceType: query.sourceType,
+      storage: { volumes: [{ name: 'workspace', claimName: 'claim-1' }] }
+    });
   });
 
   it('checks local session existence without touching runtime active timestamp', async () => {
@@ -46,7 +55,7 @@ describe('sandbox session interface', () => {
     expect(mocks.touchRunningSandboxInstance).not.toHaveBeenCalled();
   });
 
-  it('refreshes lastActiveAt in Mongo when source is active without opening remote connections', async () => {
+  it('refreshes lastActiveAt in Mongo and enqueues async disk check without opening remote connections', async () => {
     await expect(keepaliveSandboxSession(query)).resolves.toBeUndefined();
 
     expect(mocks.assertSandboxSourceActive).toHaveBeenCalledWith({
@@ -59,12 +68,18 @@ describe('sandbox session interface', () => {
       sourceId: query.sourceId,
       userId: query.userId
     });
+    expect(mocks.enqueueSandboxDiskCheck).toHaveBeenCalledWith({
+      sandboxId: query.sandboxId,
+      workspaceClaimName: 'claim-1',
+      sourceType: query.sourceType
+    });
   });
 
   it('returns cleanly as a no-op when the sandbox record is not running (stopped/archived)', async () => {
     mocks.touchRunningSandboxInstance.mockResolvedValueOnce(null);
 
     await expect(keepaliveSandboxSession(query)).resolves.toBeUndefined();
+    expect(mocks.enqueueSandboxDiskCheck).not.toHaveBeenCalled();
   });
 
   it('propagates missing source and database errors', async () => {
@@ -72,5 +87,6 @@ describe('sandbox session interface', () => {
 
     await expect(keepaliveSandboxSession(query)).rejects.toThrow('source deleted');
     expect(mocks.touchRunningSandboxInstance).not.toHaveBeenCalled();
+    expect(mocks.enqueueSandboxDiskCheck).not.toHaveBeenCalled();
   });
 });

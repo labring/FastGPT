@@ -466,7 +466,7 @@ MONGODB_URI 环境变量
 - `packages/service/worker/env.ts`：文件解析 Worker 配置；
 - `projects/code-sandbox/src/env.ts`：独立 Code Sandbox 进程配置；
 - `projects/mcp_server/src/env.ts`：独立 MCP Server 进程配置；
-- `projects/agent-sandbox-proxy` 和 `projects/fastgpt-ide-agent`：Rust 独立子服务直接读取的环境变量。
+- `pro/agent-sandbox-proxy` 和 `pro/fastgpt-ide-agent`：Rust 独立子服务直接读取的环境变量。
 
 变量分为四类：
 
@@ -1289,6 +1289,7 @@ Server、Agent Sandbox Proxy 和 IDE Agent 的运行时变量。为了避免“�
 | `subservice.agentSandbox.common.archiveInactiveDays` | 不活跃自动归档 (天) | ✅ | ✅ | — | — | 可编辑：`/admin/subservice/agent-sandbox` |
 | `subservice.agentSandbox.common.maxEditDebug` | 系统 Sandbox 活跃实例总上限（`app`/`workflowBuilder`/`skillEdit` 共享池） | ✅ | ✅ | — | — | 可编辑：`/admin/subservice/agent-sandbox` |
 | `subservice.agentSandbox.common.maxPerTeam` | 单团队 Sandbox 活跃实例配额 | ✅ | ✅ | — | — | 可编辑：`/admin/subservice/agent-sandbox` |
+| `subservice.agentSandbox.common.lifecycleConcurrency` | 后台生命周期任务并发数（1–100，默认 10，热生效） | ✅ | ✅ | — | — | 可编辑：`/admin/subservice/agent-sandbox` |
 | `subservice.agentSandbox.common.npmRegistry` | npm Registry 源 | ✅ | ✅ | — | — | 可编辑：`/admin/subservice/agent-sandbox` |
 | `subservice.agentSandbox.common.pypiIndexUrl` | PyPI 镜像源地址 | ✅ | ✅ | — | — | 可编辑：`/admin/subservice/agent-sandbox` |
 | `subservice.agentSandbox.common.aptMirror` | APT 镜像源地址 | ✅ | ✅ | — | — | 可编辑：`/admin/subservice/agent-sandbox` |

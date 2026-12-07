@@ -237,18 +237,21 @@ FASTGPT_LOCAL_COMPOSE_PATH=./docker-compose.source.yml bash install.sh
 FASTGPT_LOCAL_COMPOSE_PATH=./docker-compose.yml bash install.sh
 ```
 
-如果启用 Agent/Skill 沙盒，还需要同步替换 Compose 文件中的沙盒相关镜像，以及 `AGENT_SANDBOX_SEALOS_IMAGE` 或 `AGENT_SANDBOX_OPENSANDBOX_IMAGE`，确保沙盒 provider 可以拉取对应镜像。具体配置见 [OpenSandbox 配置](/zh-CN/self-host/config/sandbox/opensandbox)。
+如果启用 Agent/Skill 沙盒，还需要同步替换 Compose 文件中的沙盒相关镜像，并在 **管理员 → 子服务 → Agent 沙盒** 中更新「默认容器镜像」（V4.17.x 及更早版本对应 Compose 中的 `AGENT_SANDBOX_OPENSANDBOX_IMAGE`），确保 OpenSandbox 可以拉取对应镜像。具体配置见 [OpenSandbox 配置](/zh-CN/self-host/config/sandbox/opensandbox)。
 
-### 2. 修改环境变量
+### 2. 配置访问地址与关键参数
 
-必须填写 `fastgpt-app` 中的 `FE_DOMAIN`，设置为用户实际访问 FastGPT 的完整公网或局域网地址，例如 `https://fastgpt.example.com`。该地址必须由客户端浏览器直接访问，由协议、主机和可选端口组成。
+必须配置用户实际访问 FastGPT 的完整公网或局域网地址（须由客户端浏览器直接访问，由协议、主机和可选端口组成，例如 `https://fastgpt.example.com`）：
 
-启用 Agent/Skill 沙盒时还必须配置：
+- **V4.18.0 及以上版本**：首次空库启动时可在 `docker-compose.yml` 的 `configs.fastgpt-default-config` 中预填 `site.publicUrl`（挂载为 `/app/projects/app/defaultConfig.json`，仅在空库初始化时导入一次）；服务启动后请在 **管理员 → 系统配置 → 核心配置 → 主站域名** 中维护。
+- **V4.17.x 及更早版本**：在 `fastgpt-app` 环境变量中填写 `FE_DOMAIN`。
 
-- `AGENT_SANDBOX_PROXY_URL`：浏览器访问 Sandbox Proxy 的 WebSocket 地址，使用 `ws://` 或 `wss://`，例如 `wss://sandbox-proxy.example.com`，需要由反向代理转发到 Sandbox Proxy 的宿主机端口（默认 `3006`）。
-- 4.16 及以上版本额外配置 `AGENT_SANDBOX_PREVIEW_PROXY_URL`：浏览器访问沙盒文件预览的 HTTP(S) 地址，例如 `https://sandbox-proxy.example.com`，同样需要转发到该宿主机端口。
+启用 Agent/Skill 沙盒时还需要配置代理地址与共享密钥（须由反向代理转发到 Sandbox Proxy 宿主机端口，默认 `3006`）：
 
-使用交互式安装脚本时，脚本会在确认部署前询问这些地址。
+- **V4.18.0 及以上版本**：首次空库启动时可在 `configs.fastgpt-default-config` 的 `subservice.agentSandbox.proxy` 中预填 `wsUrl`、`previewUrl` 和 `secret`；服务启动后在 **管理员 → 子服务 → Agent 沙盒 → 代理连接配置** 中填写「WebSocket 代理地址」（`ws://` 或 `wss://`，如 `wss://sandbox-proxy.example.com`）、「文件预览代理地址」（`http://` 或 `https://`，如 `https://sandbox-proxy.example.com`）和「代理共享密钥」（至少 32 位），并确保与 `fastgpt-agent-sandbox-proxy` 服务的 `AGENT_SANDBOX_PROXY_SECRET` 一致（从旧版本升级时，Compose 中原有的 `AGENT_SANDBOX_PROXY_URL` / `AGENT_SANDBOX_PREVIEW_PROXY_URL` 仅在升级迁移时回填一次）。
+- **V4.16.x–V4.17.x 版本**：在 Compose 中填写 `AGENT_SANDBOX_PROXY_URL` 与 `AGENT_SANDBOX_PREVIEW_PROXY_URL`。
+
+使用交互式安装脚本时，脚本会在确认部署前询问这些地址并自动写入配置文件。
 
 对于 `Zilliz 版本` 还需要获取密钥，参考 [部署 Zilliz 版本时获取账号和密钥](#8-部署-zilliz-版本时获取账号和密钥), 其他版本可直接下一步。
 
@@ -257,7 +260,7 @@ FASTGPT_LOCAL_COMPOSE_PATH=./docker-compose.yml bash install.sh
 以下服务需要被访问到。直连时开放脚本最终输出的宿主机端口；使用反向代理时，公网端口由代理负责：
 
 1. 默认 `3000` 端口（FastGPT 主服务；可通过 `FASTGPT_PORT` 修改宿主机端口）
-2. 9000 端口（S3 对象存储服务；默认 `short-proxy` 模式下私有文件由 FastGPT 代理下载，使用 `short-redirect` 模式或浏览器需直连公开桶加载插件 Logo 时，需在 Compose 中配置 `STORAGE_EXTERNAL_ENDPOINT` 并开放 9000 端口）
+2. 9000 端口（S3 对象存储服务；默认 `short-proxy` 代理访问模式下，经 FastGPT 代理的私有文件下载无需对外开放 9000 端口，后台也不会展示外部访问端点字段；但直接访问公开桶的资源（如插件 Logo 接口 `/api/system/plugin/…`）仍需要浏览器可达的对象存储地址，可通过反向代理或开放 9000 端口提供。若需切换为 `short-redirect` 重定向访问模式让客户端直连模板自带对象存储，V4.18.0+ 请在 **管理员 → 系统配置 → 核心配置 → 文件系统** 将「文件下载模式」切换为「重定向访问」后填写「文件系统外部访问端点」，V4.17.x 及更早版本在 Compose 中配置 `STORAGE_EXTERNAL_ENDPOINT`，并开放 9000 端口）
 3. 默认 `3006` 端口（FastGPT Agent Sandbox Proxy 服务；可通过 `FASTGPT_SANDBOX_PROXY_PORT` 修改宿主机端口）
 
 ### 4. 启动容器
@@ -309,5 +312,5 @@ docker compose up -d
 
 ## 部署后运维与故障排查
 
-- **日常运维**：修改容器环境变量参见 [环境变量说明](/zh-CN/self-host/config/env)；修改或重置管理员密码参见 [修改与重置 root 密码](/zh-CN/self-host/config/root-password)；跨版本升级前请先阅读 [升级说明](/zh-CN/self-host/upgrading/upgrade-instruction)；将自带 MongoDB 5.x 迁移到 8.x 参见 [MongoDB 5.x 迁移到 8.x（导出/恢复）](/zh-CN/self-host/upgrading/mongodb-8)。
+- **日常运维**：修改容器环境变量参见 [环境变量说明（V4.18.0+）](/zh-CN/self-host/config/env4180)（V4.17.x 及更早版本见 [旧版环境变量说明](/zh-CN/self-host/config/env)）；修改或重置管理员密码参见 [修改与重置 root 密码](/zh-CN/self-host/config/root-password)；跨版本升级前请先阅读 [升级说明](/zh-CN/self-host/upgrading/upgrade-instruction)；将自带 MongoDB 5.x 迁移到 8.x 参见 [MongoDB 5.x 迁移到 8.x（导出/恢复）](/zh-CN/self-host/upgrading/mongodb-8)。
 - **故障排查**：遇到组件镜像版本匹配、S3 连接异常、MongoDB 副本集初始化、`relation "modeldata" does not exist`、`Illegal instruction` 或端口冲突等问题时，请查阅 [通用问题排查](/zh-CN/self-host/troubleshooting/faq)。

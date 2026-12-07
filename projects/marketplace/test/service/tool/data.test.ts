@@ -190,6 +190,19 @@ describe('marketplace tool data service', () => {
     });
   });
 
+  it('keeps latestOnly enabled when filtering by toolId without version', async () => {
+    repoMocks.listToolManifests.mockResolvedValue([createManifest({ version: '2.0.0' })]);
+    downloadMocks.getDownloadCounts.mockResolvedValue(new Map());
+
+    const { getToolList } = await import('../../../src/service/tool/data');
+    await getToolList({ toolId: 'tool-a' });
+
+    expect(repoMocks.listToolManifests).toHaveBeenCalledWith({
+      toolId: 'tool-a',
+      latestOnly: true
+    });
+  });
+
   it('refreshes list and invalidates manifest cache', async () => {
     global.toolListData = [createManifest().tool as any];
     global.expire = new Date(Date.now() + 10000);

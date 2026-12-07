@@ -20,7 +20,9 @@ const logger = getLogger(LogCategories.MODULE.AI.MODEL);
 /**
  * 测试新增或编辑中的模型草稿（从 Request Body 解析当前未落库的表单配置）
  */
-async function handleDraftTest(req: ApiRequestProps<TestDraftModelBody>): Promise<void> {
+async function handleDraftTest(
+  req: ApiRequestProps<TestDraftModelBody, TestModelQuery>
+): Promise<void> {
   const {
     modelData: draftModelData,
     channelId,
@@ -51,7 +53,7 @@ async function handleDraftTest(req: ApiRequestProps<TestDraftModelBody>): Promis
  * 测试已持久化的模型实例（从 Query Params 检索模型与校验权限）
  */
 async function handleInstalledTest(
-  req: ApiRequestProps<Record<string, never>, TestModelQuery>
+  req: ApiRequestProps<TestDraftModelBody, TestModelQuery>
 ): Promise<void> {
   const { modelId, channelId, channelType } = parseApiInput({
     req,
@@ -80,11 +82,9 @@ async function handleInstalledTest(
 /** 统一分发模型连通性测试：POST 对应草稿预览测试，GET 对应已安装模型测试。 */
 async function handler(req: ApiRequestProps<TestDraftModelBody, TestModelQuery>): Promise<void> {
   if (req.method === 'POST') {
-    return handleDraftTest(req as ApiRequestProps<TestDraftModelBody>);
+    return handleDraftTest(req);
   }
-  return handleInstalledTest(
-    req as unknown as ApiRequestProps<Record<string, never>, TestModelQuery>
-  );
+  return handleInstalledTest(req);
 }
 
 export default NextAPI(handler);

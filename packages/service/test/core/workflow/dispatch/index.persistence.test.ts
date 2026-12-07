@@ -9,15 +9,18 @@ import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edg
 import {
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum,
-  FlowNodeTypeEnum
+  FlowNodeTypeEnum,
+  LoopRunModeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import {
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
-import { LoopRunModeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import {
+  DispatchNodeResponseKeyEnum,
+  SseResponseEventEnum
+} from '@fastgpt/global/core/workflow/runtime/constants';
 import { runWorkflow as runWorkflowWithoutContext } from '@fastgpt/service/core/workflow/dispatch';
 
 const runWorkflow = createTestWorkflowDispatch(runWorkflowWithoutContext, { newWorkflow: true });
@@ -33,7 +36,6 @@ import { getHandleId } from '@fastgpt/global/common/workflow/reference';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
-import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { createWorkflowEntryNodeResponseSink } from '@fastgpt/service/core/workflow/dispatch/context/nodeResponse';
 import { getWorkflowContext } from '@fastgpt/service/core/workflow/dispatch/context';
 
@@ -795,7 +797,7 @@ describe('runWorkflow node response persistence', () => {
       const runtimeEdges: RuntimeEdgeItemType[] = [
         {
           ...makeEdge('error_node', 'fallback_node'),
-          sourceHandle: getHandleId('error_node', 'source_catch', 'right')
+          sourceHandle: getHandleId({ nodeId: 'error_node', type: 'source_catch', key: 'right' })
         }
       ];
       const nodeResponseWriter = await createWorkflowNodeResponseWriter({

@@ -63,10 +63,13 @@ describe('ConnectivityTestInput', () => {
         root.render(React.createElement(ConnectivityTestInput, { value: url, service }))
       );
       await act(async () => container.querySelector('button')!.click());
-      expect(mocks.post).toHaveBeenCalledWith('/admin/system/config/probe', {
-        url,
-        service,
-        timeoutMs: 5000
+      expect(mocks.post).toHaveBeenCalledWith({
+        url: '/admin/system/config/probe',
+        data: {
+          url,
+          service,
+          timeoutMs: 5000
+        }
       });
       expect(container.textContent).toContain('admin:probe_connected');
       await act(async () =>
@@ -110,21 +113,27 @@ describe('ConnectivityTestInput', () => {
       );
     await act(async () => render(undefined));
     await act(async () => container.querySelector('button')!.click());
-    expect(mocks.post).toHaveBeenNthCalledWith(1, '/admin/system/config/probe', {
-      url: 'http://sandbox',
-      timeoutMs: 5000,
-      service: 'codeSandbox',
-      useStoredToken: true
+    expect(mocks.post).toHaveBeenNthCalledWith(1, {
+      url: '/admin/system/config/probe',
+      data: {
+        url: 'http://sandbox',
+        timeoutMs: 5000,
+        service: 'codeSandbox',
+        useStoredToken: true
+      }
     });
 
     await act(async () => render('draft-token'));
     await act(async () => container.querySelector('button')!.click());
-    expect(mocks.post).toHaveBeenNthCalledWith(2, '/admin/system/config/probe', {
-      url: 'http://sandbox',
-      timeoutMs: 5000,
-      service: 'codeSandbox',
-      token: 'draft-token',
-      useStoredToken: false
+    expect(mocks.post).toHaveBeenNthCalledWith(2, {
+      url: '/admin/system/config/probe',
+      data: {
+        url: 'http://sandbox',
+        timeoutMs: 5000,
+        service: 'codeSandbox',
+        token: 'draft-token',
+        useStoredToken: false
+      }
     });
     expect(container.textContent).toContain('admin:probe_connected');
     expect(container.textContent).toContain('12ms');
@@ -139,12 +148,15 @@ describe('ConnectivityTestInput', () => {
 
     await act(async () => render(''));
     await act(async () => container.querySelector('button')!.click());
-    expect(mocks.post).toHaveBeenLastCalledWith('/admin/system/config/probe', {
-      url: 'http://sandbox',
-      timeoutMs: 5000,
-      service: 'codeSandbox',
-      token: '',
-      useStoredToken: false
+    expect(mocks.post).toHaveBeenLastCalledWith({
+      url: '/admin/system/config/probe',
+      data: {
+        url: 'http://sandbox',
+        timeoutMs: 5000,
+        service: 'codeSandbox',
+        token: '',
+        useStoredToken: false
+      }
     });
   });
 
@@ -161,11 +173,14 @@ describe('ConnectivityTestInput', () => {
       )
     );
     await act(async () => container.querySelector('button')!.click());
-    expect(mocks.post).toHaveBeenLastCalledWith('/admin/system/config/probe', {
-      url: 'http://localhost:8090',
-      timeoutMs: 5000,
-      service: 'opensandbox',
-      useStoredToken: true
+    expect(mocks.post).toHaveBeenLastCalledWith({
+      url: '/admin/system/config/probe',
+      data: {
+        url: 'http://localhost:8090',
+        timeoutMs: 5000,
+        service: 'opensandbox',
+        useStoredToken: true
+      }
     });
   });
 
@@ -181,9 +196,12 @@ describe('ConnectivityTestInput', () => {
       )
     );
     await act(async () => container.querySelector('button')!.click());
-    expect(mocks.post).toHaveBeenLastCalledWith('/admin/system/config/probe', {
-      url: 'http://provider/health',
-      timeoutMs: 5000
+    expect(mocks.post).toHaveBeenLastCalledWith({
+      url: '/admin/system/config/probe',
+      data: {
+        url: 'http://provider/health',
+        timeoutMs: 5000
+      }
     });
     expect(container.textContent).toContain('admin:probe_error_response');
 
@@ -199,10 +217,13 @@ describe('ConnectivityTestInput', () => {
     );
     expect(container.textContent).not.toContain('admin:probe_error_response');
     await act(async () => container.querySelector('button')!.click());
-    expect(mocks.post).toHaveBeenLastCalledWith('/admin/system/config/probe', {
-      url: 'http://mcp',
-      timeoutMs: 5000,
-      service: 'mcpSse'
+    expect(mocks.post).toHaveBeenLastCalledWith({
+      url: '/admin/system/config/probe',
+      data: {
+        url: 'http://mcp',
+        timeoutMs: 5000,
+        service: 'mcpSse'
+      }
     });
   });
 

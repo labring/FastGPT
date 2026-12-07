@@ -110,8 +110,7 @@ export const RechargeModal = ({
   const planName = useMemo(() => {
     if (!currentSubLevel) return '';
     return (
-      subPlans?.standard?.[currentSubLevel]?.name ||
-      t(standardSubLevelMap[currentSubLevel]?.label as any)
+      subPlans?.standard?.[currentSubLevel]?.name || t(standardSubLevelMap[currentSubLevel]?.label)
     );
   }, [currentSubLevel, subPlans?.standard, t]);
 
@@ -137,7 +136,7 @@ export const RechargeModal = ({
             {t('common:support.wallet.subscription.Current plan')}
           </FormLabel>
           <Box fontSize={'14px'} ml={5} color={'myGray.900'}>
-            {t(planName as any)}
+            {t(planName)}
           </Box>
         </Flex>
         <Box flex={1} />

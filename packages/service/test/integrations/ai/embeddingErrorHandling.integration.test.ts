@@ -1,3 +1,5 @@
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
@@ -129,9 +131,16 @@ describe('Embedding error handling integration', () => {
       expect(fetchMock).toHaveBeenCalledTimes(expectedHttpCalls);
 
       for (const [locale, message] of Object.entries(messages)) {
-        const req = { headers: { 'x-fastgpt-language': locale } } as NodeApiRequest;
+        const req: NodeApiRequest = Object.assign(new IncomingMessage(new Socket()), {
+          headers: { 'x-fastgpt-language': locale },
+          body: undefined,
+          query: {}
+        });
         const json = vi.fn();
-        const res = { status: vi.fn().mockReturnThis(), json } as unknown as NodeApiResponse;
+        const res: NodeApiResponse = Object.assign(new ServerResponse(req), {
+          status: vi.fn(() => res),
+          json
+        });
         await withI18n({ req, res }, () => jsonRes(res, { error }));
         expect(json).toHaveBeenCalledWith(
           expect.objectContaining({

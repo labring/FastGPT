@@ -1,15 +1,8 @@
 import { useToast } from './useToast';
-import { useMutation } from '@tanstack/react-query';
-import type { UseMutationOptions } from '@tanstack/react-query';
 import { getErrText, ToastHandledError } from '@fastgpt/global/common/error/utils';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from './useSafeTranslation';
 import { useRequest as ahooksUseRequest } from 'ahooks';
-
-interface Props extends UseMutationOptions<any, any, any, any> {
-  successToast?: string | null;
-  errorToast?: string | null;
-}
 
 type UseRequestFunProps<TData, TParams extends any[]> = Parameters<
   typeof ahooksUseRequest<TData, TParams>
@@ -20,11 +13,11 @@ export const useRequest = <TData, TParams extends any[]>(
   options: UseRequestFunProps<TData, TParams>[1] & {
     errorToast?: string;
     successToast?: string;
-  } = {},
-  plugin?: UseRequestFunProps<TData, TParams>[2]
+    plugin?: UseRequestFunProps<TData, TParams>[2];
+  } = {}
 ) => {
-  const { t, i18n } = useTranslation();
-  const { errorToast = 'Error', successToast, ...rest } = options || {};
+  const { t, i18n } = useSafeTranslation();
+  const { errorToast = 'common:Error', successToast, plugin, ...rest } = options || {};
   const { toast } = useToast();
 
   const res = ahooksUseRequest<TData, TParams>(
@@ -37,7 +30,10 @@ export const useRequest = <TData, TParams extends any[]>(
         if (err instanceof ToastHandledError) return;
         if (errorToast !== '') {
           const errText = t(
-            getErrText(err, errorToast || '', i18n?.language as localeType | undefined) as any
+            getErrText(err, {
+              def: errorToast || '',
+              lang: i18n?.language as localeType | undefined
+            })
           );
           if (errText) {
             toast({

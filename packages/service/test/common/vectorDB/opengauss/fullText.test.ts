@@ -8,7 +8,7 @@ import {
   prepareOpenGaussFullText,
   getOpenGaussFullTextMetadata,
   fillOpenGaussFullText,
-  findMissingOpenGaussVectorIds,
+  findOpenGaussVectorOwners,
   searchOpenGaussFullText
 } from '@fastgpt/service/common/vectorDB/opengauss/fullText';
 
@@ -227,24 +227,45 @@ describe('OpenGauss native BM25', () => {
       expect(await searchOpenGaussFullText({ ...props, ...extra })).toEqual([]);
     expect(OgClient.query).not.toHaveBeenCalled();
   });
-  it('conditionally fills existing matching rows and supports validation without writes', async () => {
+  it('conditionally fills existing matching rows via primary key and supports validation without writes', async () => {
     const row = { vectorId: '1', teamId: 't', datasetId: 'd', collectionId: 'c', text: '全文' };
     vi.mocked(OgClient.query)
       .mockResolvedValueOnce(result([]))
       .mockResolvedValueOnce(result([{ id: '1' }]));
     expect(await fillOpenGaussFullText([row])).toEqual(['1']);
+    expect(vi.mocked(OgClient.query).mock.calls[0][0]).toContain('WHERE m.id = v.id');
+    expect(vi.mocked(OgClient.query).mock.calls[0][0]).toContain(
+      'AND m.team_id IS NOT DISTINCT FROM v.team_id'
+    );
     expect(vi.mocked(OgClient.query).mock.calls[0][0]).toContain('m.fulltext_tokens IS NULL');
+    expect(vi.mocked(OgClient.query).mock.calls[0][0]).toContain('RETURNING m.id::text');
+
+    vi.mocked(OgClient.query).mockClear();
+    vi.mocked(OgClient.query).mockResolvedValueOnce(result([{ id: '1' }]));
+    expect(await fillOpenGaussFullText([row])).toEqual([]);
+    expect(OgClient.query).toHaveBeenCalledOnce();
+
     vi.mocked(OgClient.query).mockClear().mockResolvedValue(result([]));
     expect(await fillOpenGaussFullText([row], true)).toEqual([]);
     expect(OgClient.query).toHaveBeenCalledOnce();
     expect(vi.mocked(OgClient.query).mock.calls[0][0]).not.toContain('UPDATE');
+    expect(vi.mocked(OgClient.query).mock.calls[0][0]).toContain(
+      'LEFT JOIN modeldata m ON m.id = v.id'
+    );
+    expect(vi.mocked(OgClient.query).mock.calls[0][0]).toContain(
+      'm.team_id IS DISTINCT FROM v.team_id'
+    );
   });
 
-  it('checks physical vector absence through the openGauss connection without ownership filtering', async () => {
-    vi.mocked(OgClient.query).mockResolvedValueOnce(result([{ id: '9007199254740993' }]));
-    expect(await findMissingOpenGaussVectorIds(['1', '9007199254740993'])).toEqual(['1']);
+  it('loads vector ownership through the openGauss connection by primary key', async () => {
+    vi.mocked(OgClient.query).mockResolvedValueOnce(
+      result([{ id: '9007199254740993', teamId: 't1', datasetId: 'd1', collectionId: 'c1' }])
+    );
+    expect(await findOpenGaussVectorOwners(['1', '9007199254740993'])).toEqual(
+      new Map([['9007199254740993', { teamId: 't1', datasetId: 'd1', collectionId: 'c1' }]])
+    );
     expect(OgClient.query).toHaveBeenCalledWith(
-      'SELECT id::text FROM modeldata WHERE id = ANY($1::bigint[])',
+      'SELECT id::text, team_id AS "teamId", dataset_id AS "datasetId", collection_id AS "collectionId" FROM modeldata WHERE id = ANY($1::bigint[])',
       [['1', '9007199254740993']]
     );
   });

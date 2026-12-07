@@ -1,5 +1,10 @@
 import { performance } from 'node:perf_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpsPerfBucketRepoToken } from '@fastgpt/dal/db/repos/opsPerfBucket/repo';
+import type { OpsPerfBucketRepository } from '@fastgpt/dal/db/repos/opsPerfBucket/repo.type';
+import { OpsPerfEventRepoToken } from '@fastgpt/dal/db/repos/opsPerfEvent/repo';
+import type { OpsPerfEventRepository } from '@fastgpt/dal/db/repos/opsPerfEvent/repo.type';
 import {
   enqueueOpsPerfRecord,
   flushOpsPerfBuffer,
@@ -15,8 +20,32 @@ import {
   withPerfContext
 } from '@fastgpt/service/common/opsPerf/context';
 import { trackDatasetEmbeddingPerf } from '@fastgpt/service/common/opsPerf/datasetSearch';
-import { MongoOpsPerfBucket, MongoOpsPerfEvent } from '@fastgpt/service/common/opsPerf/schema';
 import * as systemConstants from '@fastgpt/service/common/system/constants';
+import { resetDalRepoOverrides } from '../../utils/dalRepoMock';
+
+const { bucketOverrides, eventOverrides } = vi.hoisted(() => {
+  const nextBucketOverrides: Partial<OpsPerfBucketRepository> = {};
+  const nextEventOverrides: Partial<OpsPerfEventRepository> = {};
+  return {
+    bucketOverrides: nextBucketOverrides,
+    eventOverrides: nextEventOverrides
+  };
+});
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  const { createDalRepoContainerMock } = await import('../../utils/dalRepoMock');
+  const withBucket = createDalRepoContainerMock({
+    actual,
+    tokenName: 'OpsPerfBucketRepository',
+    overrides: bucketOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withBucket,
+    tokenName: 'OpsPerfEventRepository',
+    overrides: eventOverrides
+  });
+});
 
 describe('opsPerf context and collector', () => {
   beforeEach(() => {
@@ -24,6 +53,8 @@ describe('opsPerf context and collector', () => {
   });
 
   afterEach(() => {
+    resetDalRepoOverrides(bucketOverrides);
+    resetDalRepoOverrides(eventOverrides);
     vi.restoreAllMocks();
     resetOpsPerfBufferForTest();
   });
@@ -192,7 +223,12 @@ describe('opsPerf context and collector', () => {
     const secondFlush = await flushOpsPerfBuffer();
     expect(secondFlush).toEqual({ bucketsFlushed: 1, eventsFlushed: 1 });
 
-    const buckets = await MongoOpsPerfBucket.find({ domain: 'dataset.search' }).lean();
+    const startTime = new Date(bucketTime.getTime() - 3600_000);
+    const buckets = await injectRepo(OpsPerfBucketRepoToken).findByDomainSince({
+      domain: 'dataset.search',
+      granularity: '1h',
+      startTime
+    });
     expect(buckets).toHaveLength(1);
     expect(buckets[0]?.total.count).toBe(2);
     expect(buckets[0]?.total.maxMs).toBe(2300);
@@ -204,7 +240,12 @@ describe('opsPerf context and collector', () => {
     expect(buckets[0]?.stages?.dbPipeline?.count).toBe(2);
     expect(buckets[0]?.stages?.dbPipeline?.sumMs).toBe(1005);
 
-    const events = await MongoOpsPerfEvent.find({ domain: 'dataset.search' }).lean();
+    const { list: events } = await injectRepo(OpsPerfEventRepoToken).findPage({
+      domain: 'dataset.search',
+      startTime,
+      pageNum: 1,
+      pageSize: 10
+    });
     expect(events).toHaveLength(2);
   });
 
@@ -491,16 +532,16 @@ describe('opsPerf context and collector', () => {
     });
     const insertedBatchSizes: number[] = [];
 
-    vi.spyOn(MongoOpsPerfBucket, 'bulkWrite').mockResolvedValue({} as any);
-    const insertSpy = vi
-      .spyOn(MongoOpsPerfEvent, 'insertMany')
-      .mockImplementation(async (docs: any) => {
-        insertedBatchSizes.push(Array.isArray(docs) ? docs.length : 0);
-        if (insertedBatchSizes.length === 1) {
-          await firstInsertGate;
-        }
-        return [] as any;
-      });
+    bucketOverrides.mergeBucketIncrements = vi.fn<OpsPerfBucketRepository['mergeBucketIncrements']>(
+      async () => undefined
+    );
+    const insertSpy = vi.fn<OpsPerfEventRepository['insertManyUnordered']>(async ({ items }) => {
+      insertedBatchSizes.push(items.length);
+      if (insertedBatchSizes.length === 1) {
+        await firstInsertGate;
+      }
+    });
+    eventOverrides.insertManyUnordered = insertSpy;
 
     // 1. Batch 1 fills to 500 -> triggers high-watermark flush, paused on slow Mongo insertMany
     for (let i = 0; i < 500; i++) {
@@ -661,5 +702,104 @@ describe('opsPerf context and collector', () => {
 
     await opsPerfTimerProcess();
     expect(getOpsPerfBufferSnapshotForTest().timerStarted).toBe(false);
+  });
+
+  it('does not consume sample quota or evict valid buffered events when incoming payload fails validation', () => {
+    const dims = {
+      searchMode: 'embedding' as const,
+      indexScale: 's_10k' as const,
+      usingReRank: false,
+      usingExtension: false,
+      searchEngine: 'pg' as const
+    };
+
+    // 1. 同一刷盘窗口内先送入 200 条会触发写契约校验失败的普通采样记录，不应占用普通样本名额
+    for (let i = 0; i < 200; i++) {
+      enqueueOpsPerfRecord({
+        domain: 'dataset.search',
+        force: true,
+        totalMs: 40,
+        status: 'ok',
+        randomValue: 0,
+        dims,
+        detail: { resultCount: -1 }
+      });
+    }
+    expect(getOpsPerfBufferSnapshotForTest().events).toHaveLength(0);
+
+    enqueueOpsPerfRecord({
+      domain: 'dataset.search',
+      force: true,
+      totalMs: 42,
+      status: 'ok',
+      randomValue: 0,
+      dims,
+      detail: { resultCount: 3 }
+    });
+    expect(getOpsPerfBufferSnapshotForTest().events).toHaveLength(1);
+    expect(getOpsPerfBufferSnapshotForTest().events[0]?.detail).toEqual({ resultCount: 3 });
+
+    // 2. 满队列（1 条正常样本 + 499 条异常事件）时送入校验失败的异常事件，不得淘汰既有正常样本
+    resetOpsPerfBufferForTest({ autoFlushOnHighWatermark: false });
+    enqueueOpsPerfRecord({
+      domain: 'dataset.search',
+      force: true,
+      totalMs: 30,
+      status: 'ok',
+      randomValue: 0,
+      dims,
+      detail: { resultCount: 5 }
+    });
+    for (let i = 0; i < 499; i++) {
+      enqueueOpsPerfRecord({
+        domain: 'dataset.search',
+        force: true,
+        totalMs: 100,
+        status: 'error',
+        errorCode: 'EMBEDDING_ERROR',
+        dims
+      });
+    }
+    expect(getOpsPerfBufferSnapshotForTest().events).toHaveLength(500);
+
+    enqueueOpsPerfRecord({
+      domain: 'dataset.search',
+      force: true,
+      totalMs: 120,
+      status: 'error',
+      errorCode: 'EMBEDDING_ERROR',
+      dims,
+      detail: { resultCount: -1 }
+    });
+    const afterRejectedSnapshot = getOpsPerfBufferSnapshotForTest();
+    expect(afterRejectedSnapshot.events).toHaveLength(500);
+    expect(afterRejectedSnapshot.events[0]?.reason).toBe('sample');
+    expect(afterRejectedSnapshot.events[0]?.detail).toEqual({ resultCount: 5 });
+    expect(afterRejectedSnapshot.buckets[0]?.metrics.droppedEventCount).toBeUndefined();
+
+    // 3. 随后送入 1 条合法异常事件时，正常淘汰原有普通样本；若全为异常样本再收到非法输入仍不计入丢弃缺口
+    enqueueOpsPerfRecord({
+      domain: 'dataset.search',
+      force: true,
+      totalMs: 130,
+      status: 'error',
+      errorCode: 'EMBEDDING_ERROR',
+      dims,
+      detail: { resultCount: 0 }
+    });
+    const afterAcceptedError = getOpsPerfBufferSnapshotForTest();
+    expect(afterAcceptedError.events).toHaveLength(500);
+    expect(afterAcceptedError.events.every((item) => item.reason === 'error')).toBe(true);
+
+    enqueueOpsPerfRecord({
+      domain: 'dataset.search',
+      force: true,
+      totalMs: 140,
+      status: 'error',
+      errorCode: 'EMBEDDING_ERROR',
+      dims,
+      detail: { resultCount: -1 }
+    });
+    expect(getOpsPerfBufferSnapshotForTest().buckets[0]?.metrics.droppedEventCount).toBeUndefined();
   });
 });

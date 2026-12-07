@@ -23,11 +23,11 @@ describe('runAgentLoopApplication tool visibility', () => {
   };
   const sandboxClient = {
     resolveRuntimePath: (path, options) =>
-      resolveSandboxRuntimePath(
+      resolveSandboxRuntimePath({
         path,
-        { workspaceRoot: '/workspace', sessionWorkDirectory: '/workspace' },
+        runtimePaths: { workspaceRoot: '/workspace', sessionWorkDirectory: '/workspace' },
         options
-      )
+      })
   } as SandboxClient;
   const skillDirectory = '/root/.fastgpt/skills/workflow-builder';
   const requestEnd = (

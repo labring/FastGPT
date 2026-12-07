@@ -1,6 +1,7 @@
 import { ChatIdSchema } from '../../../../core/chat/schema';
 import z from 'zod';
 import { InitChatResponseSchema } from '../controler/api';
+import { FileUploadLimitsSchema } from '../../../../common/file/limit';
 import { OutLinkBrandingSchema } from '../../../../support/outLink/branding';
 import { OutLinkChatAuthQuerySchema } from '../../../../support/permission/chat';
 
@@ -19,7 +20,10 @@ export const InitOutLinkChatQuerySchema = z.object({
 export type InitOutLinkChatQueryType = z.infer<typeof InitOutLinkChatQuerySchema>;
 export const InitOutLinkChatResponseSchema = InitChatResponseSchema.and(
   z.object({
-    branding: OutLinkBrandingSchema.meta({ description: '服务端计算的品牌有效展示状态' })
+    branding: OutLinkBrandingSchema.meta({ description: '服务端计算的品牌有效展示状态' }),
+    uploadLimits: FileUploadLimitsSchema.meta({
+      description: '应用所属团队生效的文件上传大小与数量限制'
+    })
   })
 );
 export type InitOutLinkChatResponseType = z.infer<typeof InitOutLinkChatResponseSchema>;

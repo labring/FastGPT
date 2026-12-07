@@ -1,37 +1,85 @@
 import type { MongoCollectionDefinition } from '../mongo/collection';
+import { accountCancellationMongoCollection } from './accountCancellation/mongo/schema';
+import { agentSkillsVersionMongoCollection } from './agentSkillsVersion/mongo/schema';
+import { appChatLogMongoCollection } from './appChatLog/mongo/schema';
 import { appLogKeysMongoCollection } from './appLogKeys/mongo/schema';
 import { appRecordMongoCollection } from './appRecord/mongo/schema';
 import { appRegistrationMongoCollection } from './appRegistration/mongo/schema';
 import { APP_REGISTRATION_OCEANBASE_DDL } from './appRegistration/oceanbase/table';
+import { appTemplateMongoCollection } from './appTemplate/mongo/schema';
+import { appTemplateTypeMongoCollection } from './appTemplateType/mongo/schema';
+import { chatInputGuideMongoCollection } from './chatInputGuide/mongo/schema';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
+import { datasetCollectionTagV2MongoCollection } from './datasetCollectionTagV2/mongo/schema';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
+import { datasetSynonymMongoCollection } from './datasetSynonym/mongo/schema';
+import { datasetSynonymMappingMongoCollection } from './datasetSynonymMapping/mongo/schema';
+import { evalItemMongoCollection } from './evalItem/mongo/schema';
+import { evaluationMongoCollection } from './evaluation/mongo/schema';
+import { fullTextMigrationFailedMongoCollection } from './fullTextMigrationFailed/mongo/schema';
+import { fullTextMigrationLogMongoCollection } from './fullTextMigrationLog/mongo/schema';
 import { imageMongoCollection } from './image/mongo/schema';
 import { llmRequestRecordMongoCollection } from './llmRequestRecord/mongo/schema';
+import { mcpKeyMongoCollection } from './mcpKey/mongo/schema';
 import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/mongo/schema';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
+import { openApiMongoCollection } from './openApi/mongo/schema';
 import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
+import { opsPerfBucketMongoCollection } from './opsPerfBucket/mongo/schema';
+import { opsPerfEventMongoCollection } from './opsPerfEvent/mongo/schema';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
+import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
+import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
+import { systemInstanceConfigMongoCollection } from './systemInstanceConfig/mongo/schema';
+import { systemModerationPluginMongoCollection } from './systemModerationPlugin/mongo/schema';
+import { teamAuditMongoCollection } from './teamAudit/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
+import { tmpDataMongoCollection } from './tmpData/mongo/schema';
+import { trackMongoCollection } from './track/mongo/schema';
 import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的全部 MongoDB 集合声明注册表（供后台异步只增索引同步使用）。 */
-export const coreMongoCollections: readonly MongoCollectionDefinition<any>[] = [
+export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[] = [
+  accountCancellationMongoCollection,
+  agentSkillsVersionMongoCollection,
+  appChatLogMongoCollection,
   appLogKeysMongoCollection,
   appRecordMongoCollection,
   appRegistrationMongoCollection,
+  appTemplateMongoCollection,
+  appTemplateTypeMongoCollection,
+  chatInputGuideMongoCollection,
   countLimitMongoCollection,
   datasetCollectionTagMongoCollection,
+  datasetCollectionTagV2MongoCollection,
   datasetQaTrainingMongoCollection,
+  datasetSynonymMongoCollection,
+  datasetSynonymMappingMongoCollection,
+  evalItemMongoCollection,
+  evaluationMongoCollection,
+  fullTextMigrationFailedMongoCollection,
+  fullTextMigrationLogMongoCollection,
   imageMongoCollection,
   llmRequestRecordMongoCollection,
+  mcpKeyMongoCollection,
   modelStatusProbeRecordMongoCollection,
   moderationRecordMongoCollection,
+  openApiMongoCollection,
   openApiTagMongoCollection,
+  opsPerfBucketMongoCollection,
+  opsPerfEventMongoCollection,
   s3DownloadAliasMongoCollection,
+  s3TtlMongoCollection,
+  s3UploadSessionMongoCollection,
+  systemInstanceConfigMongoCollection,
+  systemModerationPluginMongoCollection,
+  teamAuditMongoCollection,
   teamInstalledPluginMongoCollection,
   timerLockMongoCollection,
+  tmpDataMongoCollection,
+  trackMongoCollection,
   ttsBufferMongoCollection
 ];
 

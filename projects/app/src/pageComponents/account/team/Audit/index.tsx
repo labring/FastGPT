@@ -11,7 +11,7 @@ import {
   TeamAuditEventList,
   type TeamAuditEvent
 } from '@fastgpt/global/support/user/audit/constants';
-import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
+import { formatTime2YMDHMS, formatToISOWithTimezone } from '@fastgpt/global/common/string/time';
 import UserBox from '@fastgpt/web/components/common/UserBox';
 import {
   MultiSelectFilter,
@@ -30,7 +30,6 @@ import DateRangePicker, {
 } from '@fastgpt/web/components/common/DateRangePicker';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
-import { formatToISOWithTimezone } from '@fastgpt/global/common/string/time';
 import { downloadFetch } from '@/web/common/system/utils';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { parseLocale } from '@fastgpt/global/common/i18n/utils';
@@ -273,7 +272,22 @@ function AuditLog({ Tabs }: { Tabs: React.ReactNode }) {
                       wordBreak={['normal', 'break-word']}
                       overflowWrap={['normal', 'anywhere']}
                     >
-                      {summary}
+                      {log.transferTargetMember ? (
+                        <Flex align="center" gap={1} minW={0}>
+                          <Box as="span" flexShrink={0}>
+                            {t('account_team:audit_detail_transfer_recipient_label')}
+                          </Box>
+                          <UserBox
+                            sourceMember={log.transferTargetMember}
+                            fontSize="sm"
+                            avatarSize="1rem"
+                            spacing={0.5}
+                            minW={0}
+                          />
+                        </Flex>
+                      ) : (
+                        summary
+                      )}
                     </Td>
                   </Tr>
                 );

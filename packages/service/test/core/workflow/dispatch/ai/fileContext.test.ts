@@ -6,12 +6,12 @@ import {
   parseWorkflowAIInputFiles as parseWorkflowAIInputFilesWithoutContext,
   rewriteWorkflowAIUserMessageWithFiles as rewriteWorkflowAIUserMessageWithFilesWithoutContext
 } from '@fastgpt/service/core/workflow/dispatch/ai/fileContext';
-import { runWithTestWorkflowContext as runWithContext } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
-import type { WorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 import {
+  runWithTestWorkflowContext as runWithContext,
   createTestWorkflowFileContext,
   runInTestWorkflowContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
+import type { WorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 
 const parseWorkflowAIInputFiles: typeof parseWorkflowAIInputFilesWithoutContext = (params) =>
   runInTestWorkflowContext(() => parseWorkflowAIInputFilesWithoutContext(params));
@@ -84,17 +84,16 @@ describe('parseWorkflowAIInputFiles', () => {
   it('uses Workflow Context identity and modelUrl for registered files', async () => {
     const inputUrl = 'https://app.example.com/api/system/file/d/signed';
     const modelUrl = 'https://model-files.example.com/report.pdf?signature=1';
-    const fileContext = {
+    const fileContext: WorkflowFileContext = {
       ...(await createTestWorkflowFileContext()),
       limits: { maxFileAmount: 20, maxBytesPerFile: 1024 },
       resolve: vi.fn((url: string) =>
         url === inputUrl
           ? {
-              id: 'ref-1',
               name: 'report.pdf',
               type: ChatFileTypeEnum.file,
               modelUrl,
-              source: { type: 'chatObject', objectKey: 'chat/report.pdf' }
+              source: { type: 'chatObject' as const, objectKey: 'chat/report.pdf' }
             }
           : undefined
       ),
@@ -109,9 +108,8 @@ describe('parseWorkflowAIInputFiles', () => {
       ),
       getIdentity: vi.fn(() => 'chat:report.pdf'),
       resolveInputFile: vi.fn(),
-      read: vi.fn(),
       derive: vi.fn()
-    } as unknown as WorkflowFileContext;
+    };
 
     await runWithContext(
       {

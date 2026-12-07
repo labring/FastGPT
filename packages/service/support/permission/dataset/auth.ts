@@ -1,5 +1,5 @@
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
-import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { getPublicDatasetDataIndexStatus } from '@fastgpt/global/core/dataset/data/utils';
 import { type PermissionValueType } from '@fastgpt/global/support/permission/type';
 import { getTmbPermission } from '../controller';
@@ -11,6 +11,7 @@ import {
 import { getTmbInfoByTmbId } from '../../user/team/controller';
 import { MongoDataset } from '../../../core/dataset/schema';
 import {
+  AuthUserTypeEnum,
   ManageRoleVal,
   NullPermissionVal,
   OwnerRoleVal,
@@ -32,7 +33,6 @@ import { parseHeaderCert } from '../auth/common';
 import { getS3DatasetSource } from '../../../common/s3/sources/dataset';
 import { isS3ObjectKey } from '../../../common/s3/utils';
 import { isAuthorizedDatasetFileS3Key } from '../../../common/s3/sources/dataset/key';
-import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   shouldInheritResourcePermission,
   toInheritedPermissionValue
@@ -49,7 +49,8 @@ export const authDatasetByTmbId = async ({
   datasetId,
   per,
   isRoot = false,
-  tmbInfo
+  tmbInfo,
+  allowPendingLeave = true
 }: {
   tmbId: string;
   datasetId: string;
@@ -58,6 +59,7 @@ export const authDatasetByTmbId = async ({
   tmbInfo?:
     | Pick<TeamTmbItemType, 'teamId' | 'permission'>
     | Promise<Pick<TeamTmbItemType, 'teamId' | 'permission'>>;
+  allowPendingLeave?: boolean;
 }): Promise<{
   dataset: DatasetSchemaType & {
     permission: DatasetPermission;
@@ -65,7 +67,7 @@ export const authDatasetByTmbId = async ({
 }> => {
   const dataset = await (async () => {
     const [{ teamId, permission: tmbPer }, dataset] = await Promise.all([
-      tmbInfo ?? getTmbInfoByTmbId({ tmbId }),
+      tmbInfo ?? getTmbInfoByTmbId({ tmbId, allowPendingLeave }),
       MongoDataset.findOne({ _id: datasetId, deleteTime: null }).lean()
     ]);
 
@@ -152,7 +154,8 @@ export const authDataset = async ({
     tmbId,
     datasetId,
     per,
-    isRoot: result.isRoot
+    isRoot: result.isRoot,
+    allowPendingLeave: result.authType === AuthUserTypeEnum.apikey
   });
 
   return {
@@ -240,7 +243,10 @@ export async function authDatasetCollection({
   const disableSuperAdmin = isDisableSuperAdmin(collection.dataset?.apiDatasetServer);
   const isRoot = isRootFromHeader && !disableSuperAdmin;
 
-  const tmbInfo = await getTmbInfoByTmbId({ tmbId });
+  const tmbInfo = await getTmbInfoByTmbId({
+    tmbId,
+    allowPendingLeave: authType === AuthUserTypeEnum.apikey
+  });
 
   // 1. Dataset read 门槛：Collection 权限不能绕过 Dataset 权限。
   //    `disableSuperAdmin` 在 authDatasetByTmbId 内同样生效：超管没有 dataset ACL 时这一层就会被拒。
@@ -371,7 +377,7 @@ export async function authDatasetData({
 
   const data: DatasetDataItemType = {
     id: String(datasetData._id),
-    teamId: datasetData.teamId,
+    teamId: String(datasetData.teamId),
     updateTime: datasetData.updateTime,
     q: datasetData.q,
     a: datasetData.a,

@@ -176,7 +176,8 @@ export async function getReadableCollectionIds({
   if (collections.length === 0) return [];
 
   const datasetHasRead =
-    datasetPermission != null &&
+    datasetPermission !== null &&
+    datasetPermission !== undefined &&
     new Permission({ role: datasetPermission, isOwner: false }).checkPer(ReadRoleVal);
 
   // 短路：Dataset 处于关闭态（默认，含全部存量数据）→ 调用方已通过 Dataset read 门槛，
@@ -235,7 +236,7 @@ export async function canShortCircuitCollectionPermission({
 }): Promise<boolean> {
   if (datasetIds.length === 0) return true;
 
-  const info = tmbInfo ?? (await getTmbInfoByTmbId({ tmbId }));
+  const info = tmbInfo ?? (await getTmbInfoByTmbId({ tmbId, allowPendingLeave: true }));
   if (String(info.teamId) !== String(teamId)) return false;
   if (!ignoreTeamOwner && info.permission.isOwner) return true;
 

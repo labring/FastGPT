@@ -9,7 +9,7 @@ import {
   createContractBackends,
   createMockOceanBaseKysely,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AppRegistrationRepoToken } from '@fastgpt/dal/db/repos/appRegistration/repo';
 import {

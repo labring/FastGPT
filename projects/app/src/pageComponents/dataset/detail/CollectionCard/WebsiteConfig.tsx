@@ -113,7 +113,7 @@ const WebsiteConfigModal = ({
           <MyStep />
         </Stack>
         <MyDivider />
-        {activeStep == 0 && (
+        {activeStep === 0 && (
           <>
             <Box
               fontSize={'xs'}
@@ -151,10 +151,10 @@ const WebsiteConfigModal = ({
             </Box>
           </>
         )}
-        {activeStep == 1 && <CollectionChunkForm form={form} />}
+        {activeStep === 1 && <CollectionChunkForm form={form} />}
       </ModalBody>
       <ModalFooter>
-        {activeStep == 0 && (
+        {activeStep === 0 && (
           <>
             <Button variant={'whiteBase'} onClick={onClose}>
               {t('common:Close')}
@@ -177,7 +177,7 @@ const WebsiteConfigModal = ({
             </Button>
           </>
         )}
-        {activeStep == 1 && (
+        {activeStep === 1 && (
           <>
             <Button variant={'whiteBase'} onClick={goToPrevious}>
               {t('common:last_step')}

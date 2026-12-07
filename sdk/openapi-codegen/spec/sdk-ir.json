@@ -1359,7 +1359,7 @@
                                       "name": "status",
                                       "schema": {
                                         "kind": "enum",
-                                        "values": ["active", "leave", "forbidden"],
+                                        "values": ["active", "pendingLeave", "leave", "forbidden"],
                                         "description": "成员状态"
                                       },
                                       "required": true,
@@ -1419,7 +1419,7 @@
                                       "name": "status",
                                       "schema": {
                                         "kind": "enum",
-                                        "values": ["active", "leave", "forbidden"],
+                                        "values": ["active", "pendingLeave", "leave", "forbidden"],
                                         "description": "成员状态"
                                       },
                                       "required": true,
@@ -28386,10 +28386,10 @@
                             "schema": {
                               "kind": "primitive",
                               "type": "number",
-                              "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                              "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                             },
                             "required": false,
-                            "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                            "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                           }
                         ],
                         "additionalProperties": false,
@@ -30005,10 +30005,10 @@
                                     "schema": {
                                       "kind": "primitive",
                                       "type": "number",
-                                      "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                      "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                     },
                                     "required": false,
-                                    "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                    "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                   }
                                 ],
                                 "additionalProperties": false,
@@ -30332,7 +30332,7 @@
                               "name": "status",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["active", "leave", "forbidden"],
+                                "values": ["active", "pendingLeave", "leave", "forbidden"],
                                 "description": "成员状态"
                               },
                               "required": true,
@@ -35282,6 +35282,16 @@
                     },
                     "required": true,
                     "description": "最慢训练阶段状态"
+                  },
+                  {
+                    "name": "pausedStatus",
+                    "schema": {
+                      "kind": "enum",
+                      "values": ["paused_unpaid", "paused_capacity"],
+                      "description": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）"
+                    },
+                    "required": false,
+                    "description": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）"
                   }
                 ],
                 "additionalProperties": false,
@@ -35966,6 +35976,16 @@
                             },
                             "required": true,
                             "description": "最慢训练阶段状态"
+                          },
+                          {
+                            "name": "pausedStatus",
+                            "schema": {
+                              "kind": "enum",
+                              "values": ["paused_unpaid", "paused_capacity"],
+                              "description": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）"
+                            },
+                            "required": false,
+                            "description": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）"
                           }
                         ],
                         "additionalProperties": false
@@ -37468,7 +37488,12 @@
                                         "name": "status",
                                         "schema": {
                                           "kind": "enum",
-                                          "values": ["active", "leave", "forbidden"],
+                                          "values": [
+                                            "active",
+                                            "pendingLeave",
+                                            "leave",
+                                            "forbidden"
+                                          ],
                                           "description": "成员状态"
                                         },
                                         "required": true,
@@ -37883,7 +37908,12 @@
                                         "name": "status",
                                         "schema": {
                                           "kind": "enum",
-                                          "values": ["active", "leave", "forbidden"],
+                                          "values": [
+                                            "active",
+                                            "pendingLeave",
+                                            "leave",
+                                            "forbidden"
+                                          ],
                                           "description": "成员状态"
                                         },
                                         "required": true,
@@ -37946,10 +37976,10 @@
                                         "schema": {
                                           "kind": "primitive",
                                           "type": "number",
-                                          "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                          "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                         },
                                         "required": false,
-                                        "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                        "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                       }
                                     ],
                                     "additionalProperties": false,
@@ -38146,7 +38176,12 @@
                                         "name": "status",
                                         "schema": {
                                           "kind": "enum",
-                                          "values": ["active", "leave", "forbidden"],
+                                          "values": [
+                                            "active",
+                                            "pendingLeave",
+                                            "leave",
+                                            "forbidden"
+                                          ],
                                           "description": "成员状态"
                                         },
                                         "required": true,
@@ -38209,10 +38244,10 @@
                                         "schema": {
                                           "kind": "primitive",
                                           "type": "number",
-                                          "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                          "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                         },
                                         "required": false,
-                                        "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                        "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                       }
                                     ],
                                     "additionalProperties": false,
@@ -38361,7 +38396,12 @@
                                         "name": "status",
                                         "schema": {
                                           "kind": "enum",
-                                          "values": ["active", "leave", "forbidden"],
+                                          "values": [
+                                            "active",
+                                            "pendingLeave",
+                                            "leave",
+                                            "forbidden"
+                                          ],
                                           "description": "成员状态"
                                         },
                                         "required": true,
@@ -38417,24 +38457,71 @@
                                 {
                                   "name": "pricing",
                                   "schema": {
-                                    "kind": "object",
-                                    "properties": [
+                                    "kind": "union",
+                                    "variants": [
                                       {
-                                        "name": "unitPrice",
-                                        "schema": {
-                                          "kind": "primitive",
-                                          "type": "number",
-                                          "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
-                                        },
-                                        "required": false,
-                                        "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                        "kind": "object",
+                                        "properties": [
+                                          {
+                                            "name": "type",
+                                            "schema": {
+                                              "kind": "literal",
+                                              "value": "characters"
+                                            },
+                                            "required": true
+                                          },
+                                          {
+                                            "name": "unitPrice",
+                                            "schema": {
+                                              "kind": "primitive",
+                                              "type": "number",
+                                              "description": "每百万字符的积分单价"
+                                            },
+                                            "required": false,
+                                            "description": "每百万字符的积分单价"
+                                          }
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "kind": "object",
+                                        "properties": [
+                                          {
+                                            "name": "type",
+                                            "schema": {
+                                              "kind": "literal",
+                                              "value": "tokens"
+                                            },
+                                            "required": true
+                                          },
+                                          {
+                                            "name": "inputPrice",
+                                            "schema": {
+                                              "kind": "primitive",
+                                              "type": "number",
+                                              "description": "每百万输入 Tokens 的积分单价"
+                                            },
+                                            "required": false,
+                                            "description": "每百万输入 Tokens 的积分单价"
+                                          },
+                                          {
+                                            "name": "outputPrice",
+                                            "schema": {
+                                              "kind": "primitive",
+                                              "type": "number",
+                                              "description": "每百万输出 Tokens 的积分单价"
+                                            },
+                                            "required": false,
+                                            "description": "每百万输出 Tokens 的积分单价"
+                                          }
+                                        ],
+                                        "additionalProperties": false
                                       }
                                     ],
-                                    "additionalProperties": false,
-                                    "description": "每固定计价单位的积分单价；缺省免费"
+                                    "description": "TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费"
                                   },
                                   "required": false,
-                                  "description": "每固定计价单位的积分单价；缺省免费"
+                                  "description": "TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费"
                                 },
                                 {
                                   "name": "type",
@@ -38597,7 +38684,12 @@
                                         "name": "status",
                                         "schema": {
                                           "kind": "enum",
-                                          "values": ["active", "leave", "forbidden"],
+                                          "values": [
+                                            "active",
+                                            "pendingLeave",
+                                            "leave",
+                                            "forbidden"
+                                          ],
                                           "description": "成员状态"
                                         },
                                         "required": true,
@@ -39149,10 +39241,10 @@
                                   "schema": {
                                     "kind": "primitive",
                                     "type": "number",
-                                    "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                    "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                   },
                                   "required": false,
-                                  "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                  "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                 }
                               ],
                               "additionalProperties": false,
@@ -39235,10 +39327,10 @@
                                   "schema": {
                                     "kind": "primitive",
                                     "type": "number",
-                                    "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                    "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                   },
                                   "required": false,
-                                  "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                  "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                 }
                               ],
                               "additionalProperties": false,
@@ -39314,24 +39406,71 @@
                           {
                             "name": "pricing",
                             "schema": {
-                              "kind": "object",
-                              "properties": [
+                              "kind": "union",
+                              "variants": [
                                 {
-                                  "name": "unitPrice",
-                                  "schema": {
-                                    "kind": "primitive",
-                                    "type": "number",
-                                    "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
-                                  },
-                                  "required": false,
-                                  "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                  "kind": "object",
+                                  "properties": [
+                                    {
+                                      "name": "type",
+                                      "schema": {
+                                        "kind": "literal",
+                                        "value": "characters"
+                                      },
+                                      "required": true
+                                    },
+                                    {
+                                      "name": "unitPrice",
+                                      "schema": {
+                                        "kind": "primitive",
+                                        "type": "number",
+                                        "description": "每百万字符的积分单价"
+                                      },
+                                      "required": false,
+                                      "description": "每百万字符的积分单价"
+                                    }
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "kind": "object",
+                                  "properties": [
+                                    {
+                                      "name": "type",
+                                      "schema": {
+                                        "kind": "literal",
+                                        "value": "tokens"
+                                      },
+                                      "required": true
+                                    },
+                                    {
+                                      "name": "inputPrice",
+                                      "schema": {
+                                        "kind": "primitive",
+                                        "type": "number",
+                                        "description": "每百万输入 Tokens 的积分单价"
+                                      },
+                                      "required": false,
+                                      "description": "每百万输入 Tokens 的积分单价"
+                                    },
+                                    {
+                                      "name": "outputPrice",
+                                      "schema": {
+                                        "kind": "primitive",
+                                        "type": "number",
+                                        "description": "每百万输出 Tokens 的积分单价"
+                                      },
+                                      "required": false,
+                                      "description": "每百万输出 Tokens 的积分单价"
+                                    }
+                                  ],
+                                  "additionalProperties": false
                                 }
                               ],
-                              "additionalProperties": false,
-                              "description": "每固定计价单位的积分单价；缺省免费"
+                              "description": "TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费"
                             },
                             "required": false,
-                            "description": "每固定计价单位的积分单价；缺省免费"
+                            "description": "TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费"
                           }
                         ],
                         "additionalProperties": false
@@ -41047,7 +41186,7 @@
                               "name": "status",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["active", "leave", "forbidden"],
+                                "values": ["active", "pendingLeave", "leave", "forbidden"],
                                 "description": "成员状态"
                               },
                               "required": true,
@@ -41107,7 +41246,7 @@
                               "name": "status",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["active", "leave", "forbidden"],
+                                "values": ["active", "pendingLeave", "leave", "forbidden"],
                                 "description": "成员状态"
                               },
                               "required": true,
@@ -69587,6 +69726,16 @@
             },
             "required": true,
             "description": "最慢训练阶段状态"
+          },
+          {
+            "name": "pausedStatus",
+            "schema": {
+              "kind": "enum",
+              "values": ["paused_unpaid", "paused_capacity"],
+              "description": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）"
+            },
+            "required": false,
+            "description": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）"
           }
         ],
         "additionalProperties": false,
@@ -70271,6 +70420,16 @@
                     },
                     "required": true,
                     "description": "最慢训练阶段状态"
+                  },
+                  {
+                    "name": "pausedStatus",
+                    "schema": {
+                      "kind": "enum",
+                      "values": ["paused_unpaid", "paused_capacity"],
+                      "description": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）"
+                    },
+                    "required": false,
+                    "description": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）"
                   }
                 ],
                 "additionalProperties": false
@@ -73014,10 +73173,10 @@
                         "schema": {
                           "kind": "primitive",
                           "type": "number",
-                          "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                          "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                         },
                         "required": false,
-                        "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                        "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                       }
                     ],
                     "additionalProperties": false,
@@ -74633,10 +74792,10 @@
                                 "schema": {
                                   "kind": "primitive",
                                   "type": "number",
-                                  "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                  "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                 },
                                 "required": false,
-                                "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                               }
                             ],
                             "additionalProperties": false,
@@ -74960,7 +75119,7 @@
                           "name": "status",
                           "schema": {
                             "kind": "enum",
-                            "values": ["active", "leave", "forbidden"],
+                            "values": ["active", "pendingLeave", "leave", "forbidden"],
                             "description": "成员状态"
                           },
                           "required": true,
@@ -76970,7 +77129,7 @@
                                     "name": "status",
                                     "schema": {
                                       "kind": "enum",
-                                      "values": ["active", "leave", "forbidden"],
+                                      "values": ["active", "pendingLeave", "leave", "forbidden"],
                                       "description": "成员状态"
                                     },
                                     "required": true,
@@ -77385,7 +77544,7 @@
                                     "name": "status",
                                     "schema": {
                                       "kind": "enum",
-                                      "values": ["active", "leave", "forbidden"],
+                                      "values": ["active", "pendingLeave", "leave", "forbidden"],
                                       "description": "成员状态"
                                     },
                                     "required": true,
@@ -77448,10 +77607,10 @@
                                     "schema": {
                                       "kind": "primitive",
                                       "type": "number",
-                                      "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                      "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                     },
                                     "required": false,
-                                    "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                    "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                   }
                                 ],
                                 "additionalProperties": false,
@@ -77648,7 +77807,7 @@
                                     "name": "status",
                                     "schema": {
                                       "kind": "enum",
-                                      "values": ["active", "leave", "forbidden"],
+                                      "values": ["active", "pendingLeave", "leave", "forbidden"],
                                       "description": "成员状态"
                                     },
                                     "required": true,
@@ -77711,10 +77870,10 @@
                                     "schema": {
                                       "kind": "primitive",
                                       "type": "number",
-                                      "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                      "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                     },
                                     "required": false,
-                                    "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                    "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                   }
                                 ],
                                 "additionalProperties": false,
@@ -77863,7 +78022,7 @@
                                     "name": "status",
                                     "schema": {
                                       "kind": "enum",
-                                      "values": ["active", "leave", "forbidden"],
+                                      "values": ["active", "pendingLeave", "leave", "forbidden"],
                                       "description": "成员状态"
                                     },
                                     "required": true,
@@ -77919,24 +78078,71 @@
                             {
                               "name": "pricing",
                               "schema": {
-                                "kind": "object",
-                                "properties": [
+                                "kind": "union",
+                                "variants": [
                                   {
-                                    "name": "unitPrice",
-                                    "schema": {
-                                      "kind": "primitive",
-                                      "type": "number",
-                                      "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
-                                    },
-                                    "required": false,
-                                    "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                    "kind": "object",
+                                    "properties": [
+                                      {
+                                        "name": "type",
+                                        "schema": {
+                                          "kind": "literal",
+                                          "value": "characters"
+                                        },
+                                        "required": true
+                                      },
+                                      {
+                                        "name": "unitPrice",
+                                        "schema": {
+                                          "kind": "primitive",
+                                          "type": "number",
+                                          "description": "每百万字符的积分单价"
+                                        },
+                                        "required": false,
+                                        "description": "每百万字符的积分单价"
+                                      }
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "kind": "object",
+                                    "properties": [
+                                      {
+                                        "name": "type",
+                                        "schema": {
+                                          "kind": "literal",
+                                          "value": "tokens"
+                                        },
+                                        "required": true
+                                      },
+                                      {
+                                        "name": "inputPrice",
+                                        "schema": {
+                                          "kind": "primitive",
+                                          "type": "number",
+                                          "description": "每百万输入 Tokens 的积分单价"
+                                        },
+                                        "required": false,
+                                        "description": "每百万输入 Tokens 的积分单价"
+                                      },
+                                      {
+                                        "name": "outputPrice",
+                                        "schema": {
+                                          "kind": "primitive",
+                                          "type": "number",
+                                          "description": "每百万输出 Tokens 的积分单价"
+                                        },
+                                        "required": false,
+                                        "description": "每百万输出 Tokens 的积分单价"
+                                      }
+                                    ],
+                                    "additionalProperties": false
                                   }
                                 ],
-                                "additionalProperties": false,
-                                "description": "每固定计价单位的积分单价；缺省免费"
+                                "description": "TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费"
                               },
                               "required": false,
-                              "description": "每固定计价单位的积分单价；缺省免费"
+                              "description": "TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费"
                             },
                             {
                               "name": "type",
@@ -78099,7 +78305,7 @@
                                     "name": "status",
                                     "schema": {
                                       "kind": "enum",
-                                      "values": ["active", "leave", "forbidden"],
+                                      "values": ["active", "pendingLeave", "leave", "forbidden"],
                                       "description": "成员状态"
                                     },
                                     "required": true,
@@ -78651,10 +78857,10 @@
                               "schema": {
                                 "kind": "primitive",
                                 "type": "number",
-                                "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                               },
                               "required": false,
-                              "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                              "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                             }
                           ],
                           "additionalProperties": false,
@@ -78737,10 +78943,10 @@
                               "schema": {
                                 "kind": "primitive",
                                 "type": "number",
-                                "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                               },
                               "required": false,
-                              "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                              "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                             }
                           ],
                           "additionalProperties": false,
@@ -78816,24 +79022,71 @@
                       {
                         "name": "pricing",
                         "schema": {
-                          "kind": "object",
-                          "properties": [
+                          "kind": "union",
+                          "variants": [
                             {
-                              "name": "unitPrice",
-                              "schema": {
-                                "kind": "primitive",
-                                "type": "number",
-                                "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
-                              },
-                              "required": false,
-                              "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                              "kind": "object",
+                              "properties": [
+                                {
+                                  "name": "type",
+                                  "schema": {
+                                    "kind": "literal",
+                                    "value": "characters"
+                                  },
+                                  "required": true
+                                },
+                                {
+                                  "name": "unitPrice",
+                                  "schema": {
+                                    "kind": "primitive",
+                                    "type": "number",
+                                    "description": "每百万字符的积分单价"
+                                  },
+                                  "required": false,
+                                  "description": "每百万字符的积分单价"
+                                }
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "kind": "object",
+                              "properties": [
+                                {
+                                  "name": "type",
+                                  "schema": {
+                                    "kind": "literal",
+                                    "value": "tokens"
+                                  },
+                                  "required": true
+                                },
+                                {
+                                  "name": "inputPrice",
+                                  "schema": {
+                                    "kind": "primitive",
+                                    "type": "number",
+                                    "description": "每百万输入 Tokens 的积分单价"
+                                  },
+                                  "required": false,
+                                  "description": "每百万输入 Tokens 的积分单价"
+                                },
+                                {
+                                  "name": "outputPrice",
+                                  "schema": {
+                                    "kind": "primitive",
+                                    "type": "number",
+                                    "description": "每百万输出 Tokens 的积分单价"
+                                  },
+                                  "required": false,
+                                  "description": "每百万输出 Tokens 的积分单价"
+                                }
+                              ],
+                              "additionalProperties": false
                             }
                           ],
-                          "additionalProperties": false,
-                          "description": "每固定计价单位的积分单价；缺省免费"
+                          "description": "TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费"
                         },
                         "required": false,
-                        "description": "每固定计价单位的积分单价；缺省免费"
+                        "description": "TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费"
                       }
                     ],
                     "additionalProperties": false

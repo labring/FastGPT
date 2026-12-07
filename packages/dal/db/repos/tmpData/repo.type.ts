@@ -1,0 +1,106 @@
+import z from 'zod';
+import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { PersistedDateSchema } from '../../parse';
+import type { DbSession } from '../../types';
+
+export const TMP_DATA_DEFAULT_QUERY_LIMIT = 100;
+export const TMP_DATA_MAX_QUERY_LIMIT = 1000;
+
+const FORBIDDEN_MATCH_FIELD_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** TmpData 读路径归一化基准 Schema（`_id` 兼容 ObjectId 与十六进制字符串，`data` 允许 `null`/对象/缺省）。 */
+export const TmpDataReadSchema = z.object({
+  _id: EntityIdSchema,
+  dataId: z.string(),
+  data: z.unknown().optional(),
+  expireAt: PersistedDateSchema
+});
+export type TmpDataDTO = z.infer<typeof TmpDataReadSchema>;
+
+export const CreateTmpDataWriteSchema = z.object({
+  _id: EntityIdStringSchema.optional(),
+  dataId: z.string().min(1),
+  data: z.unknown().optional(),
+  ttlMs: z.number().finite().positive()
+});
+export type CreateTmpDataWriteInput = z.input<typeof CreateTmpDataWriteSchema>;
+
+export const UpdateTmpDataIfActiveWriteSchema = z.object({
+  dataId: z.string().min(1),
+  data: z.unknown().optional(),
+  ttlMs: z.number().finite().positive()
+});
+export type UpdateTmpDataIfActiveWriteInput = z.input<typeof UpdateTmpDataIfActiveWriteSchema>;
+
+export const IncrementTmpDataAttemptsWriteSchema = z.object({
+  dataId: z.string().min(1),
+  maxAttempts: z.number().int().positive()
+});
+export type IncrementTmpDataAttemptsWriteInput = z.input<
+  typeof IncrementTmpDataAttemptsWriteSchema
+>;
+
+/** 严格限定 match 字段名为单段标识符，防止 `$` 操作符、点号路径注入及原型污染。 */
+export const TmpDataFieldNameSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9_]+$/, 'TmpData match field must match /^[A-Za-z0-9_]+$/')
+  .refine((field) => !FORBIDDEN_MATCH_FIELD_NAMES.has(field), 'Forbidden TmpData match field');
+
+/** DB 无关的 TmpData `data.<field>` 匹配谓词，隔离底层查询操作符差异。 */
+export const TmpDataFieldConditionSchema = z.union([
+  z.object({
+    op: z.literal('eq'),
+    value: z
+      .unknown()
+      .refine((val) => val !== undefined, 'TmpData eq match value must not be undefined')
+  }),
+  z.object({
+    op: z.literal('exists'),
+    exists: z.boolean()
+  })
+]);
+export type TmpDataFieldCondition = z.infer<typeof TmpDataFieldConditionSchema>;
+
+export const TmpDataDataMatchSchema = z.record(TmpDataFieldNameSchema, TmpDataFieldConditionSchema);
+export type TmpDataDataMatch = z.infer<typeof TmpDataDataMatchSchema>;
+
+export type TmpDataUpdateIfActiveResult = {
+  matchedCount: number;
+  modifiedCount: number;
+};
+
+export type TmpDataRepository = {
+  create: (params: { data: CreateTmpDataWriteInput; tx?: DbSession }) => Promise<TmpDataDTO>;
+  /** 若 `dataId` 无活跃记录则创建或覆盖已过期记录并返回落库记录；仍处于有效期内返回 `null`。 */
+  createIfInactive: (params: {
+    data: CreateTmpDataWriteInput;
+    tx?: DbSession;
+  }) => Promise<TmpDataDTO | null>;
+  upsert: (params: { data: CreateTmpDataWriteInput; tx?: DbSession }) => Promise<TmpDataDTO>;
+  updateIfActive: (params: {
+    data: UpdateTmpDataIfActiveWriteInput;
+    tx?: DbSession;
+  }) => Promise<TmpDataUpdateIfActiveResult>;
+  findActiveByDataId: (params: {
+    dataId: string;
+    match?: TmpDataDataMatch;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }) => Promise<TmpDataDTO | null>;
+  findActiveDataIds: (params: {
+    dataIds: string[];
+    limit?: number;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }) => Promise<string[]>;
+  deleteActiveByDataId: (params: {
+    dataId: string;
+    match?: TmpDataDataMatch;
+    tx?: DbSession;
+  }) => Promise<number>;
+  deleteByDataIdPrefix: (params: { prefix: string; tx?: DbSession }) => Promise<number>;
+  incrementActiveAttempts: (params: {
+    data: IncrementTmpDataAttemptsWriteInput;
+    tx?: DbSession;
+  }) => Promise<TmpDataDTO | null>;
+};

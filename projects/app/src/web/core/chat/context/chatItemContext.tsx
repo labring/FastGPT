@@ -1,8 +1,10 @@
-import { type ChatBoxInputFormType } from '@/components/core/chat/ChatContainer/ChatBox/type';
+import type {
+  ChatBoxInputFormType,
+  ComponentRef as ChatComponentRef
+} from '@/components/core/chat/ChatContainer/ChatBox/type';
 import { PluginRunBoxTabEnum } from '@/components/core/chat/ChatContainer/PluginRunBox/constants';
 import React, { type ReactNode, useCallback, useMemo, useRef, useState } from 'react';
 import { createContext } from 'use-context-selector';
-import { type ComponentRef as ChatComponentRef } from '@/components/core/chat/ChatContainer/ChatBox/type';
 import { useForm, type UseFormReturn } from 'react-hook-form';
 import { defaultChatData } from '@/global/core/chat/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -134,7 +136,7 @@ export const ChatItemContext = createContext<ChatItemContextType>({
   showPoints: false,
   showSandboxAction: true,
   ChatBoxRef: null,
-  // @ts-ignore
+  // @ts-expect-error -- createContext 默认占位值，运行时由 Provider 注入真实表单实例
   variablesForm: undefined,
   pluginRunTab: PluginRunBoxTabEnum.input,
   setPluginRunTab: function (_value: React.SetStateAction<PluginRunBoxTabEnum>): void {
@@ -249,7 +251,7 @@ const ChatItemContextProvider = ({
 
     resetUIState();
     ChatBoxRef.current?.restartChat?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- variablesForm 引用稳定，仅在变量配置变化时重建回调
   }, [chatBoxData?.app?.chatConfig?.variables, resetUIState]);
 
   const contextValue = useMemo(() => {

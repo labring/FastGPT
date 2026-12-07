@@ -1,184 +1,313 @@
 ---
 title: OpenSandbox 配置
-description: FastGPT OpenSandbox 与 Agent Sandbox Proxy 配置
+description: FastGPT V4.18.0+ Agent 沙盒部署与运维指南：5 分钟快速接入 OpenSandbox、Docker Compose、Nginx 反向代理、后台配置与故障排查。
 ---
 
 import { Alert } from '@/components/docs/Alert';
 
-<Alert icon="⚠️" context="warning">
-  OpenSandbox 方案默认未做网络隔离。如有安全隔离要求，请自行补充网络隔离策略。
+**OpenSandbox** 为 FastGPT 的 **对话 Agent V2**、**工作流 Agent**、**工作流辅助生成** 与 **Skill 编辑调试** 提供持久化的云端虚拟机环境，**开源社区版与商业版均完整支持**（含管理后台配置与沙盒运维看板）。
+
+<Alert icon="💡" context="info">
+
+- **与「代码运行（Code Sandbox）」的区别**：工作流中的「代码运行」节点使用的是轻量化、无状态的独立 `Code Sandbox`；本页配置的是支持文件持久化、安装依赖、HTML 预览与交互终端的 **Agent 沙盒（虚拟机）**。
+- **V4.18.0+ 统一后台配置**：自 V4.18.0 起，`OpenSandbox` 成为唯一的 Agent 沙盒运行时（`sealosdevbox` 已下线）。所有配置统一保存在 **管理员 → 子服务 → Agent 沙盒**（主站与商业版实时共享），运行期不再读取旧版 `AGENT_SANDBOX_*` 环境变量（仅保留 `AGENT_SANDBOX_SHOW_FREE_TIP`）。V4.17.x 及更早版本请参考对应版本的 [环境变量说明（旧版）](/zh-CN/self-host/config/env)。
+
 </Alert>
 
-OpenSandbox 适合需要自托管 Agent/Skill 沙盒运行环境的场景。FastGPT 通过 OpenSandbox Server 创建沙盒，并通过 Agent Sandbox Proxy 为浏览器提供文件、终端和预览访问能力。
+## 5 分钟快速上手（Docker Compose）
 
-## Docker Compose 配置
+### 第 1 步：拉取镜像并启动协同服务
 
-最新版 Docker Compose 已经包含 OpenSandbox Server、Volume Manager、Agent Sandbox Proxy 和沙盒运行时镜像配置，无需再单独合并其他 YAML 文件。
+最新版官方 Docker Compose 模板已内置 `fastgpt-opensandbox-server`、`fastgpt-volume-manager` 与 `fastgpt-agent-sandbox-proxy`（默认映射宿主机 `3006` 端口），无需手动拼接 YAML：
 
-[查看最新版 docker-compose.yml（PgVector，中国大陆镜像源）](/deploy/docker/main/cn/docker-compose.pg.yml)
+- [查看最新版 docker-compose.yml（PgVector，中国大陆镜像源）](/deploy/docker/main/cn/docker-compose.pg.yml)
+- 其他向量数据库与全球镜像源模板见 [Docker Compose 部署](/zh-CN/self-host/deploy/docker)
 
-其他向量数据库和全球镜像源版本见 [Docker Compose 部署](/zh-CN/self-host/deploy/docker)。
+进入 Compose 目录执行以下命令，先预拉取运行时镜像再启动服务（避免首次开启对话时等待拉镜像）：
 
-## 环境变量配置
+```bash
+# 预拉取沙盒运行时、execd 与 egress 镜像
+docker compose --profile prepull pull
 
-Docker Compose YAML 文件中已包含默认值，下文说明各变量的含义。本文对应最新配置，旧版配置请对照对应版本的 YAML 文件。
-
-### OpenSandbox 服务
-
-根据实际部署环境检查 Compose 文件中的以下配置：
-
-| 配置                          | 说明                                                                                                             |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `x-volume-manager-auth-token` | Volume Manager 的认证 Token，需要与 FastGPT 的 `AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_TOKEN` 一致。           |
-| `[server].api_key`            | OpenSandbox Server API Key，需要与 FastGPT 的 `AGENT_SANDBOX_OPENSANDBOX_API_KEY` 一致。                         |
-| `[docker].host_ip`            | 沙盒端点对 Proxy 可访问的宿主机地址，通常使用宿主机内网 IP 或 `host.docker.internal`。                           |
-| Docker socket 挂载            | Docker runtime 需要挂载宿主机 Docker socket，默认是 `/var/run/docker.sock`；OrbStack 等环境需替换为实际 socket。 |
-
-如果服务器配置了 `HTTP_PROXY` / `HTTPS_PROXY`，建议给 OpenSandbox Server 和 Volume Manager 显式配置 `NO_PROXY` / `no_proxy`。至少包含 `localhost,127.0.0.1,127.0.0.0/8,fastgpt-app,fastgpt-opensandbox-server,fastgpt-volume-manager,fastgpt-agent-sandbox-proxy,host.docker.internal`，避免内部服务调用经过代理。
-
-### Agent Sandbox Proxy 服务
-
-| 变量                               | 默认值                                   | 说明                                                                                                            |
-| ---------------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `PORT`                             | `1006`                                   | Proxy 容器监听端口，默认映射到宿主机 `3006`。                                                                   |
-| `PREVIEW_PORT`                     | 与 `PORT` 相同                           | 自 4.16 起可单独指定 HTTP 预览监听端口；修改后需同步调整宿主机端口映射和 Agent Sandbox 管理页中的文件预览地址。 |
-| `AGENT_SANDBOX_PROXY_SECRET`       | 无                                       | 与 FastGPT 主服务共用的密钥，至少 32 位。                                                                       |
-| `FASTGPT_APP_URL`                  | `http://localhost:3000`                  | Proxy 回源 FastGPT 主服务的内网地址；官方 Compose 模板设置为 `http://fastgpt-app:3000`。                        |
-| `FASTGPT_APP_REQUEST_TIMEOUT_SECS` | `10`                                     | Proxy 回源请求超时时间，单位秒；官方 Compose 模板设置为 `60`，沙盒冷启动较慢时可适当调大。                      |
-| `RUST_LOG`                         | `info,fastgpt_agent_sandbox_proxy=debug` | Proxy 服务日志级别。                                                                                            |
-
-自 4.16 起默认使用同一个端口提供 WebSocket 和 HTTP 预览。如果网关不支持同端口转发，可设置 `PREVIEW_PORT` 为其他容器端口（例如 `1007`），并将 Compose 端口映射改为 `3007:1007`，同时把 Agent Sandbox 管理页中的文件预览地址指向新的 3007 端口。
-
-### fastgpt-app 服务
-
-代理 WebSocket 地址、HTTP 预览地址和共享密钥统一在后台「子服务 → Agent Sandbox」配置。旧 Proxy ENV 仅在升级时一次性回填，此后运行读取页面配置。独立 Proxy 服务仍需设置与页面一致的 `AGENT_SANDBOX_PROXY_SECRET` ENV。
-
-在 Compose 文件的 `x-agent-sandbox-config` 中配置以下变量，使 `fastgpt-app` 和 `fastgpt-pro` 共用 OpenSandbox 配置：
-
-```dotenv
-AGENT_SANDBOX_PROVIDER=opensandbox
-
-# FastGPT 访问 OpenSandbox Server 的内网地址和密钥
-AGENT_SANDBOX_OPENSANDBOX_BASEURL=http://fastgpt-opensandbox-server:8090
-AGENT_SANDBOX_OPENSANDBOX_API_KEY=replace_with_opensandbox_api_key
-AGENT_SANDBOX_OPENSANDBOX_RUNTIME=docker
-AGENT_SANDBOX_OPENSANDBOX_IMAGE=ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox:v0.4.0
-AGENT_SANDBOX_OPENSANDBOX_USE_SERVER_PROXY=true
-
-# Volume Manager 地址、Token 和持久卷名称前缀
-AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_URL=http://fastgpt-volume-manager:3000
-AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_TOKEN=replace_with_volume_manager_token
-AGENT_SANDBOX_OPENSANDBOX_VOLUME_NAME_PREFIX=fastgpt-session
-
-# 代理地址和共享密钥统一在 Agent Sandbox 管理页配置。
-
-# 单个沙盒的资源限制
-AGENT_SANDBOX_CPU_COUNT=1
-AGENT_SANDBOX_MEMORY_MIB=2048
-AGENT_SANDBOX_STORAGE_SIZE_GI=1
+# 启动全部服务
+docker compose up -d
 ```
 
-### 运行态镜像与 CPU 架构
+- 如果宿主机开启了 `HTTP_PROXY` / `HTTPS_PROXY`，请确保 `NO_PROXY` / `no_proxy` 包含 `localhost,127.0.0.1,::1,fastgpt-app,fastgpt-opensandbox-server,fastgpt-volume-manager,fastgpt-agent-sandbox-proxy,host.docker.internal`。
+- 若使用 OrbStack 或 Rootless Docker，请将 Compose 中的 `/var/run/docker.sock` 替换为宿主机的实际 Docker socket 路径。
 
-`AGENT_SANDBOX_OPENSANDBOX_IMAGE` 是 OpenSandbox 创建 Agent Sandbox 时使用的完整运行态镜像地址。普通 `fastgpt-agent-sandbox` 镜像以非 root 用户运行，适合默认场景；需要修改 `/etc/apt` 或安装 apt 依赖时，必须使用 `fastgpt-agent-sandbox-root` 镜像，并同时配置 `AGENT_SANDBOX_APT_MIRROR`。
+### 第 2 步：在管理后台填写最小必填项
 
-官方镜像的同一 tag 同时包含 `amd64` 和 `arm64` 架构，两个架构使用相同的环境变量配置，Docker 会根据 OpenSandbox Server 所在宿主机的架构自动选择镜像：
+使用 `root` 管理员账号登录 FastGPT，进入 **管理员 → 子服务 → Agent 沙盒**，打开 **启用 Agent Sandbox** 后填写以下必填项（以官方 Compose 默认配置为例）：
 
-| 用途    | 镜像                                                             |
-| ------- | ---------------------------------------------------------------- |
-| 非 root | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox:v0.4.0`      |
-| root    | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox-root:v0.4.0` |
+| 配置分区         | 页面配置项               | Docker Compose 参考值                                                               | 说明                                                      |
+| ---------------- | ------------------------ | ----------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| **连接与连通性** | **OpenSandbox 服务地址** | `http://fastgpt-opensandbox-server:8090`                                            | OpenSandbox 控制面内网地址                                |
+| **连接与连通性** | **OpenSandbox API Key**  | `fastgpt-opensandbox-api-key`                                                       | 需与 OpenSandbox `config.toml` 的 `[server].api_key` 一致 |
+| **连接与连通性** | **底层容器运行时**       | `Docker`                                                                            | 保持默认值 `Docker`                                       |
+| **连接与连通性** | **使用主站反向代理模式** | 开启                                                                                | 保持开启，经 OpenSandbox Proxy 安全访问沙盒               |
+| **连接与连通性** | **默认容器镜像**         | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox:v0.5.0`                         | 沙盒默认镜像（需能被 OpenSandbox 宿主机拉取）             |
+| **连接与连通性** | **存储卷管理器地址**     | `http://fastgpt-volume-manager:3000`                                                | Volume Manager 服务内网地址                               |
+| **连接与连通性** | **存储卷管理器 Token**   | 与 `VM_AUTH_TOKEN` 一致                                                             | 用于鉴权创建、扩容与回收存储卷                            |
+| **代理连接配置** | **WebSocket 代理地址**   | 本机测试 `ws://<宿主机IP>:3006`<br />生产环境 `wss://sandbox-proxy.example.com`     | 浏览器直连文件树与终端的 WebSocket 地址                   |
+| **代理连接配置** | **文件预览代理地址**     | 本机测试 `http://<宿主机IP>:3006`<br />生产环境 `https://sandbox-proxy.example.com` | 浏览器预览沙盒 HTML 与文件的 HTTP(S) 地址                 |
+| **代理连接配置** | **代理共享密钥**         | 至少 32 位字符（与 `AGENT_SANDBOX_PROXY_SECRET` 一致）                              | 修改密钥后需同步更新并重启 `fastgpt-agent-sandbox-proxy`  |
 
-上表的 FastGPT 运行态镜像使用全球镜像源时，将 `ghcr.dockerproxy.net/labring` 替换为 `ghcr.io/labring`。如果使用私有镜像仓库，请确保镜像 tag 保留 `amd64` 和 `arm64` manifest；如果仓库只提供单架构镜像，请将 `AGENT_SANDBOX_OPENSANDBOX_IMAGE` 配置为与 OpenSandbox Server 宿主机架构匹配的镜像地址。
+### 第 3 步：测试连接并验证
 
-`AGENT_SANDBOX_OPENSANDBOX_API_KEY` 必须与 `[server].api_key` 一致，`AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_TOKEN` 必须与 `x-volume-manager-auth-token` 一致，Agent Sandbox 管理页的共享密钥必须与独立 Proxy 服务的 `AGENT_SANDBOX_PROXY_SECRET` 一致。
+1. 依次点击 **OpenSandbox 服务地址**、**存储卷管理器地址**、**WebSocket 代理地址** 与 **文件预览代理地址** 旁的 **连通性测试** 按钮，确认均返回成功。
+2. 保存页面配置。
+3. 打开任意 **对话 Agent V2**，在左侧开启 **虚拟机** 并发送一条分析任务（例如“用 Python 画一张正弦曲线图并生成 HTML 页面”），即可在调试窗口右上角看到虚拟机状态、打开文件浏览器查看并在线预览或下载产物；如需验证交互式终端，可在 **工作台 → 技能** 中新建或打开任意 Skill 编辑工作区使用底部终端。
 
-请在后台「子服务 → Agent Sandbox」统一配置 WebSocket 地址（`ws://` 或 `wss://`）、文件预览地址（`http://` 或 `https://`）和共享密钥。App 与 Pro 共用该数据库配置；密钥至少 32 个字符，且须与独立 Proxy 服务的 `AGENT_SANDBOX_PROXY_SECRET` 一致。
+---
+
+## 生产环境必配：独立域名与 Nginx 反向代理
+
+生产环境对外提供服务时，建议为 `fastgpt-agent-sandbox-proxy` 绑定一个**与主站不同的域名**（如主站为 `https://fastgpt.example.com`，代理域名可设为 `https://sandbox-proxy.example.com`）。
 
 <Alert icon="⚠️" context="warning">
-  预览代理应部署在与 FastGPT 主站不同的 origin（协议、域名或端口至少一项不同）。Sandbox 中的 HTML
-  可能包含用户生成的脚本；如果预览地址与主站同源，脚本可能访问主站凭证或接口。
+
+- **必须与主站不同源（Origin）**：**文件预览代理地址** 不能与 FastGPT 主站使用完全相同的 `协议 + 域名 + 端口`。沙盒中可能包含 AI 或用户生成的 HTML/JS 脚本，若与主站同源将存在读取主站凭证或接口的安全风险。
+- **HTTPS 与 WSS 匹配**：若 FastGPT 主站通过 HTTPS 访问，则 **WebSocket 代理地址** 必须为 `wss://`，**文件预览代理地址** 必须为 `https://`。
+- **预览链接访问边界**：文件预览链接为有效期 2 小时的临时只读链接，持有链接者在有效期内可访问同一工作区下的相对路径资源；生成多文件 HTML 时应使用相对路径（如 `./assets/app.js`）而非 `/assets/...`。
+
 </Alert>
 
-预览链接是短期只读 bearer capability。获得链接的人可以在链接有效期内通过修改 URL 路径读取同一 Sandbox Workspace 中的其他文件，请勿将链接分享给无权访问该 Workspace 的用户。
+以下是适用于 **Nginx** 的生产级反向代理参考配置（转发至宿主机 `127.0.0.1:3006`）：
 
-从旧版 Volume Manager 升级时，请将原 `VM_VOLUME_NAME_PREFIX` 的值配置到 `AGENT_SANDBOX_OPENSANDBOX_VOLUME_NAME_PREFIX`，避免历史持久卷无法按原名称清理。
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name sandbox-proxy.example.com;
 
-## 更多配置
+    ssl_certificate     /etc/nginx/ssl/sandbox-proxy.crt;
+    ssl_certificate_key /etc/nginx/ssl/sandbox-proxy.key;
 
-### 自定义依赖源
+    # 允许上传与终端双向大消息（与沙盒 WS 上限保持匹配）
+    client_max_body_size 64m;
 
-如果沙盒内需要安装 npm、Python 或 apt 依赖，可以在 `fastgpt-app` 和 `fastgpt-pro` 中配置依赖源：
+    # WebSocket 通道：文件树 (/fs) 与交互终端 (/terminal)
+    location ~ ^/(fs|terminal)$ {
+        proxy_pass http://127.0.0.1:3006;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
 
-```dotenv
-AGENT_SANDBOX_NPM_REGISTRY=https://registry.npmmirror.com
-AGENT_SANDBOX_PYPI_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-# Ubuntu amd64 示例；Ubuntu arm64 请按下方说明配置 ubuntu-ports
-AGENT_SANDBOX_APT_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/ubuntu
+    # HTTP 文件与 HTML 预览通道
+    location /preview/ {
+        proxy_pass http://127.0.0.1:3006;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+    }
+
+    # 健康检查
+    location = /health {
+        proxy_pass http://127.0.0.1:3006;
+    }
+}
 ```
 
-`AGENT_SANDBOX_NPM_REGISTRY` 和 `AGENT_SANDBOX_PYPI_INDEX_URL` 适用于所有运行态镜像。`AGENT_SANDBOX_APT_MIRROR` 仅对 root 权限的 Agent 沙箱有效，并且必须配置为 apt 仓库根地址，不要填写到 `dists` 或具体版本目录。
+- 如果网关或云负载均衡要求将 WebSocket 与 HTTP 预览拆到不同端口或域名，可为 `fastgpt-agent-sandbox-proxy` 配置独立环境变量 `PREVIEW_PORT`（例如 `1007`），并同步调整端口映射与后台 **文件预览代理地址**。
 
-apt 镜像地址不会根据运行态镜像架构自动切换。Ubuntu 需要按架构选择对应的仓库路径：
+---
 
-```dotenv
-# Ubuntu amd64 / x86_64
-AGENT_SANDBOX_APT_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/ubuntu
+## 进阶配置（按需调整）
 
-# Ubuntu arm64 / aarch64
-AGENT_SANDBOX_APT_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports
+### 1. 配套镜像与 root / 非 root 选择
+
+V4.18.0 推荐配套镜像版本如下（官方镜像同 tag 同时包含 `amd64` 与 `arm64` 双架构 manifest）：
+
+| 组件                                | 中国大陆镜像源                                                  | 全球镜像源                                     | 推荐 Tag        |
+| ----------------------------------- | --------------------------------------------------------------- | ---------------------------------------------- | --------------- |
+| 沙盒运行态（非 root）               | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox`            | `ghcr.io/labring/fastgpt-agent-sandbox`        | `v0.5.0`        |
+| 沙盒运行态（root）                  | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox-root`       | `ghcr.io/labring/fastgpt-agent-sandbox-root`   | `v0.5.0`        |
+| Volume Manager                      | `ghcr.dockerproxy.net/labring/fastgpt-agent-volume-manager`     | `ghcr.io/labring/fastgpt-agent-volume-manager` | `v0.5.0`        |
+| Agent Sandbox Proxy                 | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox-proxy`      | `ghcr.io/labring/fastgpt-agent-sandbox-proxy`  | `v0.5.0`        |
+| OpenSandbox Server / Execd / Egress | `sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/*` | `opensandbox/*`                                | `release-1.3.0` |
+
+- **默认使用非 root 镜像**：`fastgpt-agent-sandbox` 以普通用户（`uid=10001`）运行，安全性更高；仅当明确需要在沙盒内使用 `apt-get install` 安装系统软件包或启用 **APT 镜像源地址** 时，改用 `fastgpt-agent-sandbox-root`（已统一将 `root` 家目录指向 `/home/sandbox`）。
+- **无感升级镜像**：在后台修改 **默认容器镜像** 并保存后，已有沙盒会在下次使用时自动以新镜像原地重建容器并继续挂载 `/home/sandbox` 持久卷。持久卷内的工作区文件与用户级数据会自动保留；安装于 `/home/sandbox` 之外的系统级依赖（例如使用 `root` 镜像通过 `apt` 或向系统目录全局安装的包）不会随容器重建保留，需通过新镜像或应用「启动脚本」/ Skill `entrypoint.sh` 自动恢复。
+
+### 2. 资源规格、生命周期与配额
+
+以下选项位于 **管理员 → 子服务 → Agent 沙盒** 下半部分，均已有开箱默认值，可按集群资源与业务规模微调：
+
+| 配置项                          | 默认值            | 说明与建议                                                                                                    |
+| ------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------- |
+| **CPU 核心数 (Core)**           | `1`               | 单沙盒 CPU 上限（`0.5–32`，步长 `0.5`）                                                                       |
+| **内存规格 (MiB)**              | `2048`            | 单沙盒内存上限（`512–65536`，步长 `512`）                                                                     |
+| **应用对话存储上限 (Gi)**       | `1`               | 普通应用对话与工作流对话沙盒的存储上限（`1–200` Gi）                                                          |
+| **开发调试存储上限 (Gi)**       | `1`               | Skill 编辑、工作流辅助生成的存储上限（`1–200` Gi），同时决定 Skill 导入、发布与导出的体积上限                 |
+| **无操作自动挂起 (分钟)**       | `60`              | 超过阈值无请求则停止计算容器以释放 CPU/内存，工作区持久卷完整保留（`5–1440` 分钟）                            |
+| **不活跃自动归档 (天)**         | `7`               | 挂起超过阈值天数的沙盒会压缩打包至 S3 对象存储并回收本地卷，下次访问自动恢复（`1–365` 天）                    |
+| **系统 Sandbox 活跃实例配额**   | `100`             | 全平台同时处于运行或启动中的实例上限（`0–500`；已暂停与已归档实例不计入配额）                                 |
+| **单团队 Sandbox 活跃实例配额** | 不限制            | 留空表示不限制，可设为 `1–100000` 整数                                                                        |
+| **存储卷名前缀**                | `fastgpt-session` | 新建存储卷的前缀（小写字母、数字和 `-`）；从旧版升级时请保留原 `AGENT_SANDBOX_OPENSANDBOX_VOLUME_NAME_PREFIX` |
+
+### 3. 软件包镜像源加速
+
+如果服务器位于国内网络环境，推荐在管理后台配置以下国内镜像源（官方镜像已预置支持现代 Python 包直接安装的环境变量配置，修改或清空后会自动安全还原，不会覆盖用户自定义文件）：
+
+- **npm Registry 源**：例如 `https://registry.npmmirror.com`（同时作用于 `npm`、`yarn` 与 `bun`）。
+- **PyPI 镜像源地址**：例如 `https://pypi.tuna.tsinghua.edu.cn/simple`（同时作用于 `pip` 与 `uv`）。
+- **APT 镜像源地址（仅 `root` 镜像生效）**：请填写仓库根地址，不要包含 `dists` 目录：
+  - **Debian（官方 `fastgpt-agent-sandbox-root` 基于 Debian 13 `trixie`）**：填主仓库根地址（如 `https://mirrors.tuna.tsinghua.edu.cn/debian`），系统会自动补全对应的安全更新源，无需区分 `amd64` / `arm64`。
+  - **Ubuntu（自定义派生镜像）**：`amd64` 填 `https://mirrors.tuna.tsinghua.edu.cn/ubuntu`，`arm64` 填 `https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports`。
+
+### 4. 网络隔离与企业出网代理
+
+<Alert icon="⚠️" context="warning">
+
+上线前请核对网络隔离与上游代理策略：
+
+- **内置私网隔离**：FastGPT 创建沙盒时默认放行公网，并封禁回环地址、`10.0.0.0/8` 等 RFC1918 内网、云元数据 `169.254.0.0/16` 与宿主机别名，依赖 OpenSandbox Server 开启 `[egress] mode = "dns+nft"`。
+- **企业上游代理**：如沙盒通过公司代理访问公网，上游代理侧本身也必须拦截回环、内网与云元数据请求。
+
+</Alert>
+
+如需让沙盒容器通过企业上游代理访问外网，请在管理后台开启 **启用 OpenSandbox Egress 代理**，并在 OpenSandbox Server 的 `config.toml` 配置 `[egress.upstream_proxy]`：
+
+```toml
+[egress]
+mode = "dns+nft"
+
+[egress.upstream_proxy]
+url = "http://proxy.corp.local:3128"
+# 可选：代理鉴权头
+# authorization = "Basic <base64>"
+# 可选：宿主机上的代理自定义 CA 证书绝对路径
+# ca_cert_path = "/etc/ssl/certs/proxy-ca.pem"
 ```
 
-清华镜像站的 [Ubuntu 镜像帮助](https://mirrors.tuna.tsinghua.edu.cn/help/ubuntu/) 和 [Ubuntu Ports 镜像帮助](https://mirrors.tuna.tsinghua.edu.cn/help/ubuntu-ports/) 可用于确认其他 Ubuntu 版本的路径。使用其他镜像站时，同样选择该镜像站提供的 Ubuntu 普通仓库或 Ports 仓库路径。
+<Alert icon="⚠️" context="warning">
 
-配置后，FastGPT 会读取沙盒的 `/etc/os-release`，根据 Ubuntu 版本和 codename 生成并覆盖 `/etc/apt/sources.list.d/ubuntu.sources`，写入主仓库、updates、backports 和 security。修改配置前，已有 sources 文件会备份为 `.copy`；删除环境变量后，有备份的文件会恢复，没有备份的文件保持不变。初始化阶段不会执行 `apt-get update`。
+请在维护窗口内按顺序切换以避免建沙盒报 `HTTP 400`：
 
-### 资源与生命周期
+- **启用时**：先在管理后台开启 **启用 OpenSandbox Egress 代理** 并保存 → 再修改 OpenSandbox `config.toml` 添加 `[egress.upstream_proxy]` 并重启 OpenSandbox。
+- **停用或回滚时**：先从 `config.toml` 移除 `[egress.upstream_proxy]` 并重启 OpenSandbox → 再关闭管理后台开关。
 
-在后台 Agent Sandbox 表单中选择 OpenSandbox，并将运行时设为 Kubernetes 后，才显示「CPU 超卖倍数」与「内存超卖倍数」，默认均为 `1`。配置存储在 `subservice.agentSandbox.opensandbox.cpuOvercommitFactor` 和 `memoryOvercommitFactor`。仅在 OpenSandbox Server 版本不低于 `v0.2.1` 时生效。倍率必须是不小于 `1` 的有限数值；CPU requests 向下取整到毫核、最低 `1m`，内存 requests 向下取整到 MiB、最低 `1Mi`，limits 保持不变。旧 `AGENT_SANDBOX_CPU_OVERCOMMIT_FACTOR` 和 `AGENT_SANDBOX_MEMORY_OVERCOMMIT_FACTOR` 仅在 App 升级迁移阶段读取一次，已有表单值优先；迁移完成后不再作为运行时来源。
+</Alert>
 
-修改倍率后，已启动的沙盒保持原资源配置；后续创建的沙盒会自动使用当前倍率，包括删除或归档后重新创建的沙盒。连接或恢复已有沙盒不会重新应用倍率。
+### 5. 磁盘上限与写满自救
 
-| 变量                                                         | 默认值     | 说明                                                                                                                          |
-| ------------------------------------------------------------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `AGENT_SANDBOX_CPU_COUNT`                                    | `1`        | 单个 Agent Sandbox 的 CPU 核数上限。                                                                                          |
-| `AGENT_SANDBOX_MEMORY_MIB`                                   | `2048`     | 单个 Agent Sandbox 的内存上限，单位 MiB。                                                                                     |
-| `AGENT_SANDBOX_STORAGE_SIZE_GI`                              | `1`        | 沙盒存储容量，单位 Gi。                                                                                                       |
-| `subservice.agentSandbox.opensandbox.cpuOvercommitFactor`    | `1`        | Kubernetes 运行态 CPU 超卖倍数：CPU requests = limits / 该值；大于 1 时创建 Burstable QoS Pod。仅 opensandbox provider 生效。 |
-| `subservice.agentSandbox.opensandbox.memoryOvercommitFactor` | `1`        | Kubernetes 运行态内存超卖倍数：内存 requests = limits / 该值；大于 1 时创建 Burstable QoS Pod。仅 opensandbox provider 生效。 |
-| `AGENT_SANDBOX_WS_MAX_MESSAGE_BYTES`                         | `67108864` | IDE Agent WebSocket 单消息大小上限。                                                                                          |
-| `AGENT_SANDBOX_WS_MAX_FRAME_BYTES`                           | `16777216` | IDE Agent WebSocket 单帧大小上限。                                                                                            |
-| `AGENT_SANDBOX_SUSPEND_MINUTES`                              | `60`       | 运行中的沙盒持续未活跃多少分钟后自动暂停。                                                                                    |
-| `AGENT_SANDBOX_ARCHIVE_INACTIVE_DAYS`                        | `7`        | 已暂停的沙盒持续未活跃多少天后自动归档。                                                                                      |
+- FastGPT 会持续计量 `$HOME` 使用量并限制单文件写入大小，防止沙盒容器写满宿主机磁盘。
+- 空间写满时，文件上传、在线保存或工具写入会被拦截并提示空间不足，**系统与 Agent 绝不会自动删除用户文件**。
+- **自救处理**：
+  - **Skill 编辑工作区**：空间满时底部终端会显示 `[Disk Quota Exceeded]` 并进入只读自救模式，开发者可执行 `du -sh ~/*` 与 `rm` 清理多余文件；清理完成后**重新打开一个终端标签页**并等待数秒即可恢复写入。
+  - **普通对话 / 运维处置**：普通对话与调试弹窗暂不提供交互终端，可在对话中让 Agent 排查大文件并经用户确认后删除，或由管理员在 **管理员 → 子服务 → Agent 沙盒** 调大存储上限（或在 **运维看板 → Agent 沙盒** 中清理实例）。
 
-## 配置与连接排障
+---
 
-### 提示 Sandbox provider apiKey is required for opensandbox
+## 运维看板与日常管理
 
-检查 `AGENT_SANDBOX_OPENSANDBOX_API_KEY` 是否已配置，并确认它与 `opensandbox-config` 中的 `[server].api_key` 一致。
+进入 **管理员 → 运维看板 → Agent 沙盒**（开源社区版与商业版均可用），即可一站式管理全平台沙盒：
 
-### 提示 AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_URL is required
+- **全局与异常概览**：查看系统/团队活跃配额占用、仍持有本地卷的挂起实例数、S3 归档存储总体积，以及异常提醒（失败/超时、尚未升级默认镜像、超期未挂起/未归档实例）。
+- **检索与实时健康探测**：按状态（运行中 / 已暂停 / 已归档 / 过渡态）、来源（对话 / 工作流 Builder / Skill 编辑）、异常类型或团队筛选；点开实例详情可实时探测容器与存储卷真实健康状态。
+- **单实例操作与一键归档**：支持单个实例的停止、归档或彻底删除（删除需输入实例 ID 二次确认）；维护或批量升级镜像前，可点击右上角 **一键归档** 批量回收已暂停或闲置实例的本地卷。
 
-检查 `AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_URL` 和 `AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_TOKEN`，并确认 Volume Manager 服务正常运行。
+---
+
+## 从 V4.17.x 升级要点
+
+- **环境变量自动回填**：升级至 V4.18.0 后，系统会自动将旧版 `AGENT_SANDBOX_*` 环境变量一次性导入数据库（以管理后台现有表单值为准），此后修改旧 ENV 不再生效。
+- **工作区路径兼容**：默认工作区由 `/workspace` 调整为 `/home/sandbox/workspace`，并内置 `/workspace` 软链保持脚本兼容。
+- **两步手动升级任务**：若存量部署包含历史 `sealosdevbox` 实例、旧 `/workspace` 卷或旧技能归档，请按 [V4.18.0 更新说明](/zh-CN/self-host/upgrading/4-18/4180) 先在 **管理员 → 版本升级** 手动执行 `20261117_migrate_sandbox_to_opensandbox`，验收恢复、读写与终端正常后再执行清理任务 `20261117_cleanup_legacy_sandbox_resources`。
+
+---
+
+## 常见问题与排障
+
+### 1. 管理后台「连通性测试」失败（OpenSandbox 或 Volume Manager）
+
+- 检查填写的服务地址是否为纯基地址（不要带多余路径、查询参数或账号密码），以及密钥与 `api_key` / `VM_AUTH_TOKEN` 是否一致。
+- 确认各容器处于同一 Docker 网络并可互相解析访问，且 `NO_PROXY` 已排除内部服务名。
 
 <span id="提示-agent_sandbox_proxy_url-或-agent_sandbox_preview_proxy_url-is-required" />
 
-### 提示 Agent Sandbox proxy configuration is missing
+### 2. 提示 Agent Sandbox proxy configuration is missing
 
-请在后台「子服务 → Agent Sandbox」统一配置 WebSocket 地址（`ws://` 或 `wss://`）、文件预览地址（`http://` 或 `https://`）和共享密钥。App 与 Pro 共用该数据库配置；密钥至少 32 个字符，且须与独立 Proxy 服务的 `AGENT_SANDBOX_PROXY_SECRET` 一致。
+请在 **管理员 → 子服务 → Agent 沙盒 → 代理连接配置** 中完整填写 **WebSocket 代理地址**（`ws://` 或 `wss://`）、**文件预览代理地址**（`http://` 或 `https://`）和 **代理共享密钥**（至少 32 位），并确保与 `fastgpt-agent-sandbox-proxy` 的 `AGENT_SANDBOX_PROXY_SECRET` 完全一致。
 
-### 浏览器 WebSocket 连接失败
+### 3. 浏览器连不上文件树或终端（WebSocket 失败）
 
-检查 Proxy 是否可从浏览器访问，并确认反向代理支持 WebSocket Upgrade。如果 FastGPT 使用 HTTPS，Agent Sandbox 管理页中的 WebSocket 地址也应使用 `wss://`。
+- 确认 **WebSocket 代理地址** 可被用户浏览器直接访问，主站为 HTTPS 时必须使用 `wss://`。
+- 检查 Nginx/网关是否已按上文配置正确透传 `Upgrade` 与 `Connection: upgrade` 请求头，以及宿主机 `3006` 端口或代理域名防火墙放行情况。
 
-### Proxy 校验失败或返回 401
+### 4. Proxy 校验失败或返回 401
 
-确认 Agent Sandbox 管理页的共享密钥与独立 Proxy 服务的 `AGENT_SANDBOX_PROXY_SECRET` 完全一致，且至少 32 个字符。
+管理后台的 **代理共享密钥** 与 Proxy 容器的 `AGENT_SANDBOX_PROXY_SECRET` 不一致，或不足 32 个字符；修改环境变量后需重启 Proxy 容器生效。
 
-### 沙盒创建成功，但文件树或终端连接失败
+### 5. Proxy 无法连接到沙盒实例（Endpoint 不可达）
 
-确认 Agent Sandbox 管理页中的 WebSocket 地址是浏览器可访问的 `ws://` 或 `wss://` 地址，并检查宿主机 `3006` 端口或对应域名是否已开放。
+检查 OpenSandbox Server `config.toml` 的 `[docker].host_ip`。若返回 `localhost` 或 `127.0.0.1`，Proxy 容器内部无法连回宿主机；Docker Compose 环境下应配置为 `host.docker.internal`（并保留 `extra_hosts: ["host.docker.internal:host-gateway"]`）或宿主机内网 IP。
 
-### Proxy 无法连接沙盒 endpoint
+### 6. 提示磁盘空间已满
 
-检查 `opensandbox-config` 的 `[docker].host_ip`。沙盒 endpoint 中的 `localhost` 或 `127.0.0.1` 对 Proxy 容器不可达，通常应改为宿主机内网 IP 或 `host.docker.internal`。
+在 **Skill 编辑工作区** 中可直接打开底部终端（超限时进入只读自救模式），使用 `du -sh ~/*` 与 `rm` 清理大文件或缓存后重开终端即可恢复写入；若为普通对话或调试场景，可在对话中让 Agent 排查并在确认后清理多余文件，或由管理员在 **管理员 → 子服务 → Agent 沙盒** 中适当调大存储上限（或在 **运维看板 → Agent 沙盒** 清理实例）。
+
+### 7. Docker 开启出网代理后建沙盒报 HTTP 400
+
+通常是因为后台 **启用 OpenSandbox Egress 代理** 开关与 OpenSandbox `config.toml` 中的 `[egress.upstream_proxy]` 未同步切换。按上文「网络隔离与企业出网代理」中的顺序对齐两端配置并重启 OpenSandbox Server 即可恢复。
+
+### 8. 提示 409 错误（迁移进行中）
+
+说明当前会话还存在未迁移的 V4.17.x 历史沙盒数据，系统为避免覆盖历史工作区已自动拦截。请管理员前往 **管理员 → 版本升级** 执行 `20261117_migrate_sandbox_to_opensandbox`。
+
+### 9. 沙盒启动报 work directory is not writable
+
+若存储卷权限正常仍提示工作目录不可写，通常是宿主机 Docker 默认 `seccomp` 策略拦截了权限校验，具体诊断命令与 `[docker].seccomp_profile = "unconfined"` 解决方法见 [通用问题排查](/zh-CN/self-host/troubleshooting/faq)。
+
+---
+
+<details>
+<summary>展开查看：底层组件、三层存储架构与容器环境变量参考</summary>
+
+### 协同组件与三层存储结构
+
+1. **协同组件**：由 **OpenSandbox Server**（容器调度与命令执行 `execd`）、**Volume Manager**（`fastgpt-agent-volume-manager`，管理 Docker 存储卷）、**Agent Sandbox Proxy**（`fastgpt-agent-sandbox-proxy`，Rust 边缘鉴权代理，负责 WS 与文件预览转发）与 **沙盒运行态镜像**（`fastgpt-agent-sandbox`，基于 Debian 13）四部分组成。
+2. **三层存储划分**：
+   - **只读系统层（`/usr/local/bin/entrypoint.sh`）**：随镜像固化，启动后校验目录可写并拉起内置 IDE Agent 服务。
+   - **容器临时层（`/var/lib/fastgpt-runtime/`）**：随容器重建或冷恢复清空，存放实例随机口令、APT 源状态、应用启动脚本哈希及 Skill 初始化版本记录。
+   - **`$HOME` 持久层（`/home/sandbox/`）**：挂载原生持久卷，暂停期间完整保留环境、缓存、npm/PyPI 源配置（`/home/sandbox/.fastgpt/runtime/state.json`）与工作区（`/home/sandbox/workspace`，含 `/workspace` 软链）；长期不活跃后流式打包为 `.tar.zst` 上传 S3 私有桶并释放卷空间。
+3. **补充运维机制**：全新空库首次启动可通过 `/app/projects/app/defaultConfig.json` 引导默认配置；后台每 30 分钟自动巡检清理过期孤儿容器与无主托管持久卷。
+
+### Docker Compose 协同服务核心环境变量
+
+以下服务的关键环境变量已在官方 Compose 模板中预置，完整字典见 [V4.18.0+ 环境变量说明](/zh-CN/self-host/config/env4180)。
+
+**Volume Manager（`fastgpt-volume-manager`）**
+
+| 变量                    | 默认值                                      | 说明                                                                          |
+| ----------------------- | ------------------------------------------- | ----------------------------------------------------------------------------- |
+| `PORT`                  | `3000`                                      | HTTP 监听端口                                                                 |
+| `VM_AUTH_TOKEN`         | 无，**必填**                                | API 鉴权 Token，需与后台 **存储卷管理器 Token** 一致                          |
+| `VM_RUNTIME`            | 非 `docker`（Docker 部署**必填** `docker`） | 运行时驱动；Docker 部署必须显式设为 `docker`（官方 Compose 已预置），不可省略 |
+| `VM_DOCKER_SOCKET`      | `/var/run/docker.sock`                      | Docker socket 路径                                                            |
+| `VM_DOCKER_API_VERSION` | `v1.44`                                     | Docker Engine API 版本                                                        |
+
+**Agent Sandbox Proxy（`fastgpt-agent-sandbox-proxy`）**
+
+| 变量                                         | 默认值                                   | 说明                                                                               |
+| -------------------------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------- |
+| `PORT`                                       | `1006`                                   | WebSocket（`/fs`、`/terminal`）与默认 HTTP 预览端口，Compose 默认映射宿主机 `3006` |
+| `PREVIEW_PORT`                               | 同 `PORT`                                | 需拆分独立 HTTP 预览端口时使用                                                     |
+| `AGENT_SANDBOX_PROXY_SECRET`                 | 无，**必填**                             | 至少 32 字节，须与后台 **代理共享密钥** 一致                                       |
+| `FASTGPT_APP_URL`                            | `http://localhost:3000`                  | Proxy 回源校验票据的 FastGPT 内网地址；Compose 设为 `http://fastgpt-app:3000`      |
+| `FASTGPT_APP_REQUEST_TIMEOUT_SECS`           | `10`                                     | 回源请求超时时间（秒）；Compose 设为 `60`                                          |
+| `AGENT_SANDBOX_PROXY_ADDRESS_CACHE_TTL_SECS` | `30`                                     | 预览文件端点解析缓存时长（秒）                                                     |
+| `AGENT_SANDBOX_PROXY_REWRITE_HOST`           | 未设置                                   | 调试时改写本地回环地址（如 `host.docker.internal`），生产留空                      |
+| `RUST_LOG`                                   | `info,fastgpt_agent_sandbox_proxy=debug` | Rust 代理日志级别                                                                  |
+
+</details>

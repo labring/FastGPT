@@ -51,10 +51,34 @@ export type DbSession = {
   afterCommit: (callback: () => Promise<void> | void) => void;
 };
 
+/** 仓储写方法的标准事务透传选项（跨 Mongo / OceanBase 通用）。 */
+export type DbWriteOptions = {
+  tx?: DbSession;
+};
+
+/** 仓储只读方法的标准事务与读副本透传选项（跨 Mongo / OceanBase 通用，不包含特定方言私有连接偏好）。 */
+export type DbReadOptions = DbWriteOptions & {
+  useReadReplica?: boolean;
+};
+
+/** 供事务层推导混合模式方言的最小仓储能力接口（L0 隔离，避免 `transaction.ts` 反向依赖 `container.ts`）。 */
+export type DialectAwareRepoToken = {
+  readonly name: string;
+  readonly supportsDialect: (dialect: DbDialect) => boolean;
+};
+
+/** 事务读一致性级别：`'snapshot'` 在支持的引擎上启用一致性快照隔离。 */
+export type DbTransactionReadConsistency = 'default' | 'snapshot';
+
+/** 事务写持久性级别：`'majority'` 要求多数节点确认提交，防止故障切主回滚已确认写入。 */
+export type DbTransactionWriteDurability = 'default' | 'majority';
+
 /** 底层驱动事务执行器签名，由 Mongo / OceanBase 适配层在初始化 Runtime 时注入。 */
 export type DbTransactionRunner = <T>(params: {
   datasource: DbDatasource;
   timeoutMs: number;
+  readConsistency?: DbTransactionReadConsistency;
+  writeDurability?: DbTransactionWriteDurability;
   execute: (nativeTx: unknown) => Promise<T>;
 }) => Promise<T>;
 

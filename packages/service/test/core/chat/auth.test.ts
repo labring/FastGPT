@@ -4,7 +4,11 @@ import { MarkChatReadBodySchema } from '@fastgpt/global/openapi/core/chat/histor
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { authChatTargetCrud, assertChatAccess } from '@fastgpt/service/core/chat/auth';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
+import {
+  AuthUserTypeEnum,
+  ReadPermissionVal,
+  WritePermissionVal
+} from '@fastgpt/global/support/permission/constant';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { authApp, authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
 import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
@@ -13,7 +17,6 @@ import { AppPermission } from '@fastgpt/global/support/permission/app/controller
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type { ShareOutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { ReadPermissionVal, WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 
 vi.mock('@fastgpt/service/core/chat/chatSchema', () => ({
   MongoChat: {

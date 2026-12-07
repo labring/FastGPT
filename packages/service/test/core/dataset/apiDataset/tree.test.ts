@@ -28,8 +28,14 @@ const mockFourLevelTree = (listFiles: ReturnType<typeof vi.fn>) => {
 
 describe('buildApiFileTree', () => {
   const listFiles = vi.fn();
-  // 遍历仅使用 listFiles；其余 provider 方法不参与本测试。
-  const request = { listFiles } as unknown as Parameters<typeof buildApiFileTree>[0]['request'];
+  // 遍历仅使用 listFiles；其余 provider 方法以最小桩满足接口契约。
+  const request: Parameters<typeof buildApiFileTree>[0]['request'] = {
+    listFiles,
+    getFileContent: vi.fn(),
+    getFilePreviewUrl: vi.fn(),
+    getFileDetail: vi.fn(),
+    getFileRawId: (id) => id
+  };
 
   beforeEach(() => {
     listFiles.mockReset();

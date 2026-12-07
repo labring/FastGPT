@@ -14,21 +14,21 @@ import type {
 } from '@fastgpt/global/openapi/core/app/version/api';
 
 export const getAppLatestVersion = (data: GetLatestAppVersionQueryType) =>
-  GET<GetLatestAppVersionResponseType>('/core/app/version/latest', data);
+  GET<GetLatestAppVersionResponseType>({ url: '/core/app/version/latest', params: data });
 
 export const postPublishApp = (appId: PublishAppQueryType['appId'], data: PublishAppBodyType) =>
-  POST<PublishAppResponseType>(`/core/app/version/publish?appId=${appId}`, data);
+  POST<PublishAppResponseType>({ url: `/core/app/version/publish?appId=${appId}`, data });
 
 export const getAppVersionList = (data: AppVersionListBodyType) =>
-  POST<AppVersionListResponseType>('/core/app/version/list', data);
+  POST<AppVersionListResponseType>({ url: '/core/app/version/list', data });
 
 export const getAppVersionDetail = (
   versionId: GetAppVersionDetailQueryType['versionId'],
   appId: GetAppVersionDetailQueryType['appId']
 ) =>
-  GET<GetAppVersionDetailResponseType>(
-    `/core/app/version/detail?versionId=${versionId}&appId=${appId}`
-  );
+  GET<GetAppVersionDetailResponseType>({
+    url: `/core/app/version/detail?versionId=${versionId}&appId=${appId}`
+  });
 
 export const updateAppVersion = (data: UpdateAppVersionBodyType) =>
-  PUT<UpdateAppVersionResponseType>(`/core/app/version/update`, data);
+  PUT<UpdateAppVersionResponseType>({ url: `/core/app/version/update`, data });

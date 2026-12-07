@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -10,17 +8,18 @@ import {
   DbUniqueConflictError,
   isDbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
-import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   MongoExplainStatsSchema,
+  assertLegacyMongoIndexUpgradeInPlace,
   collectMongoWinningPlanStages,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   isMongoIndexScanStage,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AppLogKeysRepoToken } from '@fastgpt/dal/db/repos/appLogKeys/repo';
 import {
@@ -32,19 +31,6 @@ import {
 describe('AppLogKeysRepository Phase 1A dialect, schema purity & contract backend guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
-  });
-
-  it('keeps repo.type.ts 100% database-driver independent', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/appLogKeys/repo.type.ts'
-    );
-    const source = fs.readFileSync(repoTypePath, 'utf8');
-
-    expect(source).not.toMatch(
-      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
-    );
-    expect(source).not.toMatch(/\$set|\$setOnInsert|\$in/);
   });
 
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', () => {
@@ -533,9 +519,7 @@ describe('AppLogKeysRepository MongoDB legacy upgrade indexes, query plans & Oce
       }
 
       const collection = db.collection(AppLogKeysCollectionName);
-      // 1. 模拟旧版 logkeysSchema.ts 预置存量非唯一索引与存量文档（含 __v: 0 与历史未知 key）
-      await collection.createIndex({ teamId: 1, appId: 1 });
-
+      // 1. 模拟旧版 logkeysSchema.ts 预置存量文档（含 __v: 0 与历史未知 key）并验证存量索引原地只增升级
       const legacyId = createEntityId();
       const legacyTeamId = createEntityId();
       const legacyAppId = createEntityId();
@@ -547,16 +531,16 @@ describe('AppLogKeysRepository MongoDB legacy upgrade indexes, query plans & Oce
         __v: 0
       });
 
-      const beforeIndexes = await collection.indexes();
-
-      // 2. 执行只增同步与检查：零错误、零漂移、零新建、非唯一索引原样冻结不变
-      const syncReport = await syncMongoCollectionIndexes({
-        client: harness.client,
-        collections: [appLogKeysMongoCollection]
-      });
-      expect(syncReport.errors).toEqual([]);
-      expect(syncReport.optionDriftWarnings).toEqual([]);
-      expect(syncReport.created).toEqual([]);
+      const { report: syncReport, liveIndexes: afterIndexes } =
+        await assertLegacyMongoIndexUpgradeInPlace({
+          client: harness.client,
+          collection: appLogKeysMongoCollection,
+          legacyIndexes: [{ key: { teamId: 1, appId: 1 } }],
+          expectedCreatedIndexNames: ['fg_app_log_keys_app_id']
+        });
+      expect(syncReport.created).toEqual([
+        { collection: AppLogKeysCollectionName, indexName: 'fg_app_log_keys_app_id' }
+      ]);
       expect(syncReport.skippedExisting.map((item) => item.matchedLiveName)).toEqual([
         'teamId_1_appId_1'
       ]);
@@ -569,10 +553,11 @@ describe('AppLogKeysRepository MongoDB legacy upgrade indexes, query plans & Oce
       expect(inspect.optionMismatches).toEqual([]);
       expect(inspect.extraManagedIndexes).toEqual([]);
 
-      const afterIndexes = await collection.indexes();
-      expect(afterIndexes).toEqual(beforeIndexes);
+      expect(afterIndexes.length).toBe(3);
       const teamAppIndex = afterIndexes.find((index) => index.name === 'teamId_1_appId_1');
       expect(teamAppIndex?.unique).toBeUndefined();
+      const appIdIndex = afterIndexes.find((index) => index.name === 'fg_app_log_keys_app_id');
+      expect(appIdIndex?.key).toEqual({ appId: 1 });
 
       const repo = injectRepo(AppLogKeysRepoToken);
       expect(await repo.findByTeamAndApp({ teamId: legacyTeamId, appId: legacyAppId })).toEqual({
@@ -640,7 +625,18 @@ describe('AppLogKeysRepository MongoDB legacy upgrade indexes, query plans & Oce
         true
       );
 
-      // 3b. deleteByAppId 跨团队清理同 appId 存量文档且不误删其他应用或破坏冻结索引
+      // 3b. deleteByAppId 命中托管索引 fg_app_log_keys_app_id（零 COLLSCAN）并跨团队清理同 appId 文档
+      const deleteExplain = MongoExplainStatsSchema.parse(
+        await collection
+          .find({ appId: new Types.ObjectId(targetAppId) }, { projection: { _id: 1 } })
+          .explain('executionStats')
+      );
+      const deleteStages = collectMongoWinningPlanStages(deleteExplain);
+      expect(deleteStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(
+        deleteStages.some((stage) => isMongoIndexScanStage(stage, 'fg_app_log_keys_app_id'))
+      ).toBe(true);
+
       const crossTeamId = createEntityId();
       await collection.insertOne({
         _id: new Types.ObjectId(),
@@ -655,101 +651,101 @@ describe('AppLogKeysRepository MongoDB legacy upgrade indexes, query plans & Oce
       expect(
         await repo.findByTeamAndApp({ teamId: legacyTeamId, appId: legacyAppId })
       ).not.toBeNull();
-      expect(await collection.indexes()).toEqual(beforeIndexes);
+      expect(await collection.indexes()).toEqual(afterIndexes);
     } finally {
       await harness.close();
     }
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode, runs { dialect: "mongo" } transactions, and rejects OceanBase DbSession', async () => {
-    const harness = await createHybridOceanBaseMongoTestHarness({
-      collections: [appLogKeysMongoCollection]
-    });
+    await runPhase1AHybridVerification({
+      collections: [appLogKeysMongoCollection],
+      verify: async ({
+        foreignOceanBaseSession,
+        getOceanBaseTxCalls,
+        assertRejectsOceanBaseTx
+      }) => {
+        const repo = injectRepo(AppLogKeysRepoToken);
+        const teamId = createEntityId();
+        const committedAppId = createEntityId();
+        const rolledBackAppId = createEntityId();
 
-    try {
-      const repo = injectRepo(AppLogKeysRepoToken);
-      const teamId = createEntityId();
-      const committedAppId = createEntityId();
-      const rolledBackAppId = createEntityId();
-
-      // 1. 默认主方言事务（oceanbase）在未配置执行器时保持 fail-closed
-      await expect(runInTransaction(async () => 'noop')).rejects.toThrow(DbConfigurationError);
-
-      // 2. 混合模式下显式 { dialect: 'mongo' } 事务支持提交与回滚
-      await runInTransaction(
-        async (mongoTx) =>
-          repo.upsert({
-            data: {
-              teamId,
-              appId: committedAppId,
-              logKeys: [{ key: AppLogKeysEnum.USER, enable: true }]
-            },
-            tx: mongoTx
-          }),
-        { dialect: 'mongo' }
-      );
-      expect(await repo.findByTeamAndApp({ teamId, appId: committedAppId })).toEqual({
-        teamId,
-        appId: committedAppId,
-        logKeys: [{ key: AppLogKeysEnum.USER, enable: true }]
-      });
-
-      await expect(
-        runInTransaction(
-          async (mongoTx) => {
-            await repo.upsert({
+        // 1. 混合模式下显式 { dialect: 'mongo' } 事务支持提交与回滚
+        await runInTransaction(
+          async (mongoTx) =>
+            repo.upsert({
               data: {
                 teamId,
-                appId: rolledBackAppId,
-                logKeys: [{ key: AppLogKeysEnum.TITLE, enable: false }]
+                appId: committedAppId,
+                logKeys: [{ key: AppLogKeysEnum.USER, enable: true }]
               },
               tx: mongoTx
-            });
-            throw new Error('simulated hybrid mongo tx failure');
-          },
+            }),
           { dialect: 'mongo' }
-        )
-      ).rejects.toThrow('simulated hybrid mongo tx failure');
-      expect(await repo.findByTeamAndApp({ teamId, appId: rolledBackAppId })).toBeNull();
+        );
+        expect(getOceanBaseTxCalls()).toBe(0);
+        expect(await repo.findByTeamAndApp({ teamId, appId: committedAppId })).toEqual({
+          teamId,
+          appId: committedAppId,
+          logKeys: [{ key: AppLogKeysEnum.USER, enable: true }]
+        });
 
-      // 3. 向 Mongo 专用仓储传入 OceanBase DbSession 或 log 数据源 DbSession 必须 fail-closed 拒绝（含非法 ID 短路路径）
-      const { session: obSession } = createManagedDbSession({
-        dialect: 'oceanbase',
-        datasource: 'main',
-        nativeTx: {}
-      });
-      await expect(
-        repo.findByTeamAndApp({ teamId: 'invalid', appId: committedAppId, tx: obSession })
-      ).rejects.toThrow(/DbSession dialect mismatch/);
-      await expect(
-        repo.upsert({
-          data: { teamId, appId: committedAppId, logKeys: [] },
-          tx: obSession
-        })
-      ).rejects.toThrow(/DbSession dialect mismatch/);
-      await expect(repo.deleteByAppId({ appId: 'invalid', tx: obSession })).rejects.toThrow(
-        /DbSession dialect mismatch/
-      );
+        await expect(
+          runInTransaction(
+            async (mongoTx) => {
+              await repo.upsert({
+                data: {
+                  teamId,
+                  appId: rolledBackAppId,
+                  logKeys: [{ key: AppLogKeysEnum.TITLE, enable: false }]
+                },
+                tx: mongoTx
+              });
+              throw new Error('simulated hybrid mongo tx failure');
+            },
+            { dialect: 'mongo' }
+          )
+        ).rejects.toThrow('simulated hybrid mongo tx failure');
+        expect(await repo.findByTeamAndApp({ teamId, appId: rolledBackAppId })).toBeNull();
 
-      const { session: logSession } = createManagedDbSession({
-        dialect: 'mongo',
-        datasource: 'log',
-        nativeTx: {}
-      });
-      await expect(
-        repo.findByTeamAndApp({ teamId: 'invalid', appId: committedAppId, tx: logSession })
-      ).rejects.toThrow(/datasource mismatch/i);
-      await expect(
-        repo.upsert({
-          data: { teamId, appId: committedAppId, logKeys: [] },
-          tx: logSession
-        })
-      ).rejects.toThrow(/datasource mismatch/i);
-      await expect(repo.deleteByAppId({ appId: 'invalid', tx: logSession })).rejects.toThrow(
-        /datasource mismatch/i
-      );
-    } finally {
-      await harness.close();
-    }
+        // 2. 向 Mongo 专用仓储传入 OceanBase DbSession 或 log 数据源 DbSession 必须 fail-closed 拒绝（含非法 ID 短路路径）
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findByTeamAndApp({ teamId: 'invalid', appId: committedAppId, tx: obTx })
+        );
+        await expect(
+          repo.upsert({
+            data: { teamId, appId: committedAppId, logKeys: [] },
+            tx: foreignOceanBaseSession
+          })
+        ).rejects.toThrow(/DbSession dialect mismatch/);
+        await expect(
+          repo.deleteByAppId({ appId: 'invalid', tx: foreignOceanBaseSession })
+        ).rejects.toThrow(/DbSession dialect mismatch/);
+
+        await expect(
+          runInTransaction(
+            (logSession) =>
+              repo.findByTeamAndApp({ teamId: 'invalid', appId: committedAppId, tx: logSession }),
+            { dialect: 'mongo', datasource: 'log' }
+          )
+        ).rejects.toThrow(/datasource mismatch/i);
+        await expect(
+          runInTransaction(
+            (logSession) =>
+              repo.upsert({
+                data: { teamId, appId: committedAppId, logKeys: [] },
+                tx: logSession
+              }),
+            { dialect: 'mongo', datasource: 'log' }
+          )
+        ).rejects.toThrow(/datasource mismatch/i);
+        await expect(
+          runInTransaction(
+            (logSession) => repo.deleteByAppId({ appId: 'invalid', tx: logSession }),
+            { dialect: 'mongo', datasource: 'log' }
+          )
+        ).rejects.toThrow(/datasource mismatch/i);
+      }
+    });
   });
 });

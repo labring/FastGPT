@@ -7,15 +7,15 @@ import type {
 } from '@fastgpt/global/support/user/team/group/api';
 
 export const getGroupList = <T extends boolean>(data: GetGroupListBody) =>
-  POST<MemberGroupListItemType<T>[]>('/proApi/support/user/team/group/list', data);
+  POST<MemberGroupListItemType<T>[]>({ url: '/proApi/support/user/team/group/list', data });
 export const postCreateGroup = (data: postCreateGroupData) =>
-  POST('/proApi/support/user/team/group/create', data);
+  POST({ url: '/proApi/support/user/team/group/create', data });
 
 export const deleteGroup = (groupId: string) =>
-  DELETE('/proApi/support/user/team/group/delete', { groupId });
+  DELETE({ url: '/proApi/support/user/team/group/delete', data: { groupId } });
 
 export const putUpdateGroup = (data: putUpdateGroupData) =>
-  PUT('/proApi/support/user/team/group/update', data);
+  PUT({ url: '/proApi/support/user/team/group/update', data });
 
 export const putGroupChangeOwner = (groupId: string, tmbId: string) =>
-  PUT(`/proApi/support/user/team/group/changeOwner`, { groupId, tmbId });
+  PUT({ url: `/proApi/support/user/team/group/changeOwner`, data: { groupId, tmbId } });

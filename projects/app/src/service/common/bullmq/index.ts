@@ -7,6 +7,7 @@ import { initCollectionUpdateWorker } from '@fastgpt/service/core/dataset/collec
 import { initWechatPollWorker } from '@fastgpt/service/support/outLink/wechat/mq';
 import { initAgentSkillCreateWorker } from '@fastgpt/service/core/ai/skill/manage/creation';
 import { initAgentSkillDeleteWorker } from '@fastgpt/service/core/ai/skill/delete';
+import { initSandboxDiskCheckWorker } from '@fastgpt/service/core/ai/sandbox/application/diskCheck';
 import { initDatasetVectorIndexWorker } from '@fastgpt/service/core/dataset/vectorData/mq';
 import { initDatasetPermissionSyncWorker } from '@fastgpt/service/core/dataset/datasetPermissionSync';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
@@ -25,6 +26,7 @@ export const initBullMQWorkers = () => {
     initDatasetTrainingWorker(),
     initAgentSkillCreateWorker(),
     initAgentSkillDeleteWorker(),
+    initSandboxDiskCheckWorker(),
     initDatasetPermissionSyncWorker(),
     initWechatPollWorker()
   ]);

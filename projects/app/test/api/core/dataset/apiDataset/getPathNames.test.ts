@@ -6,20 +6,31 @@ import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import handler from '@/pages/api/core/dataset/apiDataset/getPathNames';
 
+const mocks = vi.hoisted(() => ({
+  getApiDatasetRequest: vi.fn(),
+  authDataset: vi.fn(),
+  authCert: vi.fn()
+}));
+
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
-vi.mock('@fastgpt/service/core/dataset/apiDataset', () => ({ getApiDatasetRequest: vi.fn() }));
-vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({ authDataset: vi.fn() }));
-vi.mock('@fastgpt/service/support/permission/auth/common', () => ({ authCert: vi.fn() }));
+vi.mock('@fastgpt/service/core/dataset/apiDataset', () => ({
+  getApiDatasetRequest: mocks.getApiDatasetRequest
+}));
+vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
+  authDataset: mocks.authDataset
+}));
+vi.mock('@fastgpt/service/support/permission/auth/common', () => ({ authCert: mocks.authCert }));
 
 const getFileDetail = vi.fn();
 const apiDatasetServer = { apiServer: { baseUrl: 'https://example.com', authorization: 'secret' } };
 const datasetId = '6acb61a720031dde73883463';
-const invoke = (body: Record<string, unknown>) => handler({ body } as never, {} as never);
+const invoke = async (body: Record<string, unknown>): Promise<unknown> =>
+  Reflect.apply(handler, undefined, [{ body }, {}]);
 
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.mocked(getApiDatasetRequest).mockResolvedValue({ getFileDetail } as never);
-  vi.mocked(authDataset).mockResolvedValue({ dataset: { apiDatasetServer } } as never);
+  mocks.getApiDatasetRequest.mockResolvedValue({ getFileDetail });
+  mocks.authDataset.mockResolvedValue({ dataset: { apiDatasetServer } });
 });
 
 describe('handler', () => {
@@ -51,7 +62,7 @@ describe('handler', () => {
   });
 
   it('缺失 provider 方法时返回未配置服务错误', async () => {
-    vi.mocked(getApiDatasetRequest).mockResolvedValue({} as never);
+    mocks.getApiDatasetRequest.mockResolvedValue({});
     await expect(invoke({ parentId: 'root', apiDatasetServer })).rejects.toBe(
       DatasetErrEnum.noApiServer
     );

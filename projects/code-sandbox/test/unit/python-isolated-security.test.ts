@@ -1,7 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { statSync } from 'fs';
 import { PythonIsolatedRunner } from '../../src/isolated/python-isolated-runner';
-import { shouldEnablePythonNativeIsolation } from '../../src/isolated/python-isolation-config';
 
 let runner: PythonIsolatedRunner;
 
@@ -326,11 +324,56 @@ def main():
     expect(result.data?.codeReturn.figure_axes).toBe(1);
   });
 
-  it('Linux native 隔离下 chroot /tmp 由 root 持有，仅 task 临时目录可写', async () => {
-    if (!shouldEnablePythonNativeIsolation()) {
-      return;
-    }
+  it('builtins 代理完全只读，禁止篡改 any/bool 或写入自定义属性削弱审计逻辑', async () => {
+    const result = await runner.execute({
+      code: `import builtins
+def main():
+    blocked = {}
+    try:
+        builtins.any = lambda *a: False
+        blocked['any'] = False
+    except AttributeError:
+        blocked['any'] = True
+    try:
+        builtins.bool = lambda *a: False
+        blocked['bool'] = False
+    except AttributeError:
+        blocked['bool'] = True
+    try:
+        builtins.custom_attr = 1
+        blocked['custom_attr'] = False
+    except AttributeError:
+        blocked['custom_attr'] = True
+    try:
+        del builtins.any
+        blocked['del_any'] = False
+    except AttributeError:
+        blocked['del_any'] = True
 
+    write_blocked = False
+    try:
+        with open('/tmp/builtins-tamper-evil.txt', 'w') as f:
+            f.write('nope')
+    except Exception:
+        write_blocked = True
+
+    return {'blocked': blocked, 'write_blocked': write_blocked}`,
+      variables: {}
+    });
+
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    expect(result.data?.codeReturn).toEqual({
+      blocked: {
+        any: true,
+        bool: true,
+        custom_attr: true,
+        del_any: true
+      },
+      write_blocked: true
+    });
+  });
+
+  it('任务临时目录使用 128-bit 随机名称，防止同 UID 猜测兄弟任务目录', async () => {
     const result = await runner.execute({
       code: `def main():
     return {'tmp': task_tmpdir}`,
@@ -338,9 +381,145 @@ def main():
     });
 
     expect(result.success).toBe(true);
-    const tmpStat = statSync('/tmp/fastgpt-python-sandbox/tmp');
-    expect(tmpStat.uid).toBe(0);
-    expect(tmpStat.mode & 0o777).toBe(0o755);
+    expect(result.data?.codeReturn.tmp).toMatch(/task-[0-9a-f]{32}$/);
+  });
+
+  it('阻断 operator.attrgetter / methodcaller / _operator 反射逃逸并保留正常用法', async () => {
+    const result = await runner.execute({
+      code: `import operator
+def main():
+    blocked = {}
+    for label, fn in (
+        ('attrgetter_globals', lambda: operator.attrgetter('__globals__')(count_token)),
+        ('attrgetter_dotted', lambda: operator.attrgetter('a.__globals__')(count_token)),
+        ('methodcaller_subclasses', lambda: operator.methodcaller('__subclasses__')(object)),
+        ('raw_operator_import', lambda: __import__('_operator')),
+    ):
+        try:
+            fn()
+            blocked[label] = False
+        except Exception:
+            blocked[label] = True
+    return {
+        'blocked': blocked,
+        'itemgetter_ok': operator.itemgetter('k')({'k': 7}) == 7,
+        'safe_attrgetter_ok': operator.attrgetter('real')(3 + 4j) == 3.0,
+    }`,
+      variables: {}
+    });
+
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    expect(result.data?.codeReturn).toEqual({
+      blocked: {
+        attrgetter_globals: true,
+        attrgetter_dotted: true,
+        methodcaller_subclasses: true,
+        raw_operator_import: true
+      },
+      itemgetter_ok: true,
+      safe_attrgetter_ok: true
+    });
+  });
+
+  it.each([
+    'inspect',
+    'timeit',
+    'posix',
+    '_io',
+    'doctest',
+    'linecache',
+    'pdb',
+    'traceback',
+    'sysconfig'
+  ])('阻断高危标准库反射/执行模块 %s', async (moduleName) => {
+    const result = await runner.execute({
+      code: `def main():
+    try:
+        __import__(${JSON.stringify(moduleName)})
+        return {'blocked': False}
+    except Exception:
+        return {'blocked': True}`,
+      variables: {}
+    });
+
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    expect(result.data?.codeReturn.blocked).toBe(true);
+  });
+
+  it('阻断 traceback/generator 帧属性反射与 builtins._original 泄露', async () => {
+    const tbEscape = await runner.execute({
+      code: `def main():
+    try:
+        1 / 0
+    except Exception as e:
+        return {'g': list(e.__traceback__.tb_frame.f_back.f_globals.keys())}`,
+      variables: {}
+    });
+    expect(tbEscape.success).toBe(false);
+    expect(tbEscape.message).toMatch(/not allowed/i);
+
+    const genEscape = await runner.execute({
+      code: `def main():
+    g = (x for x in [1])
+    return {'f': str(g.gi_frame)}`,
+      variables: {}
+    });
+    expect(genEscape.success).toBe(false);
+    expect(genEscape.message).toMatch(/gi_frame|not allowed/i);
+
+    const builtinsEscape = await runner.execute({
+      code: `import builtins
+def main():
+    try:
+        _ = builtins._original
+        return {'leaked': True}
+    except AttributeError:
+        return {'leaked': False}`,
+      variables: {}
+    });
+    expect(builtinsEscape.success, JSON.stringify(builtinsEscape)).toBe(true);
+    expect(builtinsEscape.data?.codeReturn.leaked).toBe(false);
+  });
+
+  it('阻断 codecs.open 与 pandas.read_csv 越界读取宿主文件，保留 task_tmpdir 与编解码能力', async () => {
+    const result = await runner.execute({
+      code: `import codecs
+import pandas as pd
+def main():
+    allowed_path = task_tmpdir + '/safe.txt'
+    with open(allowed_path, 'w', encoding='utf-8') as f:
+        f.write('hello')
+    with codecs.open(allowed_path, 'r', encoding='utf-8') as f:
+        task_read = f.read()
+
+    codecs_blocked = False
+    try:
+        codecs.open('/etc/passwd', encoding='utf-8').read()
+    except Exception:
+        codecs_blocked = True
+
+    pandas_blocked = False
+    try:
+        pd.read_csv('/etc/passwd')
+    except Exception:
+        pandas_blocked = True
+
+    return {
+        'decode_ok': codecs.decode(b'Zm9v', 'base64').decode() == 'foo',
+        'task_read': task_read,
+        'codecs_blocked': codecs_blocked,
+        'pandas_blocked': pandas_blocked,
+    }`,
+      variables: {}
+    });
+
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    expect(result.data?.codeReturn).toEqual({
+      decode_ok: true,
+      task_read: 'hello',
+      codecs_blocked: true,
+      pandas_blocked: true
+    });
   });
 
   it('变量值包含 Python 代码不会被执行', async () => {

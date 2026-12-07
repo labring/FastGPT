@@ -23,12 +23,14 @@ export const resolveOutLinkBranding = ({
   };
 };
 
-/** 新记录始终由全局开关决定初值，不接受来源记录或客户端的品牌偏好。 */
+/** 新记录始终由全局开关与所属团队实时权益决定初值，不接受来源记录或客户端的品牌偏好；可关闭团队默认关闭。 */
 export const getNewOutLinkBrandConfig = ({
   enabled,
-  type
+  type,
+  canHideShareBrand = false
 }: {
   enabled: boolean;
   type: PublishChannelEnum;
+  canHideShareBrand?: boolean;
 }): OutLinkBrandConfigType =>
-  enabled && type === PublishChannelEnum.share ? { isShowBrand: true } : {};
+  enabled && type === PublishChannelEnum.share ? { isShowBrand: !canHideShareBrand } : {};

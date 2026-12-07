@@ -123,11 +123,15 @@ export const getSystemMigrationList = async (
 };
 
 /** 按需返回单个任务最近一次失败的数据，避免大数组进入高频列表轮询。 */
-export const getSystemMigrationFailedRecords = async (
-  migrationId: string,
-  stageKey: string,
-  migrations: readonly SystemMigration[] = systemMigrations
-): Promise<SystemMigrationFailedRecordsResponse> => {
+export const getSystemMigrationFailedRecords = async ({
+  migrationId,
+  stageKey,
+  migrations = systemMigrations
+}: {
+  migrationId: string;
+  stageKey: string;
+  migrations?: readonly SystemMigration[];
+}): Promise<SystemMigrationFailedRecordsResponse> => {
   const migration = migrations.find((migration) => migration.id === migrationId);
   if (!migration) {
     throw new UserError('System migration not found');

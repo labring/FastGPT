@@ -16,7 +16,7 @@ const target = vi.hoisted(() => {
 vi.unmock('@fastgpt/service/common/vectorDB/pg');
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
-  getS3DatasetSource: () => ({ deleteDatasetFilesByPrefix: vi.fn() })
+  getS3DatasetSource: () => ({})
 }));
 vi.mock('@fastgpt/service/common/vectorDB/constants', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -549,7 +549,9 @@ describeStorage('local PG FP16 dataset index with %s storage', (storage) => {
       return query;
     });
     try {
-      await datasetDeleteProcessor({ data: { teamId, datasetId: rootId } } as never);
+      await datasetDeleteProcessor({
+        data: { teamId, datasetId: rootId }
+      } as Parameters<typeof datasetDeleteProcessor>[0]);
       expect(
         (await pool.query('SELECT to_regclass($1) AS index', [`${target!.schema}.${name}`])).rows[0]
           .index

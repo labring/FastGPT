@@ -13,6 +13,8 @@ export type SecondaryNavigationTab<ValueType extends string> = {
   children?: SecondaryNavigationTab<ValueType>[];
   /** 在该菜单项下方渲染分隔线 */
   dividerAfter?: boolean;
+  /** 在该菜单项右侧渲染红点提示（仅 PC 侧栏） */
+  showDot?: boolean;
 };
 
 type SecondaryNavigationContainerProps<ValueType extends string> = {
@@ -69,6 +71,7 @@ const SecondaryNavigationContainer = <ValueType extends string>({
             flexDirection={'column'}
             h={'100%'}
             flex={'0 0 220px'}
+            borderLeft={'1px solid'}
             borderRight={'1px solid'}
             borderColor={'myGray.200'}
             bg={'white'}

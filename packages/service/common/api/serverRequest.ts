@@ -6,16 +6,16 @@ import { assertRelativePath } from '../security/network';
 
 const logger = getLogger(LogCategories.HTTP.ERROR);
 
-interface ConfigType {
+type ConfigType = {
   headers?: { [key: string]: string };
   hold?: boolean;
   timeout?: number;
-}
-interface ResponseDataType {
+};
+type ResponseDataType = {
   code: number;
   message: string;
   data: any;
-}
+};
 
 /**
  * 请求开始
@@ -78,7 +78,17 @@ instance.interceptors.request.use(requestStart, (err) => Promise.reject(err));
 /* 响应拦截 */
 instance.interceptors.response.use(responseSuccess, (err) => Promise.reject(err));
 
-export function request(url: string, data: any, config: ConfigType, method: Method): any {
+export function request({
+  url,
+  data = {},
+  config = {},
+  method
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+  method: Method;
+}): any {
   // serverRequest 仅用于访问本机 NextJS API,SSRF 拦截已被显式关闭。
   // 强制要求相对路径,防止调用方传入绝对 URL 覆盖 baseURL 形成 SSRF。
   try {
@@ -109,23 +119,51 @@ export function request(url: string, data: any, config: ConfigType, method: Meth
 
 /**
  * api请求方式
- * @param {String} url
- * @param {Any} params
- * @param {Object} config
- * @returns
  */
-export function GET<T = undefined>(url: string, params = {}, config: ConfigType = {}): Promise<T> {
-  return request(url, params, config, 'GET');
+export function GET<T = undefined>({
+  url,
+  params = {},
+  config = {}
+}: {
+  url: string;
+  params?: any;
+  config?: ConfigType;
+}): Promise<T> {
+  return request({ url, data: params, config, method: 'GET' });
 }
 
-export function POST<T = undefined>(url: string, data = {}, config: ConfigType = {}): Promise<T> {
-  return request(url, data, config, 'POST');
+export function POST<T = undefined>({
+  url,
+  data = {},
+  config = {}
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+}): Promise<T> {
+  return request({ url, data, config, method: 'POST' });
 }
 
-export function PUT<T = undefined>(url: string, data = {}, config: ConfigType = {}): Promise<T> {
-  return request(url, data, config, 'PUT');
+export function PUT<T = undefined>({
+  url,
+  data = {},
+  config = {}
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+}): Promise<T> {
+  return request({ url, data, config, method: 'PUT' });
 }
 
-export function DELETE<T = undefined>(url: string, data = {}, config: ConfigType = {}): Promise<T> {
-  return request(url, data, config, 'DELETE');
+export function DELETE<T = undefined>({
+  url,
+  data = {},
+  config = {}
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+}): Promise<T> {
+  return request({ url, data, config, method: 'DELETE' });
 }

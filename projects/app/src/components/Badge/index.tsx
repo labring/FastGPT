@@ -4,11 +4,13 @@ import { Box } from '@chakra-ui/react';
 const Badge = ({
   children,
   isDot = false,
+  dotSize = '5px',
   max = 99,
   count = 0
 }: {
   children: React.ReactNode;
   isDot?: boolean;
+  dotSize?: string;
   max?: number;
   count?: number;
 }) => {
@@ -18,7 +20,7 @@ const Badge = ({
       {count > 0 && (
         <Box position={'absolute'} right={0} top={0} transform={'translate(70%,-50%)'}>
           {isDot ? (
-            <Box w={'5px'} h={'5px'} bg={'red.600'} borderRadius={'20px'}></Box>
+            <Box w={dotSize} h={dotSize} bg={'red.600'} borderRadius={'full'}></Box>
           ) : (
             <Box
               color={'white'}

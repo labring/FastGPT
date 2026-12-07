@@ -15,6 +15,7 @@ FastGPT 是使用 pnpm workspaces 的 AI Agent 构建平台。开发环境按根
 
 ## 开发约定
 
+- **ESLint 即强制代码规范**：根目录 [eslint.config.mjs](./eslint.config.mjs) 中的规则与红线均为必须遵循的代码规范（能通过 ESLint 静态约束的红线直接沉淀在 ESLint，不在规范文档重复罗列）；禁止使用 `eslint-disable` 绕过红线，提交前必须通过 lint 检查。
 - 改代码或测试前先读[代码规范](./.agents/code/syntax.md)与[工程设计原则与质量把控](./.agents/code/design-principles.md)，核对调用方和已有[设计](./.agents/design/)。现有实现与规范冲突时优先按规范执行，因业务或兼容性需要例外时说明原因。
 - **控制颗粒度与编码前契约**：单次变更聚焦单一目标；跨层大型需求优先按「底层契约/DAL → 核心业务与迁移 → UI/SDK/文档」拆分提交，不混入无关修复。编码前先明确权威状态源与 DAL 边界、已发布版本存量与 `pro` 滚动兼容窗口，以及异步并发/取消/失败回滚闭环（见[状态闭环与安全边界](./.agents/code/syntax.md#状态闭环与安全边界)）。
 - 对导出函数、核心业务函数、hook 和复杂工具优先用 `/** ... */` 说明职责和输入输出。在计费、权限、并发、重试等容易误解的分支旁用中文解释原因。
@@ -31,7 +32,7 @@ FastGPT 是使用 pnpm workspaces 的 AI Agent 构建平台。开发环境按根
 
 ### 数据库与索引规范
 
-- **新建/迁移 DAL 集合与表**：MongoDB 集合统一使用 `@fastgpt/dal/db/mongo/collection` 的 `defineMongoCollection`（接收原生 `Schema` 与 `indexes`），OceanBase 表在 `oceanbase/table.ts` 声明行类型与原生 `CREATE TABLE IF NOT EXISTS ... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;` DDL；未迁出的存量旧 Schema 仍使用 `defineIndex`。禁止直接调用 `schema.index()` 或使用字段级 `index: true`、`unique: true` 隐式建索引。
+- **新建/迁移 DAL 集合与表**：MongoDB 集合统一使用 `@fastgpt/dal/db/mongo/collection` 的 `defineMongoCollection`（接收原生 `Schema` 与 `indexes`），OceanBase 表在 `oceanbase/table.ts` 声明行类型与原生 `CREATE TABLE IF NOT EXISTS ... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;` DDL；未迁出的存量旧 Schema 仍使用 `defineIndex`（隐式索引由 ESLint 拦截）。
 - **命名与零墓碑原则**：所有 OceanBase 托管索引与所有**新增** Mongo 索引统一命名为 `fg_<table_short>_<purpose>[_vN]`（<= 63 ASCII 字节）；存量未带前缀的 Mongo 索引原地冻结不强改名；严禁在 `schema.ts` 中新增 `deprecated: true` 永久墓碑。
 - **Expand-Contract 删除与属性变更**：启动期 Mongo 同步仅做异步只增补建，绝不自动删除索引；删除索引遵循两版本收缩（N 版移除声明与查询依赖，N+1 版在 `projects/app/src/migration/tasks/<version>/<YYYYMMDD>_cleanup_mongo_indexes/` 新增统一清理迁移任务，复用 `createMongoIndexCleanupMigration` / `dropManagedMongoIndexIfExists` 按名/键/选项精确清理并遵循 `MONGO_DEPRECATE_INDEX`），保留客户 DBA 自建与来源不明索引。详见[多库仓储架构](./.agents/design/common/dal/multi-db-repository-architecture.md)与[索引同步设计](./.agents/design/common/mongo-index-sync-strategy.md)。
 

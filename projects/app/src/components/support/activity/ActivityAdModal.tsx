@@ -1,9 +1,6 @@
 import React, { useCallback } from 'react';
-import { useDisclosure } from '@chakra-ui/react';
-import { useTranslation } from 'next-i18next';
-import { getActivityAd } from '@/web/common/system/api';
-import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import {
+  useDisclosure,
   Box,
   Flex,
   Button,
@@ -13,11 +10,20 @@ import {
   ModalContent,
   ModalCloseButton
 } from '@chakra-ui/react';
+import { useTranslation } from 'next-i18next';
+import { getActivityAd } from '@/web/common/system/api';
+import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useLocalStorageState } from 'ahooks';
 import { useRouter } from 'next/router';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { accountCancellationActiveStatuses } from '@fastgpt/global/support/user/account/cancellation/constants';
+import { z } from 'zod';
+
+const ClosedAdSchema = z.object({
+  timestamp: z.number(),
+  adId: z.string().optional()
+});
 
 const CLOSED_AD_KEY = 'logout-activity-ad';
 const CLOSED_AD_DURATION = 24 * 60 * 60 * 1000; // 24 hours
@@ -66,10 +72,9 @@ const ActivityAdModal = ({
           if (!closedData) return true;
 
           try {
-            const { timestamp, adId } = JSON.parse(closedData) as {
-              timestamp: number;
-              adId: string;
-            };
+            const parsed = ClosedAdSchema.safeParse(JSON.parse(closedData));
+            if (!parsed.success) return true;
+            const { timestamp, adId } = parsed.data;
             // 不同的广告 id，一定展示
             if (adId && res.id !== adId) return true;
             const now = Date.now();

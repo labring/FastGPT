@@ -4,11 +4,14 @@ import type {
   ChatCompletionMessageToolCall,
   StreamResponseType
 } from '@fastgpt/global/core/ai/llm/type';
-import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
+import {
+  ChatCompletionRequestMessageRoleEnum,
+  ModelScopeEnum,
+  ModelTypeEnum
+} from '@fastgpt/global/core/ai/constants';
 import { getErrText, UserConfigError } from '@fastgpt/global/common/error/utils';
 import { MODERATION_BLOCKED_ERROR_MESSAGE } from '@fastgpt/global/core/plugin/moderation/constants';
 import type { LLMModelConfigType, LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
-import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 
 // Mock dependencies
 vi.mock('@fastgpt/service/core/ai/config', async (importOriginal) => ({
@@ -23,15 +26,6 @@ vi.mock('@fastgpt/service/core/ai/llm/utils', () => ({
 
 vi.mock('@fastgpt/service/common/string/tiktoken/index', () => ({
   countGptMessagesTokens: vi.fn()
-}));
-
-vi.mock('@fastgpt/service/common/system/log', () => ({
-  addLog: {
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    debug: vi.fn()
-  }
 }));
 
 vi.mock('@fastgpt/service/core/ai/llm/promptCall', () => ({
@@ -186,12 +180,17 @@ async function* createAsyncGenerator<T>(items: T[]): AsyncGenerator<T, void, unk
 }
 
 // Helper to create mock stream response
-const createMockStreamResponse = (chunks: any[]): StreamResponseType => {
-  const generator = createAsyncGenerator(chunks);
-  return Object.assign(generator, {
-    controller: { abort: vi.fn() }
-  }) as unknown as StreamResponseType;
+const wrapMockStreamResponse = (
+  generator: AsyncGenerator<any, void, unknown>
+): StreamResponseType => {
+  const controller = new AbortController();
+  vi.spyOn(controller, 'abort');
+  const partial: Partial<StreamResponseType> = Object.assign(generator, { controller });
+  return partial as StreamResponseType;
 };
+
+const createMockStreamResponse = (chunks: any[]): StreamResponseType =>
+  wrapMockStreamResponse(createAsyncGenerator(chunks));
 
 describe('createLLMResponse', () => {
   beforeEach(() => {
@@ -1944,9 +1943,7 @@ describe('createLLMResponse', () => {
         throw new Error('Stream interrupted');
       })();
 
-      const mockStreamResponse = Object.assign(generator, {
-        controller: { abort: vi.fn() }
-      }) as unknown as StreamResponseType;
+      const mockStreamResponse = wrapMockStreamResponse(generator);
 
       const mockAI = {
         chat: {

@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MongoSystemInstanceConfig } from '../../../../common/system/systemInstanceConfig/schema';
 import { MongoSystemConfigs } from '../../../../common/system/config/schema';
 import { systemInstanceConfig } from '../../../../common/system/systemInstanceConfig/service';
 import {
@@ -8,6 +7,12 @@ import {
 } from '../../../../common/system/systemInstanceConfig/runtime';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
 import { mongoSessionRun } from '../../../../common/mongo/sessionRun';
+import {
+  countSystemInstanceConfigDocs,
+  findOneSystemInstanceConfigDoc,
+  getSystemInstanceConfigCollection,
+  seedSystemInstanceConfigDocs
+} from '@test/utils/systemInstanceConfigFixture';
 
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 
@@ -38,7 +43,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('SystemInstanceConfigManager', () => {
   it('keeps stored Pro data inactive in community mode and restores it when a Pro process loads the same scopes', async () => {
-    await MongoSystemInstanceConfig.create([
+    await seedSystemInstanceConfigDocs([
       { domain: 'proEnv', revision: 1, overrides: { teamMode: 'multi' } },
       {
         domain: 'commercial',
@@ -63,8 +68,8 @@ describe('SystemInstanceConfigManager', () => {
         }
       }
     ]);
-    // 模拟升级前存量库中残留已下架的 agentEngine='piAgent'（绕过新 Mongoose 写入校验写入原始脏字段）
-    await MongoSystemInstanceConfig.collection.updateOne(
+    // 模拟升级前存量库中残留已下架的 agentEngine='piAgent'（绕过新 schema 写入校验写入原始脏字段）
+    await getSystemInstanceConfigCollection().updateOne(
       { domain: 'feature' },
       { $set: { 'overrides.agentEngine': 'piAgent' } }
     );
@@ -118,7 +123,7 @@ describe('SystemInstanceConfigManager', () => {
       ],
       actor: { actor: 'admin' }
     });
-    const cleanedDoc = await MongoSystemInstanceConfig.findOne({ domain: 'feature' }).lean();
+    const cleanedDoc = await findOneSystemInstanceConfigDoc({ domain: 'feature' });
     expect(cleanedDoc?.overrides).not.toHaveProperty('agentEngine');
   });
   it('joins an outer write transaction without publishing uncommitted state', async () => {
@@ -134,12 +139,12 @@ describe('SystemInstanceConfigManager', () => {
         );
         expect(systemInstanceConfig.get()).toBe(previous);
         expect(
-          await MongoSystemInstanceConfig.countDocuments({ domain: 'site' }).session(session)
+          await getSystemInstanceConfigCollection().countDocuments({ domain: 'site' }, { session })
         ).toBe(1);
         throw new Error('rollback');
       })
     ).rejects.toThrow('rollback');
-    expect(await MongoSystemInstanceConfig.countDocuments({ domain: 'site' })).toBe(0);
+    expect(await countSystemInstanceConfigDocs({ domain: 'site' })).toBe(0);
     expect(systemInstanceConfig.get()).toBe(previous);
   });
   it('merges consecutive updates from the same outer transaction before publishing', async () => {
@@ -164,7 +169,7 @@ describe('SystemInstanceConfigManager', () => {
       );
       expect(systemInstanceConfig.get()).toBe(previous);
     });
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'site' });
     expect(doc).toMatchObject({ revision: 2, overrides: { name: 'first', description: 'second' } });
     expect(systemInstanceConfig.get()).toBe(previous);
     const current = await systemInstanceConfig.refresh();
@@ -176,7 +181,7 @@ describe('SystemInstanceConfigManager', () => {
       type: 'fastgpt',
       value: { feConfigs: { systemTitle: 'old' } }
     });
-    await MongoSystemInstanceConfig.create([
+    await seedSystemInstanceConfigDocs([
       { domain: 'site', revision: 1, overrides: { name: 'new' } },
       {
         domain: 'commercial',
@@ -204,23 +209,23 @@ describe('SystemInstanceConfigManager', () => {
     expect(config.performance.dataset.parseMaxProcess).toBe(10);
     expect(global.feConfigs.systemTitle).toBe('new');
     expect(legacyRead).not.toHaveBeenCalled();
-    expect(await MongoSystemInstanceConfig.countDocuments()).toBe(4);
+    expect(await countSystemInstanceConfigDocs()).toBe(4);
   });
 
   it('publishes invalid stored fields without throwing and accepts the administrator repair', async () => {
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'site',
       revision: 1,
       overrides: { name: 'valid' }
     });
     await systemInstanceConfig.refresh();
-    await MongoSystemInstanceConfig.collection.updateOne(
+    await getSystemInstanceConfigCollection().updateOne(
       { domain: 'site' },
       { $set: { 'overrides.name': 7 }, $inc: { revision: 1 } }
     );
     expect((await systemInstanceConfig.refresh()).site.name).toBe(7);
     expect(global.feConfigs.systemTitle).toBe(7);
-    await MongoSystemInstanceConfig.collection.updateOne(
+    await getSystemInstanceConfigCollection().updateOne(
       { domain: 'site' },
       { $set: { 'overrides.name': 'recovered' }, $inc: { revision: 1 } }
     );
@@ -228,7 +233,7 @@ describe('SystemInstanceConfigManager', () => {
   });
 
   it('drops invalid legacy license cache while preserving its source and other scopes', async () => {
-    await MongoSystemInstanceConfig.create([
+    await seedSystemInstanceConfigDocs([
       { domain: 'site', revision: 1, overrides: { name: 'available' } },
       {
         domain: 'license',
@@ -313,7 +318,7 @@ describe('SystemInstanceConfigManager', () => {
   });
 
   it('rejects a failed license source across refreshes without rejecting a newer activation', async () => {
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'license',
       revision: 1,
       overrides: { license: 'old', data: license }
@@ -322,14 +327,14 @@ describe('SystemInstanceConfigManager', () => {
     systemInstanceConfig.invalidateLicense('old');
     expect(systemInstanceConfig.get().license.data).toBeUndefined();
     expect((await systemInstanceConfig.refresh()).license.data).toBeUndefined();
-    await MongoSystemInstanceConfig.updateOne(
+    await getSystemInstanceConfigCollection().updateOne(
       { domain: 'license' },
       { $set: { 'overrides.license': 'new' }, $inc: { revision: 1 } }
     );
     expect((await systemInstanceConfig.refresh()).license.data).toEqual(license);
     systemInstanceConfig.invalidateLicense('incoming');
     expect(systemInstanceConfig.get().license.data).toEqual(license);
-    await MongoSystemInstanceConfig.updateOne(
+    await getSystemInstanceConfigCollection().updateOne(
       { domain: 'license' },
       { $set: { 'overrides.license': 'incoming' }, $inc: { revision: 1 } }
     );

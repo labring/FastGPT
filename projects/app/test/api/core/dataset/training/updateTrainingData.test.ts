@@ -14,7 +14,7 @@ import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
-import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
+import { countTeamAuditDocs, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getFakeUsers, getUser } from '@test/datas/users';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { Call } from '@test/utils/request';
@@ -162,7 +162,7 @@ describe('updateTrainingData', () => {
     await vi.waitFor(
       async () => {
         expect(
-          await MongoTeamAudit.countDocuments({
+          await countTeamAuditDocs({
             teamId: root.teamId,
             event: 'dataset.training.retry'
           })
@@ -185,10 +185,10 @@ describe('updateTrainingData', () => {
     // 单条重试单独一条事件，且带上所属集合，便于定位到分块所在集合。
     await vi.waitFor(
       async () => {
-        const logs = await MongoTeamAudit.find({
+        const logs = await findTeamAuditDocs({
           teamId: root.teamId,
           event: 'dataset.training.task.retry'
-        }).lean();
+        });
         expect(logs).toHaveLength(1);
         expect(logs[0].resources).toEqual([
           {

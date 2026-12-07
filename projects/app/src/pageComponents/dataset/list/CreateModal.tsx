@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import ComplianceTip from '@/components/common/ComplianceTip/index';
 import AIModelSelector from '@/components/Select/AIModelSelector';
 import { getUploadAvatarPresignedUrl } from '@/web/common/file/api';
@@ -19,7 +19,6 @@ import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useTranslation } from 'next-i18next';
 import { useRouter } from 'next/router';
-import { useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import ApiDatasetForm from '../ApiDatasetForm';
 

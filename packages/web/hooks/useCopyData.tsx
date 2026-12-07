@@ -1,8 +1,7 @@
 import { useTranslation } from 'next-i18next';
 import { useToast } from './useToast';
-import { useCallback } from 'react';
+import React, { useCallback } from 'react';
 import MyModal from '../components/common/MyModal';
-import React from 'react';
 import { Box, ModalBody } from '@chakra-ui/react';
 import Tag from '../components/common/Tag';
 import { useCommonStore } from '../store/useCommonStore';

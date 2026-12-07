@@ -1,7 +1,11 @@
 import { setTestProLicense } from '../../../utils/instanceConfig';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
-import { TrackModel } from '@fastgpt/service/common/middle/tracks/schema';
+import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TrackRepoToken } from '@fastgpt/dal/db/repos/track/repo';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import {
   countTrackTimer,
   trackTimerProcess
@@ -11,10 +15,25 @@ import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 
 vi.unmock('@fastgpt/service/common/middle/tracks/utils');
 
+const TRACKS_COLLECTION_NAME = 'tracks';
+const tracksCollection = () => {
+  const db = connectionMongo.connection.db;
+  if (!db) {
+    throw new Error('MongoDB connection is not ready');
+  }
+  return db.collection(TRACKS_COLLECTION_NAME);
+};
+
 describe('Workflow Builder track persistence', () => {
   beforeAll(async () => {
-    await TrackModel.createIndexes();
+    const trackCollection = coreMongoCollections.find((col) => col.name === TRACKS_COLLECTION_NAME);
+    expect(trackCollection).toBeDefined();
+    await syncMongoCollectionIndexes({
+      client: connectionMongo,
+      collections: [trackCollection!]
+    });
   });
+
   beforeEach(() => {
     setTestProLicense(true);
     global.countTrackQueue = new Map();
@@ -30,10 +49,11 @@ describe('Workflow Builder track persistence', () => {
     pushTrack.workflowBuilderClick();
     await countTrackTimer();
 
-    const records = await TrackModel.find({ event: TrackEnum.workflowBuilderClick })
+    const records = await tracksCollection()
+      .find({ event: TrackEnum.workflowBuilderClick })
       .sort({ createTime: 1 })
-      .lean();
-    expect(records.map(({ _id, __v, ...record }) => record)).toEqual([
+      .toArray();
+    expect(records.map(({ _id, ...record }) => record)).toEqual([
       {
         event: TrackEnum.workflowBuilderClick,
         createTime: new Date('2026-10-27T10:00:00Z'),
@@ -54,8 +74,8 @@ describe('Workflow Builder track persistence', () => {
     const second = countTrackTimer();
     await Promise.all([first, second]);
 
-    expect(await TrackModel.countDocuments()).toBe(1);
-    expect(await TrackModel.findOne().lean()).toMatchObject({ data: { count: 2 } });
+    expect(await tracksCollection().countDocuments()).toBe(1);
+    expect(await tracksCollection().findOne()).toMatchObject({ data: { count: 2 } });
   });
 
   it('keeps chain events separate and only stores the five business fields', async () => {
@@ -68,10 +88,10 @@ describe('Workflow Builder track persistence', () => {
       reason: 'private error'
     };
     await Promise.all([pushTrack.workflowBuilder(input), pushTrack.workflowBuilder(input)]);
-    const records = await TrackModel.find().lean();
+    const records = await tracksCollection().find().toArray();
 
     expect(records).toHaveLength(2);
-    for (const { _id, __v, createTime, ...record } of records) {
+    for (const { _id, createTime, ...record } of records) {
       expect(record).toEqual({
         teamId: input.teamId,
         tmbId: input.tmbId,
@@ -88,12 +108,12 @@ describe('Workflow Builder track persistence', () => {
       pushTrack.teamChatQPM({ teamId: 'team-1' });
     }
     await countTrackTimer();
-    expect(await TrackModel.countDocuments()).toBe(2);
-    expect(await TrackModel.findOne({ event: TrackEnum.datasetSearch }).lean()).toMatchObject({
+    expect(await tracksCollection().countDocuments()).toBe(2);
+    expect(await tracksCollection().findOne({ event: TrackEnum.datasetSearch })).toMatchObject({
       teamId: 'team-1',
       data: { datasetId: 'dataset-1', count: 2 }
     });
-    expect(await TrackModel.findOne({ event: TrackEnum.teamChatQPM }).lean()).toMatchObject({
+    expect(await tracksCollection().findOne({ event: TrackEnum.teamChatQPM })).toMatchObject({
       teamId: 'team-1',
       data: { requestCount: 2 }
     });
@@ -101,6 +121,10 @@ describe('Workflow Builder track persistence', () => {
 });
 
 describe('trackTimerProcess fixed interval', () => {
+  beforeAll(async () => {
+    await injectRepo(TrackRepoToken).flushCountBatch({ items: [] });
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
@@ -111,7 +135,10 @@ describe('trackTimerProcess fixed interval', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     setTestProLicense(true);
     global.countTrackQueue = new Map();
-    const bulkWrite = vi.spyOn(TrackModel, 'bulkWrite').mockResolvedValue({} as any);
+    const tracksModel = connectionMongo.models[TRACKS_COLLECTION_NAME];
+    expect(tracksModel).toBeDefined();
+    const emptyBulkResult = await tracksModel.bulkWrite([]);
+    const bulkWrite = vi.spyOn(tracksModel, 'bulkWrite').mockResolvedValue(emptyBulkResult);
     const stop = new Error('stop tracking loop');
     const originalDelay = systemUtils.delay;
     let waits = 0;

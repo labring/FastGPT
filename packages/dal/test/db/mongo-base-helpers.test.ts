@@ -4,25 +4,35 @@ import z from 'zod';
 import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import {
   DbConfigurationError,
+  DbRecordCorruptedError,
+  DbTransactionConflictError,
   DbUniqueConflictError,
   isDbUniqueConflictError,
   withUniqueConflict
 } from '@fastgpt/dal/db/errors';
 import {
+  extractCollidingBulkIndices,
+  isPureMongoDuplicateKeyBulkError
+} from '@fastgpt/dal/db/mongo/errors';
+import { MongoRepositoryBase } from '@fastgpt/dal/db/mongo/base';
+import {
   applyKeysetCursor,
   MAX_MONGO_INSERT_CHUNK_SIZE,
-  MongoRepositoryBase,
   type MongoUpsertUniqueKey
-} from '@fastgpt/dal/db/mongo/base';
+} from '@fastgpt/dal/db/mongo/query';
 import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
-import { PersistedDateSchema } from '@fastgpt/dal/db/parse';
+import {
+  dedupeNonEmptyStrings,
+  PersistedDateSchema,
+  resolveEntityIdScope
+} from '@fastgpt/dal/db/parse';
 import { DbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   createMongoTestHarness,
   inspectMongoExplainResult,
   type MongoTestHarness
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 
@@ -102,6 +112,7 @@ class HelperDemoMongoRepo extends MongoRepositoryBase<
   public insertManyChunked({
     items,
     chunkSize,
+    readSchema,
     tx
   }: {
     items: ReadonlyArray<{
@@ -113,6 +124,7 @@ class HelperDemoMongoRepo extends MongoRepositoryBase<
       createTime: Date;
     }>;
     chunkSize?: number;
+    readSchema?: z.ZodTypeAny;
     tx?: DbSession;
   }) {
     const docs = items.map((item) => ({
@@ -127,8 +139,237 @@ class HelperDemoMongoRepo extends MongoRepositoryBase<
     return this.insertChunked({
       docs,
       ...(chunkSize !== undefined ? { chunkSize } : {}),
+      ...(readSchema !== undefined ? { readSchema } : {}),
       tx
     });
+  }
+
+  public async insertManyChunkedCount({
+    items,
+    chunkSize,
+    tx
+  }: {
+    items: ReadonlyArray<{
+      _id?: string;
+      teamId: string;
+      code: string;
+      label?: string;
+      createTime: Date;
+    }>;
+    chunkSize?: number;
+    tx?: DbSession;
+  }) {
+    const txOpts = this.txOpts(tx);
+    const docs = items.map((item) => ({
+      _id: this.oid(item._id ?? createEntityId()),
+      teamId: this.oid(item.teamId),
+      code: item.code,
+      ...(item.label !== undefined ? { label: item.label } : {}),
+      createTime: item.createTime
+    }));
+
+    return this.insertChunkedCount({
+      docs,
+      ...(chunkSize !== undefined ? { chunkSize } : {}),
+      txOpts
+    });
+  }
+
+  public async bulkUpsertByTeamAndCode({
+    items,
+    maxNonTxAttempts,
+    tx
+  }: {
+    items: ReadonlyArray<{
+      teamId: string;
+      code: string;
+      label: string;
+      createTime: Date;
+    }>;
+    maxNonTxAttempts?: number;
+    tx?: DbSession;
+  }) {
+    const txOpts = this.txOpts(tx);
+    return this.bulkUpsertChunked({
+      uniqueKeyFields: ['teamId', 'code'],
+      operations: items.map((item) => ({
+        filter: { teamId: this.oid(item.teamId), code: item.code },
+        update: {
+          $set: { label: item.label },
+          $setOnInsert: {
+            _id: this.oid(createEntityId()),
+            teamId: this.oid(item.teamId),
+            code: item.code,
+            createTime: item.createTime
+          }
+        }
+      })),
+      ...(maxNonTxAttempts !== undefined ? { maxNonTxAttempts } : {}),
+      txOpts
+    });
+  }
+
+  public bulkUpsertCollidingOnly({
+    items,
+    retryableCodePrefix,
+    uniqueConflictConstraint,
+    maxNonTxAttempts,
+    tx
+  }: {
+    items: ReadonlyArray<{
+      _id?: string;
+      teamId: string;
+      code: string;
+      label: string;
+      createTime: Date;
+    }>;
+    retryableCodePrefix?: string;
+    uniqueConflictConstraint?: string;
+    maxNonTxAttempts?: number;
+    tx?: DbSession;
+  }) {
+    const txOpts = this.txOpts(tx);
+    return this.bulkUpsertChunked({
+      uniqueKeyFields: ['teamId', 'code'],
+      retryMode: 'collidingOnly',
+      ...(retryableCodePrefix !== undefined
+        ? {
+            canRetryOperation: (op) =>
+              typeof op.filter.code === 'string' && op.filter.code.startsWith(retryableCodePrefix)
+          }
+        : {}),
+      ...(uniqueConflictConstraint !== undefined ? { uniqueConflictConstraint } : {}),
+      operations: items.map((item) => ({
+        filter: { teamId: this.oid(item.teamId), code: item.code },
+        update: {
+          $set: { label: item.label },
+          $setOnInsert: {
+            _id: this.oid(item._id ?? createEntityId()),
+            teamId: this.oid(item.teamId),
+            code: item.code,
+            createTime: item.createTime
+          }
+        }
+      })),
+      ...(maxNonTxAttempts !== undefined ? { maxNonTxAttempts } : {}),
+      txOpts
+    });
+  }
+
+  public findPageWithDiskUse({
+    teamId,
+    offset,
+    limit,
+    allowDiskUse,
+    tx
+  }: {
+    teamId: string;
+    offset?: number;
+    limit?: number;
+    allowDiskUse?: boolean;
+    tx?: DbSession;
+  }) {
+    const readOpts = this.readOpts({ tx });
+    return this.findOffsetPage({
+      filter: { teamId: this.oid(teamId) },
+      projection: HELPER_DEMO_PROJECTION,
+      sort: { createTime: -1, _id: -1 },
+      offset,
+      limit,
+      defaultLimit: 10,
+      maxLimit: 50,
+      allowDiskUse,
+      readOpts
+    });
+  }
+
+  public findByCodesInChunks({
+    teamId,
+    codes,
+    chunkSize,
+    tx
+  }: {
+    teamId: string;
+    codes: readonly string[];
+    chunkSize?: number;
+    tx?: DbSession;
+  }) {
+    const readOpts = this.readOpts({ tx });
+    return this.findManyByInChunks({
+      values: codes,
+      chunkSize,
+      buildFilter: (codeFilter) => ({
+        teamId: this.oid(teamId),
+        code: codeFilter
+      }),
+      projection: HELPER_DEMO_PROJECTION,
+      readOpts
+    });
+  }
+
+  public listAllByCursor({
+    batchSize,
+    tx
+  }: {
+    batchSize?: number;
+    tx?: DbSession;
+  } = {}) {
+    const readOpts = this.readOpts({ tx });
+    return this.findAllByIdCursor({
+      projection: HELPER_DEMO_PROJECTION,
+      batchSize,
+      defaultBatchSize: 2,
+      maxBatchSize: 10,
+      readOpts
+    });
+  }
+
+  public findKeysetDemoPage({
+    teamId,
+    limit,
+    overrideLabel,
+    tx
+  }: {
+    teamId: string;
+    limit?: number;
+    overrideLabel?: string;
+    tx?: DbSession;
+  }) {
+    const readOpts = this.readOpts({ tx });
+    return this.findKeysetPage({
+      filter: { teamId: this.oid(teamId) },
+      projection: HELPER_DEMO_PROJECTION,
+      sort: { _id: 1 },
+      limit,
+      defaultLimit: 10,
+      maxLimit: 50,
+      cursorSchema: z.object({ _id: EntityIdSchema }).transform((doc) => doc._id),
+      ...(overrideLabel !== undefined
+        ? {
+            transformRaw: (raw) => ({ ...raw, label: overrideLabel })
+          }
+        : {}),
+      readOpts
+    });
+  }
+
+  public readServerTime() {
+    return this.getServerTime();
+  }
+
+  public exposeReadOpts(params?: {
+    tx?: DbSession;
+    useReadReplica?: boolean;
+    forcePrimary?: boolean;
+  }) {
+    return this.readOpts(params);
+  }
+
+  public exposeIsPureBulkUniqueConflictOnFields(params: {
+    error: unknown;
+    fields: readonly string[];
+  }) {
+    return this.isPureBulkUniqueConflictOnFields(params);
   }
 
   public upsertByTeamAndCode({
@@ -1230,7 +1471,7 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
     }
   });
 
-  it('fails closed on closed DbRuntime in both insertChunked and upsertRow before any DB call', async () => {
+  it('fails closed on closed DbRuntime in insertChunked, insertChunkedCount, bulkUpsertChunked, upsertRow and getServerTime before any DB call', async () => {
     const isolatedRuntime = new DbRuntime({
       dialect: 'mongo',
       mainWriteUrl: 'mongodb://127.0.0.1:27017/closed-helper-test',
@@ -1241,12 +1482,24 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
 
     const model = boundRepo.exposeModel();
     const insertSpy = vi.spyOn(model, 'insertMany');
+    const colInsertSpy = vi.spyOn(model.collection, 'insertMany');
+    const bulkSpy = vi.spyOn(model, 'bulkWrite');
     const upsertSpy = vi.spyOn(model.collection, 'findOneAndUpdate');
     const teamId = createEntityId();
     const now = new Date('2026-12-01T08:00:00.000Z');
     await expect(
       boundRepo.insertManyChunked({
         items: [{ teamId, code: 'closed-insert', createTime: now }]
+      })
+    ).rejects.toThrow(DbConfigurationError);
+    await expect(
+      boundRepo.insertManyChunkedCount({
+        items: [{ teamId, code: 'closed-insert-void', createTime: now }]
+      })
+    ).rejects.toThrow(DbConfigurationError);
+    await expect(
+      boundRepo.bulkUpsertByTeamAndCode({
+        items: [{ teamId, code: 'closed-bulk-upsert', label: 'v1', createTime: now }]
       })
     ).rejects.toThrow(DbConfigurationError);
     await expect(
@@ -1257,7 +1510,604 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
         createTime: now
       })
     ).rejects.toThrow(DbConfigurationError);
+    expect(() => boundRepo.readServerTime()).toThrow(DbConfigurationError);
     expect(insertSpy).not.toHaveBeenCalled();
+    expect(colInsertSpy).not.toHaveBeenCalled();
+    expect(bulkSpy).not.toHaveBeenCalled();
     expect(upsertSpy).not.toHaveBeenCalled();
+  });
+
+  it('insertChunked fails fast via parseRow, insertChunkedCount inserts zero-hydration batches, and bulkUpsertChunked handles non-tx retry vs active-tx conflict', async () => {
+    const teamId = createEntityId();
+    const now = new Date('2026-12-01T08:00:00.000Z');
+    const model = repo.exposeModel();
+
+    // 1. insertChunked 写后走 Fail-Fast parseRow（不静默吞掉损坏行）
+    const strictReadSchema = HelperDemoReadSchema.extend({
+      label: z.string().min(1)
+    });
+    await expect(
+      repo.insertManyChunked({
+        items: [{ teamId, code: 'missing-label', createTime: now }],
+        readSchema: strictReadSchema
+      })
+    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+    // 2. insertChunkedCount 无水合快速分片写入 + 事务回滚原子性
+    expect(await repo.insertManyChunkedCount({ items: [] })).toBe(0);
+    const insertedCount = await repo.insertManyChunkedCount({
+      items: Array.from({ length: 5 }, (_, i) => ({
+        teamId,
+        code: `void-${i}`,
+        label: `L-${i}`,
+        createTime: now
+      })),
+      chunkSize: 2
+    });
+    expect(insertedCount).toBe(5);
+    expect(await model.countDocuments({ teamId: new Types.ObjectId(teamId), code: /^void-/ })).toBe(
+      5
+    );
+
+    // 3. bulkUpsertChunked 非事务目标键 E11000 有限次收敛重试 + 活跃事务转 DbTransactionConflictError + 非目标键转 DbUniqueConflictError
+    const targetDupError = {
+      code: 11000,
+      writeErrors: [{ err: { code: 11000, keyPattern: { teamId: 1, code: 1 } } }]
+    };
+    const bulkSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(targetDupError);
+    try {
+      await repo.bulkUpsertByTeamAndCode({
+        items: [{ teamId, code: 'bulk-retry-ok', label: 'v1', createTime: now }]
+      });
+      expect(bulkSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      bulkSpy.mockRestore();
+    }
+
+    const txBulkSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValue(targetDupError);
+    try {
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            await repo.bulkUpsertByTeamAndCode({
+              items: [{ teamId, code: 'bulk-tx-conflict', label: 'v1', createTime: now }],
+              tx
+            });
+          },
+          { maxConflictRetries: 0 }
+        )
+      ).rejects.toBeInstanceOf(DbTransactionConflictError);
+    } finally {
+      txBulkSpy.mockRestore();
+    }
+
+    const otherIndexDupError = {
+      code: 11000,
+      writeErrors: [{ err: { code: 11000, keyPattern: { _id: 1 } } }]
+    };
+    const otherSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(otherIndexDupError);
+    try {
+      await expect(
+        repo.bulkUpsertByTeamAndCode({
+          items: [{ teamId, code: 'bulk-secondary-dup', label: 'v1', createTime: now }]
+        })
+      ).rejects.toBeInstanceOf(DbUniqueConflictError);
+    } finally {
+      otherSpy.mockRestore();
+    }
+
+    // 4. readOpts({ forcePrimary: true }) 在非事务非从库路径附带 primary
+    expect(repo.exposeReadOpts({ forcePrimary: true })).toEqual({ readPreference: 'primary' });
+    expect(repo.exposeReadOpts({ useReadReplica: true, forcePrimary: true })).toEqual({
+      readPreference: 'secondaryPreferred'
+    });
+  });
+
+  it('rejects real unordered bulkWrite mixed E11000 + CastError while matching real 2-level cause-wrapped and quote-containing target duplicates', async () => {
+    const teamId = createEntityId();
+    const teamOid = new Types.ObjectId(teamId);
+    const now = new Date('2026-12-01T08:00:00.000Z');
+    const model = repo.exposeModel();
+
+    const quoteCode = 'How many cm in 12"?';
+    const existingId = new Types.ObjectId(createEntityId());
+    await model.create({
+      _id: existingId,
+      teamId: teamOid,
+      code: quoteCode,
+      label: 'seed',
+      createTime: now
+    });
+
+    // 1. 真实无序 bulkWrite 同时命中 E11000 与非法 ObjectId 转换失败（error.mongoose.validationErrors 非空且顶层无 results）
+    let mixedBulkError: unknown;
+    try {
+      await Reflect.apply(model.bulkWrite, model, [
+        [
+          {
+            insertOne: {
+              document: {
+                _id: new Types.ObjectId(createEntityId()),
+                teamId: teamOid,
+                code: quoteCode,
+                label: 'dup-entry',
+                createTime: now
+              }
+            }
+          },
+          {
+            insertOne: {
+              document: {
+                _id: new Types.ObjectId(createEntityId()),
+                teamId: 'not-a-valid-objectid',
+                code: 'bad-oid',
+                label: 'bad-cast',
+                createTime: now
+              }
+            }
+          }
+        ],
+        { ordered: false }
+      ]);
+    } catch (error) {
+      mixedBulkError = error;
+    }
+    expect(mixedBulkError).toBeDefined();
+    expect(isPureMongoDuplicateKeyBulkError(mixedBulkError)).toBe(false);
+    expect(
+      repo.exposeIsPureBulkUniqueConflictOnFields({
+        error: mixedBulkError,
+        fields: ['teamId', 'code']
+      })
+    ).toBe(false);
+
+    // 2. 真实纯目标键重复（含未转义双引号）与两层 Error.cause 包装均精准返回 true
+    let pureTargetDupError: unknown;
+    try {
+      await model.bulkWrite(
+        [
+          {
+            insertOne: {
+              document: {
+                _id: new Types.ObjectId(createEntityId()),
+                teamId: teamOid,
+                code: quoteCode,
+                label: 'pure-dup',
+                createTime: now
+              }
+            }
+          }
+        ],
+        { ordered: false }
+      );
+    } catch (error) {
+      pureTargetDupError = error;
+    }
+    expect(pureTargetDupError).toBeDefined();
+    expect(isPureMongoDuplicateKeyBulkError(pureTargetDupError)).toBe(true);
+    expect(
+      repo.exposeIsPureBulkUniqueConflictOnFields({
+        error: pureTargetDupError,
+        fields: ['teamId', 'code']
+      })
+    ).toBe(true);
+
+    const wrappedTwoLevels = new Error('outer', {
+      cause: new Error('middle', { cause: pureTargetDupError })
+    });
+    expect(isPureMongoDuplicateKeyBulkError(wrappedTwoLevels)).toBe(true);
+    expect(
+      repo.exposeIsPureBulkUniqueConflictOnFields({
+        error: wrappedTwoLevels,
+        fields: ['teamId', 'code']
+      })
+    ).toBe(true);
+
+    // 3. 真实 `_id_` 重复（即使文本伪造 `index: fg_demo_helper_team_code dup key:`）仍精准排除
+    let idDupError: unknown;
+    try {
+      await model.bulkWrite(
+        [
+          {
+            insertOne: {
+              document: {
+                _id: existingId,
+                teamId: teamOid,
+                code: 'index: fg_demo_helper_team_code dup key: {}',
+                label: 'forged',
+                createTime: now
+              }
+            }
+          }
+        ],
+        { ordered: false }
+      );
+    } catch (error) {
+      idDupError = error;
+    }
+    expect(idDupError).toBeDefined();
+    expect(isPureMongoDuplicateKeyBulkError(idDupError)).toBe(true);
+    expect(
+      repo.exposeIsPureBulkUniqueConflictOnFields({
+        error: idDupError,
+        fields: ['teamId', 'code']
+      })
+    ).toBe(false);
+
+    // 4. 缺失索引元信息时严格 fail-closed 返回 false
+    expect(
+      repo.exposeIsPureBulkUniqueConflictOnFields({
+        error: {
+          code: 11000,
+          writeErrors: [{ err: { code: 11000, errmsg: 'E11000 duplicate key error' } }]
+        },
+        fields: ['teamId', 'code']
+      })
+    ).toBe(false);
+  });
+
+  it('supports findOffsetPage(allowDiskUse), findManyByInChunks, findAllByIdCursor, and findKeysetPage', async () => {
+    const teamId = createEntityId();
+    const otherTeamId = createEntityId();
+    const baseTime = new Date('2026-06-01T00:00:00.000Z');
+
+    await repo.insertManyChunked({
+      items: [
+        { teamId, code: 'c1', label: 'l1', createTime: new Date(baseTime.getTime() + 1000) },
+        { teamId, code: 'c2', label: 'l2', createTime: new Date(baseTime.getTime() + 2000) },
+        { teamId, code: 'c3', label: 'l3', createTime: new Date(baseTime.getTime() + 3000) },
+        { teamId, code: 'c4', label: 'l4', createTime: new Date(baseTime.getTime() + 4000) },
+        { teamId: otherTeamId, code: 'other', label: 'other', createTime: baseTime }
+      ]
+    });
+
+    // 1. findOffsetPage with allowDiskUse
+    const page = await repo.findPageWithDiskUse({
+      teamId,
+      offset: 1,
+      limit: 2,
+      allowDiskUse: true
+    });
+    expect(page.total).toBe(4);
+    expect(page.list.map((row) => row.code)).toEqual(['c3', 'c2']);
+
+    // 2. findManyByInChunks (empty early return + multi-chunk + single-element equality)
+    expect(await repo.findByCodesInChunks({ teamId, codes: [] })).toEqual([]);
+    const chunked = await repo.findByCodesInChunks({
+      teamId,
+      codes: ['c1', 'c2', 'c3', 'c4'],
+      chunkSize: 2
+    });
+    expect(chunked.map((row) => row.code).sort()).toEqual(['c1', 'c2', 'c3', 'c4']);
+
+    // 2b. findManyByInChunks handles >150k rows per chunk without spread stack overflow
+    // 保留真实 Mongoose Query 契约，仅替换终端 exec() 返回值，确保 .lean() / .lean().exec() 均有效且无类型强转。
+    const model = repo.exposeModel();
+    const bigRowCount = 160_000;
+    const sampleHydratedDoc = new model({
+      _id: new Types.ObjectId(),
+      teamId: new Types.ObjectId(teamId),
+      code: 'bulk-row',
+      createTime: baseTime
+    });
+    const bigDocs = Array.from({ length: bigRowCount }, () => sampleHydratedDoc);
+    const originalFind = model.find.bind(model);
+    const findSpy = vi.spyOn(model, 'find').mockImplementationOnce((...args) => {
+      const query = originalFind(...args);
+      vi.spyOn(query, 'exec').mockResolvedValueOnce(bigDocs);
+      return query;
+    });
+    try {
+      const parsedBig = await repo.findByCodesInChunks({
+        teamId,
+        codes: ['bulk-row']
+      });
+      expect(parsedBig).toHaveLength(bigRowCount);
+    } finally {
+      findSpy.mockRestore();
+    }
+
+    // 3. findAllByIdCursor (multi-batch _id > lastId unconditional full-table cursor)
+    const allDocs = await repo.listAllByCursor({ batchSize: 2 });
+    expect(allDocs).toHaveLength(5);
+
+    // 4. findKeysetPage (raw tail cursor preserved even when tail doc is skipped by Warn&Skip + transformRaw)
+    const corruptedTailId = createEntityId();
+    await harness.insertRawRow({
+      collection: helperDemoCollection.name,
+      doc: {
+        _id: new Types.ObjectId(corruptedTailId),
+        teamId: new Types.ObjectId(teamId),
+        code: 'c5-corrupted',
+        createTime: 'not-a-valid-date'
+      }
+    });
+    const extraId = createEntityId();
+    await harness.insertRawRow({
+      collection: helperDemoCollection.name,
+      doc: {
+        _id: new Types.ObjectId(extraId),
+        teamId: new Types.ObjectId(teamId),
+        code: 'c6-valid',
+        createTime: new Date(baseTime.getTime() + 6000)
+      }
+    });
+
+    const keysetPage = await repo.findKeysetDemoPage({
+      teamId,
+      limit: 5,
+      overrideLabel: 'transformed'
+    });
+    expect(keysetPage.items).toHaveLength(4);
+    expect(keysetPage.items.every((item) => item.label === 'transformed')).toBe(true);
+    expect(keysetPage.nextCursor).toBe(corruptedTailId);
+  });
+
+  it('supports bulkUpsertChunked collidingOnly mode: retries only colliding indices and preserves uniqueConflictConstraint', async () => {
+    const teamId = createEntityId();
+    const createTime = new Date('2026-06-02T00:00:00.000Z');
+    const items = [
+      { teamId, code: 'ok-1', label: 'v1', createTime },
+      { teamId, code: 'retry-2', label: 'v2', createTime }
+    ];
+
+    const model = repo.exposeModel();
+    const originalBulkWrite = model.bulkWrite.bind(model);
+    const seenBatchLengths: number[] = [];
+    let attempt = 0;
+
+    vi.spyOn(model, 'bulkWrite').mockImplementation((async (ops, options) => {
+      seenBatchLengths.push(ops.length);
+      attempt += 1;
+      if (attempt === 1) {
+        throw {
+          code: 11000,
+          writeErrors: [
+            {
+              index: 1,
+              code: 11000,
+              errmsg:
+                'E11000 duplicate key error collection: test.demo index: fg_demo_helper_team_code dup key: { teamId: 1, code: "retry-2" }'
+            }
+          ]
+        };
+      }
+      return originalBulkWrite(ops, options);
+    }) as typeof model.bulkWrite);
+
+    await repo.bulkUpsertCollidingOnly({
+      items,
+      retryableCodePrefix: 'retry-',
+      uniqueConflictConstraint: 'demo_custom_constraint'
+    });
+    expect(seenBatchLengths).toEqual([2, 1]);
+
+    // Non-retryable colliding op must fail immediately with DbUniqueConflictError + custom constraint
+    vi.restoreAllMocks();
+    vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce({
+      code: 11000,
+      writeErrors: [
+        {
+          index: 0,
+          code: 11000,
+          errmsg:
+            'E11000 duplicate key error collection: test.demo index: fg_demo_helper_team_code dup key: { teamId: 1, code: "ok-1" }'
+        }
+      ]
+    });
+
+    await expect(
+      repo.bulkUpsertCollidingOnly({
+        items,
+        retryableCodePrefix: 'retry-',
+        uniqueConflictConstraint: 'demo_custom_constraint'
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof DbUniqueConflictError && err.constraint === 'demo_custom_constraint'
+    );
+
+    // Real MongoDB non-target unique index collision (_id_ instead of business key teamId+code):
+    // must throw DbUniqueConflictError WITHOUT mislabeling constraint as the target business constraint.
+    vi.restoreAllMocks();
+    const existingId = createEntityId();
+    await repo.insertManyChunked({
+      items: [{ _id: existingId, teamId, code: 'existing-owner', label: 'orig', createTime }]
+    });
+    await expect(
+      repo.bulkUpsertCollidingOnly({
+        items: [{ _id: existingId, teamId, code: 'brand-new-code', label: 'clash', createTime }],
+        retryableCodePrefix: 'brand-',
+        uniqueConflictConstraint: 'demo_custom_constraint'
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof DbUniqueConflictError && err.constraint === undefined
+    );
+    const stillExisting = await repo.findByCodesInChunks({ teamId, codes: ['existing-owner'] });
+    expect(stillExisting).toHaveLength(1);
+    expect(stillExisting[0]?.label).toBe('orig');
+
+    // Invalid maxNonTxAttempts must fail fast before writing in both 'all' and 'collidingOnly' modes (including empty operations)
+    for (const invalidAttempts of [0, -1, 1.5]) {
+      await expect(
+        repo.bulkUpsertByTeamAndCode({ items, maxNonTxAttempts: invalidAttempts })
+      ).rejects.toThrow(RangeError);
+      await expect(
+        repo.bulkUpsertCollidingOnly({ items, maxNonTxAttempts: invalidAttempts })
+      ).rejects.toThrow(RangeError);
+      await expect(
+        repo.bulkUpsertByTeamAndCode({ items: [], maxNonTxAttempts: invalidAttempts })
+      ).rejects.toThrow(RangeError);
+    }
+  });
+});
+
+describe('Mongo bulk error classifiers, dialect-agnostic parse helpers & explain pipeline $sort detection', () => {
+  it('extractCollidingBulkIndices returns sorted unique in-range 11000 indices and null on mixed/out-of-range errors', () => {
+    expect(
+      extractCollidingBulkIndices(
+        {
+          code: 11000,
+          writeErrors: [
+            { index: 2, code: 11000 },
+            { index: 0, code: 11000 },
+            { index: 2, code: 11000 }
+          ]
+        },
+        3
+      )
+    ).toEqual([0, 2]);
+    expect(
+      extractCollidingBulkIndices({ code: 11000, writeErrors: [{ index: 3, code: 11000 }] }, 3)
+    ).toBeNull();
+    expect(
+      extractCollidingBulkIndices(
+        {
+          code: 11000,
+          writeErrors: [
+            { index: 0, code: 11000 },
+            { index: 1, code: 121 }
+          ]
+        },
+        3
+      )
+    ).toBeNull();
+    expect(extractCollidingBulkIndices({ code: 11000 }, 3)).toBeNull();
+  });
+
+  it('classifies pure Mongo 11000 bulk errors consistently across cause chains while rejecting writeConcern, OceanBase 1062, and Mongoose validation errors', () => {
+    expect(isPureMongoDuplicateKeyBulkError({ code: 11000 })).toBe(true);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        writeErrors: [{ code: 11000 }, { err: { code: 11000 } }]
+      })
+    ).toBe(true);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        result: {
+          getWriteErrors: () => [{ code: 11000 }],
+          getWriteConcernError: () => null
+        }
+      })
+    ).toBe(true);
+    expect(
+      isPureMongoDuplicateKeyBulkError(
+        new Error('wrapped bulk dup', {
+          cause: { code: 11000, writeErrors: [{ code: 11000 }] }
+        })
+      )
+    ).toBe(true);
+
+    // 因果链内的写关注错、混合错、OceanBase 1062、Mongoose ordered:false 预校验错均必须拒绝
+    expect(
+      isPureMongoDuplicateKeyBulkError(
+        new Error('wrapped write concern', {
+          cause: { code: 11000, writeConcernError: { code: 64 } }
+        })
+      )
+    ).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError(
+        new Error('wrapped mixed errors', {
+          cause: { code: 11000, writeErrors: [{ code: 11000 }, { code: 121 }] }
+        })
+      )
+    ).toBe(false);
+    expect(isPureMongoDuplicateKeyBulkError({ code: 1062 })).toBe(false);
+    expect(isPureMongoDuplicateKeyBulkError({ code: 'ER_DUP_ENTRY' })).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        writeErrors: [{ code: 11000 }],
+        mongoose: { validationErrors: [new Error('schema validation failed')] }
+      })
+    ).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        writeErrors: [{ code: 11000 }],
+        results: [
+          { _id: 'ok-doc' },
+          Object.assign(new Error('Validation failed'), { name: 'ValidationError' })
+        ]
+      })
+    ).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        writeErrors: [{ code: 11000 }, { err: { code: 121 } }]
+      })
+    ).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        result: {
+          getWriteErrors: () => [{ err: { code: 11000 } }, { err: { code: 121 } }]
+        }
+      })
+    ).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        writeErrors: [{ code: 11000 }],
+        writeConcernError: { code: 64, errmsg: 'wtimeout' }
+      })
+    ).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        writeConcernErrors: [{ code: 64 }]
+      })
+    ).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        result: {
+          writeConcernErrors: [{ code: 64 }]
+        }
+      })
+    ).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        writeErrors: [{ err: { code: 11000 } }],
+        result: {
+          getWriteConcernError: () => ({ code: 64, errmsg: 'wtimeout' })
+        }
+      })
+    ).toBe(false);
+    expect(isPureMongoDuplicateKeyBulkError({ code: 121 })).toBe(false);
+    expect(isPureMongoDuplicateKeyBulkError(null)).toBe(false);
+    expect(isPureMongoDuplicateKeyBulkError(undefined)).toBe(false);
+  });
+
+  it('provides dialect-agnostic dedupeNonEmptyStrings, resolveEntityIdScope and detects aggregate pipeline $sort', () => {
+    expect(dedupeNonEmptyStrings(['', 'a', 'b', 'a', ''])).toEqual(['a', 'b']);
+
+    const idA = createEntityId();
+    const idB = createEntityId();
+    expect(resolveEntityIdScope({})).toBeUndefined();
+    expect(resolveEntityIdScope({ singleId: 'bad' })).toBeNull();
+    expect(resolveEntityIdScope({ multiIds: ['bad'] })).toBeNull();
+    expect(resolveEntityIdScope({ singleId: idA.toUpperCase(), multiIds: [idB] })).toBeNull();
+    expect(resolveEntityIdScope({ singleId: idA.toUpperCase(), multiIds: [idA, idB] })).toEqual([
+      idA
+    ]);
+
+    const aggExplain = inspectMongoExplainResult({
+      stages: [
+        {
+          $cursor: {
+            queryPlanner: { winningPlan: { stage: 'IXSCAN', indexName: 'teamId_1' } },
+            executionStats: { nReturned: 2, totalKeysExamined: 2, totalDocsExamined: 2 }
+          }
+        },
+        { $sort: { sortKey: { order: 1 } } }
+      ]
+    });
+    expect(aggExplain.hasCollscan).toBe(false);
+    expect(aggExplain.hasSort).toBe(true);
   });
 });

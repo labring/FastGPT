@@ -3,8 +3,7 @@ import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { IntSchema } from '@fastgpt/global/common/zod';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
+import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
 import { systemMigrationBatchSize } from '@/migration/constants';
 import type { SystemMigrationContext } from '@/migration/registry';
 import { backfillOpenApiKeyTypeRecord } from './service';
@@ -26,7 +25,7 @@ const CheckpointSchema = z.object({
  * 错误快照先于 checkpoint 持久化；完成校验覆盖类型、绑定语义和 ID 存储类型。
  */
 export const backfillOpenApiKeyType = async (context: SystemMigrationContext) => {
-  const collection = MongoOpenApi.collection;
+  const collection = connectionMongo.connection.collection('openapis');
   let checkpoint = await context.getCheckpoint(CheckpointSchema);
   if (!checkpoint) {
     const last = await collection.findOne({}, { projection: { _id: 1 }, sort: { _id: -1 } });

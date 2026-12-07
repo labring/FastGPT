@@ -9,13 +9,21 @@ import {
   createTestWorkflowDispatch,
   createTestVariableContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
-import { WorkflowContext } from '@fastgpt/service/core/workflow/dispatch/context';
+import {
+  WorkflowContext,
+  getWorkflowContext,
+  getWorkflowFileContext
+} from '@fastgpt/service/core/workflow/dispatch/context';
 import * as WorkflowNodeResponse from '@fastgpt/service/core/workflow/dispatch/context/nodeResponse';
 import * as Tracing from '@fastgpt/service/common/tracing';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeTypeEnum,
+  FlowNodeInputTypeEnum,
+  FlowNodeOutputTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import {
   dispatchWorkFlow,
   runWorkflow as runWorkflowWithoutContext
@@ -26,7 +34,10 @@ import {
   getWorkflowNodeRunParams
 } from '@fastgpt/service/core/workflow/dispatch/utils/runtime';
 import { createClientAbortTracker } from '@fastgpt/service/core/workflow/dispatch/utils/clientAbort';
-import { getWorkflowResponseWrite } from '@fastgpt/service/core/workflow/dispatch/utils';
+import {
+  getWorkflowResponseWrite,
+  getNodeErrResponse
+} from '@fastgpt/service/core/workflow/dispatch/utils';
 import { createNode, createEdge } from '../utils';
 import {
   NodeInputKeyEnum,
@@ -35,10 +46,6 @@ import {
   VariableInputEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
-import {
-  FlowNodeInputTypeEnum,
-  FlowNodeOutputTypeEnum
-} from '@fastgpt/global/core/workflow/node/constant';
 import type { WorkflowVariableStateLike } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import {
   DispatchNodeResponseKeyEnum,
@@ -51,16 +58,11 @@ import {
   MODERATION_BLOCKED_ERROR_MESSAGE,
   MODERATION_BLOCKED_REPLACE_TEXT
 } from '@fastgpt/global/core/plugin/moderation/constants';
-import { getNodeErrResponse } from '@fastgpt/service/core/workflow/dispatch/utils';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
 import { getWorkflowMaxRunTimes } from '@fastgpt/service/core/workflow/constants';
 import { getUser } from '@test/datas/users';
 import { getRunningUserInfoByTmbId } from '@fastgpt/service/support/user/team/utils';
 import { initWorkflowSseResponse } from '@fastgpt/service/core/workflow/dispatch/context/streamResponse';
-import {
-  getWorkflowContext,
-  getWorkflowFileContext
-} from '@fastgpt/service/core/workflow/dispatch/context';
 
 const runWorkflow = createTestWorkflowDispatch(runWorkflowWithoutContext, { newWorkflow: true });
 
@@ -136,7 +138,10 @@ describe('runWorkflow instance execution budget', () => {
           variables: {},
           chatConfig: {},
           runtimeNodes: nodes,
-          runtimeEdges: [createEdge('first', 'second'), createEdge('second', 'third')],
+          runtimeEdges: [
+            createEdge({ source: 'first', target: 'second' }),
+            createEdge({ source: 'second', target: 'third' })
+          ],
           externalProvider: {},
           workflowDispatchDeep: 0,
           maxRunTimes: getWorkflowMaxRunTimes(),
@@ -302,7 +307,14 @@ describe('runWorkflow single-step debug', () => {
         apiVersion: 'v2',
         mode: 'chat',
         runtimeNodes: [classifier, target],
-        runtimeEdges: [createEdge('classify', 'target', 'active', `classify-source-${branch}`)]
+        runtimeEdges: [
+          createEdge({
+            source: 'classify',
+            target: 'target',
+            status: 'active',
+            sourceHandle: `classify-source-${branch}`
+          })
+        ]
       });
 
       expect(dispatchTextEditor).toHaveBeenCalledOnce();
@@ -343,8 +355,19 @@ describe('runWorkflow single-step debug', () => {
     const result = await runStep({
       runtimeNodes: [{ ...branch('branch'), isEntry: true }, select('select')],
       runtimeEdges: [
-        createEdge('branch', 'select', 'waiting', 'branch-source-IF', 'select-target-right'),
-        createEdge('branch', 'select', 'waiting', 'branch-source-ELSE')
+        createEdge({
+          source: 'branch',
+          target: 'select',
+          status: 'waiting',
+          sourceHandle: 'branch-source-IF',
+          targetHandle: 'select-target-right'
+        }),
+        createEdge({
+          source: 'branch',
+          target: 'select',
+          status: 'waiting',
+          sourceHandle: 'branch-source-ELSE'
+        })
       ]
     });
 
@@ -398,7 +421,10 @@ describe('runWorkflow single-step debug', () => {
         select('choice'),
         form
       ],
-      runtimeEdges: [createEdge('start', 'choice'), createEdge('start', 'form')]
+      runtimeEdges: [
+        createEdge({ source: 'start', target: 'choice' }),
+        createEdge({ source: 'start', target: 'form' })
+      ]
     });
     const paused = (await nextStep(start.debugResponse)).debugResponse;
     expect(paused.entryNodeIds.toSorted()).toEqual(['choice', 'form']);
@@ -430,8 +456,13 @@ describe('runWorkflow single-step debug', () => {
           createNode('earlier', FlowNodeTypeEnum.textEditor)
         ],
         runtimeEdges: [
-          createEdge('earlier', 'select', 'active'),
-          createEdge('next', 'select', originalStatus, `next-source-${branchKey}`)
+          createEdge({ source: 'earlier', target: 'select', status: 'active' }),
+          createEdge({
+            source: 'next',
+            target: 'select',
+            status: originalStatus,
+            sourceHandle: `next-source-${branchKey}`
+          })
         ]
       });
 
@@ -487,11 +518,21 @@ describe('runWorkflow single-step debug', () => {
         { ...createNode('start', FlowNodeTypeEnum.workflowStart), isEntry: true }
       ],
       runtimeEdges: [
-        createEdge('start', 'loop'),
-        createEdge('start', 'marker'),
-        createEdge('loop', 'select', 'waiting', 'loop-source-IF'),
-        createEdge('loop', 'marker', 'waiting', 'loop-source-IF'),
-        createEdge('marker', 'loop')
+        createEdge({ source: 'start', target: 'loop' }),
+        createEdge({ source: 'start', target: 'marker' }),
+        createEdge({
+          source: 'loop',
+          target: 'select',
+          status: 'waiting',
+          sourceHandle: 'loop-source-IF'
+        }),
+        createEdge({
+          source: 'loop',
+          target: 'marker',
+          status: 'waiting',
+          sourceHandle: 'loop-source-IF'
+        }),
+        createEdge({ source: 'marker', target: 'loop' })
       ]
     });
 
@@ -533,14 +574,21 @@ describe('runWorkflow single-step debug', () => {
           ...(longPath === 'skip' ? [createNode('ignored', FlowNodeTypeEnum.textEditor)] : [])
         ],
         runtimeEdges: [
-          createEdge('start', 'short'),
-          createEdge('start', 'long'),
-          createEdge('short', 'merge'),
-          createEdge('long', 'end'),
+          createEdge({ source: 'start', target: 'short' }),
+          createEdge({ source: 'start', target: 'long' }),
+          createEdge({ source: 'short', target: 'merge' }),
+          createEdge({ source: 'long', target: 'end' }),
           ...(longPath === 'skip'
-            ? [createEdge('end', 'ignored', 'waiting', 'end-source-IF')]
+            ? [
+                createEdge({
+                  source: 'end',
+                  target: 'ignored',
+                  status: 'waiting',
+                  sourceHandle: 'end-source-IF'
+                })
+              ]
             : []),
-          createEdge(lastUpstreamId, 'merge')
+          createEdge({ source: lastUpstreamId, target: 'merge' })
         ]
       });
 
@@ -1570,7 +1618,9 @@ describe('getWorkflowNodeRunParams', () => {
       const runtimeNodesMap = new Map(nodes.map((node) => [node.nodeId, node]));
       const graph = createRuntimeReferenceGraph({
         runtimeNodesMap,
-        runtimeEdges: nodes.slice(1).map((node, index) => createEdge(String(index), node.nodeId))
+        runtimeEdges: nodes
+          .slice(1)
+          .map((node, index) => createEdge({ source: String(index), target: node.nodeId }))
       });
       const getIncomingEdges = vi.spyOn(graph, 'getIncomingEdges');
       const variableState = createTestVariableContext();
@@ -1906,8 +1956,18 @@ describe('runWorkflow catchError', () => {
           createNode('error', FlowNodeTypeEnum.textEditor)
         ],
         runtimeEdges: [
-          createEdge('source', 'success', 'waiting', 'source-source-right'),
-          createEdge('source', 'error', 'waiting', 'source-source_catch-right')
+          createEdge({
+            source: 'source',
+            target: 'success',
+            status: 'waiting',
+            sourceHandle: 'source-source-right'
+          }),
+          createEdge({
+            source: 'source',
+            target: 'error',
+            status: 'waiting',
+            sourceHandle: 'source-source_catch-right'
+          })
         ],
         variableContext: createTestVariableContext(),
         externalProvider: {},
@@ -2138,7 +2198,7 @@ describe('WorkflowQueue', () => {
       });
 
       it('应该正确构建单条边的索引', () => {
-        const edges = [createEdge('A', 'B', 'waiting')];
+        const edges = [createEdge({ source: 'A', target: 'B', status: 'waiting' })];
 
         const result = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
 
@@ -2149,7 +2209,10 @@ describe('WorkflowQueue', () => {
       });
 
       it('应该正确构建多条边的索引 (A→B, B→C)', () => {
-        const edges = [createEdge('A', 'B', 'waiting'), createEdge('B', 'C', 'active')];
+        const edges = [
+          createEdge({ source: 'A', target: 'B', status: 'waiting' }),
+          createEdge({ source: 'B', target: 'C', status: 'active' })
+        ];
 
         const result = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
 
@@ -2160,7 +2223,10 @@ describe('WorkflowQueue', () => {
       });
 
       it('应该正确处理一个节点有多条输出边 (A→B, A→C)', () => {
-        const edges = [createEdge('A', 'B', 'waiting'), createEdge('A', 'C', 'active')];
+        const edges = [
+          createEdge({ source: 'A', target: 'B', status: 'waiting' }),
+          createEdge({ source: 'A', target: 'C', status: 'active' })
+        ];
 
         const result = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
 
@@ -2170,7 +2236,10 @@ describe('WorkflowQueue', () => {
       });
 
       it('应该正确处理一个节点有多条输入边 (A→C, B→C)', () => {
-        const edges = [createEdge('A', 'C', 'waiting'), createEdge('B', 'C', 'active')];
+        const edges = [
+          createEdge({ source: 'A', target: 'C', status: 'waiting' }),
+          createEdge({ source: 'B', target: 'C', status: 'active' })
+        ];
 
         const result = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
 
@@ -2181,9 +2250,21 @@ describe('WorkflowQueue', () => {
 
       it('应该过滤掉 selectedTools 相关的边', () => {
         const edges = [
-          createEdge('A', 'B', 'waiting'),
-          createEdge('A', 'C', 'active', 'selectedTools', 'target-left'),
-          createEdge('D', 'E', 'waiting', 'source-right', 'selectedTools')
+          createEdge({ source: 'A', target: 'B', status: 'waiting' }),
+          createEdge({
+            source: 'A',
+            target: 'C',
+            status: 'active',
+            sourceHandle: 'selectedTools',
+            targetHandle: 'target-left'
+          }),
+          createEdge({
+            source: 'D',
+            target: 'E',
+            status: 'waiting',
+            sourceHandle: 'source-right',
+            targetHandle: 'selectedTools'
+          })
         ];
 
         const result = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
@@ -2197,7 +2278,10 @@ describe('WorkflowQueue', () => {
       });
 
       it('应该正确处理循环边 (A→B→A)', () => {
-        const edges = [createEdge('A', 'B', 'active'), createEdge('B', 'A', 'waiting')];
+        const edges = [
+          createEdge({ source: 'A', target: 'B', status: 'active' }),
+          createEdge({ source: 'B', target: 'A', status: 'waiting' })
+        ];
 
         const result = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
 
@@ -2209,11 +2293,11 @@ describe('WorkflowQueue', () => {
 
       it('应该正确处理复杂图结构', () => {
         const edges = [
-          createEdge('A', 'B', 'active'),
-          createEdge('A', 'C', 'active'),
-          createEdge('B', 'D', 'waiting'),
-          createEdge('C', 'D', 'waiting'),
-          createEdge('D', 'E', 'skipped')
+          createEdge({ source: 'A', target: 'B', status: 'active' }),
+          createEdge({ source: 'A', target: 'C', status: 'active' }),
+          createEdge({ source: 'B', target: 'D', status: 'waiting' }),
+          createEdge({ source: 'C', target: 'D', status: 'waiting' }),
+          createEdge({ source: 'D', target: 'E', status: 'skipped' })
         ];
 
         const result = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
@@ -2247,7 +2331,7 @@ describe('WorkflowQueue', () => {
 
       it('应该返回 run - 单组边中有 active 且无 waiting', () => {
         const node = createNode('B', FlowNodeTypeEnum.pluginInput);
-        const edges = [createEdge('A', 'B', 'active')];
+        const edges = [createEdge({ source: 'A', target: 'B', status: 'active' })];
         const nodeEdgeGroupsMap = new Map([['B', [edges]]]);
 
         const result = WorkflowQueue.getNodeRunStatus({ node, nodeEdgeGroupsMap });
@@ -2257,7 +2341,10 @@ describe('WorkflowQueue', () => {
 
       it('应该返回 run - 单组边中有多个 active 且无 waiting', () => {
         const node = createNode('C', FlowNodeTypeEnum.pluginInput);
-        const edges = [createEdge('A', 'C', 'active'), createEdge('B', 'C', 'active')];
+        const edges = [
+          createEdge({ source: 'A', target: 'C', status: 'active' }),
+          createEdge({ source: 'B', target: 'C', status: 'active' })
+        ];
         const nodeEdgeGroupsMap = new Map([['C', [edges]]]);
 
         const result = WorkflowQueue.getNodeRunStatus({ node, nodeEdgeGroupsMap });
@@ -2267,7 +2354,10 @@ describe('WorkflowQueue', () => {
 
       it('应该返回 run - 单组边中有 active 和 skipped，无 waiting', () => {
         const node = createNode('C', FlowNodeTypeEnum.pluginInput);
-        const edges = [createEdge('A', 'C', 'active'), createEdge('B', 'C', 'skipped')];
+        const edges = [
+          createEdge({ source: 'A', target: 'C', status: 'active' }),
+          createEdge({ source: 'B', target: 'C', status: 'skipped' })
+        ];
         const nodeEdgeGroupsMap = new Map([['C', [edges]]]);
 
         const result = WorkflowQueue.getNodeRunStatus({ node, nodeEdgeGroupsMap });
@@ -2277,8 +2367,11 @@ describe('WorkflowQueue', () => {
 
       it('应该返回 run - 多组边中任意一组满足条件（有 active 无 waiting）', () => {
         const node = createNode('D', FlowNodeTypeEnum.pluginInput);
-        const group1 = [createEdge('A', 'D', 'waiting')];
-        const group2 = [createEdge('B', 'D', 'active'), createEdge('C', 'D', 'skipped')];
+        const group1 = [createEdge({ source: 'A', target: 'D', status: 'waiting' })];
+        const group2 = [
+          createEdge({ source: 'B', target: 'D', status: 'active' }),
+          createEdge({ source: 'C', target: 'D', status: 'skipped' })
+        ];
         const nodeEdgeGroupsMap = new Map([['D', [group1, group2]]]);
 
         const result = WorkflowQueue.getNodeRunStatus({ node, nodeEdgeGroupsMap });
@@ -2288,7 +2381,7 @@ describe('WorkflowQueue', () => {
 
       it('应该返回 skip - 单组边全部为 skipped', () => {
         const node = createNode('B', FlowNodeTypeEnum.pluginInput);
-        const edges = [createEdge('A', 'B', 'skipped')];
+        const edges = [createEdge({ source: 'A', target: 'B', status: 'skipped' })];
         const nodeEdgeGroupsMap = new Map([['B', [edges]]]);
 
         const result = WorkflowQueue.getNodeRunStatus({ node, nodeEdgeGroupsMap });
@@ -2298,7 +2391,10 @@ describe('WorkflowQueue', () => {
 
       it('应该返回 skip - 单组边中多条边全部为 skipped', () => {
         const node = createNode('C', FlowNodeTypeEnum.pluginInput);
-        const edges = [createEdge('A', 'C', 'skipped'), createEdge('B', 'C', 'skipped')];
+        const edges = [
+          createEdge({ source: 'A', target: 'C', status: 'skipped' }),
+          createEdge({ source: 'B', target: 'C', status: 'skipped' })
+        ];
         const nodeEdgeGroupsMap = new Map([['C', [edges]]]);
 
         const result = WorkflowQueue.getNodeRunStatus({ node, nodeEdgeGroupsMap });
@@ -2308,8 +2404,11 @@ describe('WorkflowQueue', () => {
 
       it('应该返回 skip - 多组边中任意一组全部为 skipped', () => {
         const node = createNode('D', FlowNodeTypeEnum.pluginInput);
-        const group1 = [createEdge('A', 'D', 'waiting')];
-        const group2 = [createEdge('B', 'D', 'skipped'), createEdge('C', 'D', 'skipped')];
+        const group1 = [createEdge({ source: 'A', target: 'D', status: 'waiting' })];
+        const group2 = [
+          createEdge({ source: 'B', target: 'D', status: 'skipped' }),
+          createEdge({ source: 'C', target: 'D', status: 'skipped' })
+        ];
         const nodeEdgeGroupsMap = new Map([['D', [group1, group2]]]);
 
         const result = WorkflowQueue.getNodeRunStatus({ node, nodeEdgeGroupsMap });
@@ -2319,7 +2418,7 @@ describe('WorkflowQueue', () => {
 
       it('应该返回 wait - 单组边全部为 waiting', () => {
         const node = createNode('B', FlowNodeTypeEnum.pluginInput);
-        const edges = [createEdge('A', 'B', 'waiting')];
+        const edges = [createEdge({ source: 'A', target: 'B', status: 'waiting' })];
         const nodeEdgeGroupsMap = new Map([['B', [edges]]]);
 
         const result = WorkflowQueue.getNodeRunStatus({ node, nodeEdgeGroupsMap });
@@ -2329,7 +2428,10 @@ describe('WorkflowQueue', () => {
 
       it('应该返回 wait - 单组边中有 waiting 无 active', () => {
         const node = createNode('C', FlowNodeTypeEnum.pluginInput);
-        const edges = [createEdge('A', 'C', 'waiting'), createEdge('B', 'C', 'skipped')];
+        const edges = [
+          createEdge({ source: 'A', target: 'C', status: 'waiting' }),
+          createEdge({ source: 'B', target: 'C', status: 'skipped' })
+        ];
         const nodeEdgeGroupsMap = new Map([['C', [edges]]]);
 
         const result = WorkflowQueue.getNodeRunStatus({ node, nodeEdgeGroupsMap });
@@ -2339,7 +2441,10 @@ describe('WorkflowQueue', () => {
 
       it('应该返回 wait - 单组边中有 active 但也有 waiting', () => {
         const node = createNode('C', FlowNodeTypeEnum.pluginInput);
-        const edges = [createEdge('A', 'C', 'active'), createEdge('B', 'C', 'waiting')];
+        const edges = [
+          createEdge({ source: 'A', target: 'C', status: 'active' }),
+          createEdge({ source: 'B', target: 'C', status: 'waiting' })
+        ];
         const nodeEdgeGroupsMap = new Map([['C', [edges]]]);
 
         const result = WorkflowQueue.getNodeRunStatus({ node, nodeEdgeGroupsMap });
@@ -2349,8 +2454,11 @@ describe('WorkflowQueue', () => {
 
       it('应该返回 wait - 多组边都不满足 run 或 skip 条件', () => {
         const node = createNode('D', FlowNodeTypeEnum.pluginInput);
-        const group1 = [createEdge('A', 'D', 'waiting')];
-        const group2 = [createEdge('B', 'D', 'waiting'), createEdge('C', 'D', 'skipped')];
+        const group1 = [createEdge({ source: 'A', target: 'D', status: 'waiting' })];
+        const group2 = [
+          createEdge({ source: 'B', target: 'D', status: 'waiting' }),
+          createEdge({ source: 'C', target: 'D', status: 'skipped' })
+        ];
         const nodeEdgeGroupsMap = new Map([['D', [group1, group2]]]);
 
         const result = WorkflowQueue.getNodeRunStatus({ node, nodeEdgeGroupsMap });
@@ -2360,8 +2468,11 @@ describe('WorkflowQueue', () => {
 
       it('应该返回 wait - 多组边中有 active+waiting 组合', () => {
         const node = createNode('D', FlowNodeTypeEnum.pluginInput);
-        const group1 = [createEdge('A', 'D', 'active'), createEdge('B', 'D', 'waiting')];
-        const group2 = [createEdge('C', 'D', 'waiting')];
+        const group1 = [
+          createEdge({ source: 'A', target: 'D', status: 'active' }),
+          createEdge({ source: 'B', target: 'D', status: 'waiting' })
+        ];
+        const group2 = [createEdge({ source: 'C', target: 'D', status: 'waiting' })];
         const nodeEdgeGroupsMap = new Map([['D', [group1, group2]]]);
 
         const result = WorkflowQueue.getNodeRunStatus({ node, nodeEdgeGroupsMap });
@@ -2381,9 +2492,12 @@ describe('WorkflowQueue', () => {
 
       it('复杂场景 - 三组边的优先级判断', () => {
         const node = createNode('E', FlowNodeTypeEnum.pluginInput);
-        const group1 = [createEdge('A', 'E', 'waiting')]; // wait
-        const group2 = [createEdge('B', 'E', 'skipped'), createEdge('C', 'E', 'skipped')]; // skip
-        const group3 = [createEdge('D', 'E', 'active')]; // run
+        const group1 = [createEdge({ source: 'A', target: 'E', status: 'waiting' })]; // wait
+        const group2 = [
+          createEdge({ source: 'B', target: 'E', status: 'skipped' }),
+          createEdge({ source: 'C', target: 'E', status: 'skipped' })
+        ]; // skip
+        const group3 = [createEdge({ source: 'D', target: 'E', status: 'active' })]; // run
         const nodeEdgeGroupsMap = new Map([['E', [group1, group2, group3]]]);
 
         const result = WorkflowQueue.getNodeRunStatus({ node, nodeEdgeGroupsMap });
@@ -2857,20 +2971,30 @@ describe('runWorkflow inline MCP discovery timing', () => {
       };
       const runtimeNodes = [login, toolCall, toolSet];
       const runtimeEdges = [
-        createEdge('login', 'tool-call', scenario === 'resume' ? 'active' : 'waiting'),
-        createEdge(
-          'tool-call',
-          scenario === 'resume' ? 'mcp-set0' : 'mcp-set',
-          'waiting',
-          'selectedTools',
-          'selectedTools'
-        )
+        createEdge({
+          source: 'login',
+          target: 'tool-call',
+          status: scenario === 'resume' ? 'active' : 'waiting'
+        }),
+        createEdge({
+          source: 'tool-call',
+          target: scenario === 'resume' ? 'mcp-set0' : 'mcp-set',
+          status: 'waiting',
+          sourceHandle: 'selectedTools',
+          targetHandle: 'selectedTools'
+        })
       ];
       if (scenario === 'shared') {
         runtimeNodes.push(createNode('second-call', FlowNodeTypeEnum.toolCall));
         runtimeEdges.push(
-          createEdge('login', 'second-call'),
-          createEdge('second-call', 'mcp-set', 'waiting', 'selectedTools', 'selectedTools')
+          createEdge({ source: 'login', target: 'second-call' }),
+          createEdge({
+            source: 'second-call',
+            target: 'mcp-set',
+            status: 'waiting',
+            sourceHandle: 'selectedTools',
+            targetHandle: 'selectedTools'
+          })
         );
       }
       const executeLogin = vi
@@ -3003,8 +3127,8 @@ describe('Workflow stop grace period and orphan write fencing', () => {
       createStopRunProps(stopController, {
         runtimeNodes: [chatNode, nextNode, catchNode],
         runtimeEdges: [
-          createEdge('chat', 'next'),
-          { ...createEdge('chat', 'catch'), sourceHandle: 'chat-source-catch' }
+          createEdge({ source: 'chat', target: 'next' }),
+          { ...createEdge({ source: 'chat', target: 'catch' }), sourceHandle: 'chat-source-catch' }
         ]
       })
     );
@@ -3094,7 +3218,7 @@ describe('Workflow stop grace period and orphan write fencing', () => {
             ]
           },
           runtimeNodes: [hungNode, nextNode],
-          runtimeEdges: [createEdge('hung-tool', 'next')],
+          runtimeEdges: [createEdge({ source: 'hung-tool', target: 'next' })],
           stream: true,
           workflowStreamResponse: (payload) => emittedEvents.push(payload),
           maxFileAmount: 5,
@@ -3200,7 +3324,7 @@ describe('Workflow stop grace period and orphan write fencing', () => {
       const childRes = await runWorkflow({
         ...props,
         runtimeNodes: [innerDoneNode, innerHungNode],
-        runtimeEdges: [createEdge('inner-done', 'inner-hung')]
+        runtimeEdges: [createEdge({ source: 'inner-done', target: 'inner-hung' })]
       } as any);
       props.usagePush(childRes.flowUsages);
       return {

@@ -7,7 +7,6 @@ import IconButton from './IconButton';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getOrgList } from '@/web/support/user/team/org/api';
-import { getChildrenByOrg } from '@fastgpt/service/support/permission/org/controllers';
 import { getOrgChildrenPath } from '@fastgpt/global/support/user/team/org/constant';
 
 function OrgTreeNode({

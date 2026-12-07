@@ -47,7 +47,7 @@ import {
 const logger = getLogger(LogCategories.MODULE.APP.LOGS);
 
 const formatJsonString = (data: any) => {
-  if (data == null) return '';
+  if (data === null || data === undefined) return '';
   if (typeof data === 'object') {
     return sanitizeCsvField(JSON.stringify(data));
   }
@@ -237,10 +237,23 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
         return formatJsonString(customItems);
       },
       [AppLogKeysEnum.ANNOTATED_COUNT]: () => {
-        const markItems = (itemStats?.markItems || []).map((item: any) => ({
-          chatItemId: item._id,
-          feedback: item.adminFeedback
-        }));
+        const markItems = (itemStats?.markItems || []).map((item: any) => {
+          const feedback = item.adminFeedback;
+          // 保持已发布日志 CSV 的 feedback.dataId 契约：新记录存 feedbackDataId，导出边界统一补回 dataId。
+          const normalizedFeedback =
+            feedback && typeof feedback === 'object'
+              ? {
+                  ...feedback,
+                  ...(feedback.dataId === undefined && typeof feedback.feedbackDataId === 'string'
+                    ? { dataId: feedback.feedbackDataId }
+                    : {})
+                }
+              : feedback;
+          return {
+            chatItemId: item._id,
+            feedback: normalizedFeedback
+          };
+        });
         return formatJsonString(markItems);
       },
       [AppLogKeysEnum.RESPONSE_TIME]: () =>

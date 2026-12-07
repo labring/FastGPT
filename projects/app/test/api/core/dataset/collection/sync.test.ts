@@ -18,7 +18,7 @@ import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import * as trainingRuntime from '@fastgpt/service/core/dataset/training/runtime';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
-import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
+import { countTeamAuditDocs, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -63,7 +63,7 @@ const expectSyncAudit = async ({
   collection
 }: Awaited<ReturnType<typeof fixture>>) => {
   await vi.waitFor(async () => {
-    const logs = await MongoTeamAudit.find({ teamId: owner.teamId }).lean();
+    const logs = await findTeamAuditDocs({ teamId: owner.teamId });
     expect(logs).toHaveLength(1);
     expect(String(logs[0].tmbId)).toBe(owner.tmbId);
     expect(logs[0]).toMatchObject({
@@ -115,9 +115,9 @@ describe('sync collection audit', () => {
     expect(response.code).toBe(200);
     expect(response.data).toBe(DatasetCollectionSyncResultEnum.sameRaw);
     await vi.waitFor(async () => {
-      const logs = await MongoTeamAudit.find({
+      const logs = await findTeamAuditDocs({
         event: DatasetAuditEventEnum.DATASET_COLLECTION_SYNC
-      }).lean();
+      });
       expect(logs).toHaveLength(1);
       expect(String(logs[0].teamId)).toBe(String(context.collection.teamId));
       expect(String(logs[0].tmbId)).toBe(root.tmbId);
@@ -132,7 +132,7 @@ describe('sync collection audit', () => {
         ]
       });
     });
-    expect(await MongoTeamAudit.countDocuments({ teamId: root.teamId })).toBe(0);
+    expect(await countTeamAuditDocs({ teamId: root.teamId })).toBe(0);
   });
 
   it.each([
@@ -145,10 +145,6 @@ describe('sync collection audit', () => {
       vi.mocked(webFetch.urlsFetch).mockResolvedValue([
         { url: rawLink, title: 'Updated collection', content, selector: 'main' }
       ]);
-      // 补齐全局 S3 替身的批量清理接口；集合重建和审计仍使用真实 Mongo 事务及存储。
-      const source = datasetS3.getS3DatasetSource();
-      source.deleteDatasetFilesByKeys = vi.fn().mockResolvedValue(undefined);
-      vi.spyOn(datasetS3, 'getS3DatasetSource').mockReturnValue(source);
       const enqueue = vi
         .spyOn(trainingRuntime, 'enqueueDatasetTrainingBatch')
         .mockResolvedValue(undefined);
@@ -239,7 +235,7 @@ describe('sync collection audit', () => {
 
     expect(response.error).toBe(DatasetErrEnum.unAuthDatasetCollection);
     expect(webFetch.urlsFetch).not.toHaveBeenCalled();
-    expect(await MongoTeamAudit.countDocuments({ teamId: context.owner.teamId })).toBe(0);
+    expect(await countTeamAuditDocs({ teamId: context.owner.teamId })).toBe(0);
   });
 
   it('does not audit unsupported collection types', async () => {
@@ -251,7 +247,7 @@ describe('sync collection audit', () => {
 
     expect(response.error).toBe(DatasetErrEnum.notSupportSync);
     expect(webFetch.urlsFetch).not.toHaveBeenCalled();
-    expect(await MongoTeamAudit.countDocuments({ teamId: context.owner.teamId })).toBe(0);
+    expect(await countTeamAuditDocs({ teamId: context.owner.teamId })).toBe(0);
   });
 
   it('rejects invalid input before fetching or auditing', async () => {
@@ -263,7 +259,7 @@ describe('sync collection audit', () => {
 
     expect(response.code).not.toBe(200);
     expect(webFetch.urlsFetch).not.toHaveBeenCalled();
-    expect(await MongoTeamAudit.countDocuments({ teamId: context.owner.teamId })).toBe(0);
+    expect(await countTeamAuditDocs({ teamId: context.owner.teamId })).toBe(0);
   });
 });
 

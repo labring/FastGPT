@@ -9,11 +9,11 @@ import { createDefaultInstanceConfig } from '@test/utils/instanceConfigSnapshot'
 import {
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum,
-  FlowNodeTypeEnum
+  FlowNodeTypeEnum,
+  LoopRunModeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
-import { LoopRunModeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { WorkflowVariableStateLike } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
@@ -295,7 +295,14 @@ describe('runLoopRun (integration with mocked runWorkflow)', () => {
       props.runtimeNodes.push(source);
       props.runtimeNodesMap.set(source.nodeId, source);
       props.runtimeNodesMap.set(node.nodeId, node);
-      props.runtimeEdges = [createEdge('source', node.nodeId, 'active', `source-source-${branch}`)];
+      props.runtimeEdges = [
+        createEdge({
+          source: 'source',
+          target: node.nodeId,
+          status: 'active',
+          sourceHandle: `source-source-${branch}`
+        })
+      ];
       props.lastInteractive = {
         type: 'loopRunInteractive',
         params: { iteration: 1, loopHistory: [] }

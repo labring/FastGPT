@@ -2,7 +2,7 @@ import type { NextApiResponse } from 'next';
 import { NextAPI } from '@/service/middleware/entry';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
-import { MongoChatInputGuide } from '@fastgpt/service/core/chat/inputGuide/schema';
+import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import {
   CreateChatInputGuideBodySchema,
@@ -21,23 +21,12 @@ async function handler(
   }).body;
   await authApp({ req, appId, authToken: true, per: WritePermissionVal });
 
-  try {
-    const result = await MongoChatInputGuide.insertMany(
-      textList.map((text) => ({
-        appId,
-        text
-      })),
-      {
-        ordered: false
-      }
-    );
-    return CreateChatInputGuideResponseSchema.parse({ insertLength: result.length });
-  } catch (error: any) {
-    const errLength = error.writeErrors?.length ?? textList.length;
-    return CreateChatInputGuideResponseSchema.parse({
-      insertLength: textList.length - errLength
-    });
-  }
+  const insertLength = await chatInputGuideService.createMany({
+    appId,
+    textList
+  });
+
+  return CreateChatInputGuideResponseSchema.parse({ insertLength });
 }
 
 export default NextAPI(handler);

@@ -157,7 +157,7 @@ if ((Error as any).captureStackTrace) delete (Error as any).captureStackTrace;
 
 const _SafeFunction = function (..._args: any[]) {
   throw new Error('Function constructor is not allowed in sandbox');
-} as unknown as FunctionConstructor;
+};
 const _SafeEval = function (..._args: any[]) {
   throw new Error(EVAL_ERROR_MESSAGE);
 } as typeof eval;
@@ -558,15 +558,24 @@ rl.on('line', async (line: string) => {
       allowedModules = new Set(msg.allowedModules || []);
       // 从 init 消息读取请求限制（由 process-pool 从 config 传入）
       if (msg.requestLimits) {
-        if (msg.requestLimits.maxRequests != null)
+        if (msg.requestLimits.maxRequests !== null && msg.requestLimits.maxRequests !== undefined)
           REQUEST_LIMITS.maxRequests = msg.requestLimits.maxRequests;
-        if (msg.requestLimits.timeoutMs != null)
+        if (msg.requestLimits.timeoutMs !== null && msg.requestLimits.timeoutMs !== undefined)
           REQUEST_LIMITS.timeoutMs = msg.requestLimits.timeoutMs;
-        if (msg.requestLimits.maxResponseSize != null)
+        if (
+          msg.requestLimits.maxResponseSize !== null &&
+          msg.requestLimits.maxResponseSize !== undefined
+        )
           REQUEST_LIMITS.maxResponseSize = msg.requestLimits.maxResponseSize;
-        if (msg.requestLimits.maxRequestBodySize != null)
+        if (
+          msg.requestLimits.maxRequestBodySize !== null &&
+          msg.requestLimits.maxRequestBodySize !== undefined
+        )
           REQUEST_LIMITS.maxRequestBodySize = msg.requestLimits.maxRequestBodySize;
-        if (msg.requestLimits.maxOutputSize != null)
+        if (
+          msg.requestLimits.maxOutputSize !== null &&
+          msg.requestLimits.maxOutputSize !== undefined
+        )
           REQUEST_LIMITS.maxOutputSize = msg.requestLimits.maxOutputSize;
       }
       // 先加载白名单与 native addon；进入 seccomp 后不再允许动态装载原生代码。

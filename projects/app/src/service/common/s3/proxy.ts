@@ -8,17 +8,21 @@ import {
 } from '@fastgpt/service/common/s3/preview';
 import { getContentDisposition } from '@fastgpt/global/common/file/tools';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
-import { isS3AccessLinkError } from '@fastgpt/service/common/s3/accessLink';
+import {
+  isS3AccessLinkError,
+  verifyS3MultipartUploadSessionToken
+} from '@fastgpt/service/common/s3/accessLink';
 import type { MultipartUploadPart } from '@fastgpt-sdk/storage';
 import type {
   S3ProxyDownloadPayload,
   S3ProxyUploadPayload
 } from '@fastgpt/service/common/s3/accessLink';
-import { verifyS3MultipartUploadSessionToken } from '@fastgpt/service/common/s3/accessLink';
-import type { UploadFileHint, UploadPolicy } from '@fastgpt/service/common/s3/uploadPolicy/type';
+import type { UploadFileHint } from '@fastgpt/global/common/file/s3/type';
+import type { UploadPolicy } from '@fastgpt/service/common/s3/uploadPolicy/type';
 import {
   DEFAULT_CONTENT_TYPE,
   ensureTextContentTypeCharset
@@ -39,6 +43,7 @@ import {
   encodeS3Filename,
   getS3UploadContentDisposition
 } from '@fastgpt/service/common/s3/filename';
+import { getLinkErrorPageUrl, isBrowserDocumentNavigation } from '@/service/common/linkError';
 
 const logger = getLogger(LogCategories.INFRA.FILE);
 const MULTIPART_UPLOAD_REQUEST_ABORTED = 'Multipart upload request aborted';
@@ -173,7 +178,7 @@ const createUploadGuardStream = ({ maxSize, uploadPolicy, fileHint }: GuardStrea
     transform(chunk, _, callback) {
       uploadedBytes += chunk.length;
       if (uploadedBytes > maxSize) {
-        const error = new Error('EntityTooLarge');
+        const error = new Error(S3ErrEnum.entityTooLarge);
         settleValidation({ error });
         callback(error);
         return;
@@ -459,7 +464,7 @@ export const handleS3ProxyUpload = async ({
 
   const contentLength = parseS3ProxyContentLength(req.headers['content-length']);
   if (contentLength && contentLength > maxSize) {
-    throw new Error('EntityTooLarge');
+    throw new Error(S3ErrEnum.entityTooLarge);
   }
   const isRequestDisconnectedBeforeEnd =
     Boolean(req.destroyed) && !req.complete && !req.readableEnded;
@@ -767,13 +772,6 @@ export function resolveS3ProxyErrorResponse(error: unknown): {
     };
   }
 
-  if (errorKey === 'EntityTooLarge') {
-    return {
-      httpStatus: 413,
-      publicError: error
-    };
-  }
-
   if (errorKey === 'Multipart upload session is completing') {
     return {
       httpStatus: 409,
@@ -806,7 +804,7 @@ export function resolveS3ProxyErrorResponse(error: unknown): {
     errorResponse.code < 511000
   ) {
     return {
-      httpStatus: 400,
+      httpStatus: errorResponse.httpStatus,
       publicError: error
     };
   }
@@ -820,9 +818,18 @@ export function resolveS3ProxyErrorResponse(error: unknown): {
 /**
  * 文件代理 API 的统一错误出口。
  *
- * 对已经开始流式输出的响应，只结束连接；否则交给 `jsonRes` 保持统一响应结构。
+ * 对已经开始流式输出的响应，只结束连接；浏览器直接打开过期/失效文件链接时 302 跳转至
+ * 统一错误页，其余 API/子资源请求交给 `jsonRes` 保持既有 JSON 响应结构。
  */
-export function handleS3ProxyRouteError({ res, error }: { res: NextApiResponse; error: unknown }) {
+export function handleS3ProxyRouteError({
+  req,
+  res,
+  error
+}: {
+  req?: NextApiRequest;
+  res: NextApiResponse;
+  error: unknown;
+}) {
   // 客户端主动取消后连接已经断开，不应再写响应，更不能把预期取消记成服务端异常。
   const errorKey = getProxyErrorKey(error);
   if (errorKey === MULTIPART_UPLOAD_REQUEST_ABORTED || errorKey === UPLOAD_REQUEST_ABORTED) {
@@ -843,6 +850,17 @@ export function handleS3ProxyRouteError({ res, error }: { res: NextApiResponse; 
   }
 
   const { httpStatus, publicError } = resolveS3ProxyErrorResponse(error);
+
+  if (req && (httpStatus === 403 || httpStatus === 404) && isBrowserDocumentNavigation(req)) {
+    const redirectUrl = getLinkErrorPageUrl();
+    if (redirectUrl) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader('Location', redirectUrl);
+      res.status(302).end();
+      return;
+    }
+  }
 
   return jsonRes(res, {
     code: httpStatus,

@@ -20,7 +20,7 @@ export const AdminOpsAgentSandboxPath: OpenAPIPath = {
     get: {
       summary: '获取 Agent 沙盒运维总览',
       description:
-        '返回全局与团队配额水位、状态及异常计数、S3 归档总占用、待暂停/待归档积压、旧镜像数量及 Top 活跃团队',
+        '返回全局与团队配额水位、状态及异常计数、S3 归档总占用、旧镜像数量及 Top 活跃团队',
       tags: [DevApiTagsMap.adminOpsAgentSandbox],
       responses: {
         200: {

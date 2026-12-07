@@ -2,10 +2,10 @@ import React from 'react';
 import { Box, IconButton, type IconButtonProps } from '@chakra-ui/react';
 import MyIcon from '../Icon';
 
-export interface MyBackButtonProps extends Omit<IconButtonProps, 'aria-label'> {
+export type MyBackButtonProps = Omit<IconButtonProps, 'aria-label'> & {
   onClick: React.MouseEventHandler<HTMLButtonElement>;
   iconWidth?: string;
-}
+};
 
 const MyBackButton = ({
   onClick,

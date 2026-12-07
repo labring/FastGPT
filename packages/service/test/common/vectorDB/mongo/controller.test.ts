@@ -5,7 +5,18 @@ import {
   initEmbeddingMongo,
   MongoEmbeddingSearchDefinition
 } from '@fastgpt/service/common/vectorDB/mongo/controller';
-import { MongoIndexManager } from '@fastgpt/service/common/mongo/indexManager';
+import type {
+  MongoIndexSyncReport,
+  syncMongoCollectionIndexes
+} from '@fastgpt/dal/db/mongo/indexSync';
+
+const emptySyncReport = (): MongoIndexSyncReport => ({
+  created: [],
+  skippedExisting: [],
+  ttlUpdated: [],
+  optionDriftWarnings: [],
+  errors: []
+});
 
 const mocks = vi.hoisted(() => ({
   env: {
@@ -14,13 +25,19 @@ const mocks = vi.hoisted(() => ({
     DB_MAX_LINK: 10
   },
   connection: { readyState: 0 },
-  connect: vi.fn(),
-  list: vi.fn(),
-  create: vi.fn()
+  connect: vi.fn<(uri: string, options?: { dbName?: string }) => Promise<void>>(),
+  list: vi.fn<() => Promise<unknown[]>>(),
+  create: vi.fn<(...args: unknown[]) => Promise<string>>(),
+  syncIndexes: vi.fn<typeof syncMongoCollectionIndexes>(),
+  collectionDef: { name: 'dataset_data_embeddings' }
 }));
 vi.mock('@fastgpt/service/env', () => ({ serviceEnv: mocks.env }));
+vi.mock('@fastgpt/dal/db/mongo/indexSync', () => ({
+  syncMongoCollectionIndexes: mocks.syncIndexes
+}));
 vi.mock('@fastgpt/service/common/vectorDB/mongo/schema', () => ({
   embeddingMongo: { connection: mocks.connection, connect: mocks.connect },
+  datasetDataEmbeddingMongoCollection: mocks.collectionDef,
   MongoDatasetDataEmbedding: {
     collection: {
       listSearchIndexes: () => ({ toArray: mocks.list }),
@@ -43,6 +60,7 @@ describe('Mongo embedding initialization', () => {
     mocks.connect.mockReset().mockResolvedValue(undefined);
     mocks.list.mockReset().mockResolvedValue([ready()]);
     mocks.create.mockReset().mockResolvedValue('embedding_int8');
+    mocks.syncIndexes.mockReset().mockResolvedValue(emptySyncReport());
   });
 
   it('requires a dedicated URL and reuses an established connection', async () => {
@@ -81,7 +99,7 @@ describe('Mongo embedding initialization', () => {
       mocks.env.SEARCH_MONGO_URL = uri;
       await connectEmbeddingMongo();
       expect(mocks.connect).toHaveBeenCalledWith(uri, expect.any(Object));
-      expect(mocks.connect.mock.calls[0][1].dbName).toBe(dbName);
+      expect(mocks.connect.mock.calls[0]?.[1]?.dbName).toBe(dbName);
     }
   );
 
@@ -168,14 +186,42 @@ describe('Mongo embedding initialization', () => {
   });
 
   it('coalesces concurrent vector init calls and allows retry after failure', async () => {
-    const sync = vi
-      .spyOn(MongoIndexManager, 'syncModelIndexes')
+    mocks.syncIndexes
       .mockRejectedValueOnce(new Error('index error'))
-      .mockResolvedValue({} as never);
+      .mockResolvedValueOnce({
+        ...emptySyncReport(),
+        errors: [
+          {
+            collection: 'dataset_data_embeddings',
+            indexName: 'teamId_1_datasetId_1_collectionId_1',
+            error: 'createIndex failed'
+          }
+        ]
+      })
+      .mockResolvedValueOnce({
+        ...emptySyncReport(),
+        optionDriftWarnings: [
+          {
+            collection: 'dataset_data_embeddings',
+            indexName: 'teamId_1_datasetId_1_collectionId_1',
+            reason: 'Index options conflict'
+          }
+        ]
+      })
+      .mockResolvedValue(emptySyncReport());
     await expect(initEmbeddingMongo()).rejects.toThrow('index error');
+    await expect(initEmbeddingMongo()).rejects.toThrow('createIndex failed');
+    await expect(initEmbeddingMongo()).rejects.toThrow('Index options conflict');
+    expect(mocks.list).not.toHaveBeenCalled();
     await Promise.all([initEmbeddingMongo(), initEmbeddingMongo()]);
     await initEmbeddingMongo();
-    expect(sync).toHaveBeenCalledTimes(2);
-    expect(sync).toHaveBeenLastCalledWith(expect.objectContaining({ model: expect.any(Object) }));
+    expect(mocks.syncIndexes).toHaveBeenCalledTimes(4);
+    expect(mocks.list).toHaveBeenCalledTimes(1);
+    expect(mocks.syncIndexes).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        client: expect.any(Object),
+        collections: [mocks.collectionDef]
+      })
+    );
   });
 });

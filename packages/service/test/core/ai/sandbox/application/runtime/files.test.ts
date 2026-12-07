@@ -24,6 +24,22 @@ describe('sandbox runtime files', () => {
     return {
       files,
       createDirectories: vi.fn(async () => undefined),
+      listDirectory: vi.fn(async (dir: string) => {
+        const prefix = `${dir.replace(/\/+$/, '')}/`;
+        const names = new Set<string>();
+        for (const filePath of files.keys()) {
+          if (filePath.startsWith(prefix)) {
+            const name = filePath.slice(prefix.length).split('/')[0];
+            if (name) names.add(name);
+          }
+        }
+        return [...names].map((name) => ({
+          name,
+          path: `${prefix}${name}`,
+          isDirectory: false,
+          isFile: true
+        }));
+      }),
       writeFiles: vi.fn(async (entries: Array<{ path: string; data: Buffer }>) => {
         entries.forEach((entry) => files.set(entry.path, entry.data.toString('utf-8')));
         return entries.map((entry) => ({
@@ -212,15 +228,40 @@ describe('sandbox runtime files', () => {
     expect(sharedSandbox.files.get(`${workDirectory}/user_files/report.csv`)).toBe('data A');
     expect(sharedSandbox.files.get(`${workDirectory}/user_files/report-1.csv`)).toBe('data B');
 
-    // 新的请求上下文（contextOwner）即使复用同一 provider 对象，也会隔离分配状态
+    // 新的请求上下文写入同一共享目录时，会避让目录中既有文件，不静默覆盖前序内容
     const nextRequestFile: { name: string; url: string; sandboxPath?: string } = {
       name: 'report.csv',
       url: 'https://files.example.com/c/report.csv'
     };
     await injectForSource(sharedSandbox, 'root-app', nextRequestFile, {});
     expect(nextRequestFile).toMatchObject({
-      name: 'report.csv',
-      sandboxPath: 'user_files/report.csv'
+      name: 'report-2.csv',
+      sandboxPath: 'user_files/report-2.csv'
     });
+    expect(sharedSandbox.files.get(`${workDirectory}/user_files/report.csv`)).toBe('data A');
+    expect(sharedSandbox.files.get(`${workDirectory}/user_files/report-1.csv`)).toBe('data B');
+    expect(sharedSandbox.files.get(`${workDirectory}/user_files/report-2.csv`)).toBe('data B');
+
+    // 新请求在尚无 user_files 目录（ENOENT）的空目录中独立分配原名，非 ENOENT 枚举错误必须向上抛出
+    const missingDirSandbox = createSandbox();
+    missingDirSandbox.listDirectory.mockRejectedValueOnce(
+      Object.assign(new Error('not found'), { code: 'ENOENT' })
+    );
+    const freshFile: { name: string; url: string; sandboxPath?: string } = {
+      name: 'report.csv',
+      url: 'https://files.example.com/d/report.csv'
+    };
+    await injectForSource(missingDirSandbox, 'root-app', freshFile, {});
+    expect(freshFile).toMatchObject({ name: 'report.csv', sandboxPath: 'user_files/report.csv' });
+
+    missingDirSandbox.listDirectory.mockRejectedValueOnce(new Error('sandbox disconnected'));
+    await expect(
+      injectForSource(
+        missingDirSandbox,
+        'root-app',
+        { name: 'report.csv', url: 'https://files.example.com/e/report.csv' },
+        {}
+      )
+    ).rejects.toThrow('sandbox disconnected');
   });
 });

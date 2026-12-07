@@ -1,8 +1,10 @@
 import type { PushOutLinkBrandTrackBodyType } from '@fastgpt/global/openapi/common/other/api';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { TrackRepoToken } from '@fastgpt/dal/db/repos/track/repo';
+import { TRACK_SHARE_BRAND_EXPOSURE_UNIQUE_CONSTRAINT } from '@fastgpt/dal/db/repos/track/repo.type';
 import type { NodeHttpRequest } from '../../../types/http';
-import { TrackModel } from '../../../common/middle/tracks/schema';
-import mongoose from '../../../common/mongo';
 import { serviceEnv } from '../../../env';
 import { getClientIpFromRequest } from '../../../common/security/clientIp';
 import {
@@ -51,25 +53,26 @@ export async function recordOutLinkBrandTrack({
   });
 
   try {
-    await TrackModel.create({
-      event: body.event,
-      eventId: body.event === TrackEnum.shareBrandExposure ? body.eventId : undefined,
-      teamId: String(outLinkConfig.teamId),
+    await injectRepo(TrackRepoToken).create({
       data: {
-        appId: String(appId),
-        shareId: body.outLinkAuthData.shareId
+        event: body.event,
+        eventId: body.event === TrackEnum.shareBrandExposure ? body.eventId : undefined,
+        teamId: String(outLinkConfig.teamId),
+        data: {
+          appId: String(appId),
+          shareId: body.outLinkAuthData.shareId
+        }
       }
     });
   } catch (error) {
     // 写入成功但响应丢失或并发重试时，仅曝光唯一索引冲突可以视为成功。
     if (
       body.event === TrackEnum.shareBrandExposure &&
-      error instanceof mongoose.mongo.MongoServerError &&
-      error.code === 11000 &&
-      error.keyPattern?.event === 1 &&
-      error.keyPattern?.eventId === 1
-    )
+      error instanceof DbUniqueConflictError &&
+      error.constraint === TRACK_SHARE_BRAND_EXPOSURE_UNIQUE_CONSTRAINT
+    ) {
       return;
+    }
 
     throw error;
   }

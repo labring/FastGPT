@@ -2,9 +2,7 @@ import { GET, POST } from '@/web/common/api/request';
 import type {
   DeleteTeamToolBodyType,
   GetTeamSystemPluginListQueryType,
-  GetTeamPluginListResponseType
-} from '@fastgpt/global/openapi/core/plugin/team/tool/api';
-import type {
+  GetTeamPluginListResponseType,
   GetTeamToolDetailQueryType,
   GetTeamToolDetailResponseType,
   GetTeamToolVersionsQueryType,
@@ -18,24 +16,24 @@ import type {
 } from '@fastgpt/global/openapi/core/plugin/team/pkg/api';
 
 export const getTeamSystemPluginList = (data: GetTeamSystemPluginListQueryType) =>
-  GET<GetTeamPluginListResponseType>(`/core/plugin/team/tool/list`, data);
+  GET<GetTeamPluginListResponseType>({ url: `/core/plugin/team/tool/list`, params: data });
 
 /* ===== Tool ===== */
 export const getTeamToolDetail = (data: GetTeamToolDetailQueryType) =>
-  GET<GetTeamToolDetailResponseType>(`/core/plugin/team/tool/detail`, data);
+  GET<GetTeamToolDetailResponseType>({ url: `/core/plugin/team/tool/detail`, params: data });
 
 export const getTeamToolVersions = (data: GetTeamToolVersionsQueryType) =>
-  GET<GetTeamToolVersionsResponseType>(`/core/plugin/team/tool/versions`, data);
+  GET<GetTeamToolVersionsResponseType>({ url: `/core/plugin/team/tool/versions`, params: data });
 
 export const deleteTeamPlugin = (data: DeleteTeamToolBodyType) =>
-  POST(`/core/plugin/team/tool/delete`, data);
+  POST({ url: `/core/plugin/team/tool/delete`, data });
 
 /* ===== Pkg ===== */
 export const uploadTeamPkgPlugin = (formData: FormData) =>
-  POST<UploadTeamPkgPluginResponseType>(`/core/plugin/team/pkg/upload`, formData);
+  POST<UploadTeamPkgPluginResponseType>({ url: `/core/plugin/team/pkg/upload`, data: formData });
 
 export const confirmTeamPkgPluginUpload = (data: ConfirmTeamUploadPkgPluginBodyType) =>
-  POST(`/core/plugin/team/pkg/confirm`, data);
+  POST({ url: `/core/plugin/team/pkg/confirm`, data });
 
 export const installTeamPluginWithUrl = (data: InstallTeamPluginFromUrlBodyType) =>
-  POST<InstallTeamPluginFromUrlResponseType>(`/core/plugin/team/pkg/installWithUrl`, data);
+  POST<InstallTeamPluginFromUrlResponseType>({ url: `/core/plugin/team/pkg/installWithUrl`, data });

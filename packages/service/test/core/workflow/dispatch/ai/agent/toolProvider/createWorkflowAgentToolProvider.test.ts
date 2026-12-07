@@ -4,8 +4,10 @@ import {
   getWorkflowFileContext,
   getWorkflowContext
 } from '@fastgpt/service/core/workflow/dispatch/context';
-import { createTestWorkflowFileContext } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
-import { runWithTestWorkflowContext as runWithContext } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
+import {
+  createTestWorkflowFileContext,
+  runWithTestWorkflowContext as runWithContext
+} from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { describe, expect, it, vi } from 'vitest';
 
 const { dispatchWorkflowReadFilesMock, dispatchAgentDatasetSearchMock, getLLMModelDataMock } =
@@ -478,10 +480,10 @@ describe('createWorkflowAgentToolProvider', () => {
           searchMode: 'embedding',
           embeddingWeight: 0.7,
           usingReRank: true,
-          rerankModel: 'rerank-model',
+          rerankModelId: 'rerank-model',
           rerankWeight: 0.8,
           datasetSearchUsingExtensionQuery: true,
-          datasetSearchExtensionModel: 'extension-model',
+          datasetSearchExtensionModelId: 'extension-model',
           datasetSearchExtensionBg: 'background',
           authTmbId: true
         }
@@ -511,10 +513,10 @@ describe('createWorkflowAgentToolProvider', () => {
           searchMode: 'embedding',
           embeddingWeight: 0.7,
           usingReRank: true,
-          rerankModel: 'rerank-model',
+          rerankModelId: 'rerank-model',
           rerankWeight: 0.8,
           datasetSearchUsingExtensionQuery: true,
-          datasetSearchExtensionModel: 'extension-model',
+          datasetSearchExtensionModelId: 'extension-model',
           datasetSearchExtensionBg: 'background',
           authTmbId: true
         }

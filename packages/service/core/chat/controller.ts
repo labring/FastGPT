@@ -1,10 +1,15 @@
-import { AgentAskInteractiveSchema } from '@fastgpt/global/core/ai/agent/type';
+import {
+  AgentAskInteractiveSchema,
+  AgentLoopAskSchema,
+  AgentPlanReadSchema
+} from '@fastgpt/global/core/ai/agent/type';
 import {
   extractDeepestInteractive,
   isAgentAskInteractive
 } from '@fastgpt/global/core/workflow/runtime/utils';
-import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
-import { AgentLoopAskSchema, AgentPlanReadSchema } from '@fastgpt/global/core/ai/agent/type';
+import { normalizeUserInputFormItem } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
+import { AdminFbkSchema, type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import z from 'zod';
 import { MongoChatItem } from './chatItemSchema';
 import { MongoChat } from './chatSchema';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
@@ -20,6 +25,17 @@ import { UserChatSelectSchema } from '@fastgpt/global/core/chat/input/type';
 const logger = getLogger(LogCategories.MODULE.CHAT.HISTORY);
 // 仅持久化历史允许无效交互回复降级为未识别，新请求仍使用严格的 UserChatSelectSchema。
 const persistedUserChatSelectSchema = UserChatSelectSchema.optional().catch(undefined);
+// 仅在读边界收窄历史管理员标注结构（兼容旧 dataId/kbId/content 与缺失 collectionId）。
+const persistedAdminFeedbackRawSchema = z.object({
+  feedbackDataId: z.string().optional(),
+  dataId: z.string().optional(),
+  datasetId: z.string().optional(),
+  kbId: z.string().optional(),
+  collectionId: z.string().nullish(),
+  q: z.string().optional(),
+  content: z.string().optional(),
+  a: z.string().nullish()
+});
 
 export type ChatItemNodeResponseMode = 'none' | 'preview' | 'full';
 type ChatItemResponsePreviewProjection = Record<string, 1>;
@@ -88,10 +104,48 @@ export async function getChatItems({
   hasMoreNext: boolean;
 }> {
   /**
-   * 读取时校验交互回复和计划展示数据；无效 select 按普通消息读取，不推断旧协议动作或恢复答案。
+   * 归一化历史持久化的管理员标注数据：兼容旧字段名（dataId/kbId/content）与缺失 collectionId，
+   * 避免存量记录阻断整页会话读取。
+   */
+  const normalizePersistedAdminFeedback = (raw: unknown) => {
+    const rawParsed = persistedAdminFeedbackRawSchema.safeParse(raw);
+    if (!rawParsed.success) {
+      logger.warn('Failed to parse persisted admin feedback', {
+        issues: rawParsed.error.issues
+      });
+      return undefined;
+    }
+    const feedback = rawParsed.data;
+    const normalized = {
+      feedbackDataId: feedback.feedbackDataId ?? feedback.dataId,
+      datasetId: feedback.datasetId ?? feedback.kbId,
+      collectionId: feedback.collectionId ?? '',
+      q: feedback.q ?? feedback.content,
+      ...(typeof feedback.a === 'string' ? { a: feedback.a } : {})
+    };
+    const parsed = AdminFbkSchema.safeParse(normalized);
+    if (parsed.success) return parsed.data;
+
+    logger.warn('Failed to parse persisted admin feedback', {
+      issues: parsed.error.issues
+    });
+    return undefined;
+  };
+
+  /**
+   * 读取时校验交互回复、管理员标注和计划展示数据；无效数据按降级处理，不阻断整页历史读取。
    */
   const normalizePersistedAgentData = (histories: ChatItemMiniType[]) => {
     histories.forEach((item) => {
+      if (item.obj === ChatRoleEnum.AI && item.adminFeedback !== undefined) {
+        const normalizedFeedback = normalizePersistedAdminFeedback(item.adminFeedback);
+        if (normalizedFeedback) {
+          item.adminFeedback = normalizedFeedback;
+        } else {
+          delete item.adminFeedback;
+        }
+      }
+
       if (!item.value) return;
 
       if (item.obj === ChatRoleEnum.Human) {
@@ -130,8 +184,19 @@ export async function getChatItems({
           if (
             isAgentAskInteractive(interactive) &&
             !AgentAskInteractiveSchema.safeParse(interactive).success
-          )
+          ) {
             value.interactive = undefined;
+          } else if (
+            interactive?.type === 'userInput' &&
+            Array.isArray(interactive.params?.inputForm)
+          ) {
+            // 读边界补齐历史 userInput 表单项缺失或非法的 valueType 与空数值限制（含嵌套 childrenResponse），不写回数据库。
+            interactive.params.inputForm = interactive.params.inputForm.map((formItem: any) =>
+              formItem && typeof formItem === 'object'
+                ? normalizeUserInputFormItem(formItem)
+                : formItem
+            );
+          }
         }
         if (!value.plan) return;
 

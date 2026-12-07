@@ -41,7 +41,14 @@ export const getErrorMessage = (error: unknown, fallback = ''): string => {
   );
 };
 
-export const getErrText = (err: any, def = '', lang?: localeType): any => {
+export type GetErrTextOptions = {
+  def?: string;
+  lang?: localeType;
+};
+
+export const getErrText = (err: any, defOrOptions: string | GetErrTextOptions = ''): any => {
+  const def = typeof defOrOptions === 'string' ? defOrOptions : (defOrOptions.def ?? '');
+  const lang = typeof defOrOptions === 'string' ? undefined : defOrOptions.lang;
   const parseI18nError = (value: any): string | undefined => {
     if (!lang || !value || typeof value !== 'object') return;
 

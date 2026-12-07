@@ -1,6 +1,4 @@
-import {
-  DYNAMIC_OPTION_EXCLUDED_VALUE_TYPES
-} from '@fastgpt/global/common/workflow/reference';
+import { DYNAMIC_OPTION_EXCLUDED_VALUE_TYPES } from '@fastgpt/global/common/workflow/reference';
 import { Flex, Stack } from '@chakra-ui/react';
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -8,7 +6,10 @@ import MyModal from '@fastgpt/web/components/common/MyModal';
 import React, { useCallback, useMemo } from 'react';
 import { useTranslation } from 'next-i18next';
 import { type UserInputFormItemType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
-import { isReferenceOptionFormItem } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
+import {
+  isReferenceOptionFormItem,
+  resolveUserInputFormItemValueType
+} from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import { useForm } from 'react-hook-form';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import InputTypeConfig from '../NodePluginIO/InputTypeConfig';
@@ -111,7 +112,10 @@ const InputFormEditModal = ({
       }
 
       data.key = data.label;
-      data.valueType = defaultValueType as WorkflowIOValueTypeEnum;
+      data.valueType = resolveUserInputFormItemValueType({
+        type: inputType,
+        valueType: defaultValueType
+      });
 
       onSubmit(data);
 
@@ -128,6 +132,7 @@ const InputFormEditModal = ({
     [
       defaultValue.key,
       keys,
+      inputType,
       defaultValueType,
       isEdit,
       nodeId,

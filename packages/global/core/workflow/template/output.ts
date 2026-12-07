@@ -6,9 +6,8 @@ import {
 import type { LLMModelDataType } from '../../ai/model/schema';
 import z from 'zod';
 import { BoolSchema } from '../../../common/zod';
-import { NodeOutputKeyEnum } from '../constants';
+import { NodeOutputKeyEnum, WorkflowIOValueTypeEnum } from '../constants';
 import { FlowNodeOutputTypeEnum } from '../node/constant';
-import { WorkflowIOValueTypeEnum } from '../constants';
 import { i18nT } from '../../../common/i18n/utils';
 
 /** 画布模板在通用输出数据上附加可用性计算；回调只供客户端使用，不参与持久化。 */

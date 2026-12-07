@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { z } from 'zod';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -20,8 +22,14 @@ vi.mock('@fastgpt/service/env', () => ({
   serviceEnv: mockEnv
 }));
 
-const { getSafeEnv, getWorkerController, WorkerPool, WorkerNameEnum, isExpectedWorkerTaskError } =
-  await import('@fastgpt/service/worker/utils');
+const {
+  getSafeEnv,
+  getWorkerController,
+  getWorkerResourceLimits,
+  WorkerPool,
+  WorkerNameEnum,
+  isExpectedWorkerTaskError
+} = await import('@fastgpt/service/worker/utils');
 
 const workerScript = `
 const { parentPort } = require('worker_threads');
@@ -52,12 +60,28 @@ parentPort.on('message', (message) => {
   }
 
   if (message.simple) {
+    if (message.oom) {
+      // 使用 64 KiB 小分片平稳逼近堆上限，避免单次大对象分配越过 V8 NearHeapLimit 缓冲直接中止进程。
+      const chunks = [];
+      while (true) chunks.push('x'.repeat(64 * 1024));
+    }
     if (message.exit) {
       process.exit(0);
     }
     if (message.protocolError) {
       parentPort.postMessage({ id, type: 'unknown', data: null });
       return;
+    }
+    if (message.emitLog) {
+      parentPort.postMessage({
+        id,
+        type: 'log',
+        data: {
+          level: 'warn',
+          message: 'LiteParse WASM dependency failed, fallback to PDF.js',
+          meta: { reason: 'missing_wasm' }
+        }
+      });
     }
     setTimeout(() => {
       parentPort.postMessage({
@@ -128,6 +152,31 @@ describe('worker/utils WorkerPool', () => {
     const pool = new WorkerPool<Props, Response>(options);
     pools.push(pool);
     return pool;
+  };
+
+  /** 启动一个占用兜底槽位的阻塞任务，确保测试并发排队时的前置在途条件可预期。 */
+  const startBlockingTask = async <
+    Props extends Record<string, any> & { loadFile?: true; resourceBytes?: number },
+    Response
+  >(
+    pool: WorkerPoolType<Props, Response>,
+    resourceBytes = 0
+  ) => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const loadFile = vi.fn(async () => {
+      await gate;
+      return {
+        buffer: new Uint8Array([1]).buffer,
+        bufferSize: 1,
+        metadata: { extension: 'txt' }
+      };
+    });
+    const promise = pool.run({ loadFile: true, resourceBytes } as Props, undefined, { loadFile });
+    await vi.waitFor(() => expect(loadFile).toHaveBeenCalledTimes(1));
+    return { promise, release };
   };
 
   beforeEach(() => {
@@ -204,6 +253,29 @@ describe('worker/utils WorkerPool', () => {
     await expect(task).resolves.toEqual({ payload: undefined });
 
     expect(pool.workerQueue).toHaveLength(0);
+  });
+
+  it('处理 worker 单向 log 中间事件并经由主线程 logger 输出，不提前结束任务', async () => {
+    const logger = createLogger();
+    const pool = createPool<{ simple: true; emitLog: true; payload: string }, { payload: string }>({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1,
+      getTaskType: () => 'pdf',
+      logger
+    });
+
+    await expect(pool.run({ simple: true, emitLog: true, payload: 'ok' })).resolves.toEqual({
+      payload: 'ok'
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      'LiteParse WASM dependency failed, fallback to PDF.js',
+      expect.objectContaining({
+        reason: 'missing_wasm',
+        workerName: WorkerNameEnum.readFile,
+        taskType: 'pdf'
+      })
+    );
+    expect(pool.workerQueue[0]?.status).toBe('idle');
   });
 
   it('处理 worker 通用 uploadFile 中间事件，不提前结束任务', async () => {
@@ -426,9 +498,12 @@ describe('worker/utils WorkerPool', () => {
     ]);
   });
 
-  it('资源持续不足时按配置触发排队超时', async () => {
+  it('资源持续不足时保底运行 1 个在途任务，后续排队任务按配置触发排队超时', async () => {
     const logger = createLogger();
-    const pool = createPool<{ resourceBytes: number }, never>({
+    const pool = createPool<
+      { loadFile?: true; simple?: true; payload?: string; resourceBytes: number },
+      { bufferSize?: number; firstByte?: number; payload?: string }
+    >({
       name: WorkerNameEnum.readFile,
       maxReservedThreads: 2,
       logger,
@@ -450,10 +525,14 @@ describe('worker/utils WorkerPool', () => {
       }
     });
 
-    await expect(pool.run({ resourceBytes: 1 })).rejects.toMatchObject({
+    const blocker = await startBlockingTask(pool, 1);
+
+    await expect(
+      pool.run({ simple: true, payload: 'queued', resourceBytes: 1 })
+    ).rejects.toMatchObject({
       name: 'WorkerTaskQueueTimeoutError'
     });
-    expect(pool.workerQueue).toHaveLength(0);
+    expect(pool.workerQueue).toHaveLength(1);
     expect(pool.waitQueue).toHaveLength(0);
     expect(logger.error).toHaveBeenCalledWith(
       'Worker task queue timeout',
@@ -465,13 +544,19 @@ describe('worker/utils WorkerPool', () => {
         memoryUsedRatio: 0.8
       })
     );
+
+    blocker.release();
+    await expect(blocker.promise).resolves.toEqual({ bufferSize: 1, firstByte: 1 });
   });
 
-  it('额外内存准入不满足时继续排队，余量恢复后自动执行', async () => {
+  it('无在途任务时兜底放行 1 个任务，仅在已有在途任务且额外内存准入不满足时排队等待余量恢复', async () => {
     let availableResourceBytes = 0;
-    const pool = createPool<{ simple: true; payload: string }, { payload: string }>({
+    const pool = createPool<
+      { loadFile?: true; simple?: true; payload?: string },
+      { bufferSize?: number; firstByte?: number; payload?: string }
+    >({
       name: WorkerNameEnum.readFile,
-      maxReservedThreads: 1,
+      maxReservedThreads: 2,
       resourcePolicy: {
         getTaskResourceBytes: () => 0,
         getResourceSnapshot: () => ({
@@ -484,19 +569,28 @@ describe('worker/utils WorkerPool', () => {
       }
     });
 
-    const task = pool.run({ simple: true, payload: 'scheduled' });
+    // 即使 availableResourceBytes=0 且 canRunTask=false，首个任务仍通过最小 1 兜底启动。
+    const first = await startBlockingTask(pool);
+
+    const second = pool.run({ simple: true, payload: 'scheduled' });
     expect(pool.waitQueue).toHaveLength(1);
-    expect(pool.workerQueue).toHaveLength(0);
+    expect(pool.workerQueue).toHaveLength(1);
 
     availableResourceBytes = 1;
-    await expect(task).resolves.toEqual({ payload: 'scheduled' });
+    await expect(second).resolves.toEqual({ payload: 'scheduled' });
     expect(pool.waitQueue).toHaveLength(0);
+
+    first.release();
+    await expect(first.promise).resolves.toEqual({ bufferSize: 1, firstByte: 1 });
   });
 
   it('等待队列不设置任务数量或预估资源总量上限', async () => {
-    const pool = createPool<{ resourceBytes: number }, never>({
+    const pool = createPool<
+      { loadFile?: true; simple?: true; payload?: string; resourceBytes: number },
+      { bufferSize?: number; firstByte?: number; payload?: string }
+    >({
       name: WorkerNameEnum.readFile,
-      maxReservedThreads: 1,
+      maxReservedThreads: 2,
       resourcePolicy: {
         getTaskResourceBytes: (data) => data.resourceBytes,
         getResourceSnapshot: () => ({
@@ -507,15 +601,49 @@ describe('worker/utils WorkerPool', () => {
       }
     });
 
+    const blocker = await startBlockingTask(pool, 1);
+
     const queued = Array.from({ length: 20 }, () =>
-      pool.run({ resourceBytes: 100 }).catch(() => undefined)
+      pool.run({ simple: true, payload: 'q', resourceBytes: 100 }).catch(() => undefined)
     );
     expect(pool.waitQueue).toHaveLength(20);
-    expect(
-      (pool as unknown as { getPoolSnapshot: () => Record<string, number> }).getPoolSnapshot()
-    ).toMatchObject({ queuedExecutionResourceBytes: 2000 });
+    expect(Reflect.apply(Reflect.get(pool, 'getPoolSnapshot'), pool, [])).toMatchObject({
+      queuedExecutionResourceBytes: 2000
+    });
     pool.waitQueue.forEach((task) => clearTimeout(task.queueTimeoutId));
-    await Promise.race([Promise.all(queued), Promise.resolve()]);
+    blocker.release();
+    await Promise.race([Promise.all([blocker.promise, ...queued]), Promise.resolve()]);
+  });
+
+  it('资源归零且首任务占满兜底槽位时，后续同类并发任务串行排队并最终全部完成', async () => {
+    const pool = createPool<
+      { loadFile?: true; simple?: true; payload?: string; resourceBytes: number },
+      { bufferSize?: number; firstByte?: number; payload?: string }
+    >({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 2,
+      resourcePolicy: {
+        getTaskResourceBytes: (data) => data.resourceBytes,
+        getResourceSnapshot: () => ({
+          availableResourceBytes: 0,
+          maximumTaskResourceBytes: 100
+        }),
+        canRunTask: ({ resourceSnapshot }) => resourceSnapshot.availableResourceBytes > 0,
+        queueTimeoutMs: 1000
+      }
+    });
+
+    const first = await startBlockingTask(pool, 80);
+
+    const second = pool.run({ simple: true, payload: 'serialized', resourceBytes: 80 });
+    expect(pool.waitQueue).toHaveLength(1);
+    expect(pool.workerQueue).toHaveLength(1);
+
+    first.release();
+    await expect(first.promise).resolves.toEqual({ bufferSize: 1, firstByte: 1 });
+    await expect(second).resolves.toEqual({ payload: 'serialized' });
+    expect(pool.waitQueue).toHaveLength(0);
+    expect(pool.reservedResourceBytes).toBe(0);
   });
 
   it('运行中的外链任务可增长软预留至当前容量以上，并阻止后续任务启动', async () => {
@@ -639,11 +767,11 @@ describe('worker/utils WorkerPool', () => {
     let availableResourceBytes = 0;
     const logger = createLogger();
     const pool = createPool<
-      { simple: true; payload: string; delayMs: number; resourceBytes: number },
-      { payload: string }
+      { loadFile?: true; simple?: true; payload?: string; delayMs?: number; resourceBytes: number },
+      { bufferSize?: number; firstByte?: number; payload?: string }
     >({
       name: WorkerNameEnum.readFile,
-      maxReservedThreads: 1,
+      maxReservedThreads: 2,
       queueWarningThreshold: 1,
       logger,
       resourcePolicy: {
@@ -656,6 +784,8 @@ describe('worker/utils WorkerPool', () => {
         resourcePollIntervalMs: 5
       }
     });
+
+    const blocker = await startBlockingTask(pool, 10);
 
     const result = pool.run({ simple: true, payload: 'pressure', delayMs: 1, resourceBytes: 10 });
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -671,16 +801,19 @@ describe('worker/utils WorkerPool', () => {
       'Worker queue drained',
       expect.objectContaining({ eventName: 'worker.queue.drained', queueEpisodeMaxLength: 1 })
     );
+
+    blocker.release();
+    await expect(blocker.promise).resolves.toEqual({ bufferSize: 1, firstByte: 1 });
   });
 
   it('没有 worker 完成事件时也会轮询动态内存并唤醒任务', async () => {
     let availableResourceBytes = 0;
     const pool = createPool<
-      { simple: true; payload: string; delayMs: number; resourceBytes: number },
-      { payload: string }
+      { loadFile?: true; simple?: true; payload?: string; delayMs?: number; resourceBytes: number },
+      { bufferSize?: number; firstByte?: number; payload?: string }
     >({
       name: WorkerNameEnum.readFile,
-      maxReservedThreads: 1,
+      maxReservedThreads: 2,
       resourcePolicy: {
         getTaskResourceBytes: (data) => data.resourceBytes,
         getResourceSnapshot: () => ({
@@ -692,15 +825,21 @@ describe('worker/utils WorkerPool', () => {
       }
     });
 
+    const blocker = await startBlockingTask(pool, 10);
+
     const result = pool.run({ simple: true, payload: 'wake', delayMs: 1, resourceBytes: 50 });
     expect(pool.waitQueue).toHaveLength(1);
     expect(pool.queuePollTimeoutId?.hasRef()).toBe(true);
     expect(pool.waitQueue[0].queueTimeoutId?.hasRef()).toBe(true);
 
+    // 不释放 blocker（无 worker 完成事件），仅恢复外部动态内存余量，依赖轮询定时器唤醒。
     availableResourceBytes = 100;
     await expect(result).resolves.toEqual({ payload: 'wake' });
     expect(pool.waitQueue).toHaveLength(0);
     expect(pool.queuePollTimeoutId).toBeUndefined();
+
+    blocker.release();
+    await expect(blocker.promise).resolves.toEqual({ bufferSize: 1, firstByte: 1 });
   });
 
   it('执行超时销毁 worker 并释放预留资源', async () => {
@@ -864,6 +1003,214 @@ describe('worker/utils WorkerPool', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('默认将一半内存 resourceLimits 透传给 worker 线程', async () => {
+    const pool = createPool<{ simple: true; payload: string }, { payload: string }>({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1
+    });
+
+    await expect(pool.run({ simple: true, payload: 'ok' })).resolves.toEqual({ payload: 'ok' });
+    expect(pool.workerQueue).toHaveLength(1);
+    expect(pool.workerQueue[0].worker.resourceLimits?.maxOldGenerationSizeMb).toBe(
+      getWorkerResourceLimits()?.maxOldGenerationSizeMb
+    );
+  });
+
+  it('getWorkerController 仅在首次建池时求值惰性 resourceLimits 工厂', () => {
+    fs.writeFileSync(path.join(tmpDir, 'worker', 'workflowBuilderMermaid.js'), workerScript);
+    const factory = vi.fn(() => ({ maxOldGenerationSizeMb: 512 }));
+    const first = getWorkerController({
+      name: WorkerNameEnum.workflowBuilderMermaid,
+      maxReservedThreads: 1,
+      resourceLimits: factory,
+      logger: createLogger()
+    });
+    pools.push(first);
+    const second = getWorkerController({
+      name: WorkerNameEnum.workflowBuilderMermaid,
+      maxReservedThreads: 1,
+      resourceLimits: factory,
+      logger: createLogger()
+    });
+
+    expect(second).toBe(first);
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(first.resourceLimits).toEqual({
+      maxOldGenerationSizeMb: 512,
+      maxYoungGenerationSizeMb: 48
+    });
+  });
+
+  it('WorkerPool 自动按比例补全缺失的 maxYoungGenerationSizeMb，并保留显式配置', () => {
+    const autoPool = createPool<{ simple: true }, { payload: string }>({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1,
+      resourceLimits: { maxOldGenerationSizeMb: 64 },
+      logger: createLogger()
+    });
+    expect(autoPool.resourceLimits).toEqual({
+      maxOldGenerationSizeMb: 64,
+      maxYoungGenerationSizeMb: 8
+    });
+
+    const explicitPool = createPool<{ simple: true }, { payload: string }>({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1,
+      resourceLimits: { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 16 },
+      logger: createLogger()
+    });
+    expect(explicitPool.resourceLimits).toEqual({
+      maxOldGenerationSizeMb: 256,
+      maxYoungGenerationSizeMb: 16
+    });
+  });
+
+  it('按真实生产 Dockerfile runner 入口参数启动时，Worker 内实际 V8 heap_size_limit 按 resourceLimits 生效', () => {
+    const repoRoot = path.resolve(import.meta.dirname, '../../../../');
+    const dockerfiles = [
+      path.join(repoRoot, 'projects/app/Dockerfile'),
+      path.join(repoRoot, 'pro/admin/Dockerfile')
+    ].filter((filePath, index) => index === 0 || fs.existsSync(filePath));
+
+    const parseRunnerNodeLaunch = (dockerfilePath: string) => {
+      const content = fs.readFileSync(dockerfilePath, 'utf8');
+      // 只解析最终 runner stage（最后一个 FROM 之后）的 ENV NODE_OPTIONS 与 ENTRYPOINT。
+      const runnerStage = content.split(/^FROM\s+/m).at(-1) ?? content;
+      const nodeOptionsLine = runnerStage
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => /^ENV\s+NODE_OPTIONS=/.test(line))
+        .at(-1);
+      const nodeOptions = nodeOptionsLine
+        ? nodeOptionsLine
+            .replace(/^ENV\s+NODE_OPTIONS=/, '')
+            .trim()
+            .replace(/^["']|["']$/g, '')
+        : '';
+
+      const entrypointLine = runnerStage
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith('ENTRYPOINT '))
+        .at(-1);
+      if (!entrypointLine) {
+        throw new Error(`Missing ENTRYPOINT in ${dockerfilePath}`);
+      }
+      const args = z
+        .array(z.string())
+        .parse(JSON.parse(entrypointLine.slice('ENTRYPOINT '.length)) as unknown);
+      const tokens =
+        args[0] === 'node'
+          ? args.slice(1)
+          : args[0] === 'sh' && args[1] === '-c'
+            ? args[2]
+                .trim()
+                .split(/\s+/)
+                .slice(args[2].trim().startsWith('exec ') ? 2 : 1)
+            : [];
+      if (tokens.length === 0) {
+        throw new Error(`Unexpected ENTRYPOINT format in ${dockerfilePath}: ${entrypointLine}`);
+      }
+      return { nodeFlags: tokens.slice(0, -1), nodeOptions };
+    };
+
+    const script = `
+      const { Worker } = require('node:worker_threads');
+      const w = new Worker(
+        "const v8=require('node:v8');const {parentPort}=require('node:worker_threads');parentPort.postMessage(Math.round(v8.getHeapStatistics().heap_size_limit/1024/1024));",
+        { eval: true, resourceLimits: { maxOldGenerationSizeMb: 256 } }
+      );
+      w.on('message', (mb) => process.stdout.write(String(mb)));
+    `;
+
+    for (const dockerfilePath of dockerfiles) {
+      const { nodeFlags, nodeOptions } = parseRunnerNodeLaunch(dockerfilePath);
+      const output = execFileSync(process.execPath, [...nodeFlags, '-e', script], {
+        env: { ...process.env, NODE_OPTIONS: nodeOptions },
+        encoding: 'utf8'
+      });
+      const effectiveHeapLimitMb = Number(output.trim());
+      expect(effectiveHeapLimitMb, dockerfilePath).toBeGreaterThanOrEqual(256);
+      expect(effectiveHeapLimitMb, dockerfilePath).toBeLessThanOrEqual(512);
+    }
+  });
+
+  it('worker 触发 resourceLimits 堆上限时只终止当前线程，后续任务继续可用', async () => {
+    const logger = createLogger();
+    const pool = createPool<{ simple: true; oom?: true; payload?: string }, { payload: string }>({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1,
+      resourceLimits: { maxOldGenerationSizeMb: 64 },
+      logger
+    });
+
+    await expect(pool.run({ simple: true, oom: true })).rejects.toMatchObject({
+      code: 'ERR_WORKER_OUT_OF_MEMORY'
+    });
+    expect(pool.workerQueue).toHaveLength(0);
+    await expect(pool.run({ simple: true, payload: 'recovered' })).resolves.toEqual({
+      payload: 'recovered'
+    });
+  });
+});
+
+describe('worker/utils getWorkerResourceLimits', () => {
+  const GIB = 1024 * 1024 * 1024;
+
+  it('默认按容器内存一半设置 maxOldGenerationSizeMb，支持固定封顶、小容器退让与新生代收敛', () => {
+    expect(getWorkerResourceLimits({ constrainedMemoryBytes: 8 * GIB })).toEqual({
+      maxOldGenerationSizeMb: 4096,
+      maxYoungGenerationSizeMb: 48
+    });
+    expect(
+      getWorkerResourceLimits({ constrainedMemoryBytes: 8 * GIB, maxOldGenerationSizeMbCap: 1024 })
+    ).toEqual({
+      maxOldGenerationSizeMb: 1024,
+      maxYoungGenerationSizeMb: 48
+    });
+    expect(
+      getWorkerResourceLimits({ constrainedMemoryBytes: GIB, maxOldGenerationSizeMbCap: 1024 })
+    ).toEqual({
+      maxOldGenerationSizeMb: 512,
+      maxYoungGenerationSizeMb: 48
+    });
+    expect(getWorkerResourceLimits({ constrainedMemoryBytes: 512 * 1024 * 1024 })).toEqual({
+      maxOldGenerationSizeMb: 256,
+      maxYoungGenerationSizeMb: 32
+    });
+    expect(getWorkerResourceLimits({ constrainedMemoryBytes: 128 * 1024 * 1024 })).toEqual({
+      maxOldGenerationSizeMb: 128,
+      maxYoungGenerationSizeMb: 16
+    });
+  });
+
+  it('无配额 cgroup 返回 UINT64_MAX 时按物理内存兜底，真实小配额仍按 cgroup 生效', () => {
+    const constrainedSpy = vi
+      .spyOn(process, 'constrainedMemory')
+      .mockReturnValue(18_446_744_073_709_552_000);
+    const expectedFromTotal = Math.max(128, Math.floor((os.totalmem() / (1024 * 1024)) * 0.5));
+    const expectedYoungFromTotal = Math.min(48, Math.max(8, Math.floor(expectedFromTotal / 8)));
+    try {
+      expect(getWorkerResourceLimits()).toEqual({
+        maxOldGenerationSizeMb: expectedFromTotal,
+        maxYoungGenerationSizeMb: expectedYoungFromTotal
+      });
+
+      constrainedSpy.mockReturnValue(2 * GIB);
+      expect(getWorkerResourceLimits()).toEqual({
+        maxOldGenerationSizeMb: 1024,
+        maxYoungGenerationSizeMb: 48
+      });
+    } finally {
+      constrainedSpy.mockRestore();
+    }
+  });
+
+  it('内存上限无效时返回 undefined', () => {
+    expect(getWorkerResourceLimits({ constrainedMemoryBytes: 0 })).toBeUndefined();
+    expect(getWorkerResourceLimits({ constrainedMemoryBytes: Number.NaN })).toBeUndefined();
   });
 });
 

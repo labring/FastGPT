@@ -10,8 +10,9 @@ import type { ApiRequestProps } from '@fastgpt/next/type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  handler: undefined as ((req: ApiRequestProps) => Promise<unknown>) | undefined,
   authChatTargetCrud: vi.fn(),
-  getTeamPlanStatus: vi.fn(),
+  getTeamFileUploadLimits: vi.fn(),
   assertUploadRateLimit: vi.fn(),
   createUploadChatFileURL: vi.fn(),
   findAppById: vi.fn(),
@@ -20,15 +21,18 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/service/middleware/entry', () => ({
-  NextAPI: (handler: unknown) => handler
+  NextAPI: (handler: (req: ApiRequestProps) => Promise<unknown>) => {
+    mocks.handler = handler;
+    return handler;
+  }
 }));
 
 vi.mock('@fastgpt/service/core/chat/auth', () => ({
   authChatTargetCrud: mocks.authChatTargetCrud
 }));
 
-vi.mock('@fastgpt/service/support/wallet/sub/utils', () => ({
-  getTeamPlanStatus: mocks.getTeamPlanStatus
+vi.mock('@fastgpt/service/support/wallet/sub/service', () => ({
+  getTeamFileUploadLimits: mocks.getTeamFileUploadLimits
 }));
 
 vi.mock('@fastgpt/service/common/rateLimit/interface/upload', () => ({
@@ -57,17 +61,18 @@ vi.mock('@fastgpt/service/core/chat/setting/schema', () => ({
   }
 }));
 
-import handler from '@/pages/api/core/chat/file/presignChatFilePostUrl';
+import '@/pages/api/core/chat/file/presignChatFilePostUrl';
 
 const appId = '507f1f77bcf86cd799439011';
 const chatId = 'chat-id';
 const filename = 'demo.png';
-const presignHandler = handler as unknown as (req: ApiRequestProps) => Promise<unknown>;
 
-const callHandler = (body: Record<string, unknown>) =>
-  presignHandler({
+const callHandler = (body: Record<string, unknown>) => {
+  if (!mocks.handler) throw new Error('API handler not registered');
+  return mocks.handler({
     body
   } as ApiRequestProps);
+};
 
 describe('presignChatFilePostUrl', () => {
   beforeEach(() => {
@@ -79,11 +84,9 @@ describe('presignChatFilePostUrl', () => {
       teamId: 'team-id',
       uid: 'user-id'
     });
-    mocks.getTeamPlanStatus.mockResolvedValue({
-      standard: {
-        maxUploadFileCount: 20,
-        maxUploadFileSize: 15
-      }
+    mocks.getTeamFileUploadLimits.mockResolvedValue({
+      maxUploadFileCount: 20,
+      maxUploadFileSize: 15
     });
     mocks.createUploadChatFileURL.mockResolvedValue({
       url: 'https://example.com/upload-token',

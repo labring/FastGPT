@@ -14,11 +14,11 @@ import {
   Input_Template_SettingAiModel,
   Input_Template_History,
   Input_Template_System_Prompt,
-  Input_Template_UserChatInput
+  Input_Template_UserChatInput,
+  Input_Template_File_Link
 } from '../input';
 import { chatNodeSystemPromptTip, systemPromptTip } from '../tip';
 import { i18nT } from '../../../../common/i18n/utils';
-import { Input_Template_File_Link } from '../input';
 import { Output_Template_Error_Message } from '../output';
 
 export const ToolCallNode: FlowNodeTemplateType = {

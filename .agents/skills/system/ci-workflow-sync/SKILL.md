@@ -23,26 +23,22 @@ FastGPT 同时维护两套 CI workflow：
 
 ## 当前配对清单（改前先核对）
 
-**已有 Forgejo 对应（10 个，改动时必须同步）：**
+**已有 Forgejo 对应（6 个，改动时必须同步）：**
 
 | GitHub | Forgejo | 类型 |
 | --- | --- | --- |
 | `build-fastgpt.yml` | ✅ | 镜像构建 |
 | `build-code-sandbox.yml` | ✅ | 镜像构建 |
-| `build-agent-sandbox.yml` | ✅ | 镜像构建 |
-| `build-agent-sandbox-proxy.yml` | ✅ | 镜像构建 |
-| `build-fastgpt-ide-agent.yml` | ✅ | 镜像构建 |
 | `build-marketplace.yml` | ✅ | 镜像构建 |
 | `build-mcp-server.yml` | ✅ | 镜像构建 |
 | `test-fastgpt.yaml` | ✅ | 测试 + 覆盖率 |
 | `test-sandbox.yaml` | ✅ | 测试 |
-| `test-rust-agent.yaml` | ✅ | 测试（当前**完全一致**，无转换） |
 
 > 清单会随仓库演进变化。每次动手前用 `ls .forgejo/workflows/` 核对实际文件，不要只信上表。
 
-**仅 GitHub、当前无 Forgejo 对应（13 个，通常无需同步）：**
+**仅 GitHub、当前无 Forgejo 对应（15 个，通常无需同步）：**
 
-`auto-close-issue.yml`、`build-admin.yml`、`build-browser-sandbox.yml`、`build-docs.yml`、`build-sso-service-image.yml`、`helm-release.yaml`、`preview-admin-build.yml`、`preview-admin-push.yml`、`preview-docs-build.yml`、`preview-docs-push.yml`、`preview-fastgpt-build.yml`、`preview-fastgpt-push.yml`、`test-fastgpt-pro.yaml`
+`auto-close-issue.yml`、`build-admin.yml`、`build-agent-sandbox.yml`、`build-agent-sandbox-proxy.yml`、`build-browser-sandbox.yml`、`build-docs.yml`、`build-sso-service-image.yml`、`helm-release.yaml`、`pr-size.yml`、`preview-docs-build.yml`、`preview-docs-push.yml`、`preview-fastgpt-build.yml`、`preview-fastgpt-push.yml`、`preview-pro.yml`、`test-fastgpt-pro.yaml`
 
 > 这些是 GitHub 专属能力（PR 预览部署、文档站构建、自动关 issue、Pro 版测试），内网不需要。但如果用户新建的是一个**构建镜像或跑测试**的 workflow，应主动询问是否需要新建 Forgejo 版本（见下方决策树）。
 

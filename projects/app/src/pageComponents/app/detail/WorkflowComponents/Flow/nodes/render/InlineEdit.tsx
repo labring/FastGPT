@@ -1,5 +1,6 @@
 import React, { useState, useCallback } from 'react';
 import { Box, Input, Textarea, type BoxProps } from '@chakra-ui/react';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 
 export type InlineEditProps = BoxProps & {
   value: string;
@@ -167,36 +168,37 @@ export const InlineEdit = React.memo(function InlineEdit({
   }
 
   return (
-    <Box
-      cursor={'pointer'}
-      onClick={() => updateEditingState(true)}
-      title={value}
-      w={'100%'}
-      minW={0}
-      maxW={'100%'}
-      noOfLines={noOfLines ?? (type === 'input' ? 1 : undefined)}
-      whiteSpace={type === 'textarea' ? 'pre-wrap' : undefined}
-      wordBreak={'break-all'}
-      borderRadius={'sm'}
-      border={'1px solid transparent'}
-      _hover={{
-        bg: 'myGray.25',
-        borderColor: 'myGray.100'
-      }}
-      sx={
-        type === 'input'
-          ? {
-              '& > div': {
-                display: 'inline'
+    <MyTooltip label={value} showOnlyWhenOverflow>
+      <Box
+        cursor={'pointer'}
+        onClick={() => updateEditingState(true)}
+        w={'100%'}
+        minW={0}
+        maxW={'100%'}
+        noOfLines={noOfLines ?? (type === 'input' ? 1 : undefined)}
+        whiteSpace={type === 'textarea' ? 'pre-wrap' : undefined}
+        wordBreak={'break-all'}
+        borderRadius={'sm'}
+        border={'1px solid transparent'}
+        _hover={{
+          bg: 'myGray.25',
+          borderColor: 'myGray.100'
+        }}
+        sx={
+          type === 'input'
+            ? {
+                '& > div': {
+                  display: 'inline'
+                }
               }
-            }
-          : undefined
-      }
-      color={type === 'input' ? 'myGray.900' : 'myGray.500'}
-      {...rest}
-    >
-      {renderDisplay ? renderDisplay(value) : value || placeholder || ''}
-    </Box>
+            : undefined
+        }
+        color={type === 'input' ? 'myGray.900' : 'myGray.500'}
+        {...rest}
+      >
+        {renderDisplay ? renderDisplay(value) : value || placeholder || ''}
+      </Box>
+    </MyTooltip>
   );
 });
 

@@ -660,6 +660,29 @@ describe('S3 access link SDK core', () => {
     expect(stores.uploadSessions.get(tokenHash!)?.usedAt).toEqual(baseNow);
   });
 
+  it('preserves allowAnyFileType in uploadPolicy across upload session round-trips', async () => {
+    const { service } = createDeterministicService();
+    const url = await service.createUploadUrl({
+      bucketName: 'private',
+      objectKey: 'chat/skillEdit/skill-1/Dockerfile',
+      expiredTime: getFutureDate(10),
+      maxSize: 1024,
+      uploadPolicy: {
+        defaultContentType: 'application/octet-stream',
+        allowMissingExtension: true,
+        allowAnyFileType: true
+      }
+    });
+
+    const payload = await service.verifyUploadToken(extractLastPathSegment(url));
+
+    expect(payload.uploadPolicy).toEqual({
+      defaultContentType: 'application/octet-stream',
+      allowMissingExtension: true,
+      allowAnyFileType: true
+    });
+  });
+
   it('rejects invalid Multipart create state, size, and part count', async () => {
     const createParams = {
       bucketName: 'private',
@@ -788,11 +811,158 @@ describe('S3 access link SDK core', () => {
     expect(reclaimedAttemptId).toEqual(expect.any(String));
     expect(reclaimedAttemptId).not.toBe(firstAttemptId);
 
+    const leaseProtectedAttemptId = await service.markMultipartCompleting({
+      token,
+      completingAt: new Date(baseNow.getTime() + 10_000),
+      leaseMs: 30_000
+    });
+    expect(leaseProtectedAttemptId).toBeNull();
+
+    const leaseReclaimedAttemptId = await service.markMultipartCompleting({
+      token,
+      completingAt: new Date(baseNow.getTime() + 30_000),
+      leaseMs: 30_000
+    });
+    expect(leaseReclaimedAttemptId).toEqual(expect.any(String));
+    expect(leaseReclaimedAttemptId).not.toBe(reclaimedAttemptId);
+
     const storedSession = Array.from(stores.uploadSessions.values())[0];
     expect(storedSession?.multipart).toMatchObject({
       uploadId: 'upload-retry',
       status: 'completing',
+      completionAttemptId: leaseReclaimedAttemptId,
+      completingAt: new Date(baseNow.getTime() + 30_000)
+    });
+  });
+
+  it('prioritizes explicit leaseMs over legacy reclaimBefore across service dispatch and memory store', async () => {
+    const { service, stores } = createDeterministicService();
+    const storeSpy = vi.spyOn(stores.uploadSessionStore, 'markMultipartCompleting');
+    const url = await service.createUploadUrl({
+      bucketName: 'private',
+      objectKey: 'dataset/team-1/dual-lease-precedence.pdf',
+      expiredTime: getFutureDate(10),
+      maxSize: 100 * 1024 * 1024,
+      uploadPolicy: {
+        defaultContentType: 'application/pdf'
+      },
+      multipart: {
+        uploadId: 'upload-dual-lease',
+        partSize: 8 * 1024 * 1024,
+        totalSize: 50 * 1024 * 1024,
+        status: 'active'
+      }
+    });
+    const token = extractLastPathSegment(url);
+
+    const firstAttemptId = await service.markMultipartCompleting({
+      token,
       completingAt: baseNow
+    });
+    expect(firstAttemptId).toEqual(expect.any(String));
+
+    // 占用 60s 后同时传 5 分钟 leaseMs 与 30s 前 reclaimBefore：必须以 leaseMs 为准拒绝接管且不向 store 转发 reclaimBefore
+    storeSpy.mockClear();
+    const retryAt60s = new Date(baseNow.getTime() + 60_000);
+    await expect(
+      service.markMultipartCompleting({
+        token,
+        completingAt: retryAt60s,
+        leaseMs: 5 * 60_000,
+        reclaimBefore: new Date(baseNow.getTime() + 30_000)
+      })
+    ).resolves.toBeNull();
+    expect(storeSpy).toHaveBeenCalledTimes(1);
+    expect(storeSpy.mock.calls[0]?.[0]).toMatchObject({
+      leaseMs: 5 * 60_000,
+      completingAt: retryAt60s
+    });
+    expect(storeSpy.mock.calls[0]?.[0]).not.toHaveProperty('reclaimBefore');
+
+    // 直接调用内存 store 同时传双参数也必须保持相同优先级
+    const storedTokenHash = storeSpy.mock.calls[0]![0].tokenHash;
+    await expect(
+      stores.uploadSessionStore.markMultipartCompleting({
+        tokenHash: storedTokenHash,
+        completionAttemptId: 'direct-rejected-attempt',
+        completingAt: retryAt60s,
+        leaseMs: 5 * 60_000,
+        reclaimBefore: new Date(baseNow.getTime() + 30_000)
+      })
+    ).resolves.toBeNull();
+
+    // 反向双参数：leaseMs 已到期但 reclaimBefore 未到期 -> 仍按 leaseMs 接管
+    storeSpy.mockClear();
+    const reclaimedByLeaseMs = await service.markMultipartCompleting({
+      token,
+      completingAt: retryAt60s,
+      leaseMs: 30_000,
+      reclaimBefore: new Date(baseNow.getTime() - 1_000)
+    });
+    expect(reclaimedByLeaseMs).toEqual(expect.any(String));
+    expect(reclaimedByLeaseMs).not.toBe(firstAttemptId);
+    expect(storeSpy.mock.calls[0]?.[0]).not.toHaveProperty('reclaimBefore');
+
+    // 仅传旧参数 reclaimBefore 时保持原有截止点比较行为
+    await expect(
+      stores.uploadSessionStore.markMultipartCompleting({
+        tokenHash: storedTokenHash,
+        completionAttemptId: 'direct-reclaimed-by-legacy-cutoff',
+        completingAt: new Date(retryAt60s.getTime() + 10_000),
+        reclaimBefore: new Date(retryAt60s.getTime() + 1)
+      })
+    ).resolves.toBe('direct-reclaimed-by-legacy-cutoff');
+
+    // 非法 leaseMs（负数/小数/NaN）在 SDK 边界快速失败；leaseMs: 0 允许立即接管
+    for (const invalidLeaseMs of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(
+        service.markMultipartCompleting({
+          token,
+          completingAt: retryAt60s,
+          leaseMs: invalidLeaseMs
+        })
+      ).rejects.toThrow(RangeError);
+    }
+    await expect(
+      service.markMultipartCompleting({
+        token,
+        completingAt: new Date(retryAt60s.getTime() + 10_000),
+        leaseMs: 0
+      })
+    ).resolves.toEqual(expect.any(String));
+  });
+
+  it('rejects float maxSize on createUploadUrl while accepting persisted legacy float maxSize on verifyUploadToken', async () => {
+    const { service, stores } = createDeterministicService();
+
+    await expect(
+      service.createUploadUrl({
+        bucketName: 'private',
+        objectKey: 'dataset/team-1/float-create.txt',
+        expiredTime: getFutureDate(10),
+        maxSize: 12.5,
+        uploadPolicy: { defaultContentType: 'text/plain' }
+      })
+    ).rejects.toMatchObject({ code: S3AccessLinkErrCode.uploadSessionNotFound });
+
+    const url = await service.createUploadUrl({
+      bucketName: 'private',
+      objectKey: 'dataset/team-1/legacy-float-read.txt',
+      expiredTime: getFutureDate(10),
+      maxSize: 1024,
+      uploadPolicy: { defaultContentType: 'text/plain' },
+      fileHint: { filename: 'legacy-float-read.txt', size: 12.5 }
+    });
+    const token = extractLastPathSegment(url);
+    const stored = Array.from(stores.uploadSessions.values())[0];
+    expect(stored).toBeDefined();
+    stored!.maxSize = 12.5;
+
+    await expect(service.verifyUploadToken(token)).resolves.toMatchObject({
+      bucketName: 'private',
+      objectKey: 'dataset/team-1/legacy-float-read.txt',
+      maxSize: 12.5,
+      fileHint: { filename: 'legacy-float-read.txt', size: 12.5 }
     });
   });
 

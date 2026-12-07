@@ -26,11 +26,16 @@ import type {
 
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
 import type {
-  ReplaceInvalidModelReferencesBody,
-  ReplaceInvalidModelReferencesResponse
-} from '@fastgpt/global/openapi/core/ai/model/invalidReferences';
+  ModelImpactExistsResponse,
+  ModelImpactQuery,
+  ModelImpactSummaryResponse,
+  ModelReferenceSourcesResponse,
+  ReplaceModelReferencesBody,
+  ReplaceModelReferencesResponse
+} from '@fastgpt/global/openapi/core/ai/model/references';
 
 const coreModelPath = '/core/ai/model';
+const referencesPath = `${coreModelPath}/references`;
 
 /* ═══ 1. 模型核心生命周期操作 (/core/ai/model/*) ═══ */
 
@@ -43,49 +48,60 @@ export const getModelConfig = <
   channelType
 }: {
   channelType: ChannelType;
-}) => GET<T>(`${coreModelPath}/config`, { channelType });
+}) => GET<T>({ url: `${coreModelPath}/config`, params: { channelType } });
 
 /** 获取模型模板列表，强制显式传递 channelType（成员创建团队模型时也走模板入口） */
 export const getModelTemplates = (data: { channelType: ChannelType }) =>
-  GET<GetModelTemplatesResponse>(`${coreModelPath}/templates`, data);
+  GET<GetModelTemplatesResponse>({ url: `${coreModelPath}/templates`, params: data });
 
 /** 预览渠道上游模型和模板匹配结果。 */
 export const getImportPreviewFromChannel = (data: PreviewImportFromChannelQuery) =>
-  GET<PreviewImportFromChannelResponse>(coreModelPath + '/previewImportFromChannel', data);
+  GET<PreviewImportFromChannelResponse>({
+    url: coreModelPath + '/previewImportFromChannel',
+    params: data
+  });
 
 /** Apply selected channel import operations and return one result per operation. */
 export const postImportModelsFromChannel = (data: ImportFromChannelBody) =>
-  POST<ImportFromChannelResponse>(coreModelPath + '/importFromChannel', data, { timeout: 0 });
+  POST<ImportFromChannelResponse>({
+    url: coreModelPath + '/importFromChannel',
+    data,
+    config: { timeout: 0 }
+  });
 
 /** 创建模型（系统模型或团队私有模型），强制显式传递 channelType */
 export const postCreateModel = (data: CreateModelBody) =>
-  POST<CreateModelResponse>(`${coreModelPath}/create`, data);
+  POST<CreateModelResponse>({ url: `${coreModelPath}/create`, data });
 
 /** 从模板批量创建模型，强制显式传递 channelType */
 export const postModelsFromTemplates = (data: CreateModelsFromTemplatesBody) =>
-  POST<CreateModelsFromTemplatesResponse>(`${coreModelPath}/createFromTemplates`, data);
+  POST<CreateModelsFromTemplatesResponse>({ url: `${coreModelPath}/createFromTemplates`, data });
 
 /** 获取模型详情（携带关联渠道状态），强制显式传递 channelType */
 export const getModelDetail = (modelId: string, channelType: ChannelType) =>
-  GET<GetModelDetailResponse>(`${coreModelPath}/detail`, {
-    modelId,
-    channelType
+  GET<GetModelDetailResponse>({
+    url: `${coreModelPath}/detail`,
+    params: {
+      modelId,
+      channelType
+    }
   });
 
 /** 更新模型配置，强制显式传递 channelType */
-export const putUpdateModel = (data: UpdateModelBody) => PUT(`${coreModelPath}/update`, data);
+export const putUpdateModel = (data: UpdateModelBody) =>
+  PUT({ url: `${coreModelPath}/update`, data });
 
 /** 追加或解除模型与渠道的关联，强制显式传递 channelType */
 export const postUpdateModelChannels = (data: UpdateModelChannelsBody) =>
-  POST(`${coreModelPath}/updateChannels`, data);
+  POST({ url: `${coreModelPath}/updateChannels`, data });
 
 /** 批量启停模型，强制显式传递 channelType */
 export const putModelsStatus = (data: UpdateModelStatusBody) =>
-  PUT(`${coreModelPath}/updateStatus`, data);
+  PUT({ url: `${coreModelPath}/updateStatus`, data });
 
 /** 保存当前作用域的完整模型顺序，强制显式传递 channelType */
 export const putUpdateModelOrder = (data: UpdateModelOrderBody) =>
-  PUT(`${coreModelPath}/updateOrder`, data);
+  PUT({ url: `${coreModelPath}/updateOrder`, data });
 
 /** 单个删除模型，内部统一转为批量格式并通过 Body 发送 */
 export const deleteModel = ({ modelId, channelType }: ModelReference) =>
@@ -93,18 +109,50 @@ export const deleteModel = ({ modelId, channelType }: ModelReference) =>
 
 /** 批量删除模型，强制显式传递 channelType */
 export const deleteModels = (data: DeleteModelsBody) =>
-  DELETE(`${coreModelPath}/delete`, data, { dataAsBody: true });
+  DELETE({ url: `${coreModelPath}/delete`, data, config: { dataAsBody: true } });
 
 /** 测试模型调用（已安装实例），强制显式传递 channelType */
-export const testModel = (data: TestModelQuery) => GET(`${coreModelPath}/test`, data);
+export const testModel = (data: TestModelQuery) =>
+  GET({ url: `${coreModelPath}/test`, params: data });
 
 /** 测试模型调用（草稿预览），强制显式传递 channelType */
-export const testDraftModel = (data: TestDraftModelBody) => POST(`${coreModelPath}/test`, data);
+export const testDraftModel = (data: TestDraftModelBody) =>
+  POST({ url: `${coreModelPath}/test`, data });
 
-/** 团队级同步扫描可能超过通用请求的 60 秒超时，由服务端完成后再返回。 */
-export const postReplaceInvalidModelReferences = (data: ReplaceInvalidModelReferencesBody) =>
-  POST<ReplaceInvalidModelReferencesResponse>(`${coreModelPath}/invalidReferences/replace`, data, {
-    timeout: 0
+export const getModelReferenceSources = () =>
+  GET<ModelReferenceSourcesResponse>({ url: `${referencesPath}/sources` });
+
+export const getInvalidModelImpactSummary = () =>
+  GET<ModelImpactSummaryResponse>({ url: `${referencesPath}/impact/summary/invalid` });
+
+// 显式序列化为逗号分隔，避免 Axios 默认写出 modelIds[]。
+export const getModelImpactSummary = ({ modelIds }: ModelImpactQuery) =>
+  GET<ModelImpactSummaryResponse>({
+    url: `${referencesPath}/impact/summary`,
+    params: {
+      modelIds: modelIds.join(',')
+    }
+  });
+
+export const getInvalidModelImpactExists = () =>
+  GET<ModelImpactExistsResponse>({ url: `${referencesPath}/impact/exists/invalid` });
+
+export const getModelImpactExists = ({ modelIds }: ModelImpactQuery) =>
+  GET<ModelImpactExistsResponse>({
+    url: `${referencesPath}/impact/exists`,
+    params: {
+      modelIds: modelIds.join(',')
+    }
+  });
+
+/** 团队级同步替换可能超过通用请求的 60 秒超时。 */
+export const postReplaceModelReferences = (data: ReplaceModelReferencesBody) =>
+  POST<ReplaceModelReferencesResponse>({
+    url: `${referencesPath}/replace`,
+    data,
+    config: {
+      timeout: 0
+    }
   });
 
 /* ═══ 2. 平台管理员专属配置与备份 (/core/ai/model/*) ═══ */
@@ -114,12 +162,12 @@ export const getAdminModelConfig = () =>
   getModelConfig<GetSystemModelConfigResponse>({ channelType: 'system' });
 
 /** 导出全量系统模型配置 JSON */
-export const getModelConfigJson = () => GET<string>(`${coreModelPath}/getConfigJson`);
+export const getModelConfigJson = () => GET<string>({ url: `${coreModelPath}/getConfigJson` });
 
 /** 导入并替换全量系统模型配置 JSON */
 export const putUpdateWithJson = (data: UpdateSystemModelsWithJsonBody) =>
-  PUT(`${coreModelPath}/updateWithJson`, data);
+  PUT({ url: `${coreModelPath}/updateWithJson`, data });
 
 /** 更新系统默认模型配置 */
 export const putUpdateDefaultModels = (data: UpdateDefaultModelsBody) =>
-  PUT(`${coreModelPath}/updateDefault`, data);
+  PUT({ url: `${coreModelPath}/updateDefault`, data });

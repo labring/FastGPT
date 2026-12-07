@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DatasetTypeEnum, TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
@@ -13,13 +15,10 @@ import {
 import { markDatasetsForDeletion } from '@fastgpt/service/core/dataset/delete/mongo/mark';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { datasetCollectionTagService } from '@fastgpt/service/core/dataset/tag/service';
-import { MongoDatasetCollectionTagsV2 } from '@fastgpt/service/core/dataset/tag/schemaV2';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { getUser } from '@test/datas/users';
-import {
-  MongoDatasetSynonym,
-  MongoDatasetSynonymMapping
-} from '@fastgpt/service/core/dataset/synonym/schema';
+import { getDatasetCollectionTagV2Collection } from '@test/utils/datasetCollectionTagV2Fixture';
+import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { DatasetSynonymSchemaVersion } from '@fastgpt/global/core/dataset/synonym';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { serviceEnv } from '@fastgpt/service/env';
@@ -27,9 +26,10 @@ import { mockVectorDelete } from '@test/mocks/common/vector';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoS3TTL } from '@fastgpt/service/common/s3/models/ttl';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { S3PrivateBucket } from '@fastgpt/service/common/s3/buckets/private';
+import * as imageController from '@fastgpt/service/common/file/image/controller';
+import { clearExpiredMinioFiles } from '@fastgpt/service/common/s3/lifecycle/cleanup';
 import { s3FileDeleteMQService } from '@fastgpt/dal/redis/bullmq';
 
 const mocks = vi.hoisted(() => ({ removeIndexes: vi.fn(), addDeleteJob: vi.fn() }));
@@ -51,6 +51,11 @@ const { executeS3DeleteJob } = await vi.importActual<
 >('@fastgpt/service/common/s3/queue/delete');
 
 const originalDatasetSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
+
+const createDeleteJob = (
+  data: Parameters<typeof datasetDeleteProcessor>[0]['data']
+): Parameters<typeof datasetDeleteProcessor>[0] =>
+  ({ data }) as Parameters<typeof datasetDeleteProcessor>[0];
 
 describe('datasetDeleteProcessor', () => {
   beforeEach(() => {
@@ -108,12 +113,12 @@ describe('datasetDeleteProcessor', () => {
         release = resolve;
       })
     );
-    const deleting = datasetDeleteProcessor({
-      data: {
+    const deleting = datasetDeleteProcessor(
+      createDeleteJob({
         teamId: user.teamId,
         datasetId: String(dataset._id)
-      }
-    } as never);
+      })
+    );
     try {
       await vi.waitFor(() => expect(mocks.removeIndexes).toHaveBeenCalledOnce());
       expect(await MongoDataset.findById(dataset._id).lean()).not.toBeNull();
@@ -142,17 +147,19 @@ describe('datasetDeleteProcessor', () => {
       type: DatasetTypeEnum.dataset,
       deleteTime: new Date()
     });
-    await MongoDatasetCollectionTagsV2.create({
+    const tagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
+    const rawTagV2Collection = getDatasetCollectionTagV2Collection();
+    await tagV2Repo.create({
       teamId: user.teamId,
-      datasetId: child._id,
+      datasetId: String(child._id),
       tag: 'keep-until-index-removed',
       tagType: 'string'
     });
-    const job = { data: { teamId: user.teamId, datasetId: String(root._id) } } as never;
+    const job = createDeleteJob({ teamId: user.teamId, datasetId: String(root._id) });
     mocks.removeIndexes.mockRejectedValueOnce(new Error('DROP connection lost'));
     await expect(datasetDeleteProcessor(job)).rejects.toThrow('DROP connection lost');
     expect(await MongoDataset.countDocuments({ _id: { $in: [root._id, child._id] } })).toBe(2);
-    expect(await MongoDatasetCollectionTagsV2.countDocuments({ datasetId: child._id })).toBe(1);
+    expect(await rawTagV2Collection.countDocuments({ datasetId: child._id })).toBe(1);
     expect(mockVectorDelete).not.toHaveBeenCalled();
     await datasetDeleteProcessor(job);
     expect(await MongoDataset.countDocuments({ _id: { $in: [root._id, child._id] } })).toBe(0);
@@ -168,12 +175,12 @@ describe('datasetDeleteProcessor', () => {
       type: DatasetTypeEnum.dataset
     });
     await expect(
-      datasetDeleteProcessor({
-        data: {
+      datasetDeleteProcessor(
+        createDeleteJob({
           teamId: user.teamId,
           datasetId: String(dataset._id)
-        }
-      } as never)
+        })
+      )
     ).rejects.toThrow('marked for deletion');
     expect(mocks.removeIndexes).not.toHaveBeenCalled();
     expect(await MongoDataset.findById(dataset._id).lean()).not.toBeNull();
@@ -208,7 +215,7 @@ describe('datasetDeleteProcessor', () => {
     expect(
       await MongoDataset.countDocuments({ teamId: user.teamId, deleteTime: { $ne: null } })
     ).toBe(3);
-    for (const data of jobs) await datasetDeleteProcessor({ data } as never);
+    for (const data of jobs) await datasetDeleteProcessor(createDeleteJob(data));
     expect(
       mocks.removeIndexes.mock.calls.flatMap(([scope]) => scope.datasetIds.map(String)).sort()
     ).toEqual([root, child, standalone].map((dataset) => String(dataset._id)).sort());
@@ -249,25 +256,30 @@ describe('datasetDeleteProcessor', () => {
       type: DatasetTypeEnum.dataset,
       deleteTime
     });
-    const synonym = await MongoDatasetSynonym.create({
-      teamId: user.teamId,
-      datasetId: childDataset._id,
-      version: 1,
-      enabled: true,
-      schemaVersion: DatasetSynonymSchemaVersion
+    const synonym = await datasetSynonymService.createConfig({
+      data: {
+        teamId: String(user.teamId),
+        datasetId: String(childDataset._id),
+        version: 1,
+        enabled: true,
+        schemaVersion: DatasetSynonymSchemaVersion
+      }
     });
-    await MongoDatasetSynonymMapping.create({
-      logicalMappingId: new Types.ObjectId(),
-      teamId: user.teamId,
-      datasetId: childDataset._id,
-      synonymFileId: synonym._id,
-      fileVersion: 1,
-      standardizedTerm: '退款',
-      normalizedStandardizedTerm: '退款',
-      synonymTerms: ['退钱'],
-      normalizedSynonymTerms: ['退钱'],
-      allTerms: '退款 退钱',
-      fingerprint: 'refund'
+    await datasetSynonymService.createMappings({
+      items: [
+        {
+          teamId: String(user.teamId),
+          datasetId: String(childDataset._id),
+          synonymFileId: synonym._id,
+          fileVersion: 1,
+          standardizedTerm: '退款',
+          normalizedStandardizedTerm: '退款',
+          synonymTerms: ['退钱'],
+          normalizedSynonymTerms: ['退钱'],
+          allTerms: '退款 退钱',
+          fingerprint: 'refund'
+        }
+      ]
     });
 
     const legacyTagCollection =
@@ -292,44 +304,47 @@ describe('datasetDeleteProcessor', () => {
         tag: 'legacy-other-team-same-dataset'
       }
     ]);
-    await MongoDatasetCollectionTagsV2.insertMany([
-      {
-        teamId: user.teamId,
-        datasetId: rootDataset._id,
-        tag: 'root-v2-tag',
-        tagType: 'string'
-      },
-      {
-        teamId: user.teamId,
-        datasetId: childDataset._id,
-        tag: 'child-v2-tag',
-        tagType: 'string'
-      },
-      {
-        teamId: user.teamId,
-        datasetId: retainedDataset._id,
-        tag: 'retained-v2-tag-1',
-        tagType: 'string'
-      },
-      {
-        teamId: user.teamId,
-        datasetId: retainedDataset._id,
-        tag: 'retained-v2-tag-2',
-        tagType: 'string'
-      },
-      {
-        teamId: otherTeamUser.teamId,
-        datasetId: rootDataset._id,
-        tag: 'other-team-same-dataset-id',
-        tagType: 'string'
-      },
-      {
-        teamId: otherTeamUser.teamId,
-        datasetId: otherTeamDataset._id,
-        tag: 'other-team-dataset-tag',
-        tagType: 'string'
-      }
-    ]);
+    const tagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
+    await tagV2Repo.createMany({
+      items: [
+        {
+          teamId: user.teamId,
+          datasetId: String(rootDataset._id),
+          tag: 'root-v2-tag',
+          tagType: 'string'
+        },
+        {
+          teamId: user.teamId,
+          datasetId: String(childDataset._id),
+          tag: 'child-v2-tag',
+          tagType: 'string'
+        },
+        {
+          teamId: user.teamId,
+          datasetId: String(retainedDataset._id),
+          tag: 'retained-v2-tag-1',
+          tagType: 'string'
+        },
+        {
+          teamId: user.teamId,
+          datasetId: String(retainedDataset._id),
+          tag: 'retained-v2-tag-2',
+          tagType: 'string'
+        },
+        {
+          teamId: otherTeamUser.teamId,
+          datasetId: String(rootDataset._id),
+          tag: 'other-team-same-dataset-id',
+          tagType: 'string'
+        },
+        {
+          teamId: otherTeamUser.teamId,
+          datasetId: String(otherTeamDataset._id),
+          tag: 'other-team-dataset-tag',
+          tagType: 'string'
+        }
+      ]
+    });
 
     await MongoResourcePermission.insertMany([
       {
@@ -369,12 +384,12 @@ describe('datasetDeleteProcessor', () => {
       }
     ]);
 
-    await datasetDeleteProcessor({
-      data: {
+    await datasetDeleteProcessor(
+      createDeleteJob({
         teamId: user.teamId,
         datasetId: String(rootDataset._id)
-      }
-    } as never);
+      })
+    );
 
     expect(
       await MongoResourcePermission.countDocuments({
@@ -433,36 +448,70 @@ describe('datasetDeleteProcessor', () => {
         datasetId: rootDataset._id
       })
     ).toBe(1);
+    const rawTagV2Collection = getDatasetCollectionTagV2Collection();
     expect(
-      await MongoDatasetCollectionTagsV2.countDocuments({
-        teamId: user.teamId,
+      await rawTagV2Collection.countDocuments({
+        teamId: new Types.ObjectId(user.teamId),
         datasetId: { $in: [rootDataset._id, childDataset._id] }
       })
     ).toBe(0);
     expect(
-      await MongoDatasetCollectionTagsV2.countDocuments({
-        teamId: user.teamId,
+      await rawTagV2Collection.countDocuments({
+        teamId: new Types.ObjectId(user.teamId),
         datasetId: retainedDataset._id
       })
     ).toBe(2);
     expect(
-      await MongoDatasetCollectionTagsV2.countDocuments({
-        teamId: otherTeamUser.teamId,
+      await rawTagV2Collection.countDocuments({
+        teamId: new Types.ObjectId(otherTeamUser.teamId),
         datasetId: rootDataset._id
       })
     ).toBe(1);
     expect(
-      await MongoDatasetCollectionTagsV2.countDocuments({
-        teamId: otherTeamUser.teamId,
+      await rawTagV2Collection.countDocuments({
+        teamId: new Types.ObjectId(otherTeamUser.teamId),
         datasetId: otherTeamDataset._id
       })
     ).toBe(1);
-    await expect(MongoDatasetSynonym.countDocuments({ datasetId: childDataset._id })).resolves.toBe(
-      0
-    );
     await expect(
-      MongoDatasetSynonymMapping.countDocuments({ datasetId: childDataset._id })
+      datasetSynonymService.getConfig({
+        teamId: String(user.teamId),
+        datasetId: String(childDataset._id)
+      })
+    ).resolves.toBeNull();
+    await expect(
+      datasetSynonymService.countMappings({
+        teamId: String(user.teamId),
+        datasetId: String(childDataset._id)
+      })
     ).resolves.toBe(0);
+  });
+
+  it('defers dataset avatar deletion into the final hard-delete transaction with session', async () => {
+    const user = await getUser('dataset-delete-avatar-tx');
+    const avatar = `/api/system/img/avatar/${user.teamId}/ds-del.png`;
+    const dataset = await MongoDataset.create({
+      teamId: user.teamId,
+      tmbId: user.tmbId,
+      name: 'avatar-dataset',
+      avatar,
+      type: DatasetTypeEnum.dataset,
+      deleteTime: new Date()
+    });
+    const removeAvatarSpy = vi.spyOn(imageController, 'removeImageByPath');
+    mocks.removeIndexes.mockRejectedValueOnce(new Error('vector offline'));
+    const job = createDeleteJob({ teamId: user.teamId, datasetId: String(dataset._id) });
+
+    try {
+      await expect(datasetDeleteProcessor(job)).rejects.toThrow('vector offline');
+      expect(removeAvatarSpy).not.toHaveBeenCalled();
+
+      await datasetDeleteProcessor(job);
+      expect(removeAvatarSpy).toHaveBeenCalledExactlyOnceWith(avatar, expect.anything());
+      expect(await MongoDataset.findById(dataset._id).lean()).toBeNull();
+    } finally {
+      removeAvatarSpy.mockRestore();
+    }
   });
 });
 
@@ -522,22 +571,33 @@ describe('deleteTeamAllDatasets', () => {
       expect(
         await MongoDataset.countDocuments({ teamId: user.teamId, deleteTime: { $ne: null } })
       ).toBe(3);
-      expect(await MongoS3TTL.countDocuments()).toBe(0);
+      expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
 
       // 账号/团队元数据被删除后，Dataset 和 S3 worker 仍须仅依靠任务范围继续执行。
       await MongoTeam.deleteOne({ _id: user.teamId });
-      for (const data of jobs)
-        await expect(
-          datasetDeleteProcessor({ data } as Parameters<typeof datasetDeleteProcessor>[0])
-        ).rejects.toThrow('queue offline');
-      // 未确认目录入队前保留软删除的库文档；无需在 TTL 中登记业务清理记录。
-      expect(await MongoDataset.countDocuments({ teamId: user.teamId })).toBe(3);
-      expect(await MongoDatasetCollection.countDocuments({ teamId: user.teamId })).toBe(0);
-      expect(await MongoS3TTL.countDocuments()).toBe(0);
-      enqueue.mockClear().mockResolvedValue(undefined);
+      // Redis/队列离线时，删除事务仍可原子提交并持久化 0s Outbox 前缀记录，不阻塞数据库清理。
       for (const data of jobs)
         await datasetDeleteProcessor({ data } as Parameters<typeof datasetDeleteProcessor>[0]);
       expect(await MongoDataset.countDocuments({ teamId: user.teamId })).toBe(0);
+      expect(await MongoDatasetCollection.countDocuments({ teamId: user.teamId })).toBe(0);
+      const pendingOutbox = await connectionMongo.connection
+        .db!.collection('s3_ttls')
+        .find({ prefixKey: { $exists: true } })
+        .toArray();
+      expect(pendingOutbox.map((doc) => doc.prefixKey).sort()).toEqual(
+        [
+          `dataset/${String(folder._id)}/`,
+          `dataset/${child.scope.datasetId}/`,
+          `dataset/${independent.scope.datasetId}/`
+        ].sort()
+      );
+      for (const { key } of images) {
+        expect(await bucket.client.getObjectMetadata({ key })).toBeTruthy();
+      }
+
+      // 队列恢复后，Cron（clearExpiredMinioFiles）补发残留 Outbox 记录并由 worker 完成物理清理。
+      enqueue.mockClear().mockResolvedValue(undefined);
+      await clearExpiredMinioFiles();
       expect(enqueue).toHaveBeenCalledTimes(3);
       for (const { prefix, key } of images) {
         expect(enqueue).toHaveBeenCalledWith({ bucketName: S3Buckets.private, prefix });
@@ -548,7 +608,7 @@ describe('deleteTeamAllDatasets', () => {
         await expect(bucket.client.getObjectMetadata({ key })).rejects.toThrow();
         await expect(bucket.client.getObjectMetadata({ key: legacyKey })).rejects.toThrow();
       }
-      expect(await MongoS3TTL.countDocuments()).toBe(0);
+      expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
     } finally {
       global.s3BucketMap = originalBuckets;
       enqueue.mockRestore();

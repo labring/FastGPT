@@ -104,9 +104,9 @@ const StandDetailModal = ({ onClose }: { onClose: () => void }) => {
                             />
                           </Flex>
                           <Flex align={'center'} color={'myGray.900'}>
-                            {t(subTypeMap[type]?.label as any)}
+                            {t(subTypeMap[type]?.label)}
                             {currentSubLevel &&
-                              `(${subPlans?.standard?.[currentSubLevel]?.name || t(standardSubLevelMap[currentSubLevel]?.label as any)})`}
+                              `(${subPlans?.standard?.[currentSubLevel]?.name || t(standardSubLevelMap[currentSubLevel]?.label)})`}
                           </Flex>
                           <StatusTag status={status as packageStatus} />
                         </Flex>

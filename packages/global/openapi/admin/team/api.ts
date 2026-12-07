@@ -37,7 +37,7 @@ export type GetTeamsResponseType = z.infer<typeof GetTeamsResponseSchema>;
 export const TeamMemberItemSchema = z.object({
   userName: z.string().default('').meta({ description: '成员用户名' }),
   teamId: z.string().meta({ description: '团队ID' }),
-  role: z.string().meta({ description: '成员角色' }),
+  role: z.string().nullish().meta({ description: '成员角色；非 owner 成员通常为空' }),
   status: z.string().meta({ description: '成员状态' })
 });
 

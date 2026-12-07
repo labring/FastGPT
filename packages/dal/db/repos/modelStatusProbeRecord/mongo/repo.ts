@@ -1,6 +1,7 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { PersistedDateSchema } from '../../../parse';
+import { buildEqOrInFilter } from '../../../mongo/query';
+import { dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -38,12 +39,6 @@ const MODEL_STATUS_PROBE_RECORD_STATUS_PROJECTION = {
   status: 1
 } as const;
 
-const normalizeModelIds = (modelIds: readonly string[]): string[] =>
-  Array.from(new Set(modelIds.filter((id) => id.length > 0)));
-
-const buildModelIdFilter = (uniqueModelIds: readonly string[]): string | { $in: string[] } =>
-  uniqueModelIds.length === 1 ? uniqueModelIds[0] : { $in: [...uniqueModelIds] };
-
 /** ModelStatusProbeRecord 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoModelStatusProbeRecordRepository
   extends MongoRepositoryBase<
@@ -73,20 +68,14 @@ export class MongoModelStatusProbeRecordRepository
     const startedAt = parsed.startedAt ?? new Date();
     const { _id: _ignoredId, ...fields } = parsed;
 
-    const [created] = await this.withUniqueConflict(() =>
-      this.model.create(
-        [
-          {
-            ...fields,
-            _id: this.oid(id),
-            startedAt
-          }
-        ],
-        txOpts
-      )
-    );
-
-    return this.parseRow(created.toObject());
+    return this.createOne({
+      doc: {
+        ...fields,
+        _id: this.oid(id),
+        startedAt
+      },
+      txOpts
+    });
   }
 
   async findByModelIdsSince({
@@ -102,7 +91,7 @@ export class MongoModelStatusProbeRecordRepository
   }): Promise<ModelStatusProbeRecordDomainDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const validSince = PersistedDateSchema.parse(since);
-    const uniqueModelIds = normalizeModelIds(modelIds);
+    const uniqueModelIds = dedupeNonEmptyStrings(modelIds);
     if (uniqueModelIds.length === 0) {
       return [];
     }
@@ -110,7 +99,7 @@ export class MongoModelStatusProbeRecordRepository
     const docs = await this.model
       .find(
         {
-          modelId: buildModelIdFilter(uniqueModelIds),
+          modelId: buildEqOrInFilter(uniqueModelIds),
           requestEndedAt: { $gte: validSince }
         },
         MODEL_STATUS_PROBE_RECORD_PROJECTION,
@@ -167,15 +156,15 @@ export class MongoModelStatusProbeRecordRepository
     tx?: DbSession;
   }): Promise<number> {
     const txOpts = this.txOpts(tx);
-    const uniqueModelIds = normalizeModelIds(modelIds);
+    const uniqueModelIds = dedupeNonEmptyStrings(modelIds);
     if (uniqueModelIds.length === 0) {
       return 0;
     }
 
-    const res = await this.model.deleteMany(
-      { modelId: buildModelIdFilter(uniqueModelIds) },
-      txOpts
-    );
-    return res.deletedCount ?? 0;
+    return this.deleteManyByInChunks({
+      values: uniqueModelIds,
+      txOpts,
+      buildFilter: (modelIdFilter) => ({ modelId: modelIdFilter })
+    });
   }
 }

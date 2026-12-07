@@ -18,6 +18,8 @@ import {
 import { getInteractiveByHistories } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactive';
 import ChatInput from '@/components/core/chat/ChatContainer/ChatBox/Input/ChatInput';
 import { ChatTypeEnum } from '@/components/core/chat/ChatContainer/ChatBox/constants';
+import { PluginRunBoxTabEnum } from '@/components/core/chat/ChatContainer/PluginRunBox/constants';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   ChatGenerateStatusEnum,
   ChatRoleEnum,
@@ -110,13 +112,9 @@ describe('useChatGenerate.sendPrompt', () => {
   let records: ChatSiteItemType[];
   let setRecords: React.Dispatch<React.SetStateAction<ChatSiteItemType[]>>;
   let setBoxData: React.Dispatch<
-    React.SetStateAction<{
-      appId: string;
-      sourceKey: string;
-      chatId: string;
-      chatGenerateStatus: ChatGenerateStatusEnum | undefined;
-      app: { name: string };
-    }>
+    React.SetStateAction<
+      React.ComponentProps<typeof ChatItemContext.Provider>['value']['chatBoxData']
+    >
   >;
 
   const Harness = ({
@@ -242,18 +240,14 @@ describe('useChatGenerate.sendPrompt', () => {
     );
     records = chatRecords;
     setRecords = setChatRecords;
-    const [chatBoxData, setChatBoxData] = useState<{
-      appId: string;
-      sourceKey: string;
-      chatId: string;
-      chatGenerateStatus: ChatGenerateStatusEnum | undefined;
-      app: { name: string };
-    }>({
+    const [chatBoxData, setChatBoxData] = useState<
+      React.ComponentProps<typeof ChatItemContext.Provider>['value']['chatBoxData']
+    >({
       appId: 'app',
       sourceKey,
       chatId,
       chatGenerateStatus: resume ? ChatGenerateStatusEnum.generating : undefined,
-      app: { name: 'App' }
+      app: { name: 'App', type: AppTypeEnum.simple, pluginInputs: [] }
     });
     setBoxData = setChatBoxData;
     const runtime: React.ComponentProps<typeof WorkflowRuntimeContext.Provider>['value'] = {
@@ -266,16 +260,38 @@ describe('useChatGenerate.sendPrompt', () => {
       setFileUploadingCount: () => {}
     };
     // 仅提供发送 hook 消费的 context 字段；表单校验、records 更新和草稿逻辑均使用真实实现。
-    const item = {
+    const item: React.ComponentProps<typeof ChatItemContext.Provider>['value'] = {
+      ChatBoxRef: null,
       variablesForm,
+      pluginRunTab: PluginRunBoxTabEnum.input,
+      setPluginRunTab: () => {},
       chatBoxData,
       setChatBoxData,
-      resetVariables: () => {}
-    } as unknown as React.ComponentProps<typeof ChatItemContext.Provider>['value'];
-    const record = {
+      isPlugin: false,
+      resetVariables: () => {},
+      clearChatRecords: () => {},
+      setCiteModalData: () => {},
+      isVariableVisible: true,
+      setIsVariableVisible: () => {},
+      resetUIState: () => {},
+      showRouteToDatasetDetail: false,
+      canDownloadSource: false,
+      isShowCite: false,
+      isShowFullText: false,
+      showRunningStatus: false,
+      showSkillReferences: false,
+      showWholeResponse: false
+    };
+    const record: React.ComponentProps<typeof ChatRecordContext.Provider>['value'] = {
+      isLoadingRecords: false,
+      isInitialLoadingRecords: false,
+      paginationLoading: { prev: false, next: false },
       chatRecords,
       setChatRecords,
       isChatRecordsLoaded: true,
+      totalRecordsCount: chatRecords.length,
+      ScrollData: () => React.createElement('div'),
+      itemRefs: { current: new Map() },
       refreshChatRecords: async () => {
         const history = await mocks.refreshRecords();
         setChatRecords(history);
@@ -286,18 +302,31 @@ describe('useChatGenerate.sendPrompt', () => {
         setChatRecords(history);
         return history;
       }
-    } as unknown as React.ComponentProps<typeof ChatRecordContext.Provider>['value'];
-    const chat = {
+    };
+    const chat: React.ComponentProps<typeof ChatBoxContext.Provider>['value'] = {
+      chatType: ChatTypeEnum.chat,
+      welcomeText: '',
+      welcomeQuestions: [],
+      questionGuide: { open: false },
+      ttsConfig: { type: 'none' },
+      autoTTSResponse: false,
       isChatting: false,
+      audioLoading: false,
+      audioPlaying: false,
+      hasAudio: false,
+      playAudioByText: async () => ({}),
+      cancelAudio: () => {},
+      audioPlayingChatId: undefined,
       variableList: [],
       startSegmentedAudio: mocks.startAudio,
       finishSegmentedAudio: mocks.finishAudio,
       setAudioPlayingChatId: () => {},
       splitText2Audio: mocks.splitAudio,
       fileSelectConfig: { canSelectFile: true, canSelectImg: true },
-      whisperConfig: { open: true, autoSend: true },
-      chatInputGuide: { open: false }
-    } as unknown as React.ComponentProps<typeof ChatBoxContext.Provider>['value'];
+      whisperConfig: { open: true, autoSend: true, autoTTSResponse: false },
+      chatInputGuide: { open: false, customUrl: '' },
+      getHistoryResponseData: async () => []
+    };
     /* eslint-disable react/no-children-prop -- Provider 的 children 为必填，createElement 的第三参无法满足该类型约束。 */
     return React.createElement(WorkflowRuntimeContext.Provider, {
       value: runtime,

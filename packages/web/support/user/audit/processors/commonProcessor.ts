@@ -29,13 +29,11 @@ export const defaultMetadataProcessor = (metadata: CommonMetadataFields, t: any)
 
   if (metadata.newItemNames) {
     if (Array.isArray(metadata.newItemNames)) {
-      result.newItemNames = metadata.newItemNames
-        .map((itemName: string) => t(itemName as any))
-        .join(',');
+      result.newItemNames = metadata.newItemNames.map((itemName: string) => t(itemName)).join(',');
     } else if (typeof metadata.newItemNames === 'string') {
       result.newItemNames = metadata.newItemNames
         .split(',')
-        .map((itemName: string) => t(itemName as any))
+        .map((itemName: string) => t(itemName))
         .join(',');
     }
   }

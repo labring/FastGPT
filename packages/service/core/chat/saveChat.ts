@@ -25,13 +25,13 @@ import {
   FlowNodeInputTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import { extractDeepestInteractive } from '@fastgpt/global/core/workflow/runtime/utils';
-import { MongoAppChatLog } from '../app/logs/chatLogsSchema';
-import { writePrimary } from '../../common/mongo/utils';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppChatLogRepoToken } from '@fastgpt/dal/db/repos/appChatLog/repo';
+import { ChatSourceSchema } from '@fastgpt/global/core/chat/schema';
 import { getLogger, LogCategories } from '../../common/logger';
 import { chatValue2RuntimePrompt } from '@fastgpt/global/core/chat/adapt';
 import type { ClientSession } from '../../common/mongo';
-import { removeS3TTL } from '../../common/s3/utils';
-import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
+import { writePrimary } from '../../common/mongo/utils';
 import { encryptSecretValue, anyValueDecrypt } from '../../common/secret/utils';
 import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { getErrText } from '@fastgpt/global/common/error/utils';
@@ -42,6 +42,7 @@ import {
   isSkipSaveChatId,
   stripUserContentFileUrls
 } from './utils/prepare';
+import { persistChatFiles } from './utils/persistChatFiles';
 import { buildChatSourceQuery, buildChatSourceWriteFields, type ChatSourceParams } from './source';
 import { mergeWorkflowMemories } from '../workflow/memory/utils';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
@@ -83,104 +84,6 @@ const beforeProcess = (props: Props) => {
   stripUserContentFileUrls(props.userContent);
 };
 
-/** 是否是文件对象，且包含 key */
-const isFileValueWithKey = (file: unknown): file is { key: string } =>
-  !!file && typeof file === 'object' && 'key' in file && typeof file.key === 'string' && !!file.key;
-
-/**
- * 对话内容落库成功后，移除已持久化文件的 S3 TTL 记录。
- *
- * ChatBox 上传文件时会先写入临时 TTL，避免用户只上传不发送时文件长期残留。
- * 当包含这些 file key 的消息、工作流表单值或文件变量已经进入对话记录后，
- * 这里统一删除 TTL，表示这些文件跟随对话生命周期持久化。
- */
-export const persistChatFiles = async ({
-  contents,
-  variables,
-  variableList,
-  session
-}: {
-  contents: (UserChatItemType | AIChatItemType)[];
-  variables?: Record<string, any>;
-  variableList?: VariableItemType[];
-  session: ClientSession;
-}) => {
-  // 移除 s3 ttl
-  {
-    const contentFileKeys = contents
-      .map((item) => {
-        if (item.value && Array.isArray(item.value)) {
-          return item.value.flatMap((valueItem) => {
-            const keys: string[] = [];
-
-            // 1. chat file
-            if ('file' in valueItem && valueItem.file?.key) {
-              keys.push(valueItem.file.key);
-            }
-
-            // 2. query 是特殊格式的（工作流工具 + 表单输入）
-            if ('text' in valueItem && valueItem.text?.content) {
-              try {
-                const parsed = JSON.parse(valueItem.text.content);
-                // 2.1 plugin input - 数组格式
-                if (Array.isArray(parsed)) {
-                  parsed.forEach((field) => {
-                    if (field.value && Array.isArray(field.value)) {
-                      field.value.forEach((file: { key: string }) => {
-                        if (file.key && typeof file.key === 'string') {
-                          keys.push(file.key);
-                        }
-                      });
-                    }
-                  });
-                }
-                // 2.2 form input - 对象格式 { "字段名": [{ key, url, ... }] }
-                else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                  Object.values(parsed).forEach((fieldValue) => {
-                    if (Array.isArray(fieldValue)) {
-                      fieldValue.forEach((file) => {
-                        if (isFileValueWithKey(file)) {
-                          keys.push(file.key);
-                        }
-                      });
-                    }
-                  });
-                }
-              } catch {}
-            }
-
-            return keys;
-          });
-        }
-        return [];
-      })
-      .flat()
-      .filter(Boolean) as string[];
-
-    const variableFileKeys: string[] = [];
-    if (variables && variableList) {
-      variableList.forEach((varItem) => {
-        if (varItem.type === VariableInputEnum.file) {
-          const varValue = variables[varItem.key];
-          if (Array.isArray(varValue)) {
-            variableFileKeys.push(
-              ...varValue
-                .map((item) => (isFileValueWithKey(item) ? item.key : undefined))
-                .filter((key): key is string => typeof key === 'string' && !!key)
-            );
-          }
-        }
-      });
-    }
-
-    const allFileKeys = [...new Set([...contentFileKeys, ...variableFileKeys])];
-
-    if (allFileKeys.length > 0) {
-      await removeS3TTL({ key: allFileKeys, bucketName: 'private', session });
-    }
-  }
-};
-
 const formatAiContent = ({
   aiContent,
   durationSeconds,
@@ -208,27 +111,75 @@ const formatAiContent = ({
   };
 };
 
-const getChatDataLog = async ({
+const getChatDataLogMetrics = ({
   workflowRuntimeSummary
 }: {
   workflowRuntimeSummary?: WorkflowRuntimeSummaryType;
 }) => {
   const now = new Date();
-  const fifteenMinutesAgo = new Date(now.getTime() - 15 * 60 * 1000);
-
   const errorCount = workflowRuntimeSummary?.errorCount ?? 0;
   const totalPoints = workflowRuntimeSummary?.totalPoints ?? 0;
   const totalInputTokens = workflowRuntimeSummary?.llmInputTokens ?? 0;
   const totalOutputTokens = workflowRuntimeSummary?.llmOutputTokens ?? 0;
 
   return {
-    fifteenMinutesAgo,
     errorCount,
     totalPoints,
     totalInputTokens,
     totalOutputTokens,
     now
   };
+};
+
+const pushAppChatLogRound = async ({
+  teamId,
+  appId,
+  chatId,
+  userId,
+  source,
+  publishSource,
+  sourceName,
+  durationSeconds,
+  workflowRuntimeSummary
+}: {
+  teamId: string;
+  appId: string;
+  chatId: string;
+  userId: string;
+  source: `${ChatSourceEnum}`;
+  publishSource?: ChatPublishSourceType;
+  sourceName?: string;
+  durationSeconds: number;
+  workflowRuntimeSummary?: WorkflowRuntimeSummaryType;
+}) => {
+  const { errorCount, totalPoints, totalInputTokens, totalOutputTokens, now } =
+    getChatDataLogMetrics({ workflowRuntimeSummary });
+  const parsedSource = ChatSourceSchema.parse(source);
+  const resolvedPublishSource =
+    publishSource !== undefined
+      ? {
+          type: publishSource.type,
+          ...(publishSource.id ? { id: String(publishSource.id) } : {})
+        }
+      : { type: parsedSource };
+
+  await injectRepo(AppChatLogRepoToken).recordChatRound({
+    data: {
+      teamId: String(teamId),
+      appId: String(appId),
+      chatId,
+      userId,
+      source: parsedSource,
+      publishSource: resolvedPublishSource,
+      ...(publishSource?.id && sourceName ? { sourceName } : {}),
+      now,
+      errorCountDelta: errorCount,
+      totalPointsDelta: totalPoints,
+      totalInputTokensDelta: totalInputTokens,
+      totalOutputTokensDelta: totalOutputTokens,
+      totalResponseTimeDelta: durationSeconds
+    }
+  });
 };
 
 /**
@@ -483,63 +434,17 @@ export const finalizeChatRound = async (props: Props) => {
   // App 统计日志不是主链路强依赖，失败只记录日志，不影响 chat item 和 chat 主数据保存。
   if (chatSource.sourceType === ChatSourceTypeEnum.app) {
     try {
-      const {
-        fifteenMinutesAgo,
-        errorCount,
-        totalPoints,
-        totalInputTokens,
-        totalOutputTokens,
-        now
-      } = await getChatDataLog({
+      await pushAppChatLogRound({
+        teamId: String(teamId),
+        appId: String(appSourceId),
+        chatId,
+        userId: String(outLinkUid || tmbId),
+        source,
+        publishSource: props.publishSource,
+        sourceName,
+        durationSeconds,
         workflowRuntimeSummary: props.workflowRuntimeSummary
       });
-      const userId = String(outLinkUid || tmbId);
-
-      const hasHistoryChat = await MongoAppChatLog.exists({
-        teamId,
-        appId: appSourceId,
-        userId,
-        createTime: { $lt: now }
-      });
-
-      await MongoAppChatLog.updateOne(
-        {
-          teamId,
-          appId: appSourceId,
-          chatId,
-          updateTime: { $gte: fifteenMinutesAgo }
-        },
-        {
-          $inc: {
-            chatItemCount: 1,
-            errorCount,
-            totalPoints,
-            totalInputTokens,
-            totalOutputTokens,
-            totalResponseTime: durationSeconds
-          },
-          $set: {
-            updateTime: now
-          },
-          $setOnInsert: {
-            appId: appSourceId,
-            teamId,
-            chatId,
-            userId,
-            source,
-            publishSource: props.publishSource ?? { type: source },
-            ...(props.publishSource?.id && sourceName ? { sourceName } : {}),
-            createTime: now,
-            goodFeedbackCount: 0,
-            badFeedbackCount: 0,
-            isFirstChat: !hasHistoryChat
-          }
-        },
-        {
-          upsert: true,
-          ...writePrimary
-        }
-      );
     } catch (error) {
       logger.error('Failed to push chat log', { chatId, error });
     }
@@ -731,63 +636,17 @@ export const pushChatRecords = async (props: Props) => {
     // Create app chat data log
     if (chatSource.sourceType === ChatSourceTypeEnum.app) {
       try {
-        const {
-          fifteenMinutesAgo,
-          errorCount,
-          totalPoints,
-          totalInputTokens,
-          totalOutputTokens,
-          now
-        } = await getChatDataLog({
+        await pushAppChatLogRound({
+          teamId: String(teamId),
+          appId: String(appSourceId),
+          chatId,
+          userId: String(outLinkUid || tmbId),
+          source,
+          publishSource: props.publishSource,
+          sourceName,
+          durationSeconds,
           workflowRuntimeSummary
         });
-        const userId = String(outLinkUid || tmbId);
-
-        const hasHistoryChat = await MongoAppChatLog.exists({
-          teamId,
-          appId: appSourceId,
-          userId,
-          createTime: { $lt: now }
-        });
-
-        await MongoAppChatLog.updateOne(
-          {
-            teamId,
-            appId: appSourceId,
-            chatId,
-            updateTime: { $gte: fifteenMinutesAgo }
-          },
-          {
-            $inc: {
-              chatItemCount: 1,
-              errorCount,
-              totalPoints,
-              totalInputTokens,
-              totalOutputTokens,
-              totalResponseTime: durationSeconds
-            },
-            $set: {
-              updateTime: now
-            },
-            $setOnInsert: {
-              appId: appSourceId,
-              teamId,
-              chatId,
-              userId,
-              source,
-              publishSource: props.publishSource ?? { type: source },
-              ...(props.publishSource?.id && sourceName ? { sourceName } : {}),
-              createTime: now,
-              goodFeedbackCount: 0,
-              badFeedbackCount: 0,
-              isFirstChat: !hasHistoryChat
-            }
-          },
-          {
-            upsert: true,
-            ...writePrimary
-          }
-        );
       } catch (error) {
         logger.error('Failed to push chat log', { chatId, error });
       }
@@ -1120,35 +979,24 @@ export const updateInteractiveChat = async ({
   }
 
   try {
-    const { fifteenMinutesAgo, errorCount, totalPoints, totalInputTokens, totalOutputTokens, now } =
-      await getChatDataLog({
+    const { errorCount, totalPoints, totalInputTokens, totalOutputTokens, now } =
+      getChatDataLogMetrics({
         workflowRuntimeSummary: props.workflowRuntimeSummary
       });
 
-    await MongoAppChatLog.updateOne(
-      {
-        teamId,
-        appId: appSourceId,
+    await injectRepo(AppChatLogRepoToken).incrementActiveBucketMetrics({
+      data: {
+        teamId: String(teamId),
+        appId: String(appSourceId),
         chatId,
-        updateTime: { $gte: fifteenMinutesAgo }
-      },
-      {
-        $inc: {
-          chatItemCount: 1,
-          errorCount,
-          totalPoints,
-          totalInputTokens,
-          totalOutputTokens,
-          totalResponseTime: durationSeconds
-        },
-        $set: {
-          updateTime: now
-        }
-      },
-      {
-        ...writePrimary
+        now,
+        errorCountDelta: errorCount,
+        totalPointsDelta: totalPoints,
+        totalInputTokensDelta: totalInputTokens,
+        totalOutputTokensDelta: totalOutputTokens,
+        totalResponseTimeDelta: durationSeconds
       }
-    );
+    });
   } catch (error) {
     logger.error('Failed to update interactive chat log', { chatId, error });
   }

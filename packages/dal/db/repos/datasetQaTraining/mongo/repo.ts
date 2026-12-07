@@ -1,6 +1,6 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import type { Types } from 'mongoose';
-import { buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { buildEqOrInFilter } from '../../../mongo/query';
 import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -8,6 +8,7 @@ import {
   CreateDatasetQaTrainingWriteSchema,
   DatasetQaTrainingCountsReadSchema,
   DatasetQaTrainingDomainReadSchema,
+  MAX_DATASET_QA_TRAINING_LIST_LIMIT,
   type CreateDatasetQaTrainingWriteInput,
   type DatasetQaTrainingCounts,
   type DatasetQaTrainingDeleteScope,
@@ -33,8 +34,6 @@ const DATASET_QA_TRAINING_PROJECTION = {
   updateTime: 1
 } as const;
 
-const MAX_LIST_LIMIT = 10_000;
-
 /** DatasetQaTraining 仓储的 MongoDB 策略实现（Phase 1A Mongo-first）。 */
 export class MongoDatasetQaTrainingRepository
   extends MongoRepositoryBase<DatasetQaTrainingMongoDoc, typeof DatasetQaTrainingDomainReadSchema>
@@ -46,40 +45,6 @@ export class MongoDatasetQaTrainingRepository
       readSchema: DatasetQaTrainingDomainReadSchema,
       runtime
     });
-  }
-
-  private buildEntityScopeFilter(
-    singleId?: string,
-    multiIds?: readonly string[]
-  ): Types.ObjectId | { $in: Types.ObjectId[] } | undefined | null {
-    let singleOid: Types.ObjectId | undefined;
-    if (singleId !== undefined) {
-      const parsed = this.tryOid(singleId);
-      if (parsed === null) {
-        return null;
-      }
-      singleOid = parsed;
-    }
-
-    let validMulti: Types.ObjectId[] | undefined;
-    if (multiIds !== undefined) {
-      validMulti = this.validUniqueOids(multiIds);
-      if (validMulti.length === 0) {
-        return null;
-      }
-    }
-
-    if (singleOid !== undefined && validMulti !== undefined) {
-      const singleHex = singleOid.toHexString();
-      return validMulti.some((item) => item.toHexString() === singleHex) ? singleOid : null;
-    }
-    if (singleOid !== undefined) {
-      return singleOid;
-    }
-    if (validMulti !== undefined) {
-      return buildEqOrInFilter(validMulti);
-    }
-    return undefined;
   }
 
   private buildFilter(params: {
@@ -104,13 +69,19 @@ export class MongoDatasetQaTrainingRepository
       filter.teamId = teamOid;
     }
 
-    const datasetFilter = this.buildEntityScopeFilter(params.datasetId, params.datasetIds);
+    const datasetFilter = this.buildEntityScopeFilter({
+      singleId: params.datasetId,
+      multiIds: params.datasetIds
+    });
     if (datasetFilter === null) return null;
     if (datasetFilter !== undefined) {
       filter.datasetId = datasetFilter;
     }
 
-    const collectionFilter = this.buildEntityScopeFilter(params.collectionId, params.collectionIds);
+    const collectionFilter = this.buildEntityScopeFilter({
+      singleId: params.collectionId,
+      multiIds: params.collectionIds
+    });
     if (collectionFilter === null) return null;
     if (collectionFilter !== undefined) {
       filter.collectionId = collectionFilter;
@@ -191,24 +162,27 @@ export class MongoDatasetQaTrainingRepository
     limit?: number;
     tx?: DbSession;
   }): Promise<DatasetQaTrainingDomainDTO[]> {
-    const readOpts = this.readOpts({ tx });
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
     if (limit !== undefined && (!Number.isFinite(limit) || limit <= 0)) {
       return [];
     }
     const filter = this.buildFilter({ teamId, datasetId, collectionId, status });
     if (!filter) return [];
 
-    const query = this.model
-      .find(filter, DATASET_QA_TRAINING_PROJECTION, readOpts)
-      .sort(sort === 'idAsc' ? { _id: 1 } : { chunkIndex: 1, _id: 1 });
-    if (limit !== undefined) {
-      query.limit(clampQueryLimit(limit, { defaultLimit: 100, maxLimit: MAX_LIST_LIMIT }));
-    }
-    if (readOpts.session === undefined) {
-      query.read('primary');
-    }
-
-    const docs = await query.lean();
+    const docs = await this.model
+      .find(filter, DATASET_QA_TRAINING_PROJECTION, {
+        ...readOpts,
+        sort: sort === 'idAsc' ? { _id: 1 } : { chunkIndex: 1, _id: 1 },
+        ...(limit !== undefined
+          ? {
+              limit: clampQueryLimit(limit, {
+                defaultLimit: 100,
+                maxLimit: MAX_DATASET_QA_TRAINING_LIST_LIMIT
+              })
+            }
+          : {})
+      })
+      .lean();
     return this.parseList(docs);
   }
 
@@ -229,7 +203,7 @@ export class MongoDatasetQaTrainingRepository
     status?: DatasetQaTrainingStatus;
     tx?: DbSession;
   }): Promise<boolean> {
-    const readOpts = this.readOpts({ tx });
+    const readOpts = this.readOpts({ tx, forcePrimary: true });
     const filter = this.buildFilter({
       id,
       teamId,
@@ -240,14 +214,7 @@ export class MongoDatasetQaTrainingRepository
     });
     if (!filter) return false;
 
-    const query = this.model.exists(filter);
-    if (readOpts.session !== undefined) {
-      query.session(readOpts.session);
-    } else {
-      query.read('primary');
-    }
-
-    return Boolean(await query);
+    return Boolean(await this.model.exists(filter).setOptions(readOpts));
   }
 
   async count({
@@ -267,11 +234,7 @@ export class MongoDatasetQaTrainingRepository
     const filter = this.buildFilter({ teamId, datasetId, collectionId, status });
     if (!filter) return 0;
 
-    const query = this.model.countDocuments(filter);
-    if (readOpts.session !== undefined) {
-      query.session(readOpts.session);
-    }
-    return query;
+    return this.model.countDocuments(filter, readOpts);
   }
 
   async countByCollections({
@@ -329,7 +292,7 @@ export class MongoDatasetQaTrainingRepository
     items: readonly CreateDatasetQaTrainingWriteInput[];
     tx?: DbSession;
   }): Promise<DatasetQaTrainingDomainDTO[]> {
-    this.txOpts(tx);
+    const txOpts = this.txOpts(tx);
 
     const docsToInsert = items.map((item) => {
       const parsed = CreateDatasetQaTrainingWriteSchema.parse(item);
@@ -349,7 +312,7 @@ export class MongoDatasetQaTrainingRepository
 
     return this.insertChunked({
       docs: docsToInsert,
-      tx
+      txOpts
     });
   }
 

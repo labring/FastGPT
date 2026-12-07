@@ -1,11 +1,10 @@
-import { isProVersion } from '@fastgpt/service/common/system/constants';
+import { isProVersion, InitialErrorEnum } from '@fastgpt/service/common/system/constants';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { SandboxCodeTypeEnum } from '@fastgpt/global/core/workflow/template/system/sandbox/constants';
 import { postHealth } from '@fastgpt/service/thirdProvider/fastgptPro/api';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { checkRedisHealth } from '@fastgpt/dal/redis';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
-import { InitialErrorEnum } from '@fastgpt/service/common/system/constants';
 import { loadModelProviders } from '@fastgpt/service/thirdProvider/fastgptPlugin/model';
 import { codeSandbox, isCodeSandboxConfigured } from '@fastgpt/service/thirdProvider/codeSandbox';
 
@@ -39,7 +38,7 @@ export const instrumentationCheck = async () => {
     await loadModelProviders();
   } catch (error) {
     const message = `[${InitialErrorEnum.PLUGIN_ERROR}]: ${getErrText(error)}`;
-    console.error(message);
+    logger.error(message);
     return Promise.reject(message);
   }
 
@@ -52,7 +51,8 @@ export const instrumentationCheck = async () => {
       }
     } catch (error) {
       const message = `[${InitialErrorEnum.PRO_ERROR}]: ${getErrText(error)}`;
-      console.error(message, { error });
+      // 仅记录脱敏后的文本，避免无响应时 AxiosError.config.headers 中的 PRO_TOKEN 被 OTel 导出。
+      logger.error(message);
       return Promise.reject(message);
     }
   }

@@ -1,11 +1,10 @@
 import React from 'react';
 import { Box, Flex, useTheme, Grid, type GridProps, Radio } from '@chakra-ui/react';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 
-// @ts-ignore
-interface Props extends GridProps {
+type Props = Omit<GridProps, 'onChange'> & {
   list: {
     icon?: string;
     title: string | React.ReactNode;
@@ -19,7 +18,7 @@ interface Props extends GridProps {
   hiddenCircle?: boolean;
 
   onChange: (e: any) => void;
-}
+};
 
 const MyRadio = ({
   list,
@@ -31,7 +30,7 @@ const MyRadio = ({
   onChange,
   ...props
 }: Props) => {
-  const { t } = useTranslation();
+  const { t, tNode } = useSafeTranslation();
   const theme = useTheme();
   const { toast } = useToast();
 
@@ -80,11 +79,11 @@ const MyRadio = ({
           )}
           <Box pr={hiddenCircle ? 0 : 2} flex={'1 0 0'}>
             <Box fontSize={'sm'} color={'myGray.800'}>
-              {typeof item.title === 'string' ? t(item.title as any) : item.title}
+              {tNode(item.title)}
             </Box>
             {!!item.desc && (
               <Box fontSize={'mini'} color={'myGray.500'} lineHeight={1.2}>
-                {t(item.desc as any)}
+                {t(item.desc)}
               </Box>
             )}
           </Box>

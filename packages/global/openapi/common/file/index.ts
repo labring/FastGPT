@@ -1,6 +1,8 @@
 import type { OpenAPIPath } from '../../type';
 import { DevApiTagsMap } from '../../tag';
 import {
+  InferUrlFileTypeBodySchema,
+  InferUrlFileTypeResponseSchema,
   PresignAvatarPostUrlBodySchema,
   PresignAvatarPostUrlResponseSchema,
   PresignTempFilePostUrlBodySchema,
@@ -90,6 +92,31 @@ export const CommonFilePath: OpenAPIPath = {
       responses: {
         200: {
           description: '成功返回文件响应头'
+        }
+      }
+    }
+  },
+  '/common/file/inferUrlFileType': {
+    post: {
+      summary: '探测外部文件链接类型',
+      description:
+        '由服务端按用户级限流（1 分钟 10 次）安全探测外部 HTTP(S) 链接的文件类型与文件名',
+      tags: [DevApiTagsMap.commonFile],
+      requestBody: {
+        content: {
+          'application/json': {
+            schema: InferUrlFileTypeBodySchema
+          }
+        }
+      },
+      responses: {
+        200: {
+          description: '成功返回探测到的文件类型和可选文件名',
+          content: {
+            'application/json': {
+              schema: InferUrlFileTypeResponseSchema
+            }
+          }
         }
       }
     }

@@ -5,11 +5,11 @@ packages:
   - projects/code-sandbox
   - projects/marketplace
   - projects/mcp_server
-  - projects/volume-manager
   - pro/admin
   - pro/sso
   - pro/browser-sandbox
   - pro/license-server
+  - pro/volume-manager
 
   - cli
   - document/
@@ -84,7 +84,7 @@ catalog:
   mime-types: 3.0.2
   minio: 8.0.7
   mongodb-memory-server: ^11.3.0
-  mongoose: ^8.24.7
+  mongoose: ^8.24.10
   nanoid: ^5.1.16
   next: 16.4.6
   next-i18next: 15.4.2
@@ -124,7 +124,7 @@ catalogMode: prefer
 
 catalogs:
   lint:
-    eslint: ^9
+    eslint: ^10
     eslint-config-next: 16.4.6
     lint-staged: ^16.4.0
     prettier: 3.8.3
@@ -154,7 +154,7 @@ overrides:
   '@tootallnate/once': 2.0.1
   '@types/react': ^18
   '@types/react-dom': ^18
-  fast-xml-parser@5: ^5.12.0
+  fast-xml-parser@5: ^5.12.1
   katex@0.16: ^0.18.2
   postcss@8: ^8.5.23
   prismjs@1: ^1.30.0

@@ -1,4 +1,8 @@
-import { createTestWorkflowDispatch } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
+import {
+  createTestWorkflowDispatch,
+  createTestWorkflowFileContext,
+  runWithTestWorkflowContext as runWithContext
+} from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dispatchTool as dispatchToolWithoutContext } from '@fastgpt/service/core/workflow/dispatch/ai/agent/sub/tool';
 import { getSystemToolRunTimeNodeFromSystemToolset } from '@fastgpt/service/core/workflow/utils';
@@ -10,10 +14,6 @@ import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
-import {
-  createTestWorkflowFileContext,
-  runWithTestWorkflowContext as runWithContext
-} from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 
 const {
   authAppByTmbIdMock,
@@ -982,6 +982,7 @@ describe('dispatchTool runtime toolset auth', () => {
 
     const propsA = createDispatchToolProps({ systemTool: { toolId: 'systemTool-toolA' } });
     propsA.params = { model: modelA };
+    propsA.fixedInputBindings = { model: modelA };
     propsA.runningAppInfo = {
       ...propsA.runningAppInfo,
       sourceType: 'app',
@@ -990,6 +991,7 @@ describe('dispatchTool runtime toolset auth', () => {
 
     const propsB = createDispatchToolProps({ systemTool: { toolId: 'systemTool-toolB' } });
     propsB.params = { model: modelB };
+    propsB.fixedInputBindings = { model: modelB };
     propsB.runningAppInfo = {
       ...propsB.runningAppInfo,
       sourceType: 'app',
@@ -1012,5 +1014,63 @@ describe('dispatchTool runtime toolset auth', () => {
 
     expect(payloadA.authorizedModelIds).toEqual([modelA]);
     expect(payloadB.authorizedModelIds).toEqual([modelB]);
+  });
+
+  it('does not authorize runtime params outside fixedInputBindings in Agent tool dispatch', async () => {
+    const { createTestWorkflowFileContext, runWithTestWorkflowContext } =
+      await import('@fastgpt/service/test/core/workflow/dispatch/context/fixtures');
+    const { createWorkflowResourceContext } =
+      await import('@fastgpt/service/core/workflow/dispatch/context/resource');
+    const { dispatchTool: dispatchToolWithoutContext } =
+      await import('@fastgpt/service/core/workflow/dispatch/ai/agent/sub/tool');
+
+    const datasetOther = '507f1f77bcf86cd799439021';
+    const resourceContext = createWorkflowResourceContext({
+      teamId: 'attacker-team',
+      resources: [{ type: 'dataset', id: datasetOther }]
+    });
+
+    getSystemToolRuntimeMock.mockResolvedValueOnce({
+      id: 'toolKb',
+      version: '1.0.0',
+      currentCost: 0,
+      systemKeyCost: 0,
+      secretsVal: {},
+      permissions: [PluginPermissionEnum['dataset:read']]
+    });
+    getSystemToolDetailMock.mockResolvedValueOnce({
+      inputSchema: {
+        type: 'object',
+        properties: {
+          datasetIds: {
+            type: 'array',
+            items: { type: 'string' },
+            format: 'datasetIds'
+          }
+        }
+      }
+    });
+
+    const props = createDispatchToolProps({ systemTool: { toolId: 'systemTool-toolKb' } });
+    // Runtime params carry an ID from another node, but fixedInputBindings has no datasetIds binding.
+    props.params = { datasetIds: [datasetOther] };
+    props.fixedInputBindings = {};
+    props.runningAppInfo = {
+      ...props.runningAppInfo,
+      sourceType: 'app',
+      sourceId: 'app-agent-no-cross-node-dataset'
+    };
+
+    const fileContext = await createTestWorkflowFileContext();
+    await runWithTestWorkflowContext(
+      { checkIsStopping: () => false, fileContext, resourceContext },
+      async () => {
+        await dispatchToolWithoutContext(props);
+      }
+    );
+
+    const token = runToolStreamMock.mock.calls[0][0].systemVar.invokeToken as string;
+    const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+    expect(payload.authorizedDatasetIds).toBeUndefined();
   });
 });

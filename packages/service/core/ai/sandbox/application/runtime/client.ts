@@ -185,7 +185,7 @@ export class SandboxClient {
     path?: string,
     options: { allowAbsolutePath?: boolean; allowOutsideWorkspace?: boolean } = {}
   ) {
-    return resolveSandboxRuntimePath(path, this.runtimePaths, options);
+    return resolveSandboxRuntimePath({ path, runtimePaths: this.runtimePaths, options });
   }
 
   /**

@@ -5,7 +5,10 @@ import type {
   ChatHistoryItemResType,
   ToolRunResponseItemType
 } from '@fastgpt/global/core/chat/type';
-import type { NodeOutputItemType } from '@fastgpt/global/core/workflow/runtime/type';
+import type {
+  NodeOutputItemType,
+  RuntimeNodeItemType
+} from '@fastgpt/global/core/workflow/runtime/type';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
@@ -19,7 +22,6 @@ import type {
   NodeEdgeGroups,
   NodeEdgeGroupsMap
 } from '../types/runtime';
-import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import { getErrText, isUserConfigError } from '@fastgpt/global/common/error/utils';
 import { filterWorkflowEdges, valueTypeFormat } from '@fastgpt/global/core/workflow/runtime/utils';
 import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runtime';
@@ -282,7 +284,7 @@ export class WorkflowQueue {
       const sourceEdges = edgeIndex.byTarget.get(targetNode.nodeId) || [];
 
       // 判断目标节点是否在循环中
-      const targetInCycle = isNodeInCycle(targetNode.nodeId, nodeToSCC, sccSizes);
+      const targetInCycle = isNodeInCycle({ nodeId: targetNode.nodeId, nodeToSCC, sccSizes });
 
       // 分类边：回边 vs 非回边
       const backEdges: RuntimeEdgeItemType[] = [];
@@ -800,7 +802,11 @@ export class WorkflowQueue {
       const dispatchRes: NodeResponseType = await (async () => {
         if (callbackMap[node.flowNodeType]) {
           const targetEdges = this.edgeIndex.bySource.get(node.nodeId) || [];
-          const errorHandleId = getHandleId(node.nodeId, 'source_catch', 'right');
+          const errorHandleId = getHandleId({
+            nodeId: node.nodeId,
+            type: 'source_catch',
+            key: 'right'
+          });
 
           try {
             const raceResult = await raceWithLeafStopGrace({
@@ -1161,7 +1167,10 @@ export class WorkflowQueue {
         node.outputs.forEach((item) => {
           if (!item.required) return;
           if (dispatchRes.data?.[item.key] !== undefined) return;
-          dispatchRes.data![item.key] = valueTypeFormat(item.defaultValue, item.valueType);
+          dispatchRes.data![item.key] = valueTypeFormat({
+            value: item.defaultValue,
+            valueType: item.valueType
+          });
         });
       }
 
@@ -1227,9 +1236,9 @@ export class WorkflowQueue {
     };
 
     if (shouldTraceWorkflowStep(node.flowNodeType)) {
-      return observeWorkflowStep(
-        stepMetricAttributes,
-        () => {
+      return observeWorkflowStep({
+        attributes: stepMetricAttributes,
+        fn: () => {
           onWorkflowNodeStart({
             isRootRuntime: this.isRootRuntime,
             mode,
@@ -1249,15 +1258,15 @@ export class WorkflowQueue {
             async (stepSpan) => executeNode(stepSpan)
           );
         },
-        {
+        options: {
           getStatus: () => stepStatus
         }
-      );
+      });
     }
 
-    return observeWorkflowStep(
-      stepMetricAttributes,
-      async () => {
+    return observeWorkflowStep({
+      attributes: stepMetricAttributes,
+      fn: async () => {
         const stepStartedAt = Date.now();
         addWorkflowStepEvent({
           eventName: 'workflow.step.start',
@@ -1288,10 +1297,10 @@ export class WorkflowQueue {
           throw error;
         }
       },
-      {
+      options: {
         getStatus: () => stepStatus
       }
-    );
+    });
   }
   private nodeRunWithSkip(node: RuntimeNodeItemType): {
     node: RuntimeNodeItemType;

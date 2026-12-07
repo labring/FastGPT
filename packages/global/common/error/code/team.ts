@@ -41,7 +41,8 @@ export enum TeamErrEnum {
   teamPluginInstallDisabled = 'teamPluginInstallDisabled',
   teamOwnerOverSize = 'teamOwnerOverSize',
   onlyMultiTeam = 'onlyMultiTeam',
-  ownerTransferConflict = 'ownerTransferConflict'
+  ownerTransferConflict = 'ownerTransferConflict',
+  memberStatusChanged = 'memberStatusChanged'
 }
 
 const teamErr: Array<{
@@ -297,6 +298,11 @@ const teamErr: Array<{
   {
     statusText: TeamErrEnum.ownerTransferConflict,
     message: i18nT('common:code_error.team_error.owner_transfer_conflict'),
+    httpStatus: 409
+  },
+  {
+    statusText: TeamErrEnum.memberStatusChanged,
+    message: i18nT('common:code_error.team_error.member_status_changed'),
     httpStatus: 409
   }
 ];

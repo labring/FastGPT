@@ -1,4 +1,4 @@
-import { act, createElement, useLayoutEffect, type ComponentProps } from 'react';
+import { act, createElement, useLayoutEffect, type ComponentProps, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { ChakraProvider } from '@chakra-ui/react';
 import { JSDOM } from 'jsdom';
@@ -10,6 +10,10 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import {
+  MySourceHandle,
+  MyTargetHandle
+} from '@/pageComponents/app/detail/WorkflowComponents/Flow/nodes/render/Handle';
 import { NodeShellSourceHandles } from '@/pageComponents/app/detail/WorkflowComponents/Flow/nodes/render/Handle/ConnectionHandle';
 import { useNodeHandleDrag } from '@/pageComponents/app/detail/WorkflowComponents/Flow/nodes/render/Handle/useNodeHandleDrag';
 import { getNodeShellHandleModel } from '@/pageComponents/app/detail/WorkflowComponents/Flow/utils/nodeHandle';
@@ -47,10 +51,18 @@ describe('useNodeHandleDrag', () => {
   let internalNode: ReturnType<typeof reactFlow.useInternalNode>;
   let drag: ReturnType<typeof useNodeHandleDrag>;
   let frames: FrameRequestCallback[];
-  const handleId = getHandleId('node', 'source', 'branch');
+  const handleId = getHandleId({ nodeId: 'node', type: 'source', key: 'branch' });
 
   type ShellProps = ComponentProps<typeof NodeShellSourceHandles>;
-  const Harness = ({ cloned = false, shell }: { cloned?: boolean; shell?: ShellProps }) => {
+  const Harness = ({
+    cloned = false,
+    shell,
+    content
+  }: {
+    cloned?: boolean;
+    shell?: ShellProps;
+    content?: ReactNode;
+  }) => {
     const currentStore = reactFlow.useStoreApi();
     const currentUpdateNodeInternals = reactFlow.useUpdateNodeInternals();
     internalNode = reactFlow.useInternalNode('node');
@@ -65,8 +77,12 @@ describe('useNodeHandleDrag', () => {
       createElement(
         'div',
         { className: 'react-flow__node', 'data-id': 'node' },
-        shell
-          ? createElement(ChakraProvider, null, createElement(NodeShellSourceHandles, shell))
+        shell || content
+          ? createElement(
+              ChakraProvider,
+              null,
+              shell ? createElement(NodeShellSourceHandles, shell) : content
+            )
           : !cloned &&
               createElement(reactFlow.Handle, {
                 id: handleId,
@@ -78,10 +94,14 @@ describe('useNodeHandleDrag', () => {
       )
     );
   };
-  const render = async (cloned = false, shell?: ShellProps) => {
+  const render = async (cloned = false, shell?: ShellProps, content?: ReactNode) => {
     await act(async () =>
       root.render(
-        createElement(reactFlow.ReactFlowProvider, null, createElement(Harness, { cloned, shell }))
+        createElement(
+          reactFlow.ReactFlowProvider,
+          null,
+          createElement(Harness, { cloned, shell, content })
+        )
       )
     );
   };
@@ -196,7 +216,9 @@ describe('useNodeHandleDrag', () => {
   });
 
   it('keeps every folded branch in the actual React Flow handle bounds', async () => {
-    const ids = ['if', 'elseif', 'ELSE'].map((branchId) => getHandleId('node', 'source', branchId));
+    const ids = ['if', 'elseif', 'ELSE'].map((branchId) =>
+      getHandleId({ nodeId: 'node', type: 'source', key: branchId })
+    );
     const props = {
       nodeId: 'node',
       model: getNodeShellHandleModel({
@@ -222,10 +244,20 @@ describe('useNodeHandleDrag', () => {
       'hidden',
       'hidden'
     ]);
+    expect(handles.map((handle) => handle.style.transform)).toEqual([
+      'translate(14px, -50%)',
+      'translate(14px, -50%)',
+      'translate(14px, -50%)'
+    ]);
 
     await render(false, { ...props, isFolded: false });
     await measure();
     expect(bounds()?.map(({ y }) => y)).toEqual([28, 68, 108]);
+    expect(
+      [...container.querySelectorAll<HTMLElement>('.react-flow__handle.source')].map(
+        (handle) => handle.style.transform
+      )
+    ).toEqual(['', '', '']);
   });
 
   it('retains the normal folded source exactly once alongside named sources', async () => {
@@ -267,5 +299,55 @@ describe('useNodeHandleDrag', () => {
     expect(
       container.querySelector<HTMLElement>('[data-handleid="node-source-right"]')?.style.visibility
     ).toBe('hidden');
+  });
+
+  it('uses unified card-edge transforms for node-anchored source and target handles', async () => {
+    const sourceId = getHandleId({ nodeId: 'node', type: 'source', key: 'ref_default' });
+    const targetId = getHandleId({ nodeId: 'node', type: 'target', key: reactFlow.Position.Left });
+    vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: HTMLElement) {
+        if (this.dataset.testRow) return new dom.window.DOMRect(140, 260, 480, 40);
+        // 宽度 128 / scaleX(2) = 64，落入 Chakra spacing token 区间，验证 left 强制带 px 单位。
+        if (this.hasAttribute('data-workflow-node-card'))
+          return new dom.window.DOMRect(100, 200, 128, 400);
+        return new dom.window.DOMRect(100, 200, 600, 400);
+      }
+    );
+
+    await render(
+      false,
+      undefined,
+      createElement(
+        'div',
+        { 'data-workflow-node-card': 'true' },
+        createElement(
+          'div',
+          { 'data-test-row': 'true' },
+          createElement(MySourceHandle, {
+            nodeId: 'node',
+            handleId: sourceId,
+            position: reactFlow.Position.Right,
+            nodeAnchored: true
+          })
+        ),
+        createElement(MyTargetHandle, {
+          nodeId: 'node',
+          handleId: targetId,
+          position: reactFlow.Position.Left,
+          showHandle: true
+        })
+      )
+    );
+
+    const source = container.querySelector<HTMLElement>(`[data-handleid="${sourceId}"]`)!;
+    const anchorBox = source.parentElement!;
+    expect(anchorBox.dataset.workflowNodeAnchored).toBe('true');
+    expect(anchorBox.parentElement?.className).toBe('react-flow__node');
+    expect(dom.window.getComputedStyle(anchorBox).left).toBe('64px');
+    expect(dom.window.getComputedStyle(anchorBox).top).toBe('40px');
+    expect(source.style.transform).toBe('translate(14px, -50%)');
+    expect(
+      container.querySelector<HTMLElement>(`[data-handleid="${targetId}"]`)?.style.transform
+    ).toBe('translate(-14px, -50%)');
   });
 });

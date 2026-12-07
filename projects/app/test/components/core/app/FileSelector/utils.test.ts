@@ -1,21 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FileSelectorRenderItemType } from '@/components/core/app/FileSelector/type';
 import {
+  appendFileSelectorSelectedFiles,
+  applyFileSelectorLinkInference,
   getFileSelectorDisplayIcon,
   hasFileSelectorError,
+  inferFileSelectorLinkFilename,
   inferFileSelectorType,
   isFileSelectorCleanValueEcho,
   isFileSelectorPreviewUrlMissing,
   isFileSelectorUploading,
   markFileSelectorUploadError,
   markFileSelectorUploading,
+  markFileSelectorUploadProgress,
   markFileSelectorUploadSuccess,
   mergeFileSelectorExternalValue,
-  probeFileSelectorLinkFilename,
   sanitizeFileSelectValue
 } from '@/components/core/app/FileSelector/utils';
 import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { getFileIcon } from '@fastgpt/global/common/file/icon';
 
 describe('sanitizeFileSelectValue', () => {
   it('retains uploaded preview URLs only for temporary debug values', () => {
@@ -158,19 +160,16 @@ describe('inferFileSelectorType', () => {
   });
 });
 
-describe('probeFileSelectorLinkFilename', () => {
+describe('inferFileSelectorLinkFilename', () => {
   const fetchMock = vi.fn<typeof fetch>();
 
   beforeEach(() => {
     fetchMock.mockReset();
-    fetchMock.mockResolvedValue(new Response(null));
     vi.stubGlobal('fetch', fetchMock);
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    vi.useRealTimers();
   });
 
   it.each([
@@ -180,180 +179,93 @@ describe('probeFileSelectorLinkFilename', () => {
     ['https://example.com/report.unknown', 'report.unknown'],
     ['https://example.com/download?filename=opaque', 'opaque'],
     ['https://example.com/bad%.pdf', 'bad%.pdf']
-  ])('链接有文件名时不请求远端：%s', async (url, filename) => {
-    expect(await probeFileSelectorLinkFilename({ url, signal: new AbortController().signal })).toBe(
-      filename
-    );
+  ])('仅从链接已有信息推导文件名：%s', (url, filename) => {
+    expect(inferFileSelectorLinkFilename(url)).toBe(filename);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['audio/mpeg', 'file.mpga'],
-    [' VIDEO/MP4 ; charset=utf-8', 'file.mp4'],
-    ['image/png', 'file.png'],
-    ['application/pdf', 'file.pdf'],
-    ['text/plain', 'file.txt'],
-    ['application/octet-stream', undefined],
-    ['', undefined]
-  ])('HEAD 复用 MIME 库推断文件后缀：%s', async (contentType, filename) => {
-    fetchMock.mockResolvedValue(new Response(null, { headers: { 'Content-Type': contentType } }));
-    const url = 'https://example.com/directory.pdf/opaque?filename=';
-    expect(await probeFileSelectorLinkFilename({ url, signal: new AbortController().signal })).toBe(
-      filename
-    );
-    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(url, {
-      method: 'HEAD',
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      signal: expect.any(AbortSignal)
-    });
+  it('未知文件名外链不发送网络请求，保留通用图标', () => {
+    expect(inferFileSelectorLinkFilename('https://example.com/download?token=abc')).toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it.each(['', '/relative', 'not a URL', 'data:audio/wav;base64,abc', 'ftp://example.com/audio'])(
-    '非 HTTP(S) 链接不探测：%s',
-    async (url) => {
-      expect(
-        await probeFileSelectorLinkFilename({ url, signal: new AbortController().signal })
-      ).toBeUndefined();
+    '非 HTTP(S) 链接不推导：%s',
+    (url) => {
+      expect(inferFileSelectorLinkFilename(url)).toBeUndefined();
       expect(fetchMock).not.toHaveBeenCalled();
     }
   );
+});
 
-  it.each([
-    ['', 'attachment; filename="report.pdf"', 'report.pdf'],
-    ['application/octet-stream', 'attachment; filename="report.docx"', 'report.docx'],
-    ['application/pdf', 'attachment; filename="recording.mp3"', 'file.pdf']
-  ])('复用响应文件名解析，明确 MIME 优先：%s / %s', async (contentType, disposition, filename) => {
-    fetchMock.mockResolvedValue(
-      new Response(null, {
-        headers: { 'Content-Type': contentType, 'Content-Disposition': disposition }
-      })
-    );
-    expect(
-      await probeFileSelectorLinkFilename({
-        url: 'https://example.com/opaque',
-        signal: new AbortController().signal
-      })
-    ).toBe(filename);
-  });
+describe('applyFileSelectorLinkInference', () => {
+  const baseFile: FileSelectorRenderItemType = {
+    id: 'link-1',
+    status: 1,
+    type: ChatFileTypeEnum.unknown,
+    url: 'https://example.com/download?token=abc',
+    name: 'https://example.com/download?token=abc',
+    icon: 'file/fill/file'
+  };
 
-  it.each([
-    ['audio/ogg', 'file/fill/audio'],
-    ['audio/aac', 'file/fill/audio'],
-    ['video/quicktime', 'file/fill/video'],
-    ['image/avif', 'image'],
-    ['image/heic', 'image']
-  ])('HEAD 后缀交给公共图标函数，媒体别名不降级：%s', async (contentType, icon) => {
-    fetchMock.mockResolvedValue(new Response(null, { headers: { 'Content-Type': contentType } }));
-    const filename = await probeFileSelectorLinkFilename({
-      url: 'https://example.com/opaque',
-      signal: new AbortController().signal
+  it('回填服务端识别的文档文件名、类型与图标', () => {
+    const next = applyFileSelectorLinkInference({
+      files: [baseFile],
+      id: 'link-1',
+      url: baseFile.url!,
+      inferred: { type: ChatFileTypeEnum.document, filename: 'report.pdf' }
     });
-    expect(getFileIcon(filename)).toBe(icon);
+
+    expect(next).toEqual([
+      {
+        ...baseFile,
+        name: 'report.pdf',
+        type: ChatFileTypeEnum.document,
+        icon: 'file/fill/pdf'
+      }
+    ]);
   });
 
-  it.each([new TypeError('Failed to fetch'), new DOMException('Aborted', 'AbortError')])(
-    'fetch 拒绝时静默返回：%s',
-    async (error) => {
-      fetchMock.mockRejectedValue(error);
-      expect(
-        await probeFileSelectorLinkFilename({
-          url: 'https://example.com/opaque',
-          signal: new AbortController().signal
-        })
-      ).toBeUndefined();
-    }
-  );
-
-  it('HTTP 失败静默返回', async () => {
-    fetchMock.mockResolvedValue(new Response(null, { status: 405 }));
-    expect(
-      await probeFileSelectorLinkFilename({
-        url: 'https://example.com/opaque',
-        signal: new AbortController().signal
-      })
-    ).toBeUndefined();
-  });
-
-  it.each(['timeout', 'cancel'] as const)('%s 会中止 HEAD 并清理定时器和监听', async (mode) => {
-    vi.useFakeTimers();
-    fetchMock.mockImplementation(
-      (_url, options) =>
-        new Promise((_resolve, reject) => {
-          options?.signal?.addEventListener(
-            'abort',
-            () => reject(new DOMException('Aborted', 'AbortError')),
-            { once: true }
-          );
-        })
-    );
-    const controller = new AbortController();
-    const removeListener = vi.spyOn(controller.signal, 'removeEventListener');
-    const pending = probeFileSelectorLinkFilename({
-      url: 'https://example.com/opaque',
-      signal: controller.signal
+  it('识别为图片时保留名称与类型，列表使用本地图片图标而非第三方 URL', () => {
+    const next = applyFileSelectorLinkInference({
+      files: [baseFile],
+      id: 'link-1',
+      url: baseFile.url!,
+      inferred: { type: ChatFileTypeEnum.image, filename: 'photo.png' }
     });
-    if (mode === 'timeout') await vi.advanceTimersByTimeAsync(3000);
-    else controller.abort();
-    expect(await pending).toBeUndefined();
-    expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
-    expect(controller.signal.aborted).toBe(mode === 'cancel');
-    expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function));
-    expect(vi.getTimerCount()).toBe(0);
+
+    expect(next?.[0]).toMatchObject({
+      name: 'photo.png',
+      type: ChatFileTypeEnum.image,
+      icon: 'image'
+    });
   });
 
-  it('已取消的请求不发起网络访问', async () => {
-    const controller = new AbortController();
-    controller.abort();
+  it('条目已删除、URL 变更或未识别出有效信息时返回 undefined', () => {
     expect(
-      await probeFileSelectorLinkFilename({
-        url: 'https://example.com/opaque',
-        signal: controller.signal
+      applyFileSelectorLinkInference({
+        files: [],
+        id: 'link-1',
+        url: baseFile.url!,
+        inferred: { type: ChatFileTypeEnum.audio, filename: 'a.mp3' }
       })
     ).toBeUndefined();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
 
-  it.each(['timeout', 'cancel'] as const)('%s 后迟到的成功响应不更新图标', async (mode) => {
-    vi.useFakeTimers();
-    const controller = new AbortController();
-    let complete: (response: Response) => void = () => {};
-    fetchMock.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          complete = resolve;
-        })
-    );
-    const pending = probeFileSelectorLinkFilename({
-      url: 'https://example.com/opaque',
-      signal: controller.signal
-    });
-    if (mode === 'timeout') await vi.advanceTimersByTimeAsync(3000);
-    else controller.abort();
-    complete(new Response(null, { headers: { 'Content-Type': 'audio/wav' } }));
-    expect(await pending).toBeUndefined();
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it('fetch 同步抛错或响应头读取抛错时仍静默返回', async () => {
-    fetchMock.mockImplementation(() => {
-      throw new Error('Blocked fetch');
-    });
     expect(
-      await probeFileSelectorLinkFilename({
-        url: 'https://example.com/opaque',
-        signal: new AbortController().signal
+      applyFileSelectorLinkInference({
+        files: [{ ...baseFile, url: 'https://example.com/other' }],
+        id: 'link-1',
+        url: baseFile.url!,
+        inferred: { type: ChatFileTypeEnum.audio, filename: 'a.mp3' }
       })
     ).toBeUndefined();
-    const response = new Response(null);
-    vi.spyOn(response.headers, 'get').mockImplementation(() => {
-      throw new Error('Unreadable headers');
-    });
-    fetchMock.mockResolvedValue(response);
+
     expect(
-      await probeFileSelectorLinkFilename({
-        url: 'https://example.com/opaque',
-        signal: new AbortController().signal
+      applyFileSelectorLinkInference({
+        files: [baseFile],
+        id: 'link-1',
+        url: baseFile.url!,
+        inferred: { type: ChatFileTypeEnum.unknown }
       })
     ).toBeUndefined();
   });
@@ -472,7 +384,7 @@ describe('FileSelector upload state', () => {
     ).toBe(false);
   });
 
-  it('上传成功或失败后清理 process，避免完成文件继续显示 loading', () => {
+  it('上传成功或失败后按条目 ID 不可变更新并清理 process，避免完成文件继续显示 loading', () => {
     const files: FileSelectorRenderItemType[] = [
       {
         id: 'file-id',
@@ -483,30 +395,84 @@ describe('FileSelector upload state', () => {
       }
     ];
 
-    markFileSelectorUploadSuccess({
+    const uploaded = markFileSelectorUploadSuccess({
       files,
       id: 'file-id',
       key: 'apps/app/chat/file.png',
       url: 'https://signed-url.example.com/file.png'
     });
 
-    expect(files[0]).toMatchObject({
+    expect(uploaded[0]).toMatchObject({
       key: 'apps/app/chat/file.png',
       url: 'https://signed-url.example.com/file.png'
     });
-    expect(files[0].process).toBeUndefined();
-    expect(isFileSelectorUploading(files[0])).toBe(false);
+    expect(uploaded[0].process).toBeUndefined();
+    expect(isFileSelectorUploading(uploaded[0])).toBe(false);
 
-    files[0].process = 60;
-    markFileSelectorUploadError({
-      files,
+    const errored = markFileSelectorUploadError({
+      files: markFileSelectorUploadProgress({ files: uploaded, id: 'file-id', process: 60 }),
       id: 'file-id',
       error: 'upload failed'
     });
 
-    expect(files[0].error).toBe('upload failed');
-    expect(files[0].process).toBeUndefined();
-    expect(isFileSelectorUploading(files[0])).toBe(false);
+    expect(errored[0].error).toBe('upload failed');
+    expect(errored[0].process).toBeUndefined();
+    expect(isFileSelectorUploading(errored[0])).toBe(false);
+  });
+
+  it('外链识别先返回、并发上传进度和完成后，不会覆盖已回填的外链名称和类型', () => {
+    const initialFiles: FileSelectorRenderItemType[] = [
+      {
+        id: 'upload-1',
+        name: 'local.txt',
+        type: ChatFileTypeEnum.document,
+        status: 1,
+        process: 0
+      },
+      {
+        id: 'link-1',
+        name: 'https://example.com/download?token=abc',
+        url: 'https://example.com/download?token=abc',
+        type: ChatFileTypeEnum.unknown,
+        status: 1,
+        icon: 'file/fill/file'
+      }
+    ];
+
+    // 1. 外链识别先返回，生成新列表
+    const afterInfer = applyFileSelectorLinkInference({
+      files: initialFiles,
+      id: 'link-1',
+      url: 'https://example.com/download?token=abc',
+      inferred: { type: ChatFileTypeEnum.document, filename: 'report.pdf' }
+    });
+    expect(afterInfer).toBeDefined();
+
+    // 2. 上传进度与成功基于最新列表按 ID 更新，不能退回旧数组中的裸外链
+    const afterProgress = markFileSelectorUploadProgress({
+      files: afterInfer!,
+      id: 'upload-1',
+      process: 50
+    });
+    const afterUpload = markFileSelectorUploadSuccess({
+      files: afterProgress,
+      id: 'upload-1',
+      key: 'apps/app/chat/local.txt',
+      url: 'https://signed-url.example.com/local.txt'
+    });
+
+    expect(sanitizeFileSelectValue(afterUpload)).toEqual([
+      {
+        key: 'apps/app/chat/local.txt',
+        name: 'local.txt',
+        type: ChatFileTypeEnum.document
+      },
+      {
+        url: 'https://example.com/download?token=abc',
+        name: 'report.pdf',
+        type: ChatFileTypeEnum.document
+      }
+    ]);
   });
 
   it('刚选择的本地文件即使还没有 process，也应视为上传中', () => {
@@ -516,6 +482,34 @@ describe('FileSelector upload state', () => {
         rawFile: new File(['file'], 'image.png')
       })
     ).toBe(true);
+  });
+
+  it('按当前最新列表剩余额度裁剪待上传文件，防止并发选图突破上限', () => {
+    const existing: FileSelectorRenderItemType = {
+      id: 'existing-1',
+      name: 'first.png',
+      type: ChatFileTypeEnum.image,
+      status: 1,
+      process: 0
+    };
+    const second: FileSelectorRenderItemType = {
+      id: 'incoming-2',
+      name: 'second.png',
+      type: ChatFileTypeEnum.image,
+      status: 0
+    };
+
+    expect(
+      appendFileSelectorSelectedFiles({
+        currentFiles: [existing],
+        selectedFiles: [second],
+        maxCount: 1
+      })
+    ).toEqual({
+      acceptedFiles: [],
+      nextFiles: [existing],
+      exceeded: true
+    });
   });
 });
 
@@ -528,6 +522,59 @@ describe('FileSelector display icon', () => {
         key: 'chat/files/image.png'
       })
     ).toBe('image');
+  });
+
+  it('已保存的外部图片链接使用本地图标，避免渲染列表时向第三方发 GET 请求', () => {
+    expect(
+      getFileSelectorDisplayIcon({
+        type: ChatFileTypeEnum.image,
+        name: 'photo.png',
+        url: 'https://example.com/opaque?token=1'
+      })
+    ).toBe('image');
+
+    expect(
+      getFileSelectorDisplayIcon({
+        type: ChatFileTypeEnum.image,
+        name: 'https://example.com/opaque?token=1',
+        url: 'https://example.com/opaque?token=1'
+      })
+    ).toBe('image');
+
+    // 私有已上传图片（带 key）保留预览图
+    expect(
+      getFileSelectorDisplayIcon({
+        type: ChatFileTypeEnum.image,
+        name: 'image.png',
+        key: 'chat/files/image.png',
+        url: 'https://signed-url.example.com/image.png'
+      })
+    ).toBe('https://signed-url.example.com/image.png');
+
+    // 本地 data:image/ 缩略图保留，但协议相对或任意非内置 icon 必须被拒绝
+    expect(
+      getFileSelectorDisplayIcon({
+        type: ChatFileTypeEnum.image,
+        name: 'local.png',
+        icon: 'data:image/png;base64,abc'
+      })
+    ).toBe('data:image/png;base64,abc');
+    expect(
+      getFileSelectorDisplayIcon({
+        type: ChatFileTypeEnum.image,
+        name: 'photo.png',
+        icon: '//third-party.example.test/pixel.png',
+        url: 'https://example.com/opaque?token=1'
+      })
+    ).toBe('image');
+    expect(
+      getFileSelectorDisplayIcon({
+        type: ChatFileTypeEnum.document,
+        name: 'report.pdf',
+        icon: '//third-party.example.test/pixel.png',
+        url: 'https://example.com/report.pdf'
+      })
+    ).toBe('file/fill/pdf');
   });
 
   it('非图片 URL 文件缺少名称时，使用 URL 推断文件图标', () => {

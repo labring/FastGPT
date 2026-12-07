@@ -6,6 +6,7 @@ export const RateLimitSceneEnum = {
   EnterpriseAuth: 'enterprise-auth',
   OutLink: 'out-link',
   Upload: 'upload',
+  File: 'file',
   Member: 'member',
   Team: 'team'
 } as const;

@@ -216,6 +216,7 @@ export const adminConfigPageFieldsMap: Record<string, readonly string[]> = {
     'subservice.agentSandbox.common.archiveInactiveDays',
     'subservice.agentSandbox.common.maxEditDebug',
     'subservice.agentSandbox.common.maxPerTeam',
+    'subservice.agentSandbox.common.lifecycleConcurrency',
     'subservice.agentSandbox.common.npmRegistry',
     'subservice.agentSandbox.common.pypiIndexUrl',
     'subservice.agentSandbox.common.aptMirror',

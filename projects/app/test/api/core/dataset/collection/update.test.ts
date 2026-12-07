@@ -8,7 +8,8 @@ import type {
   CollectionTagValueType,
   DatasetCollectionTagType
 } from '@fastgpt/global/core/dataset/type';
-import { MongoDatasetCollectionTagsV2 } from '@fastgpt/service/core/dataset/tag/schemaV2';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import {
   ManageRoleVal,
   PerResourceTypeEnum,
@@ -19,7 +20,7 @@ import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permissi
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
-import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
+import { countTeamAuditDocs, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
@@ -191,10 +192,10 @@ describe('update collection', () => {
     expect(result.code).toBe(200);
     expect((await MongoDatasetCollection.findById(file._id).lean())?.name).toBe('root-renamed');
     await vi.waitFor(async () => {
-      const logs = await MongoTeamAudit.find({
+      const logs = await findTeamAuditDocs({
         teamId: owner.teamId,
         event: DatasetAuditEventEnum.DATASET_COLLECTION_RENAME
-      }).lean();
+      });
       expect(logs).toHaveLength(1);
       expect(String(logs[0].tmbId)).toBe(root.tmbId);
     });
@@ -350,18 +351,19 @@ describe('update collection', () => {
 
     await vi.waitFor(
       async () => {
-        const logs = await MongoTeamAudit.find({
-          teamId: actor.teamId,
-          event: {
-            $in: [
-              DatasetAuditEventEnum.DATASET_COLLECTION_RENAME,
-              DatasetAuditEventEnum.DATASET_COLLECTION_MOVE,
-              DatasetAuditEventEnum.DATASET_COLLECTION_DISABLE
-            ]
-          }
-        })
-          .sort({ timestamp: 1 })
-          .lean();
+        const logs = await findTeamAuditDocs(
+          {
+            teamId: actor.teamId,
+            event: {
+              $in: [
+                DatasetAuditEventEnum.DATASET_COLLECTION_RENAME,
+                DatasetAuditEventEnum.DATASET_COLLECTION_MOVE,
+                DatasetAuditEventEnum.DATASET_COLLECTION_DISABLE
+              ]
+            }
+          },
+          { sort: { timestamp: 1 } }
+        );
 
         expect(logs).toHaveLength(3);
         expect(logs.map((log) => ({ event: log.event, metadata: log.metadata ?? {} }))).toEqual([
@@ -398,17 +400,18 @@ describe('update collection', () => {
 
     await vi.waitFor(
       async () => {
-        const logs = await MongoTeamAudit.find({
-          teamId: actor.teamId,
-          event: {
-            $in: [
-              DatasetAuditEventEnum.DATASET_COLLECTION_RENAME,
-              DatasetAuditEventEnum.DATASET_COLLECTION_MOVE
-            ]
-          }
-        })
-          .sort({ timestamp: 1 })
-          .lean();
+        const logs = await findTeamAuditDocs(
+          {
+            teamId: actor.teamId,
+            event: {
+              $in: [
+                DatasetAuditEventEnum.DATASET_COLLECTION_RENAME,
+                DatasetAuditEventEnum.DATASET_COLLECTION_MOVE
+              ]
+            }
+          },
+          { sort: { timestamp: 1 } }
+        );
 
         expect(logs.map((log) => log.event)).toEqual([
           DatasetAuditEventEnum.DATASET_COLLECTION_RENAME,
@@ -447,7 +450,7 @@ describe('update collection', () => {
     expect(result.code).toBe(200);
     expect((await MongoDatasetCollection.findById(file._id).lean())?.forbid).toBe(false);
     await vi.waitFor(async () => {
-      const logs = await MongoTeamAudit.find({
+      const logs = await findTeamAuditDocs({
         teamId: actor.teamId,
         event: {
           $in: [
@@ -455,7 +458,7 @@ describe('update collection', () => {
             DatasetAuditEventEnum.DATASET_COLLECTION_ENABLE
           ]
         }
-      }).lean();
+      });
       expect(logs).toHaveLength(2);
       expect(logs.map((log) => log.event).sort()).toEqual([
         DatasetAuditEventEnum.DATASET_COLLECTION_DISABLE,
@@ -500,17 +503,18 @@ describe('update collection', () => {
     expect(updated?.name).toBe('renamed');
     expect(String(updated?.parentId)).toBe(String(source._id));
     await vi.waitFor(async () => {
-      const logs = await MongoTeamAudit.find({
-        teamId: actor.teamId,
-        event: {
-          $in: [
-            DatasetAuditEventEnum.DATASET_COLLECTION_RENAME,
-            DatasetAuditEventEnum.DATASET_COLLECTION_MOVE
-          ]
-        }
-      })
-        .sort({ _id: 1 })
-        .lean();
+      const logs = await findTeamAuditDocs(
+        {
+          teamId: actor.teamId,
+          event: {
+            $in: [
+              DatasetAuditEventEnum.DATASET_COLLECTION_RENAME,
+              DatasetAuditEventEnum.DATASET_COLLECTION_MOVE
+            ]
+          }
+        },
+        { sort: { _id: 1 } }
+      );
       expect(logs.map((log) => ({ event: log.event, metadata: log.metadata }))).toEqual([
         {
           event: DatasetAuditEventEnum.DATASET_COLLECTION_RENAME,
@@ -551,7 +555,7 @@ describe('update collection', () => {
     const updated = await MongoDatasetCollection.findById(file._id).lean();
     expect(updated?.name).toBe('file');
     expect(Boolean(updated?.forbid)).toBe(false);
-    expect(await MongoTeamAudit.countDocuments({ teamId: actor.teamId })).toBe(0);
+    expect(await countTeamAuditDocs({ teamId: actor.teamId })).toBe(0);
   });
 
   it('无实际变更时不写入审计', async () => {
@@ -564,7 +568,7 @@ describe('update collection', () => {
     });
     expect(result.code).toBe(200);
 
-    const logs = await MongoTeamAudit.find({
+    const logs = await findTeamAuditDocs({
       teamId: actor.teamId,
       event: {
         $in: [
@@ -574,7 +578,7 @@ describe('update collection', () => {
           DatasetAuditEventEnum.DATASET_COLLECTION_DISABLE
         ]
       }
-    }).lean();
+    });
     expect(logs).toHaveLength(0);
   });
 
@@ -590,10 +594,10 @@ describe('update collection', () => {
 
     await vi.waitFor(
       async () => {
-        const logs = await MongoTeamAudit.find({
+        const logs = await findTeamAuditDocs({
           teamId: actor.teamId,
           event: DatasetAuditEventEnum.DATASET_COLLECTION_DISABLE
-        }).lean();
+        });
         expect(logs).toHaveLength(1);
         expect(logs[0].metadata ?? {}).toEqual({});
       },
@@ -614,9 +618,9 @@ describe('update collection tag audit', () => {
     const context = await fixture();
     const { actor, file, datasetId, grant } = context;
     await grant(String(file._id), ManageRoleVal);
-    const tag = await MongoDatasetCollectionTagsV2.create({
+    const tag = await injectRepo(DatasetCollectionTagV2RepoToken).create({
       teamId: actor.teamId,
-      datasetId,
+      datasetId: String(datasetId),
       tag: '部门',
       tagType
     });
@@ -640,7 +644,7 @@ describe('update collection tag audit', () => {
     expect(result.code).toBe(200);
     expect((await MongoDatasetCollection.findById(file._id).lean())?.tags).toEqual([]);
     await vi.waitFor(async () => {
-      const logs = await MongoTeamAudit.find({ teamId: actor.teamId }).lean();
+      const logs = await findTeamAuditDocs({ teamId: actor.teamId });
       expect(logs).toHaveLength(1);
       expect(logs[0]).toMatchObject({
         event: DatasetAuditEventEnum.DATASET_COLLECTION_TAG_REMOVE,
@@ -694,7 +698,7 @@ describe('update collection tag audit', () => {
         { tagId, value: storedValue }
       ]);
       await vi.waitFor(async () => {
-        const logs = await MongoTeamAudit.find({ teamId: actor.teamId }).lean();
+        const logs = await findTeamAuditDocs({ teamId: actor.teamId });
         expect(logs).toHaveLength(action === 'none' ? 0 : 1);
         if (action !== 'none') {
           expect(logs[0]).toMatchObject({
@@ -711,9 +715,9 @@ describe('update collection tag audit', () => {
 
   it('重命名与替换标签合并提交时同时记录属性、新增和移除', async () => {
     const { actor, file, datasetId } = await tagFixture({ initialValue: '研发部' });
-    await MongoDatasetCollectionTagsV2.create({
+    await injectRepo(DatasetCollectionTagV2RepoToken).create({
       teamId: actor.teamId,
-      datasetId,
+      datasetId: String(datasetId),
       tag: '优先级',
       tagType: 'string'
     });
@@ -724,7 +728,7 @@ describe('update collection tag audit', () => {
 
     expect(result.code).toBe(200);
     await vi.waitFor(async () => {
-      const logs = await MongoTeamAudit.find({ teamId: actor.teamId }).sort({ _id: 1 }).lean();
+      const logs = await findTeamAuditDocs({ teamId: actor.teamId }, { sort: { _id: 1 } });
       expect(logs).toHaveLength(3);
       expect(logs).toMatchObject([
         {
@@ -751,14 +755,13 @@ describe('update collection tag audit', () => {
     });
 
     expect(result.code).toBe(200);
-    const carrier = await MongoDatasetCollectionTagsV2.findOne({
+    const carrier = await injectRepo(DatasetCollectionTagV2RepoToken).findMigrationCarrier({
       teamId: actor.teamId,
-      datasetId: file.datasetId,
-      fromMigration: true
-    }).lean();
+      datasetId: String(file.datasetId)
+    });
     expect(carrier).not.toBeNull();
     await vi.waitFor(async () => {
-      const logs = await MongoTeamAudit.find({ teamId: actor.teamId }).lean();
+      const logs = await findTeamAuditDocs({ teamId: actor.teamId });
       expect(logs).toHaveLength(1);
       expect(logs[0]).toMatchObject({
         event: DatasetAuditEventEnum.DATASET_COLLECTION_TAG_ADD,
@@ -779,7 +782,7 @@ describe('update collection tag audit', () => {
     expect((await MongoDatasetCollection.findById(file._id).lean())?.tags).toEqual([
       { tagId, value: '研发部' }
     ]);
-    expect(await MongoTeamAudit.countDocuments({ teamId: actor.teamId })).toBe(0);
+    expect(await countTeamAuditDocs({ teamId: actor.teamId })).toBe(0);
   });
 });
 

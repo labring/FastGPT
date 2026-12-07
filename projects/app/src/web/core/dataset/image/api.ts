@@ -15,15 +15,19 @@ export const createImageDatasetCollection = async ({
   });
   formData.append('data', JSON.stringify(data));
 
-  return await POST<{ collectionId: string }>('/core/dataset/collection/create/images', formData, {
-    timeout: 600000,
-    onUploadProgress: (e) => {
-      if (!onUploadProgress) return;
-      if (!e.progress) {
-        return onUploadProgress(0);
+  return await POST<{ collectionId: string }>({
+    url: '/core/dataset/collection/create/images',
+    data: formData,
+    config: {
+      timeout: 600000,
+      onUploadProgress: (e) => {
+        if (!onUploadProgress) return;
+        if (!e.progress) {
+          return onUploadProgress(0);
+        }
+        const percent = +Math.round(e.progress * 100).toFixed(2);
+        onUploadProgress(percent);
       }
-      const percent = +Math.round(e.progress * 100).toFixed(2);
-      onUploadProgress(percent);
     }
   });
 };
@@ -43,15 +47,19 @@ export const insertImagesToCollection = async ({
   });
   formData.append('data', JSON.stringify({ collectionId }));
 
-  return await POST<{ collectionId: string }>('/core/dataset/data/insertImages', formData, {
-    timeout: 600000,
-    onUploadProgress: (e) => {
-      if (!onUploadProgress) return;
-      if (!e.progress) {
-        return onUploadProgress(0);
+  return await POST<{ collectionId: string }>({
+    url: '/core/dataset/data/insertImages',
+    data: formData,
+    config: {
+      timeout: 600000,
+      onUploadProgress: (e) => {
+        if (!onUploadProgress) return;
+        if (!e.progress) {
+          return onUploadProgress(0);
+        }
+        const percent = +Math.round(e.progress * 100).toFixed(2);
+        onUploadProgress(percent);
       }
-      const percent = +Math.round(e.progress * 100).toFixed(2);
-      onUploadProgress(percent);
     }
   });
 };

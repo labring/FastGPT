@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { useInvitationResultToast } from '@/web/support/user/team/useInvitationResultToast';
 import { getUnreadCount } from '@/web/support/user/inform/api';
+import { usePendingLeaveCount } from '@/web/support/user/team/usePendingLeaveCount';
 import dynamic from 'next/dynamic';
 import { useI18nLng } from '@fastgpt/web/hooks/useI18n';
 
@@ -163,6 +164,7 @@ const Layout = ({ children }: { children: JSX.Element }) => {
   const isUnreadDataError = unreadQueryError || data === undefined || data === 0;
   const unread = data !== 0 ? (data?.unReadCount ?? 0) : 0;
   const importantInforms = data !== 0 ? (data?.importantInforms ?? []) : [];
+  const pendingLeaveCount = usePendingLeaveCount();
 
   const syncDefaultLanguage =
     router.pathname === '/chat/share' ? setShareDefaultLng : setUserDefaultLng;
@@ -250,7 +252,7 @@ const Layout = ({ children }: { children: JSX.Element }) => {
           >
             {showPcNavbar && (
               <Box position="fixed" left={0} top={0} w={navbarWidth} h="100%">
-                <Navbar unread={unread} />
+                <Navbar unread={unread} hasPendingLeave={pendingLeaveCount > 0} />
               </Box>
             )}
 

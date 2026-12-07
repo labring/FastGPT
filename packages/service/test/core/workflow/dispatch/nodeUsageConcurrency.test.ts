@@ -135,7 +135,9 @@ describe('Node usage isolation under workflow concurrency', () => {
   });
 
   it('attributes pushed usage to the executing node when agents run concurrently', async () => {
-    callbackMap[FlowNodeTypeEnum.textEditor] = vi.fn(async () => ({ data: {} })) as never;
+    callbackMap[FlowNodeTypeEnum.textEditor] = vi.fn(async () => ({
+      data: {}
+    })) as (typeof callbackMap)[typeof FlowNodeTypeEnum.textEditor];
 
     // 两个 agent 必须同时进入 dispatch：用一个双方都到达才放行的栅栏，
     // 串行执行会在这里超时，从而证明本用例确实覆盖了并发场景。

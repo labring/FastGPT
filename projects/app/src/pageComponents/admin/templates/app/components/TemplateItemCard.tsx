@@ -133,7 +133,7 @@ const TemplateCard = ({
       </Td>
       <Td px={0}>
         <Box as={'span'} bg={'myGray.100'} px={2} py={1} color={'myGray.700'} borderRadius={'8px'}>
-          {t(property as any) || '-'}
+          {t(property) || '-'}
         </Box>
       </Td>
       <Td px={0}>

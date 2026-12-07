@@ -6,6 +6,7 @@ import { getFolderPathIndex } from '@fastgpt/global/common/parentFolder/tree';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
 import type { ClientSession } from '../../../../common/mongo';
 import { mongoSessionRun } from '../../../../common/mongo/sessionRun';
+import { runMongoSessionTasks } from '../../../../common/mongo/sessionTasks';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { MongoAgentSkills } from '../model/schema';
 
@@ -110,10 +111,17 @@ export async function findSkillAndAllChildren({
     return skills;
   };
 
-  const skillQuery = MongoAgentSkills.findOne({ _id: skillId, teamId, ...deleteFilter }, fields);
-  if (session) skillQuery.session(session);
-
-  const [skill, childSkills] = await Promise.all([skillQuery.lean(), find(skillId)]);
+  const [skill, childSkills] = await runMongoSessionTasks(session, [
+    () => {
+      const skillQuery = MongoAgentSkills.findOne(
+        { _id: skillId, teamId, ...deleteFilter },
+        fields
+      );
+      if (session) skillQuery.session(session);
+      return skillQuery.lean();
+    },
+    () => find(skillId)
+  ]);
 
   if (!skill) {
     throw new Error('Skill not found');
@@ -169,11 +177,15 @@ export async function createSkillFolder(
 /**
  * 查询 Skill 面包屑，返回根到目标的顺序；遇到环、断链或遍历上限时截断展示路径。
  */
-export async function getSkillFolderPath(
-  skillId: string | null,
-  type: 'current' | 'parent',
-  teamId: string
-): Promise<{ parentId: string | null; parentName: string }[]> {
+export async function getSkillFolderPath({
+  skillId,
+  type,
+  teamId
+}: {
+  skillId: string | null;
+  type: 'current' | 'parent';
+  teamId: string;
+}): Promise<{ parentId: string | null; parentName: string }[]> {
   if (!skillId) {
     return [];
   }

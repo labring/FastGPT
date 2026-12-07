@@ -22,7 +22,11 @@ describe('postOutLinkBrandTrack', () => {
 
     await postOutLinkBrandTrack(body);
 
-    expect(POST).toHaveBeenCalledWith('/common/tracks/push', body, { timeout: 10000 });
+    expect(POST).toHaveBeenCalledWith({
+      url: '/common/tracks/push',
+      data: body,
+      config: { timeout: 10000 }
+    });
     expect(PushTrackBodySchema.safeParse(body).success).toBe(true);
   });
 });

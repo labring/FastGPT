@@ -20,6 +20,7 @@ import {
   createSandboxPreviewSession,
   resolveSandboxPreviewPath,
   resolveSandboxPreviewSession,
+  SandboxPreviewSessionInvalidError,
   SandboxPreviewSessionLimitError
 } from '@fastgpt/service/core/ai/sandbox/application/preview';
 import {
@@ -126,14 +127,21 @@ describe('sandbox preview application', () => {
     );
   });
 
-  it('resolves session context until the Redis TTL expires', async () => {
-    redisMock.get.mockResolvedValueOnce(JSON.stringify(sessionContext)).mockResolvedValue(null);
+  it('resolves session context until the Redis TTL expires and keeps Redis outages distinct', async () => {
+    redisMock.get
+      .mockResolvedValueOnce(JSON.stringify(sessionContext))
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('redis down'));
 
     const sessionId = 'a12345678901234567890123';
     await expect(resolveSandboxPreviewSession(sessionId)).resolves.toEqual(sessionContext);
-    await expect(resolveSandboxPreviewSession(sessionId)).rejects.toThrow(
-      'Invalid or expired sandbox preview session'
-    );
+    const expiredErr = await resolveSandboxPreviewSession(sessionId).catch((err) => err);
+    expect(expiredErr).toBeInstanceOf(SandboxPreviewSessionInvalidError);
+    expect(expiredErr.message).toBe('Invalid or expired sandbox preview session');
+
+    const outageErr = await resolveSandboxPreviewSession(sessionId).catch((err) => err);
+    expect(outageErr).not.toBeInstanceOf(SandboxPreviewSessionInvalidError);
+    expect(outageErr.message).toBe('redis down');
   });
 
   it.each(['app', 'skilledit'])(

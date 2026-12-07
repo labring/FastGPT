@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Box, Flex } from '@chakra-ui/react';
+import { Box, Button, Flex } from '@chakra-ui/react';
 import { useRouter } from 'next/router';
 import AccountContainer from '@/pageComponents/account/AccountContainer';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -7,11 +7,15 @@ import { accountPageRootStyles, accountTitleTextStyles } from '@/pageComponents/
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { useToast } from '@fastgpt/web/hooks/useToast';
+import Badge from '@/components/Badge';
 import ModelTable from '@/components/core/ai/ModelTable';
 import ModelManagementContainer, {
   type ModelTabType
 } from '@/pageComponents/model/ModelManagementContainer';
-import ReplaceInvalidModelsModal from '@/pageComponents/model/ReplaceInvalidModelsModal';
+import ReplaceModelsModal, {
+  loadModelReferenceStatus
+} from '@/pageComponents/model/ReplaceModelsModal';
+import { useModelQuery } from '@/web/core/ai/model/useModelQuery';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 
 const ModelProvider = () => {
@@ -28,7 +32,34 @@ const ModelProvider = () => {
     userInfo?.team?.permission?.isOwner ||
     userInfo?.team?.role === TeamMemberRoleEnum.owner
   );
-  const [replaceModalOpen, setReplaceModalOpen] = useState(false);
+  const teamId = userInfo?.team?.teamId;
+  const tmbId = userInfo?.team?.tmbId;
+  const [replaceSession, setReplaceSession] = useState<{ teamId: string; tmbId?: string }>();
+  const [modelRefreshKey, setModelRefreshKey] = useState(0);
+  const referenceStatusQuery = useModelQuery({
+    enabled: Boolean(initd && feConfigs.isPlus && isTeamOwner && teamId),
+    // 有意不监听目录变更，避免手工启停/编辑模型时高频触发全团队 exists 扫描；仅在页面进入与替换提交后刷新。
+    observeCatalog: false,
+    keepPreviousData: true,
+    queryKey: 'model-reference-badges',
+    read: loadModelReferenceStatus
+  });
+  const referenceStatus = referenceStatusQuery.data ?? referenceStatusQuery.previousData;
+  const closeReplaceModal = () =>
+    setReplaceSession((current) => (current === replaceSession ? undefined : current));
+  const replaceAction =
+    isTeamOwner && teamId ? (
+      <Badge isDot dotSize="8px" count={referenceStatus?.hasAnyBadge ? 1 : 0}>
+        <Button
+          variant="whiteBase"
+          h="36px"
+          whiteSpace="nowrap"
+          onClick={() => setReplaceSession({ teamId, tmbId })}
+        >
+          {t('config_model:replace_entry')}
+        </Button>
+      </Badge>
+    ) : undefined;
 
   const modelTabList = useMemo<{ label: string; value: ModelTabType }[]>(
     () => [
@@ -64,6 +95,10 @@ const ModelProvider = () => {
     void router.replace('/account/info');
   }, [feConfigs.isPlus, initd, router]);
 
+  if (replaceSession && (replaceSession.teamId !== teamId || replaceSession.tmbId !== tmbId)) {
+    setReplaceSession(undefined);
+  }
+
   if (!initd || !feConfigs.isPlus) {
     return <AccountContainer isLoading>{null}</AccountContainer>;
   }
@@ -71,19 +106,21 @@ const ModelProvider = () => {
   return (
     <AccountContainer>
       <Flex {...accountPageRootStyles} flexDirection={'column'}>
-        <Flex
-          display={['none', 'flex']}
-          h={'64px'}
-          flexShrink={0}
-          px={6}
-          alignItems={'center'}
-          borderBottom={'1px solid'}
-          borderColor={'myGray.200'}
-        >
-          <Box as={'h1'} {...accountTitleTextStyles}>
-            {t('common:model.provider_title')}
-          </Box>
-        </Flex>
+        {!feConfigs.enable_team_model && (
+          <Flex
+            display={['none', 'flex']}
+            h={'64px'}
+            flexShrink={0}
+            px={6}
+            alignItems={'center'}
+            borderBottom={'1px solid'}
+            borderColor={'myGray.200'}
+          >
+            <Box as={'h1'} {...accountTitleTextStyles}>
+              {t('common:model.provider_title')}
+            </Box>
+          </Flex>
+        )}
         <Flex
           flex={'1 0 0'}
           minH={['calc(100dvh - 78px)', 0]}
@@ -102,28 +139,38 @@ const ModelProvider = () => {
               renderCustomTab={(tab, TabNode) =>
                 tab === 'active_model' ? (
                   <ModelTable
+                    key={modelRefreshKey}
                     permissionConfig
                     contentPx={6}
                     Tab={TabNode}
-                    onReplaceInvalidModels={
-                      isTeamOwner ? () => setReplaceModalOpen(true) : undefined
-                    }
+                    actions={replaceAction}
                   />
                 ) : null
               }
             />
           ) : (
             <ModelTable
+              key={modelRefreshKey}
               permissionConfig
               contentPx={6}
-              onReplaceInvalidModels={isTeamOwner ? () => setReplaceModalOpen(true) : undefined}
+              actions={replaceAction}
             />
           )}
         </Flex>
       </Flex>
-      {isTeamOwner && replaceModalOpen && (
-        <ReplaceInvalidModelsModal onClose={() => setReplaceModalOpen(false)} />
-      )}
+      {isTeamOwner &&
+        replaceSession &&
+        replaceSession.teamId === teamId &&
+        replaceSession.tmbId === tmbId && (
+          <ReplaceModelsModal
+            statusQuery={referenceStatusQuery}
+            onClose={closeReplaceModal}
+            onSubmitted={() => {
+              referenceStatusQuery.refresh();
+              setModelRefreshKey((current) => current + 1);
+            }}
+          />
+        )}
     </AccountContainer>
   );
 };

@@ -42,9 +42,9 @@ export const getDatasetVectorSearchData = async ({
   const orderedDatasets = uniqueDatasetIds
     .map((id) => datasetMap.get(id))
     .filter((dataset): dataset is (typeof datasets)[number] => dataset !== undefined);
-  return batchRun(
-    orderedDatasets,
-    async (dataset) => {
+  return batchRun({
+    arr: orderedDatasets,
+    fn: async (dataset) => {
       const datasetId = String(dataset._id);
       return {
         datasetId,
@@ -54,6 +54,6 @@ export const getDatasetVectorSearchData = async ({
           : { openGaussIndex: dataset.vectorData?.openGaussIndex ?? 'none' })
       };
     },
-    4
-  );
+    batchSize: 4
+  });
 };

@@ -1,4 +1,7 @@
-import { isProVersion } from '@fastgpt/service/common/system/constants';
+import {
+  isProVersion,
+  getPasswordLoginMinuteLimitCount
+} from '@fastgpt/service/common/system/constants';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import {
@@ -10,7 +13,6 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { hasStoredPassword } from '@fastgpt/global/support/user/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { getPasswordLoginMinuteLimitCount } from '@fastgpt/service/common/system/constants';
 import { assertPasswordUpdateRateLimit } from '@fastgpt/service/common/rateLimit/interface/accountVerification';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { updateRootPassword } from '@fastgpt/service/support/user/account/password/service';

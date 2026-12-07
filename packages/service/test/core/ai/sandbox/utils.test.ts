@@ -51,28 +51,40 @@ describe('sandbox runtime paths', () => {
       sessionWorkDirectory: '/workspace/sessions/chat-1'
     };
 
-    expect(resolveSandboxRuntimePath('src/index.ts', paths)).toBe(
+    expect(resolveSandboxRuntimePath({ path: 'src/index.ts', runtimePaths: paths })).toBe(
       '/workspace/sessions/chat-1/src/index.ts'
     );
     expect(
-      resolveSandboxRuntimePath('/workspace/projects/a/SKILL.md', paths, {
-        allowAbsolutePath: true
+      resolveSandboxRuntimePath({
+        path: '/workspace/projects/a/SKILL.md',
+        runtimePaths: paths,
+        options: {
+          allowAbsolutePath: true
+        }
       })
     ).toBe('/workspace/projects/a/SKILL.md');
     expect(() =>
-      resolveSandboxRuntimePath('/root/.fastgpt/skills/skill-creator/SKILL.md', paths, {
-        allowAbsolutePath: true
+      resolveSandboxRuntimePath({
+        path: '/root/.fastgpt/skills/skill-creator/SKILL.md',
+        runtimePaths: paths,
+        options: {
+          allowAbsolutePath: true
+        }
       })
     ).toThrow('Sandbox path is outside workspace');
     expect(
-      resolveSandboxRuntimePath('/root/.fastgpt/skills/skill-creator/SKILL.md', paths, {
-        allowAbsolutePath: true,
-        allowOutsideWorkspace: true
+      resolveSandboxRuntimePath({
+        path: '/root/.fastgpt/skills/skill-creator/SKILL.md',
+        runtimePaths: paths,
+        options: {
+          allowAbsolutePath: true,
+          allowOutsideWorkspace: true
+        }
       })
     ).toBe('/root/.fastgpt/skills/skill-creator/SKILL.md');
-    expect(() => resolveSandboxRuntimePath('../other-chat/file', paths)).toThrow(
-      'Path traversal detected'
-    );
+    expect(() =>
+      resolveSandboxRuntimePath({ path: '../other-chat/file', runtimePaths: paths })
+    ).toThrow('Path traversal detected');
   });
 
   it('encodes unusual Chat IDs into one stable path segment', () => {

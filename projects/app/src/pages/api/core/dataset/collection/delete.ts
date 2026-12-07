@@ -17,13 +17,11 @@ import { NextAPI } from '@/service/middleware/entry';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
+import { addAuditLog, getI18nDatasetType } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { getI18nDatasetType } from '@fastgpt/service/support/user/audit/util';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { dispatchDatasetStorageCleanup } from '@fastgpt/service/core/dataset/controller';
 import {
   DeleteCollectionBodySchema,
   DeleteCollectionQuerySchema
@@ -155,7 +153,7 @@ async function handler(req: ApiRequestProps) {
   );
 
   // delete
-  const cleanupJobs = await mongoSessionRun(async (session) => {
+  await mongoSessionRun(async (session) => {
     const disableFolderIds = new Set<string>();
     const disableSyncAllDatasetIds = new Set<string>();
     let hasLegacySystemRootRefs = false;
@@ -225,7 +223,7 @@ async function handler(req: ApiRequestProps) {
       }
     }
 
-    const jobs = await delCollection({
+    await delCollection({
       collections,
       delImg: true,
       delFile: true,
@@ -256,10 +254,7 @@ async function handler(req: ApiRequestProps) {
         });
       }
     }
-
-    return jobs;
   });
-  await dispatchDatasetStorageCleanup(cleanupJobs);
 
   // 仅记录实际删除的显式选中项；隐式删除的后代不展开，避免大型目录生成过大的日志。
   const deletedCollections = new Map(collections.map((item) => [String(item._id), item]));

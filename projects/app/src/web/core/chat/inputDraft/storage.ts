@@ -235,8 +235,11 @@ export const clearChatInputDrafts = (scope: DraftScope = {}) => {
     clearEpoch++;
     removedEpochs.clear();
   } else {
+    const draftKeyTupleSchema = z.tuple([z.string(), z.string(), z.string()]);
     for (const key of removedEpochs.keys()) {
-      const [tmbId, appId, chatId] = JSON.parse(key) as string[];
+      const parsed = draftKeyTupleSchema.safeParse(JSON.parse(key));
+      if (!parsed.success) continue;
+      const [tmbId, appId, chatId] = parsed.data;
       const identity = { tmbId, appId, chatId };
       if (
         Object.entries(scope).every(

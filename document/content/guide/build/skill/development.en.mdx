@@ -77,7 +77,7 @@ When you open the skill details page, the system initializes and provisions an i
 
 ### 2.1 Multi-file Management
 
-You can right-click or use action buttons on the middle **File Configuration** file tree to create, delete, rename, and move files or folders to organize your project structure.
+You can right-click or use action buttons on the middle **File Configuration** file tree to create, delete, rename, move, or upload files—including uploading `.zip` archives and extracting them in place inside the workspace (subject to the sandbox disk quota)—to organize your project structure.
 
 ### 2.2 Online Code Editing
 
@@ -113,13 +113,13 @@ The terminal at the lower right of the screenshot shows this actual execution. C
 
 Every time you modify and save your code in the right editor, you don't need to manually compile, build, or redeploy. Simply send a new message in the chat box on the left, and the system will run the latest code in the background, allowing you to see the changes instantly.
 
-### 3.2 Conversational Workspace Modification
+### 3.2 Conversational Workspace Modification and File Testing
 
-You can chat with the agent in the left panel to have it create, delete, or modify workspace files. The middle file tree and right-hand editor reflect these changes in real time.
+You can chat with the agent in the left panel to have it create, delete, or modify workspace files. The middle file tree and right-hand editor reflect these changes in real time. The Skill debug chat also supports unrestricted test file uploads—synced into the sandbox and preserved across subsequent conversation turns—making it easy to test with real spreadsheets, documents, or sample inputs.
 
-### 3.3 Real-time File Export
+### 3.3 Live Workspace Export
 
-Click **Export Config** in the dropdown menu beside the Skill name in the **upper-left** corner of the page to package all code and configuration files in the current workspace into a ZIP archive and download it locally for backup or sharing.
+Click **Export Config** in the dropdown menu beside the Skill name in the **upper-left** corner of the page. FastGPT starts or restores the workspace on demand and downloads a ZIP archive of your current files (works even before `SKILL.md` exists and keeps files excluded by `.gitignore`), making backup and sharing effortless. For detailed packaging exclusion rules, see [Skill Package Format & Runtime Conventions](/en/guide/build/skill/package-reference).
 
 ---
 

@@ -93,8 +93,8 @@ describe('request utils', () => {
       .spyOn(instance, 'request')
       .mockResolvedValue({ data: { code: 200, data: null } });
     try {
-      await GET('/test', { dateStart: start, dateEnd: end });
-      await POST('/test', { dateStart: start, dateEnd: end });
+      await GET({ url: '/test', params: { dateStart: start, dateEnd: end } });
+      await POST({ url: '/test', data: { dateStart: start, dateEnd: end } });
       const [get, post] = spy.mock.calls.slice(-2).map(([config]) => config);
       for (const body of [get.params, post.data]) {
         expect(body.dateStart).toMatch(/T00:00:00\.000[+-]\d{2}:\d{2}$/);
@@ -154,8 +154,16 @@ describe('request utils', () => {
       });
       const requestSpy = vi.spyOn(instance, 'request').mockReturnValue(axiosRequest);
 
-      const firstRequest = GET('/test', { versionKey: '1', type: 'llm' }, { deduplicate: true });
-      const secondRequest = GET('/test', { type: 'llm', versionKey: '1' }, { deduplicate: true });
+      const firstRequest = GET({
+        url: '/test',
+        params: { versionKey: '1', type: 'llm' },
+        config: { deduplicate: true }
+      });
+      const secondRequest = GET({
+        url: '/test',
+        params: { type: 'llm', versionKey: '1' },
+        config: { deduplicate: true }
+      });
 
       expect(firstRequest).toBe(secondRequest);
       expect(requestSpy).toHaveBeenCalledTimes(1);
@@ -171,8 +179,8 @@ describe('request utils', () => {
         data: { code: 200, data: 'result', message: 'success' }
       });
 
-      await GET('/test', {}, { deduplicate: true });
-      await GET('/test', {}, { deduplicate: true });
+      await GET({ url: '/test', params: {}, config: { deduplicate: true } });
+      await GET({ url: '/test', params: {}, config: { deduplicate: true } });
 
       expect(requestSpy).toHaveBeenCalledTimes(2);
     });
@@ -180,7 +188,9 @@ describe('request utils', () => {
     it('should clear the shared request after it fails', async () => {
       const requestSpy = vi.spyOn(instance, 'request').mockRejectedValueOnce('request failed');
 
-      await expect(GET('/test', {}, { deduplicate: true })).rejects.toEqual({
+      await expect(
+        GET({ url: '/test', params: {}, config: { deduplicate: true } })
+      ).rejects.toEqual({
         message: 'request failed'
       });
       expect(deduplicatedRequestMap.size).toBe(0);
@@ -188,7 +198,9 @@ describe('request utils', () => {
       requestSpy.mockResolvedValueOnce({
         data: { code: 200, data: 'result', message: 'success' }
       });
-      await expect(GET('/test', {}, { deduplicate: true })).resolves.toBe('result');
+      await expect(GET({ url: '/test', params: {}, config: { deduplicate: true } })).resolves.toBe(
+        'result'
+      );
       expect(requestSpy).toHaveBeenCalledTimes(2);
     });
 
@@ -198,8 +210,8 @@ describe('request utils', () => {
       });
 
       await Promise.all([
-        GET('/test', { versionKey: '1' }, { deduplicate: true }),
-        GET('/test', { versionKey: '2' }, { deduplicate: true })
+        GET({ url: '/test', params: { versionKey: '1' }, config: { deduplicate: true } }),
+        GET({ url: '/test', params: { versionKey: '2' }, config: { deduplicate: true } })
       ]);
 
       expect(requestSpy).toHaveBeenCalledTimes(2);
@@ -210,7 +222,7 @@ describe('request utils', () => {
         data: { code: 200, data: 'result', message: 'success' }
       });
 
-      await Promise.all([GET('/test'), GET('/test')]);
+      await Promise.all([GET({ url: '/test' }), GET({ url: '/test' })]);
 
       expect(requestSpy).toHaveBeenCalledTimes(2);
     });
@@ -229,7 +241,7 @@ describe('request utils', () => {
     });
 
     it('uses memory language when localStorage is unavailable', () => {
-      persistLanguagePreference('zh-Hant', 'NEXT_LOCALE', 'memory');
+      persistLanguagePreference({ value: 'zh-Hant', key: 'NEXT_LOCALE', kind: 'memory' });
       vi.stubGlobal('localStorage', undefined);
       vi.stubGlobal('navigator', { language: 'en-US' });
 
@@ -265,8 +277,8 @@ describe('request utils', () => {
 
     it('uses share memory language before main-site memory language', () => {
       mockLocation.pathname = '/chat/share';
-      persistLanguagePreference('zh-CN', LANG_KEY, 'memory');
-      persistLanguagePreference('en', SHARE_LANG_KEY, 'memory');
+      persistLanguagePreference({ value: 'zh-CN', key: LANG_KEY, kind: 'memory' });
+      persistLanguagePreference({ value: 'en', key: SHARE_LANG_KEY, kind: 'memory' });
       vi.stubGlobal('localStorage', undefined);
       vi.stubGlobal('navigator', { language: 'zh-TW' });
 
@@ -292,8 +304,12 @@ describe('request utils', () => {
       });
 
       await expect(
-        POST('/core/ai/skill/import?filename=skill.zip', file, {
-          headers: { 'Content-Type': 'application/octet-stream' }
+        POST({
+          url: '/core/ai/skill/import?filename=skill.zip',
+          data: file,
+          config: {
+            headers: { 'Content-Type': 'application/octet-stream' }
+          }
         })
       ).resolves.toBe('skill-id');
 

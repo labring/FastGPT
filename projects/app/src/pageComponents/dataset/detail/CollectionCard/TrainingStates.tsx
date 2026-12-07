@@ -1,18 +1,19 @@
 import { Box, Flex } from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyTag from '@fastgpt/web/components/common/Tag/index';
 import FillRowTabs from '@fastgpt/web/components/common/Tabs/FillRowTabs';
-import { useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useDatasetStatusPolling } from '@/web/core/dataset/hooks/useDatasetStatusPolling';
 import { getDatasetCollectionTrainingDetail } from '@/web/core/dataset/api/collection';
-import { DatasetCollectionDataProcessModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetCollectionDataProcessModeEnum,
+  TrainingModeEnum
+} from '@fastgpt/global/core/dataset/constants';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { TrainingProcess } from '@/web/core/dataset/constants';
 import type { GetCollectionTrainingDetailResponseType } from '@fastgpt/global/openapi/core/dataset/collection/api';
 import type { Permission } from '@fastgpt/global/support/permission/controller';
-import React from 'react';
 import TrainingErrorList from './TrainingErrorList';
 import {
   getTrainingStepStatus,
@@ -29,7 +30,7 @@ const ProgressView = ({
   trainingDetail: GetCollectionTrainingDetailResponseType;
   rebuildMode?: TrainingModeEnum.rebuildIndex | TrainingModeEnum.rebuildSynonym;
 }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const statesArray = useMemo(() => {
     const steps = (() => {
       if (rebuildMode) {
@@ -169,7 +170,7 @@ const ProgressView = ({
                 color={item.status === TrainingStatus.NotStart ? 'myGray.400' : 'myGray.900'}
                 mr={2}
               >
-                {t(item.label as any)}
+                {t(item.label)}
               </Box>
               {item.status === TrainingStatus.Error && (
                 <MyTag
@@ -209,7 +210,7 @@ const TrainingStates = ({
   defaultTab?: 'states' | 'errors';
   onClose: () => void;
 }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const [tab, setTab] = useState<typeof defaultTab>(defaultTab);
   const [seenFlows, setSeenFlows] = useState({
     import: false,

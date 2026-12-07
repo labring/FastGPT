@@ -1,4 +1,6 @@
 import { vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { createVitestStorageMock } from '../../../sdk/storage/src/helper/mock';
 
 const mockStorageByBucket = new Map<string, ReturnType<typeof createVitestStorageMock>>();
@@ -12,6 +14,31 @@ const getMockStorage = (bucketName: string) => {
   });
   mockStorageByBucket.set(bucketName, storage);
   return storage;
+};
+
+const MOCK_COPY_TTL_MS = 24 * 60 * 60 * 1000;
+
+type MockCopyParams = { from: string; to: string; options?: { temporary?: boolean } };
+
+/** 对齐 `S3BaseBucket.copy`：默认先为目标对象登记 24h 临时 TTL，再执行同桶拷贝。 */
+const copyWithMockTtl = async ({
+  client,
+  bucketName,
+  from,
+  to,
+  options
+}: MockCopyParams & {
+  client: ReturnType<typeof getMockStorage>;
+  bucketName: string;
+}) => {
+  if (options?.temporary ?? true) {
+    await injectRepo(S3TtlRepoToken).create({
+      minioKey: to,
+      bucketName,
+      expiredTime: new Date(Date.now() + MOCK_COPY_TTL_MS)
+    });
+  }
+  await client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
 };
 
 // Create mock S3 bucket object for global use
@@ -39,14 +66,7 @@ const createMockS3Bucket = (bucketName = 'mock-bucket') => {
         etag: meta.etag ?? 'mock-etag'
       };
     }),
-    move: vi.fn(async ({ from, to }: { from: string; to: string }) => {
-      await client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
-      await client.deleteObject({ key: from });
-    }),
-    copy: vi.fn(async ({ from, to }: { from: string; to: string }) => {
-      await client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
-    }),
-    addDeleteJob: vi.fn().mockResolvedValue(undefined),
+    copy: vi.fn((params: MockCopyParams) => copyWithMockTtl({ client, bucketName, ...params })),
     createPostPresignedUrl: vi.fn().mockResolvedValue({
       url: 'http://localhost:9000/mock-bucket',
       fields: { key: 'mock-key' },
@@ -189,14 +209,9 @@ const createMockBucketClass = (defaultName: string) => {
     async statObject() {
       return { size: 0, etag: 'mock-etag' };
     }
-    async move({ from, to }: { from: string; to: string }) {
-      await this.client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
-      await this.client.deleteObject({ key: from });
+    async copy(params: MockCopyParams) {
+      await copyWithMockTtl({ client: this.client, bucketName: this.bucketName, ...params });
     }
-    async copy({ from, to }: { from: string; to: string }) {
-      await this.client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
-    }
-    async addDeleteJob() {}
     async createPostPresignedUrl(params: any, options?: any) {
       return {
         url: 'http://localhost:9000/mock-bucket',
@@ -237,21 +252,29 @@ vi.mock('@fastgpt/service/common/s3/buckets/private', () => ({
 }));
 
 // Mock S3 source modules
-vi.mock('@fastgpt/service/common/s3/sources/avatar', () => ({
-  getS3AvatarSource: vi.fn(() => ({
-    prefix: '/avatar/',
-    createUploadAvatarURL: vi.fn().mockResolvedValue({
-      url: 'http://localhost:9000/mock-bucket',
-      fields: { key: 'mock-key' },
-      maxSize: 5 * 1024 * 1024
-    }),
-    createPublicUrl: vi.fn((key: string) => `http://localhost:9000/mock-bucket/${key}`),
-    removeAvatarTTL: vi.fn().mockResolvedValue(undefined),
-    deleteAvatar: vi.fn().mockResolvedValue(undefined),
-    refreshAvatar: vi.fn().mockResolvedValue(undefined),
-    copyAvatar: vi.fn().mockResolvedValue('http://localhost:9000/mock-bucket/mock-avatar')
-  }))
-}));
+vi.mock('@fastgpt/service/common/s3/sources/avatar', () => {
+  const prefix = '/api/system/img/';
+  return {
+    getS3AvatarSource: vi.fn(() => ({
+      prefix,
+      extractManagedKey: vi.fn((avatar?: string | null) => {
+        if (!avatar || !avatar.startsWith(prefix)) return null;
+        const key = avatar.slice(prefix.length);
+        return key.startsWith('avatar/') ? key : null;
+      }),
+      createUploadAvatarURL: vi.fn().mockResolvedValue({
+        url: 'http://localhost:9000/mock-bucket',
+        fields: { key: 'mock-key' },
+        maxSize: 5 * 1024 * 1024
+      }),
+      createPublicUrl: vi.fn((key: string) => `http://localhost:9000/mock-bucket/${key}`),
+      removeAvatarTTL: vi.fn().mockResolvedValue(undefined),
+      deleteAvatar: vi.fn().mockResolvedValue(undefined),
+      refreshAvatar: vi.fn().mockResolvedValue(undefined),
+      copyAvatar: vi.fn().mockResolvedValue('http://localhost:9000/mock-bucket/mock-avatar')
+    }))
+  };
+});
 
 vi.mock('@fastgpt/service/common/s3/sources/dataset/index', () => ({
   getS3DatasetSource: vi.fn(() => ({
@@ -259,8 +282,7 @@ vi.mock('@fastgpt/service/common/s3/sources/dataset/index', () => ({
       url: 'http://localhost:9000/mock-bucket',
       fields: { key: 'mock-key' },
       maxSize: 500 * 1024 * 1024
-    }),
-    deleteDatasetFile: vi.fn().mockResolvedValue(undefined)
+    })
   })),
   S3DatasetSource: vi.fn()
 }));
@@ -276,7 +298,8 @@ vi.mock('@fastgpt/service/common/s3/sources/chat/index', () => ({
     createGetChatFileURL: vi.fn(async ({ key }: { key: string }) => ({
       url: `http://localhost:9000/mock-bucket/${key}`
     })),
-    deleteChatFilesByPrefix: vi.fn().mockResolvedValue(undefined),
+    scheduleChatFilesDeletionByPrefix: vi.fn().mockResolvedValue(undefined),
+    scheduleChatFilesDeletionByPrefixes: vi.fn().mockResolvedValue(undefined),
     deleteChatFile: vi.fn().mockResolvedValue(undefined)
   })),
   createChatFilePreviewUrlGetter: vi.fn(
@@ -294,10 +317,4 @@ vi.mock('@fastgpt/service/common/s3', () => ({
     } as any;
   }),
   initS3MQWorker: vi.fn().mockResolvedValue(undefined)
-}));
-
-// Mock S3 MQ (Message Queue) operations
-vi.mock('@fastgpt/service/common/s3/queue/delete', () => ({
-  prefixDel: vi.fn().mockResolvedValue(undefined),
-  addDeleteJob: vi.fn().mockResolvedValue(undefined)
 }));

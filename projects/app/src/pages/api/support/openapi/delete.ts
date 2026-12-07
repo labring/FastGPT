@@ -1,11 +1,17 @@
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { authOpenApiKeyCrud } from '@fastgpt/service/support/permission/auth/openapi';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { AuditResourceTypeEnum, type AuditResourceType, buildAppAuditResource, buildEntityAuditResource } from '@fastgpt/global/support/user/audit/type';
+import {
+  AuditResourceTypeEnum,
+  type AuditResourceType,
+  buildAppAuditResource,
+  buildEntityAuditResource
+} from '@fastgpt/global/support/user/audit/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   DeleteApiKeyQuerySchema,
@@ -64,7 +70,7 @@ async function handler(
     });
   })();
 
-  await MongoOpenApi.deleteOne({ _id: id });
+  await injectRepo(OpenApiRepoToken).deleteById({ id, teamId });
 
   return DeleteApiKeyResponseSchema.parse(undefined);
 }

@@ -190,7 +190,7 @@ export const dispatchIfElse = async (props: Props): Promise<Response> => {
     }
   }
 
-  const selectedHandleId = getHandleId(nodeId, 'source', selectedHandleKey);
+  const selectedHandleId = getHandleId({ nodeId, type: 'source', key: selectedHandleKey });
   const sourceHandlePrefix = `${nodeId}-source-`;
   const sourceHandleIds = Array.from(
     new Set(

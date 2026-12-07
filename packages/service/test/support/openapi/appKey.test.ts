@@ -1,16 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { CreateOpenApiWriteSchema } from '@fastgpt/dal/db/repos/openApi/repo.type';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
-import {
-  resolveApiKeyScope,
-  getOpenApiTypeFilter,
-  getOpenApiAppIdFilter
-} from '@fastgpt/service/support/openapi/utils';
+import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { resolveApiKeyScope } from '@fastgpt/service/support/openapi/utils';
 import { transferAppApiKeys } from '@fastgpt/service/support/openapi/service';
 import { getAppByApiKey } from '@fastgpt/service/support/openapi/auth';
 import { getFakeUsers } from '@test/datas/users';
@@ -18,6 +17,14 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { authChatCompletionHeaderRequest } from '@/service/support/permission/auth/chatCompletion';
+import {
+  countOpenApiDocs,
+  createOpenApiKey,
+  createOpenApiKeys,
+  findOpenApiDocById,
+  insertRawOpenApiDoc,
+  insertRawOpenApiDocs
+} from '@test/utils/openApiFixture';
 
 const { parseHeaderCert } = await vi.importActual<
   typeof import('@fastgpt/service/support/permission/auth/common')
@@ -35,16 +42,21 @@ const fixture = async () => {
     type: AppTypeEnum.simple
   });
   const appId = String(app._id);
-  const [appKey, personalKey] = await MongoOpenApi.create([
+  const [appKey, personalKey] = await createOpenApiKeys([
     {
       teamId: owner.teamId,
       tmbId: member.tmbId,
-      type: 'app',
+      type: ApiKeyTypeEnum.app,
       appId,
       apiKey: 'fixture-app',
       authProxy: true
     },
-    { teamId: owner.teamId, tmbId: member.tmbId, type: 'personal', apiKey: 'fixture-personal' }
+    {
+      teamId: owner.teamId,
+      tmbId: member.tmbId,
+      type: ApiKeyTypeEnum.personal,
+      apiKey: 'fixture-personal'
+    }
   ]);
   return { owner, member, appId, appKey, personalKey };
 };
@@ -72,7 +84,7 @@ describe('application API key boundaries', () => {
         name: 'member dataset',
         type: 'dataset'
       });
-      await MongoOpenApi.collection.insertOne({
+      await insertRawOpenApiDoc({
         teamId: new Types.ObjectId(owner.teamId),
         tmbId: new Types.ObjectId(member.tmbId),
         apiKey: 'legacy-personal',
@@ -139,16 +151,18 @@ describe('application API key boundaries', () => {
 
   it('new keys require an explicit type instead of defaulting a bound key to personal', async () => {
     for (const appId of [undefined, new Types.ObjectId().toString()]) {
-      await expect(
-        MongoOpenApi.create({
-          teamId: new Types.ObjectId(),
-          tmbId: new Types.ObjectId(),
-          apiKey: 'missing-type-key',
-          ...(appId ? { appId } : {})
-        })
-      ).rejects.toThrow('type');
+      const parsed = CreateOpenApiWriteSchema.safeParse({
+        teamId: new Types.ObjectId().toHexString(),
+        tmbId: new Types.ObjectId().toHexString(),
+        apiKey: 'missing-type-key',
+        ...(appId ? { appId } : {})
+      });
+      expect(parsed.success).toBe(false);
+      if (!parsed.success) {
+        expect(parsed.error.issues.some((issue) => issue.path.includes('type'))).toBe(true);
+      }
     }
-    expect(await MongoOpenApi.countDocuments({ apiKey: 'missing-type-key' })).toBe(0);
+    expect(await countOpenApiDocs({ apiKey: 'missing-type-key' })).toBe(0);
   });
   it('parses legacy defaults while queries require normalized explicit types', async () => {
     const id = new Types.ObjectId().toString();
@@ -168,7 +182,7 @@ describe('application API key boundaries', () => {
     ])
       expect(() => resolveApiKeyScope(raw)).toThrow();
     const { owner } = await fixture();
-    await MongoOpenApi.collection.insertMany([
+    await insertRawOpenApiDocs([
       {
         teamId: new Types.ObjectId(owner.teamId),
         tmbId: new Types.ObjectId(owner.tmbId),
@@ -194,14 +208,15 @@ describe('application API key boundaries', () => {
         type: 'personal',
         appId: new Types.ObjectId(id)
       }
-    ] as any);
+    ]);
+    const openApiRepo = injectRepo(OpenApiRepoToken);
     expect(
-      (await MongoOpenApi.find(getOpenApiTypeFilter(ApiKeyTypeEnum.personal)).lean())
+      (await openApiRepo.listForManage({ teamId: owner.teamId, type: ApiKeyTypeEnum.personal }))
         .map((k) => k.apiKey)
         .sort()
     ).toEqual(['fixture-personal', 'normalized-personal-default']);
     expect(
-      (await MongoOpenApi.find(getOpenApiTypeFilter(ApiKeyTypeEnum.app)).lean())
+      (await openApiRepo.listForManage({ teamId: owner.teamId, type: ApiKeyTypeEnum.app }))
         .map((k) => k.apiKey)
         .sort()
     ).toEqual(['fixture-app']);
@@ -316,32 +331,31 @@ describe('application API key boundaries', () => {
   });
   it('matches normalized ObjectId bindings with uppercase input through query, handover and deletion', async () => {
     const { owner, member, appId, appKey } = await fixture();
+    const openApiRepo = injectRepo(OpenApiRepoToken);
     expect(
-      await MongoOpenApi.countDocuments({
+      await openApiRepo.countForCreateQuota({
         teamId: owner.teamId,
-        ...getOpenApiTypeFilter(ApiKeyTypeEnum.app),
-        ...getOpenApiAppIdFilter([appId.toUpperCase()])
+        type: ApiKeyTypeEnum.app,
+        appId: appId.toUpperCase()
       })
     ).toBe(1);
     const changes = await transferAppApiKeys({
       teamId: owner.teamId,
       fromTmbIds: [member.tmbId],
-      appIds: [appId],
-      session: undefined as any
+      appIds: [appId]
     });
     expect(changes[0]).toMatchObject({ appId, toTmbId: owner.tmbId });
-    expect((await MongoOpenApi.collection.findOne({ _id: appKey._id }))?.appId).toEqual(
-      new Types.ObjectId(appId)
-    );
+    expect((await findOpenApiDocById(appKey._id))?.appId).toEqual(new Types.ObjectId(appId));
     const { cleanupAppDirectRefs } = await import('@fastgpt/service/core/app/controller');
     await cleanupAppDirectRefs({ teamId: owner.teamId, appIds: [appId] });
-    expect(await MongoOpenApi.exists({ _id: appKey._id })).toBeNull();
-    expect(await MongoOpenApi.countDocuments({ type: 'personal' })).toBe(1);
+    expect(await openApiRepo.findById({ id: appKey._id })).toBeNull();
+    expect(await countOpenApiDocs({ type: 'personal' })).toBe(1);
   });
   it('handover changes only ownership for selected apps and skips other members keys', async () => {
     const { owner, member, appId, appKey } = await fixture();
-    const before = await MongoOpenApi.findById(appKey._id).lean();
-    const legacy = await MongoOpenApi.collection.insertOne({
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    const before = await openApiRepo.findById({ id: appKey._id });
+    const legacy = await insertRawOpenApiDoc({
       teamId: new Types.ObjectId(owner.teamId),
       tmbId: new Types.ObjectId(member.tmbId),
       apiKey: 'legacy-handover-personal',
@@ -351,8 +365,7 @@ describe('application API key boundaries', () => {
     const changes = await transferAppApiKeys({
       teamId: owner.teamId,
       fromTmbIds: [member.tmbId],
-      appIds: [appId],
-      session: undefined as any
+      appIds: [appId]
     });
     expect(changes).toEqual([
       expect.objectContaining({
@@ -362,15 +375,13 @@ describe('application API key boundaries', () => {
         appId
       })
     ]);
-    const after = await MongoOpenApi.findById(appKey._id).lean();
+    const after = await openApiRepo.findById({ id: appKey._id });
     expect({ ...after, tmbId: undefined }).toEqual({ ...before, tmbId: undefined });
-    expect(String(after?.tmbId)).toBe(owner.tmbId);
-    expect(String((await MongoOpenApi.findById(legacy.insertedId).lean())?.tmbId)).toBe(
-      member.tmbId
-    );
+    expect(after?.tmbId).toBe(owner.tmbId);
+    expect((await openApiRepo.findById({ id: String(legacy._id) }))?.tmbId).toBe(member.tmbId);
     const { cleanupAppDirectRefs } = await import('@fastgpt/service/core/app/controller');
     await cleanupAppDirectRefs({ teamId: owner.teamId, appIds: [appId] });
-    const remaining = await MongoOpenApi.collection.findOne({ _id: legacy.insertedId });
+    const remaining = await findOpenApiDocById(legacy._id);
     expect(remaining).toMatchObject({
       apiKey: 'legacy-handover-personal',
       tmbId: new Types.ObjectId(member.tmbId)
@@ -379,9 +390,55 @@ describe('application API key boundaries', () => {
     expect(
       await transferAppApiKeys({
         teamId: owner.teamId,
-        fromTmbIds: [member.tmbId],
-        session: undefined as any
+        fromTmbIds: [member.tmbId]
       })
     ).toEqual([]);
+  });
+
+  it('hands over app keys to recoverable forbidden or pendingLeave app owners while still rejecting leave owners', async () => {
+    const { owner, member, appId, appKey } = await fixture();
+    const openApiRepo = injectRepo(OpenApiRepoToken);
+    for (const status of ['forbidden', 'pendingLeave'] as const) {
+      const keyDoc =
+        status === 'forbidden'
+          ? appKey
+          : await createOpenApiKey({
+              teamId: owner.teamId,
+              tmbId: member.tmbId,
+              type: ApiKeyTypeEnum.app,
+              appId,
+              apiKey: `fastgpt-${status}-owner-${Date.now()}`,
+              name: `${status} Owner App Key`
+            });
+      await MongoTeamMember.updateOne({ _id: owner.tmbId }, { $set: { status } });
+      const changes = await transferAppApiKeys({
+        teamId: owner.teamId,
+        fromTmbIds: [member.tmbId.toUpperCase()],
+        appIds: [appId]
+      });
+      expect(changes).toEqual([
+        expect.objectContaining({
+          keyId: String(keyDoc._id),
+          fromTmbId: member.tmbId,
+          toTmbId: owner.tmbId,
+          appId
+        })
+      ]);
+      expect((await openApiRepo.findById({ id: keyDoc._id }))?.tmbId).toBe(owner.tmbId);
+    }
+
+    const leaveOwnerKey = await createOpenApiKey({
+      teamId: owner.teamId,
+      tmbId: member.tmbId,
+      type: ApiKeyTypeEnum.app,
+      appId,
+      apiKey: `fastgpt-leave-owner-${Date.now()}`,
+      name: 'Leave Owner App Key'
+    });
+    await MongoTeamMember.updateOne({ _id: owner.tmbId }, { $set: { status: 'leave' } });
+    await expect(
+      transferAppApiKeys({ teamId: owner.teamId, fromTmbIds: [member.tmbId], appIds: [appId] })
+    ).rejects.toThrow('Application Key owner is invalid');
+    expect((await openApiRepo.findById({ id: leaveOwnerKey._id }))?.tmbId).toBe(member.tmbId);
   });
 });

@@ -30,7 +30,7 @@ describe('channel list requests', () => {
         relatedModelCount: 0
       })
     );
-    get.mockImplementation(async (_path, { pageNum = 1, pageSize = 20 } = {}) => ({
+    get.mockImplementation(async ({ params: { pageNum = 1, pageSize = 20 } = {} } = {}) => ({
       list: channels.slice((pageNum - 1) * pageSize, pageNum * pageSize),
       total: channels.length
     }));
@@ -41,8 +41,8 @@ describe('channel list requests', () => {
     expect(result.map(({ id }) => id)).toEqual(channels.map(({ id }) => id).reverse());
     expect(
       get.mock.calls
-        .filter(([path]) => path === '/core/ai/model/channel/list')
-        .map(([, params]) => params)
+        .filter(([arg]) => arg?.url === '/core/ai/model/channel/list')
+        .map(([arg]) => arg?.params)
     ).toEqual([
       { channelType: 'team', search: 'matching', pageNum: 1, pageSize: PaginationPageSizeLimit },
       { channelType: 'team', search: 'matching', pageNum: 2, pageSize: PaginationPageSizeLimit }
@@ -57,25 +57,31 @@ describe('channel list requests', () => {
 
     const params = { channelType: 'system' as const, pageNum: 3, pageSize: 2 };
     expect(await getChannelPageList(params)).toBe(empty);
-    expect(get).toHaveBeenLastCalledWith('/core/ai/model/channel/list', params);
+    expect(get).toHaveBeenLastCalledWith({ url: '/core/ai/model/channel/list', params });
   });
 
   it('omits undefined key in putChannel while preserving explicit empty string to clear key', async () => {
     put.mockResolvedValue(undefined);
 
     await putChannel({ id: 12, channelType: 'team', name: 'renamed' });
-    expect(put).toHaveBeenLastCalledWith('/core/ai/model/channel/update', {
-      id: 12,
-      channelType: 'team',
-      name: 'renamed'
+    expect(put).toHaveBeenLastCalledWith({
+      url: '/core/ai/model/channel/update',
+      data: {
+        id: 12,
+        channelType: 'team',
+        name: 'renamed'
+      }
     });
-    expect(put.mock.calls[0]?.[1]).not.toHaveProperty('key');
+    expect(put.mock.calls[0]?.[0]?.data).not.toHaveProperty('key');
 
     await putChannel({ id: 12, channelType: 'team', key: '' });
-    expect(put).toHaveBeenLastCalledWith('/core/ai/model/channel/update', {
-      id: 12,
-      channelType: 'team',
-      key: ''
+    expect(put).toHaveBeenLastCalledWith({
+      url: '/core/ai/model/channel/update',
+      data: {
+        id: 12,
+        channelType: 'team',
+        key: ''
+      }
     });
   });
 });

@@ -2,7 +2,10 @@
 import { RedisLeaseUnavailableError, type RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../../common/logger';
-import { isAgentSandboxOpenSandboxConfigured } from '../../config';
+import {
+  getAgentSandboxLifecycleConcurrency,
+  isAgentSandboxOpenSandboxConfigured
+} from '../../config';
 import {
   findSandboxInstanceBySandboxId,
   findStaleSandboxOperations,
@@ -22,7 +25,6 @@ import { withSandboxLease } from '../lease';
 import { archiveSandboxResourceWithinLease } from '../archive';
 import {
   SANDBOX_ACTIVATION_ROLLBACK_PHASES,
-  SANDBOX_ARCHIVE_CONCURRENCY,
   SANDBOX_ARCHIVING_ROLLBACK_PHASES,
   SANDBOX_RESTORE_FORWARD_PHASES,
   SANDBOX_STALE_OPERATION_TIMEOUT_MS,
@@ -321,27 +323,31 @@ export async function retryStaleSandboxActivations(now = new Date()): Promise<vo
     heartbeatBefore: new Date(now.getTime() - SANDBOX_STALE_OPERATION_TIMEOUT_MS),
     retryPhases: SANDBOX_ACTIVATION_ROLLBACK_PHASES
   });
-  await batchRun(stale, async (resource) => {
-    if (!isSandboxActivationRecoverable(resource, now)) return;
-    try {
-      await recoverSandboxActivation({
-        sandboxId: resource.sandboxId,
-        now,
-        waitTimeoutMs: 0
-      });
-    } catch (error) {
-      if (error instanceof SandboxLifecycleStateError) {
-        logger.debug('Skipped stale sandbox activation recovery', {
+  await batchRun({
+    arr: stale,
+    fn: async (resource) => {
+      if (!isSandboxActivationRecoverable(resource, now)) return;
+      try {
+        await recoverSandboxActivation({
           sandboxId: resource.sandboxId,
-          reason: error.message
+          now,
+          waitTimeoutMs: 0
         });
-        return;
+      } catch (error) {
+        if (error instanceof SandboxLifecycleStateError) {
+          logger.debug('Skipped stale sandbox activation recovery', {
+            sandboxId: resource.sandboxId,
+            reason: error.message
+          });
+          return;
+        }
+        logger.error('Failed to recover sandbox activation', {
+          sandboxId: resource.sandboxId,
+          error
+        });
       }
-      logger.error('Failed to recover sandbox activation', {
-        sandboxId: resource.sandboxId,
-        error
-      });
-    }
+    },
+    batchSize: getAgentSandboxLifecycleConcurrency()
   });
 }
 
@@ -356,9 +362,9 @@ export async function retryStaleArchivingSandboxes(now = new Date()): Promise<vo
     retryPhases: [...ARCHIVING_ROLLBACK_RESUME_PHASES]
   });
 
-  await batchRun(
-    stale.filter((resource) => isArchivingOperationRecoverable(resource, now)),
-    async (resource) => {
+  await batchRun({
+    arr: stale.filter((resource) => isArchivingOperationRecoverable(resource, now)),
+    fn: async (resource) => {
       try {
         await withSandboxLease({
           sandboxId: resource.sandboxId,
@@ -389,6 +395,6 @@ export async function retryStaleArchivingSandboxes(now = new Date()): Promise<vo
         });
       }
     },
-    SANDBOX_ARCHIVE_CONCURRENCY
-  );
+    batchSize: getAgentSandboxLifecycleConcurrency()
+  });
 }

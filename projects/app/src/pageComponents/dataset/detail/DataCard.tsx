@@ -4,7 +4,7 @@ import { getDatasetCollectionById } from '@/web/core/dataset/api/collection';
 import { getDatasetDataList, delOneDatasetDataById } from '@/web/core/dataset/api/data';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { getErrText } from '@fastgpt/global/common/error/utils';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useRouter } from 'next/router';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyInput from '@/components/MyInput';
@@ -61,7 +61,7 @@ const DataCard = () => {
   const datasetDetail = useContextSelector(DatasetPageContext, (v) => v.datasetDetail);
   const datasetId = useContextSelector(DatasetPageContext, (v) => v.datasetId);
 
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const [searchText, setSearchText] = useState('');
   const [errorModalId, setErrorModalId] = useState('');
   const { toast } = useToast();
@@ -290,7 +290,7 @@ const DataCard = () => {
                 }}
               >
                 <Flex fontWeight={'medium'} alignItems={'center'} gap={1}>
-                  {t(collectionTrainingStatus.text as any)}
+                  {t(collectionTrainingStatus.text)}
                   {collectionTrainingStatus.canOpen && (
                     <MyIcon name={'common/maximize'} w={'11px'} />
                   )}

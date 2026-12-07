@@ -1,6 +1,7 @@
+import { Types } from '@fastgpt/service/common/mongo';
 import { describe, expect, it } from 'vitest';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import { formatModels } from '@fastgpt/global/common/workflow/model';
+import { formatModels } from '@fastgpt/global/common/workflow/model/format';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import {
   FlowNodeInputTypeEnum,
@@ -23,16 +24,19 @@ const createInput = (
     renderTypeList?: FlowNodeInputTypeEnum[];
     selectedType?: FlowNodeInputTypeEnum;
   } = {}
-) => ({
-  key,
-  label: key,
-  value,
-  ...(options.defaultValue !== undefined ? { defaultValue: options.defaultValue } : {}),
-  renderTypeList:
-    options.renderTypeList ??
-    (reference ? [FlowNodeInputTypeEnum.reference] : [FlowNodeInputTypeEnum.input]),
-  ...(options.selectedType ? { selectedType: options.selectedType } : {})
-});
+): StoreNodeItemType['inputs'][number] => {
+  const partial: Partial<StoreNodeItemType['inputs'][number]> = {
+    key,
+    label: key,
+    value,
+    ...(options.defaultValue !== undefined ? { defaultValue: options.defaultValue } : {}),
+    renderTypeList:
+      options.renderTypeList ??
+      (reference ? [FlowNodeInputTypeEnum.reference] : [FlowNodeInputTypeEnum.input]),
+    ...(options.selectedType ? { selectedType: options.selectedType } : {})
+  };
+  return partial as StoreNodeItemType['inputs'][number];
+};
 
 const createNode = ({
   flowNodeType = FlowNodeTypeEnum.workflowStart,
@@ -41,16 +45,18 @@ const createNode = ({
 }: {
   flowNodeType?: FlowNodeTypeEnum;
   pluginId?: string;
-  inputs?: ReturnType<typeof createInput>[];
-}) =>
-  ({
+  inputs?: StoreNodeItemType['inputs'];
+}): StoreNodeItemType => {
+  const partial: Partial<StoreNodeItemType> = {
     nodeId: `${flowNodeType}-node`,
     name: 'node',
     flowNodeType,
     pluginId,
     inputs,
     outputs: []
-  }) as unknown as StoreNodeItemType;
+  };
+  return partial as StoreNodeItemType;
+};
 
 describe('extractAppResources', () => {
   it.each([NodeInputKeyEnum.aiModel, NodeInputKeyEnum.aiModelId])(
@@ -306,7 +312,7 @@ describe('extractAppResources', () => {
     ]);
   });
 
-  it('maps legacy model fields via system catalog when canonical modelId is absent and ignores unknown legacy names', () => {
+  it('ignores legacy model-name-only fields when canonical modelId is absent', () => {
     const resources = extractAppResources({
       nodes: [
         createNode({
@@ -329,9 +335,7 @@ describe('extractAppResources', () => {
       } as any
     });
 
-    expect(resources.filter((resource) => resource.type === 'model')).toEqual([
-      { type: 'model', id: '68ad85a7463006c963799a68' }
-    ]);
+    expect(resources.filter((resource) => resource.type === 'model')).toEqual([]);
   });
 
   it('records selected workflow apps as tool resources', () => {
@@ -375,6 +379,35 @@ describe('extractAppResources', () => {
     });
 
     expect(resources).toEqual([{ type: 'dataset', id: 'dataset-1' }]);
+  });
+
+  it('extracts explicit workflow selectDataset bindings without falling back to schema defaultValue', () => {
+    const resources = extractAppResources({
+      nodes: [
+        createNode({
+          flowNodeType: FlowNodeTypeEnum.tool,
+          inputs: [
+            createInput('explicitDatasets', [{ datasetId: 'dataset-explicit' }], false, {
+              renderTypeList: [
+                FlowNodeInputTypeEnum.selectDataset,
+                FlowNodeInputTypeEnum.reference
+              ],
+              selectedType: FlowNodeInputTypeEnum.selectDataset
+            }),
+            createInput('defaultOnlyDatasets', undefined, false, {
+              renderTypeList: [
+                FlowNodeInputTypeEnum.selectDataset,
+                FlowNodeInputTypeEnum.reference
+              ],
+              selectedType: FlowNodeInputTypeEnum.selectDataset,
+              defaultValue: ['dataset-static-default']
+            })
+          ]
+        })
+      ]
+    });
+
+    expect(resources).toEqual([{ type: 'dataset', id: 'dataset-explicit' }]);
   });
 });
 
@@ -443,6 +476,62 @@ describe('resolveStoredAppResources', () => {
         resources: [{ type: 'model', id: 'model-1', data: { modelType: 'llm' } }]
       })
     ).toEqual([{ type: 'model', id: 'model-1' }]);
+  });
+
+  it('extracts BSON ObjectId model references and ignores whitespace-only model IDs', () => {
+    const canonicalId = new Types.ObjectId('65f000000000000000000111');
+    const selectorId = new Types.ObjectId('65f000000000000000000333');
+    expect(
+      extractAppResources({
+        nodes: [
+          {
+            nodeId: 'chat-whitespace',
+            name: 'Chat',
+            flowNodeType: FlowNodeTypeEnum.chatNode,
+            outputs: [],
+            inputs: [
+              {
+                key: NodeInputKeyEnum.aiModelId,
+                label: 'Model',
+                renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+                value: '   '
+              }
+            ]
+          },
+          {
+            nodeId: 'chat-bson-id',
+            name: 'Chat BSON',
+            flowNodeType: FlowNodeTypeEnum.chatNode,
+            outputs: [],
+            inputs: [
+              {
+                key: NodeInputKeyEnum.aiModelId,
+                label: 'Model',
+                renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+                value: canonicalId
+              }
+            ]
+          },
+          {
+            nodeId: 'custom-bson-selector',
+            name: 'Custom BSON',
+            flowNodeType: FlowNodeTypeEnum.pluginInput,
+            outputs: [],
+            inputs: [
+              {
+                key: 'customModel',
+                label: 'Custom',
+                renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+                value: selectorId
+              }
+            ]
+          }
+        ]
+      })
+    ).toEqual([
+      { type: 'model', id: canonicalId.toHexString() },
+      { type: 'model', id: selectorId.toHexString() }
+    ]);
   });
 });
 

@@ -1,5 +1,4 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import type { RepoToken } from './container';
 import {
   DbConfigurationError,
   DbTransactionConflictError,
@@ -8,7 +7,14 @@ import {
   isDbTransientConflictError
 } from './errors';
 import { getConfiguredDbRuntime, getDbLogger, getDbRuntime } from './runtime';
-import type { DbDatasource, DbDialect, DbSession } from './types';
+import type {
+  DbDatasource,
+  DbDialect,
+  DbSession,
+  DbTransactionReadConsistency,
+  DbTransactionWriteDurability,
+  DialectAwareRepoToken
+} from './types';
 
 export const DEFAULT_TRANSACTION_TIMEOUT_MS = 60_000;
 export const DEFAULT_MAX_CONFLICT_RETRIES = 3;
@@ -23,13 +29,27 @@ type InternalSessionRecord = {
   disposeHooks: Array<() => void>;
 };
 
+const NATIVE_SESSION_REGISTRY_SYMBOL = Symbol.for('@fastgpt/dal/native-session-registry');
+
+const getNativeSessionRegistry = (): WeakMap<DbSession, InternalSessionRecord> => {
+  const existing = Reflect.get(globalThis, NATIVE_SESSION_REGISTRY_SYMBOL) as
+    | WeakMap<DbSession, InternalSessionRecord>
+    | undefined;
+  if (existing !== undefined) {
+    return existing;
+  }
+  const registry = new WeakMap<DbSession, InternalSessionRecord>();
+  Reflect.set(globalThis, NATIVE_SESSION_REGISTRY_SYMBOL, registry);
+  return registry;
+};
+
 /**
- * 私有原生会话映射表。
+ * 进程共享的私有原生会话映射表（挂载在 `globalThis` Symbol 下以兼容 Next.js 多服务端 chunk）。
  *
- * 通过模块私有 WeakMap 隐藏底层 ClientSession / Kysely Transaction，确保业务代码拿到的 DbSession
- * 在运行时也无法枚举或篡改底层驱动句柄，并在会话结束后立即摘除并随 GC 自动回收。
+ * 通过 WeakMap 隐藏底层 ClientSession / Kysely Transaction，确保业务代码拿到的 DbSession
+ * 在运行时无法枚举或篡改底层驱动句柄，跨 chunk 传递 `tx` 仍可稳定解包，并在会话结束后立即摘除自动 GC。
  */
-const nativeSessionRegistry = new WeakMap<DbSession, InternalSessionRecord>();
+const nativeSessionRegistry = getNativeSessionRegistry();
 
 /**
  * 为已注册的 `DbSession` 挂接销毁通知钩子（仅供事务桥接层清理 `bridgedMongoSessions` 映射，
@@ -41,6 +61,13 @@ export const onDbSessionDispose = (tx: DbSession, listener: () => void): void =>
     throw new DbConfigurationError('Invalid or unregistered DbSession instance');
   }
   record.disposeHooks.push(listener);
+};
+
+type UnbrandedDbSession = Pick<DbSession, 'id' | 'dialect' | 'datasource' | 'afterCommit'>;
+
+const brandDbSession = (raw: UnbrandedDbSession): DbSession => {
+  const branded: unknown = raw;
+  return branded as DbSession;
 };
 
 /**
@@ -66,7 +93,7 @@ export const createManagedDbSession = ({
   const sessionId = createEntityId();
   let state: ManagedSessionState = 'active';
 
-  const session = {
+  const session = brandDbSession({
     id: sessionId,
     dialect,
     datasource,
@@ -82,7 +109,7 @@ export const createManagedDbSession = ({
       }
       callbacks.push(callback);
     }
-  } as unknown as DbSession;
+  });
 
   const record: InternalSessionRecord = {
     dialect,
@@ -173,7 +200,7 @@ export const unwrapNativeDbSession = <TNative = unknown>(
  * - 若主方言为 `oceanbase` 且全部 Token 均为 Mongo 专用仓储，当伴生 `fallbackMongo` 已配置时自动路由 `'mongo'`；
  * - 若同一事务混用已切 OceanBase 的双引擎仓储与尚未迁移的 Mongo 专用仓储，立即 fail-closed 抛配置异常。
  */
-export const resolveTransactionDialect = (repos: readonly RepoToken<any>[]): DbDialect => {
+export const resolveTransactionDialect = (repos: readonly DialectAwareRepoToken[]): DbDialect => {
   const primary = getDbRuntime();
   if (repos.length === 0 || primary.dialect === 'mongo') {
     return primary.dialect;
@@ -212,9 +239,13 @@ export type RunInTransactionOptions = {
    * 声明本次事务涉及的领域仓储 Token，由 DAL 根据当前运行时方言与 Token 双实现状态自动推导方言；
    * 禁止与 `dialect` 同时传入不一致值。
    */
-  repos?: readonly RepoToken<any>[];
+  repos?: readonly DialectAwareRepoToken[];
   maxConflictRetries?: number;
   timeoutMs?: number;
+  /** 可选事务读一致性级别（Phase 1A 仅 MongoDB 支持 `'snapshot'`；路由到 OceanBase 时 fail-closed 抛 `DbConfigurationError`）。 */
+  readConsistency?: DbTransactionReadConsistency;
+  /** 可选事务写持久性级别（Phase 1A 仅 MongoDB 支持 `'majority'`；路由到 OceanBase 时 fail-closed 抛 `DbConfigurationError`）。 */
+  writeDurability?: DbTransactionWriteDurability;
   /** 可选冲突重试退避基准毫秒数（OceanBase 冲突重试默认 10ms 指数抖动退避，避免锁活锁）。 */
   retryBackoffBaseMs?: number;
 };
@@ -249,6 +280,8 @@ export const runInTransaction = async <T>(
     repos,
     maxConflictRetries = DEFAULT_MAX_CONFLICT_RETRIES,
     timeoutMs = DEFAULT_TRANSACTION_TIMEOUT_MS,
+    readConsistency,
+    writeDurability,
     retryBackoffBaseMs = DEFAULT_CONFLICT_RETRY_BACKOFF_BASE_MS
   } = options;
 
@@ -272,6 +305,15 @@ export const runInTransaction = async <T>(
   })();
 
   const runtime = resolvedDialect !== undefined ? getDbRuntime(resolvedDialect) : getDbRuntime();
+  if (
+    runtime.dialect === 'oceanbase' &&
+    ((readConsistency !== undefined && readConsistency !== 'default') ||
+      (writeDurability !== undefined && writeDurability !== 'default'))
+  ) {
+    throw new DbConfigurationError(
+      `OceanBase transactions do not support non-default consistency options in Phase 1A (readConsistency=${String(readConsistency)}, writeDurability=${String(writeDurability)})`
+    );
+  }
   const effectiveDatasource = runtime.resolveEffectiveDatasource(datasource);
   const runner = runtime.getTransactionRunner();
   const logger = runtime.getLogger();
@@ -284,6 +326,8 @@ export const runInTransaction = async <T>(
       const result = await runner({
         datasource: effectiveDatasource,
         timeoutMs,
+        ...(readConsistency !== undefined ? { readConsistency } : {}),
+        ...(writeDurability !== undefined ? { writeDurability } : {}),
         execute: async (nativeTx) => {
           // 若底层驱动（如 Mongo withTransaction）内部瞬态重试并复用同一 nativeTx 重入 execute，
           // 必须先销毁上一轮 DbSession 及其桥接映射，避免 afterCommit 写入已废弃会话导致丢失。

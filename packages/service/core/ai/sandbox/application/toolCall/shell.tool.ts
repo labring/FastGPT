@@ -7,11 +7,12 @@ import z from 'zod';
 import { defineTool } from './type';
 import { shellQuote } from '@fastgpt/global/common/string/utils';
 import {
-  formatAgentDiskQuotaNotice,
-  hasSandboxPreWriteDiskCheck,
-  prepareSandboxDiskForWrite,
-  type SandboxDiskQuotaStatus
+  checkDockerSandboxDiskQuota,
+  formatAgentDiskExpandedNotice,
+  formatAgentDiskQuotaNotice
 } from '../quota';
+import { enqueueSandboxDiskCheck } from '../diskCheck';
+import { expandSandboxPvcOnDiskFull } from '../pvcResize/service';
 import { getSandboxCommandDiskFullReason } from '../../infrastructure/opensandbox/errors';
 import { truncateSandboxToolOutput } from './utils';
 
@@ -24,25 +25,10 @@ export const sandboxShellTool = defineTool({
   zodSchema: SandboxShellToolSchema,
   skipEnsureAvailable: true,
   execute: async ({ sandboxInstance, params, signal }) => {
-    // 1. 仅在当前运行时启用写前磁盘检查（Docker 软限制或 K8s 动态 PVC 扩容）时进入自愈上下文准备磁盘；
-    //    非可恢复/不可用错误捕获后继续交由 sandboxInstance.exec() 统一降级返回 ExecuteResult。
-    let quotaStatus: SandboxDiskQuotaStatus | undefined;
-    if (hasSandboxPreWriteDiskCheck()) {
-      try {
-        quotaStatus = await sandboxInstance.runWithRecovery(
-          () =>
-            prepareSandboxDiskForWrite(sandboxInstance.opensandbox, {
-              rethrowRecoverable: true,
-              signal
-            }),
-          signal ? { signal } : undefined
-        );
-      } catch {
-        quotaStatus = undefined;
-      }
-    }
+    // 1. Docker 仅读 1 次 Redis 超限缓存（0 WAN RTT、不进 runWithRecovery）；K8s 写前零探盘。
+    const quotaStatus = await checkDockerSandboxDiskQuota(sandboxInstance.opensandbox);
     const fsizeLimit = (() => {
-      if (!quotaStatus?.enabled) return undefined;
+      if (!quotaStatus.enabled) return undefined;
       return quotaStatus.exceeded ? 0 : quotaStatus.limitBytes;
     })();
 
@@ -69,6 +55,7 @@ export const sandboxShellTool = defineTool({
     const result = execOptions
       ? await sandboxInstance.exec(execCommand, execOptions)
       : await sandboxInstance.exec(execCommand);
+    enqueueSandboxDiskCheck(sandboxInstance.opensandbox);
 
     const rawOutput = [result.stdout, result.stderr].filter(Boolean).join('\n');
     const output = truncateSandboxToolOutput({ content: rawOutput, direction: 'tail' });
@@ -85,21 +72,30 @@ export const sandboxShellTool = defineTool({
       if (result.exitCode === null) return 'Command failed without an exit code';
       return `Command exited with code ${result.exitCode}`;
     })();
-    const quotaNotice = (() => {
-      if (quotaStatus?.exceeded) {
+    const quotaNotice = await (async () => {
+      if (quotaStatus.exceeded) {
         return formatAgentDiskQuotaNotice(quotaStatus, 'shell');
       }
       const diskFullReason = getSandboxCommandDiskFullReason({
         exitCode: result.exitCode,
         output: rawOutput
       });
+      if (!diskFullReason) return '';
       if (diskFullReason === 'fileSizeLimit') {
         return formatAgentDiskQuotaNotice(quotaStatus, 'fileSizeLimit');
       }
-      if (diskFullReason === 'diskFull') {
-        return formatAgentDiskQuotaNotice(undefined, 'shell');
+      if (
+        !quotaStatus.enabled &&
+        // 命令输出无法区分 `/tmp` 等临时层与 `$HOME` 工作卷：先按工作卷水位探针确认压力再决定是否 PATCH。
+        (await expandSandboxPvcOnDiskFull({
+          sandbox: sandboxInstance.opensandbox,
+          strategy: 'threshold',
+          signal
+        }))
+      ) {
+        return formatAgentDiskExpandedNotice();
       }
-      return '';
+      return formatAgentDiskQuotaNotice(undefined, 'shell');
     })();
 
     return {

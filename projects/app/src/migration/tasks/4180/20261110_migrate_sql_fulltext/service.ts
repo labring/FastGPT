@@ -1,9 +1,10 @@
 import { assertMongoFullTextVectorId } from '@fastgpt/service/common/vectorDB/mongo/fullText';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import {
-  getDatasetSynonymConfig,
+  datasetSynonymService,
+  getCachedDatasetSynonymConfig,
   getDatasetSynonymMatcher
-} from '@fastgpt/service/core/dataset/synonym/entity';
+} from '@fastgpt/service/core/dataset/synonym/service';
 import { getFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/controller';
 import type { SqlFullTextRow } from '@fastgpt/service/common/vectorDB/fullText/type';
 import {
@@ -18,8 +19,8 @@ import { DatasetDataIndexOperation } from '@/service/core/dataset/data/dataIndex
 import {
   commitRepairedDatasetDataIndexes,
   findActiveDatasetDataVectorIds,
-  findDatasetDataIdsInRange,
   findDatasetDataSnapshotsByIds,
+  findDatasetDataSnapshotsInRange,
   findDatasetModelRef,
   findLatestDatasetDataId,
   type SqlFullTextSnapshot,
@@ -27,12 +28,15 @@ import {
 } from './mongo/datasetData';
 
 type SynonymBatchCache = {
-  configs: Map<string, ReturnType<typeof getDatasetSynonymConfig>>;
+  freshConfigs: Map<string, ReturnType<typeof datasetSynonymService.getConfig>>;
+  cachedConfigs: Map<string, ReturnType<typeof getCachedDatasetSynonymConfig>>;
   matchers: Map<string, ReturnType<typeof getDatasetSynonymMatcher>>;
 };
 
+/** 仅在单批内合并同知识库/同版本的并发加载，跨批缓存与淘汰统一复用同义词领域层。 */
 const createSynonymBatchCache = (): SynonymBatchCache => ({
-  configs: new Map(),
+  freshConfigs: new Map(),
+  cachedConfigs: new Map(),
   matchers: new Map()
 });
 
@@ -98,13 +102,24 @@ export const buildSqlFullTextRows = async ({
     const needsHistory =
       data.indexes.some((index) => index.type !== DatasetDataIndexTypeEnum.imageEmbedding) &&
       (data.synonymVersion === undefined || version > 0);
+    // 缺失 synonymVersion 的分块是否可放行必须以当批新鲜配置为准，避免命中过期缓存漏检新启用的词表；
+    // 已有明确历史版本号的分块复用受 invalidateDatasetSynonymMatcherCache 管理的领域层短时配置缓存。
     const readConfig = () => {
       const key = `${teamId}:${datasetId}`;
-      if (!synonymCache) return getDatasetSynonymConfig({ teamId, datasetId });
-      let pending = synonymCache.configs.get(key);
+      if (data.synonymVersion === undefined) {
+        if (!synonymCache) return datasetSynonymService.getConfig({ teamId, datasetId });
+        let pending = synonymCache.freshConfigs.get(key);
+        if (!pending) {
+          pending = datasetSynonymService.getConfig({ teamId, datasetId });
+          synonymCache.freshConfigs.set(key, pending);
+        }
+        return pending;
+      }
+      if (!synonymCache) return getCachedDatasetSynonymConfig({ teamId, datasetId });
+      let pending = synonymCache.cachedConfigs.get(key);
       if (!pending) {
-        pending = getDatasetSynonymConfig({ teamId, datasetId });
-        synonymCache.configs.set(key, pending);
+        pending = getCachedDatasetSynonymConfig({ teamId, datasetId });
+        synonymCache.cachedConfigs.set(key, pending);
       }
       return pending;
     };
@@ -155,12 +170,12 @@ export const buildSqlFullTextRows = async ({
 /** 读取当前 dataset_datas 主库最大 _id 作为分批扫描或校验的固定上界。 */
 export const getLatestDatasetDataId = (): Promise<string | null> => findLatestDatasetDataId();
 
-/** 按固定上界与游标顺序读取下一批业务记录 ID。 */
-export const listDatasetDataBatchIds = (props: {
+/** 按固定上界与游标顺序一次性读取下一批窄投影快照。 */
+export const listDatasetDataBatchSnapshots = (props: {
   endId: string;
   cursor: string | null;
   limit: number;
-}): Promise<string[]> => findDatasetDataIdsInRange(props);
+}): Promise<SqlFullTextSnapshot[]> => findDatasetDataSnapshotsInRange(props);
 
 /** 复用索引生成入口补建物理缺失向量，原文和历史同义词版本不变；失败只清理本次新建的向量。 */
 const repairMissingVectors = async ({
@@ -321,12 +336,14 @@ const resolveActiveInvalidVectorIds = async ({
  */
 export const migrateSqlFullTextBatch = async ({
   ids,
+  snapshots,
   validateOnly = false,
   assertActive = async () => {},
   existingFailureIds,
   maxNewFailures = Infinity
 }: {
   ids: string[];
+  snapshots?: SqlFullTextSnapshot[];
   validateOnly?: boolean;
   assertActive?: () => Promise<void>;
   existingFailureIds?: ReadonlySet<string>;
@@ -362,8 +379,8 @@ export const migrateSqlFullTextBatch = async ({
     adapter.provider === 'mongo' ? assertMongoFullTextVectorId : assertSqlFullTextVectorId;
   const synonymCache = createSynonymBatchCache();
 
-  // 1. 整批一次按窄投影读 Mongo 主库（排除 q/a/history 等正文大字段）。
-  const docs = await findDatasetDataSnapshotsByIds(ids);
+  // 1. 优先复用范围扫描直接带回的窄投影快照，未提供时再按 $in 读 Mongo 主库。
+  const docs = snapshots ?? (await findDatasetDataSnapshotsByIds(ids));
   const docsById = new Map(docs.map((doc) => [String(doc._id), doc]));
 
   // 2. 批内并行校验源记录与历史同义词（按 dataset 去重查表），坏记录隔离，跨文档重复 vectorId 回退单条。
@@ -435,10 +452,10 @@ export const migrateSqlFullTextBatch = async ({
     }
   }
 
-  // 4. 整批一次按窄投影复核 Mongo 主库当前引用快照。
-  const currentDocs = await findDatasetDataSnapshotsByIds(
-    activeEntries.map((entry) => entry.doc._id)
-  );
+  // 4. 整批一次按窄投影复核 Mongo 主库当前引用快照，确保写期间同 vectorId 原地改文也能被检出。
+  const currentDocs = activeEntries.length
+    ? await findDatasetDataSnapshotsByIds(activeEntries.map((entry) => entry.doc._id))
+    : [];
   const currentById = new Map(currentDocs.map((doc) => [String(doc._id), doc]));
 
   const needsRepair: Array<{
@@ -490,20 +507,32 @@ export const migrateSqlFullTextBatch = async ({
     }
   }
 
-  // 5. 整批一次区分物理缺失与归属/内容冲突；仅确认物理缺失的记录执行补建与只读重验。
+  // 5. 整批一次区分物理缺失/异归属碰撞与同归属内容冲突：
+  // 物理不存在或该向量 ID 归属于其他租户/知识库/集合时，对当前业务块等同于缺失，新建向量并 CAS 重绑（绝不改动他方向量行）；
+  // 同归属但全文内容冲突的已有行仍记入失败，避免在同集合内遗留孤儿向量。
   if (needsRepair.length) {
     const allInvalidIds = [...new Set(needsRepair.flatMap((entry) => entry.invalidActiveIds))];
-    const missingIds = new Set(
-      await withRecordDataErrorBoundary(() => adapter.findMissingVectorIds(allInvalidIds))
+    const existingOwners = await withRecordDataErrorBoundary(() =>
+      adapter.findVectorOwners(allInvalidIds)
     );
     for (const entry of needsRepair) {
-      if (entry.invalidActiveIds.some((vectorId) => !missingIds.has(vectorId))) {
+      const expectedTeamId = String(entry.snapshot.teamId);
+      const expectedDatasetId = String(entry.snapshot.datasetId);
+      const expectedCollectionId = String(entry.snapshot.collectionId);
+      const hasOwnedConflict = entry.invalidActiveIds.some((vectorId) => {
+        const owner = existingOwners.get(vectorId);
+        return (
+          owner !== undefined &&
+          owner.teamId === expectedTeamId &&
+          owner.datasetId === expectedDatasetId &&
+          owner.collectionId === expectedCollectionId
+        );
+      });
+      if (hasOwnedConflict) {
         if (
           pushError(
             entry.id,
-            new SqlFullTextMigrationRecordError(
-              'Active vector row has wrong ownership or conflicting full text'
-            )
+            new SqlFullTextMigrationRecordError('Active vector row has conflicting full text')
           )
         ) {
           return { errors, completedIds, activeCounts };

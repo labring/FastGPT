@@ -39,7 +39,7 @@ const NormalSideTabItem = ({
 }) => {
   const { t } = useSafeTranslation();
   const leftPad = getSideTabLeftPadding(index);
-  const nodeName = t(sideBarItem.moduleName as any, sideBarItem.moduleNameArgs);
+  const nodeName = t(sideBarItem.moduleName, sideBarItem.moduleNameArgs);
 
   return (
     <Flex
@@ -94,7 +94,7 @@ const NormalSideTabItem = ({
           whiteSpace={'nowrap'}
           textOverflow={'ellipsis'}
         >
-          {t(sideBarItem.runningTime as any) + 's'}
+          {`${sideBarItem.runningTime ?? ''}s`}
         </Box>
       </Box>
       {children && (

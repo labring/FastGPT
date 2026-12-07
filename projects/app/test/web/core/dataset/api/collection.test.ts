@@ -32,7 +32,7 @@ describe('template dataset import', () => {
       percentListen: vi.fn()
     });
 
-    const form = mocks.post.mock.lastCall?.[1] as FormData;
+    const form = mocks.post.mock.lastCall?.[0]?.data as FormData;
     expect((form.get('file') as File).name).toBe(multipartFilename);
     expect(JSON.parse(form.get('data') as string)).toEqual({ datasetId: 'dataset-1' });
   });
@@ -73,14 +73,14 @@ describe('batch dataset collection download', () => {
       })
     ).toBe(true);
 
-    expect(mocks.post).toHaveBeenCalledWith(
-      '/core/dataset/collection/getDownloadTicket',
-      {
+    expect(mocks.post).toHaveBeenCalledWith({
+      url: '/core/dataset/collection/getDownloadTicket',
+      data: {
         datasetId: 'dataset-1',
         collectionIds: ['collection-a', 'collection-b']
       },
-      { timeout: 0 }
-    );
+      config: { timeout: 0 }
+    });
     expect(onSubmittingChange).toHaveBeenLastCalledWith(true);
 
     await vi.waitFor(() =>

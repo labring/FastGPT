@@ -29,7 +29,7 @@ const SandboxIdInputSchema = z
  * API: 获取 Agent 沙盒运维总览
  * Route: GET /api/admin/ops/agentSandbox/overview
  * Method: GET
- * Description: 聚合统计 Agent 沙盒全局与团队配额水位、状态与异常计数、S3 归档占用、待暂停/待归档积压、旧镜像实例数及 Top 占用团队
+ * Description: 聚合统计 Agent 沙盒全局与团队配额水位、状态与异常计数、S3 归档占用、旧镜像实例数及 Top 占用团队
  * Tags: ['Admin', 'Ops', 'AgentSandbox', 'Read']
  * ============================================================================ */
 
@@ -84,12 +84,6 @@ export const GetAgentSandboxOpsOverviewResponseSchema = z.object({
       warmVolumeCount: nonNegInt('持有持久卷实例数', 48)
     })
     .meta({ description: '持久卷与 S3 归档占用' }),
-  backlog: z
-    .object({
-      pendingSuspendCount: nonNegInt('待暂停积压实例数', 0),
-      pendingArchiveCount: nonNegInt('待归档积压实例数', 3)
-    })
-    .meta({ description: '后台回收积压' }),
   outdatedImageCount: nonNegInt('旧镜像 running/stopped 实例数', 4),
   topTeams: z.array(AgentSandboxOpsTopTeamItemSchema).meta({ description: 'Top 活跃占用团队' })
 });

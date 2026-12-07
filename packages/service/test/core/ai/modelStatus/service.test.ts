@@ -10,6 +10,19 @@ import { LeaseCache, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/cache
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  createSystemInstanceConfigContainerMock,
+  findOneSystemInstanceConfigDoc,
+  countSystemInstanceConfigDocs,
+  getSystemInstanceConfigCollection,
+  withSystemInstanceConfigRepoOverride
+} from '@test/utils/systemInstanceConfigFixture';
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  return createSystemInstanceConfigContainerMock(actual);
+});
+
+import {
   aggregateRecordsToTimelinePoints,
   checkAndRunModelStatusProbe,
   getModelStatus,
@@ -22,7 +35,6 @@ import {
 } from '../../../../core/ai/modelStatus/service';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { connectionMongo } from '../../../../common/mongo';
-import { MongoSystemInstanceConfig } from '../../../../common/system/systemInstanceConfig/schema';
 import { systemInstanceConfig } from '../../../../common/system/systemInstanceConfig/service';
 import { modelStatusProbeRecordService } from '../../../../core/ai/modelStatus/recordService';
 import * as modelStatusService from '../../../../core/ai/modelStatus/service';
@@ -264,25 +276,33 @@ describe('aggregateRecordsToTimelinePoints', () => {
 
 describe('model status probe configuration', () => {
   it('reads the current snapshot without querying the persisted scope', async () => {
-    const findSpy = vi.spyOn(MongoSystemInstanceConfig, 'findOne');
-    expect(await getModelStatusProbeConfig()).toEqual({
-      enabled: false,
-      intervalMinutes: 5,
-      webhookTokenConfigured: false
-    });
+    const findSpy = vi.fn();
+    await withSystemInstanceConfigRepoOverride({
+      method: 'findByDomain',
+      override: async (params, original) => {
+        findSpy(params);
+        return original(params);
+      },
+      run: async () => {
+        expect(await getModelStatusProbeConfig()).toEqual({
+          enabled: false,
+          intervalMinutes: 5,
+          webhookTokenConfigured: false
+        });
 
-    getTestInstanceConfig().modelStatusProbe = {
-      enabled: true,
-      intervalMinutes: 15,
-      webhookToken: 'snapshot-token'
-    };
-    expect(await getModelStatusProbeConfig()).toEqual({
-      enabled: true,
-      intervalMinutes: 15,
-      webhookTokenConfigured: true
+        getTestInstanceConfig().modelStatusProbe = {
+          enabled: true,
+          intervalMinutes: 15,
+          webhookToken: 'snapshot-token'
+        };
+        expect(await getModelStatusProbeConfig()).toEqual({
+          enabled: true,
+          intervalMinutes: 15,
+          webhookTokenConfigured: true
+        });
+        expect(findSpy).not.toHaveBeenCalled();
+      }
     });
-    expect(findSpy).not.toHaveBeenCalled();
-    findSpy.mockRestore();
   });
 
   it('encrypts the token, reuses ciphertext on partial saves, and replaces or clears it', async () => {
@@ -293,7 +313,7 @@ describe('model status probe configuration', () => {
       webhookToken: 'stored-token',
       clearWebhookToken: false
     });
-    const first = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean();
+    const first = await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' });
     expect(first).toMatchObject({
       revision: 1,
       overrides: {
@@ -326,13 +346,13 @@ describe('model status probe configuration', () => {
       webhookUrl: 'https://example.com/hook',
       webhookTokenConfigured: true
     });
-    const second = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean();
+    const second = await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' });
     expect(second).toMatchObject({
       _id: first?._id,
       revision: 2,
       overrides: { enabled: false, intervalMinutes: 15, webhookToken: firstCipher }
     });
-    expect(await MongoSystemInstanceConfig.countDocuments({ domain: 'modelStatusProbe' })).toBe(1);
+    expect(await countSystemInstanceConfigDocs({ domain: 'modelStatusProbe' })).toBe(1);
 
     const response = await updateModelStatusProbeConfig({
       enabled: false,
@@ -340,7 +360,7 @@ describe('model status probe configuration', () => {
       webhookToken: 'replacement-token',
       clearWebhookToken: false
     });
-    const replaced = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean();
+    const replaced = await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' });
     const replacedOverrides = replaced?.overrides as
       | { webhookToken?: { secret: string } }
       | undefined;
@@ -356,25 +376,25 @@ describe('model status probe configuration', () => {
       webhookUrl: '',
       clearWebhookToken: true
     });
-    const cleared = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean();
+    const cleared = await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' });
     expect(cleared?.revision).toBe(4);
     expect(cleared?.overrides).toEqual({ enabled: false, intervalMinutes: 5 });
     expect(getTestInstanceConfig().modelStatusProbe.webhookToken).toBeUndefined();
   });
 
   it('accepts legacy plaintext and encrypts it when saving a partial update', async () => {
-    await MongoSystemInstanceConfig.collection.insertOne({
+    await getSystemInstanceConfigCollection().insertOne({
       domain: 'modelStatusProbe',
       overrides: { enabled: true, intervalMinutes: 10, webhookToken: 'legacy-token' },
       revision: 1
-    } as any);
+    });
 
     const response = await updateModelStatusProbeConfig({
       enabled: false,
       intervalMinutes: 15,
       clearWebhookToken: false
     });
-    const saved = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean();
+    const saved = await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' });
     expect(saved).toMatchObject({
       revision: 2,
       overrides: { webhookToken: { secret: expect.any(String) } }
@@ -386,11 +406,11 @@ describe('model status probe configuration', () => {
 
   it('rejects corrupt ciphertext without overwriting its configuration', async () => {
     const invalidCipher = `${'0'.repeat(32)}:00:${'0'.repeat(32)}`;
-    await MongoSystemInstanceConfig.collection.insertOne({
+    await getSystemInstanceConfigCollection().insertOne({
       domain: 'modelStatusProbe',
       overrides: { enabled: true, intervalMinutes: 10, webhookToken: { secret: invalidCipher } },
       revision: 1
-    } as any);
+    });
 
     await expect(
       updateModelStatusProbeConfig({ enabled: false, intervalMinutes: 5, clearWebhookToken: false })
@@ -402,9 +422,7 @@ describe('model status probe configuration', () => {
         ])
       }
     });
-    expect(
-      await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean()
-    ).toMatchObject({
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' })).toMatchObject({
       revision: 1,
       overrides: { enabled: true, webhookToken: { secret: invalidCipher } }
     });
@@ -412,29 +430,33 @@ describe('model status probe configuration', () => {
 
   it('rejects an invalid retained token and lets the administrator explicitly clear it', async () => {
     const oldToken = 't'.repeat(2049);
-    await MongoSystemInstanceConfig.collection.insertOne({
+    await getSystemInstanceConfigCollection().insertOne({
       domain: 'modelStatusProbe',
       overrides: { enabled: true, intervalMinutes: 1, webhookToken: oldToken },
       revision: 1
-    } as any);
+    });
 
     await expect(
       updateModelStatusProbeConfig({ enabled: false, intervalMinutes: 5, clearWebhookToken: false })
     ).rejects.toMatchObject({
       cause: { issues: [expect.objectContaining({ path: ['webhookToken'] })] }
     });
-    const unchanged = await MongoSystemInstanceConfig.findOne({
+    const unchanged = await findOneSystemInstanceConfigDoc({
       domain: 'modelStatusProbe'
-    }).lean();
+    });
     expect(unchanged?.revision).toBe(1);
-    expect(unchanged?.overrides.webhookToken === oldToken).toBe(true);
+    expect(
+      (unchanged?.overrides as { webhookToken?: unknown } | undefined)?.webhookToken === oldToken
+    ).toBe(true);
 
     await expect(
       updateModelStatusProbeConfig({ enabled: false, intervalMinutes: 5, clearWebhookToken: true })
     ).resolves.toEqual({ enabled: false, intervalMinutes: 5, webhookTokenConfigured: false });
-    const repaired = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean();
+    const repaired = await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' });
     expect(repaired).toMatchObject({ revision: 2, overrides: { intervalMinutes: 5 } });
-    expect(repaired?.overrides.webhookToken).toBeUndefined();
+    expect(
+      (repaired?.overrides as { webhookToken?: unknown } | undefined)?.webhookToken
+    ).toBeUndefined();
   });
 
   it('keeps the successful write when refreshing the snapshot fails', async () => {
@@ -447,7 +469,7 @@ describe('model status probe configuration', () => {
           clearWebhookToken: false
         })
       ).resolves.toMatchObject({ enabled: true, intervalMinutes: 10 });
-      const record = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' }).lean();
+      const record = await findOneSystemInstanceConfigDoc({ domain: 'modelStatusProbe' });
       expect(record).toMatchObject({ revision: 1, overrides: { enabled: true } });
       expect((await getModelStatusProbeConfig()).enabled).toBe(false);
     } finally {

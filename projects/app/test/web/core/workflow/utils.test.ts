@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { splitToolInputsByMode } from '@/web/core/workflow/utils';
+import { splitToolInputsByMode, filterSensitiveNodesData } from '@/web/core/workflow/utils';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
@@ -7,7 +7,6 @@ import {
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { ToolCallNode } from '@fastgpt/global/core/workflow/template/system/toolCall';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
-import { filterSensitiveNodesData } from '@/web/core/workflow/utils';
 
 describe('splitToolInputsByMode', () => {
   it('keeps Agent-generated editable inputs out of common inputs', () => {
@@ -185,7 +184,7 @@ describe('filterSensitiveNodesData', () => {
       'http-set-secret',
       'http-set-child-secret'
     ];
-    const nodes = [
+    const nodes: StoreNodeItemType[] = [
       {
         nodeId: 'agent-1',
         flowNodeType: FlowNodeTypeEnum.agent,
@@ -254,7 +253,7 @@ describe('filterSensitiveNodesData', () => {
           }
         ],
         outputs: []
-      } as unknown as StoreNodeItemType
+      }
     ];
 
     const exported = filterSensitiveNodesData(nodes);

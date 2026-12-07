@@ -215,6 +215,54 @@ type TeamStandPlanReadPreference =
   | 'nearest';
 
 /**
+ * 统一解析团队标准套餐记录与生效配置（供 getTeamStandPlan / getTeamPlanStatus / getTeamFileUploadLimits 共用）。
+ * 按套餐等级权重取最高优先级记录；仅当标准订阅记录与对应等级配置同时存在时，标准套餐整体生效，
+ * 若等级配置已被移除则返回 `resolvedStandard = undefined`，保证登录页、分享页与预签名口径一致。
+ */
+export const resolveTeamStandardPlan = ({
+  plans,
+  standardPlans = getStandardPlansConfig(),
+  now = Date.now()
+}: {
+  plans: TeamSubSchemaType[];
+  standardPlans?: StandSubPlanLevelMapType;
+  now?: number;
+}): {
+  teamStandardPlans: TeamSubSchemaType[];
+  standardPlan?: TeamSubSchemaType;
+  standardConstants?: TeamStandardSubPlanItemType;
+  resolvedStandard?: TeamPlanStandardType;
+} => {
+  const teamStandardPlans = sortStandPlans(
+    plans.filter((plan) => plan.type === SubTypeEnum.standard)
+  );
+  const standardPlan = teamStandardPlans[0];
+  const standardConstants = standardPlan?.currentSubLevel
+    ? getRuntimeStandardPlanConfig({
+        plans: standardPlans,
+        level: standardPlan.currentSubLevel
+      })
+    : undefined;
+
+  return {
+    teamStandardPlans,
+    standardPlan,
+    standardConstants,
+    resolvedStandard:
+      standardPlan && standardConstants
+        ? {
+            ...buildStandardPlan(standardPlan, standardConstants),
+            canHideShareBrand: getPlansCanHideShareBrand({
+              plans: teamStandardPlans,
+              standardPlans,
+              now
+            })
+          }
+        : undefined
+  };
+};
+
+/**
  * 获取团队标准套餐；普通展示场景默认读从库，额度和权限校验可显式要求主库。
  */
 export const getTeamStandPlan = async ({
@@ -224,7 +272,6 @@ export const getTeamStandPlan = async ({
   teamId: string;
   readPreference?: TeamStandPlanReadPreference;
 }) => {
-  const standardPlans = getSystemInstanceConfig().commercial.subPlans?.standard;
   const plans = await MongoTeamSub.find(
     {
       teamId,
@@ -235,26 +282,10 @@ export const getTeamStandPlan = async ({
       readPreference
     }
   ).lean();
-  sortStandPlans(plans);
-
-  const standard = plans[0];
-
-  const standardConstants = standard?.currentSubLevel
-    ? getStandardPlanConfig(standard.currentSubLevel)
-    : undefined;
+  const { resolvedStandard } = resolveTeamStandardPlan({ plans });
 
   return {
-    [SubTypeEnum.standard]:
-      standard && standardConstants
-        ? {
-            ...buildStandardPlan(standard, standardConstants),
-            canHideShareBrand: getPlansCanHideShareBrand({
-              plans,
-              standardPlans,
-              now: Date.now()
-            })
-          }
-        : undefined
+    [SubTypeEnum.standard]: resolvedStandard
   };
 };
 
@@ -273,11 +304,8 @@ export const getTeamPlanStatus = async ({
   }).lean();
 
   /* Get all standardPlans and active standardPlan */
-  const teamStandardPlans = sortStandPlans(
-    plans.filter((plan) => plan.type === SubTypeEnum.standard)
-  );
-  /** 数据库里的，用户目前 active 的套餐 */
-  const standardPlan = teamStandardPlans[0];
+  const { teamStandardPlans, standardPlan, standardConstants, resolvedStandard } =
+    resolveTeamStandardPlan({ plans, standardPlans });
 
   const extraDatasetSize = plans.filter((plan) => plan.type === SubTypeEnum.extraDatasetSize);
   const extraPoints = plans.filter((plan) => plan.type === SubTypeEnum.extraPoints);
@@ -310,8 +338,7 @@ export const getTeamPlanStatus = async ({
 
   const configuredStandardMaxDatasetSize =
     standardPlan?.currentSubLevel && standardPlans
-      ? (standardPlan?.maxDatasetSize ??
-        getStandardPlanConfig(standardPlan.currentSubLevel)?.maxDatasetSize)
+      ? (standardPlan?.maxDatasetSize ?? standardConstants?.maxDatasetSize)
       : undefined;
   const standardMaxDatasetSize =
     configuredStandardMaxDatasetSize === undefined
@@ -325,10 +352,6 @@ export const getTeamPlanStatus = async ({
             extraDatasetSize.reduce((acc, cur) => acc + (cur.currentExtraDatasetSize || 0), 0)
         );
 
-  const standardConstants = standardPlan?.currentSubLevel
-    ? getStandardPlanConfig(standardPlan.currentSubLevel)
-    : undefined;
-
   // Redis 只承担积分读取加速，刷新失败或变慢都不应阻塞套餐主流程。
   if (totalPoints === null || surplusPoints === null) {
     void teamPointCache.clear(teamId);
@@ -337,16 +360,7 @@ export const getTeamPlanStatus = async ({
   }
 
   return {
-    [SubTypeEnum.standard]: standardConstants
-      ? {
-          ...buildStandardPlan(standardPlan, standardConstants),
-          canHideShareBrand: getPlansCanHideShareBrand({
-            plans,
-            standardPlans: getSystemInstanceConfig().commercial.subPlans?.standard,
-            now: Date.now()
-          })
-        }
-      : undefined,
+    [SubTypeEnum.standard]: resolvedStandard,
 
     totalPoints,
     usedPoints: totalPoints === null || surplusPoints === null ? null : totalPoints - surplusPoints,

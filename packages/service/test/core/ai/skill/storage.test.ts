@@ -5,8 +5,7 @@ import {
   uploadSkillPackage,
   uploadSkillPackageStream,
   copySkillPackage,
-  downloadSkillPackageStream,
-  deleteSkillPackage
+  downloadSkillPackageStream
 } from '@fastgpt/service/core/ai/skill/package/storage';
 import { getS3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
@@ -54,7 +53,6 @@ const s3SkillSourceMocks = vi.hoisted(() => {
     listObjectsMock: vi.fn().mockResolvedValue({ keys: [] }),
     deleteObjectsByPrefixMock: vi.fn().mockResolvedValue({ keys: [] }),
     removePackageTTLMock: vi.fn().mockResolvedValue(undefined),
-    deleteSkillPackagesByPrefixMock: vi.fn().mockResolvedValue(undefined),
     copyMock: vi.fn().mockResolvedValue(undefined)
   };
 });
@@ -76,8 +74,7 @@ vi.mock('@fastgpt/service/common/s3/sources/skill', async (importOriginal) => {
       uploadPackage: s3SkillSourceMocks.uploadPackageMock,
       uploadPackageStream: s3SkillSourceMocks.uploadPackageStreamMock,
       copy: s3SkillSourceMocks.copyMock,
-      removePackageTTL: s3SkillSourceMocks.removePackageTTLMock,
-      deleteSkillPackagesByPrefix: s3SkillSourceMocks.deleteSkillPackagesByPrefixMock
+      removePackageTTL: s3SkillSourceMocks.removePackageTTLMock
     }))
   };
 });
@@ -238,17 +235,6 @@ describe('storage', () => {
       } finally {
         limitSpy.mockRestore();
       }
-    });
-  });
-
-  // ==================== deleteSkillPackage ====================
-  describe('deleteSkillPackage', () => {
-    it('should delete skill package successfully', async () => {
-      const storageKey = `agent-skills/${mockTeamId}/${mockSkillId}/${mockVersionId}.tar.zst`;
-
-      await expect(deleteSkillPackage(storageKey)).resolves.not.toThrow();
-      expect(getS3SkillSource).toHaveBeenCalled();
-      expect(s3SkillSourceMocks.deleteObjectMock).toHaveBeenCalledWith({ key: storageKey });
     });
   });
 

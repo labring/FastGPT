@@ -1,15 +1,15 @@
 import z from 'zod';
-import { ObjectIdSchema } from '../../../../common/type/mongo';
+import { EntityIdStringSchema } from '../../../../common/string/entityId';
 import { IntSchema, NumSchema } from '../../../../common/zod';
 import { EvaluationStatusEnum } from '../../../../core/app/evaluation/constants';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../api';
 
-const EvaluationIdSchema = ObjectIdSchema.meta({
+const EvaluationIdSchema = EntityIdStringSchema.meta({
   example: '68ad85a7463006c963799a05',
   description: '评测任务 ID'
 });
 
-const EvaluationItemIdSchema = ObjectIdSchema.meta({
+const EvaluationItemIdSchema = EntityIdStringSchema.meta({
   example: '68ad85a7463006c963799a06',
   description: '评测项 ID'
 });
@@ -33,7 +33,7 @@ export const CreateEvaluationBodySchema = z
       example: '客服问答评测',
       description: '评测任务名称'
     }),
-    appId: ObjectIdSchema.meta({
+    appId: EntityIdStringSchema.meta({
       example: '68ad85a7463006c963799a05',
       description: '待评测应用 ID'
     }),
@@ -141,7 +141,7 @@ export type ListEvaluationsBodyType = z.infer<typeof ListEvaluationsBodySchema>;
 
 export const EvaluationListItemSchema = z.object({
   _id: EvaluationIdSchema.meta({ description: '评测任务 ID' }),
-  appId: ObjectIdSchema.meta({ description: '应用 ID' }),
+  appId: EntityIdStringSchema.meta({ description: '应用 ID' }),
   name: z.string().meta({ example: '客服问答评测', description: '评测任务名称' }),
   createTime: z.coerce.date().meta({ description: '创建时间' }),
   finishTime: z.coerce.date().nullish().meta({ description: '完成时间' }),

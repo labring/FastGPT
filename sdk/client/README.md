@@ -207,11 +207,11 @@ Each capability is published directly from its defining module for minimal bundl
 
 ---
 
-## Release Scope (`0.1.0-beta.2`) & Migration from `0.1.0-beta.1`
+## Release Scope (`0.1.0`) & Migration from `0.1.0-beta.1`
 
-Starting from `0.1.0-beta.2`, `@fastgpt/sdk` is strictly scoped to **published System OpenAPI operations only** (**47 active operations** across `apps.logs`, `chat`, `datasets`, and `models`). Routes not yet formally added to System OpenAPI are deferred so that every SDK method maintains verified API Key semantics and generated type contracts.
+Starting from `0.1.0`, `@fastgpt/sdk` is strictly scoped to **published System OpenAPI operations only** (**47 active operations** across `apps.logs`, `chat`, `datasets`, and `models`). Routes not yet formally added to System OpenAPI are deferred so that every SDK method maintains verified API Key semantics and generated type contracts.
 
-### Retained Capabilities (`0.1.0-beta.2`)
+### Retained Capabilities (`0.1.0`)
 
 - **Core client & auth**: Personal and App API Keys, `withIdentity({ customUid })` / `authProxy`, per-request `RequestOptions`, `.withRawResponse()`, redacted hooks/logger, and retry/timeout handling.
 - **47 System OpenAPI methods** across `client.apps.logs.*` (cursor `search` / `listUsers` / `getTotalData` / `getChartData`), `client.chat.*` (`completionsV2`, `completionsV2Stream`, `init`, `stop`, `histories.*`, `records.*`, `feedbacks.*`), `client.datasets.*` (CRUD, `search`, `batchMove`, `batchDelete`, `collections.*`, `data.*`), and `client.models.*` (`list`, `catalog`, `summary`).
@@ -221,10 +221,10 @@ Starting from `0.1.0-beta.2`, `@fastgpt/sdk` is strictly scoped to **published S
 
 ### Breaking Import Path Changes (Root Entry -> Subpath Exports)
 
-In `0.1.0-beta.1`, the root entrypoint `@fastgpt/sdk` re-exported error classes, `ChatStream`, paginators, interactive helpers, client/request option types, `ApiPromise`, `SDK_VERSION`, and `*Req` / `*Res` types. Starting from `0.1.0-beta.2`, both the ESM and CJS root entrypoints export **only `FastGPT`**, and every helper/type module must be imported directly from its dedicated subpath export. Existing code that imports error classes or helpers from `@fastgpt/sdk` will fail at compile time or module load time until updated:
+In `0.1.0-beta.1`, the root entrypoint `@fastgpt/sdk` re-exported error classes, `ChatStream`, paginators, interactive helpers, client/request option types, `ApiPromise`, `SDK_VERSION`, and `*Req` / `*Res` types. Starting from `0.1.0`, both the ESM and CJS root entrypoints export **only `FastGPT`**, and every helper/type module must be imported directly from its dedicated subpath export. Existing code that imports error classes or helpers from `@fastgpt/sdk` will fail at compile time or module load time until updated:
 
 ```ts
-// 0.1.0-beta.1 (no longer works in 0.1.0-beta.2)
+// 0.1.0-beta.1 (no longer works in 0.1.0)
 import {
   FastGPT,
   FastGptAuthError,
@@ -235,7 +235,7 @@ import {
   type ChatCompletionsV2Req
 } from '@fastgpt/sdk';
 
-// 0.1.0-beta.2
+// 0.1.0
 import { FastGPT } from '@fastgpt/sdk';
 import { FastGptAuthError } from '@fastgpt/sdk/errors';
 import { ChatStream } from '@fastgpt/sdk/sse';
@@ -247,9 +247,9 @@ import type { ChatCompletionsV2Req } from '@fastgpt/sdk/types';
 
 #### Root Entry Import Migration Table
 
-| `0.1.0-beta.2` Subpath | Exported Symbols Migrated from `0.1.0-beta.1` Root (and Additions) |
+| `0.1.0` Subpath | Exported Symbols Migrated from `0.1.0-beta.1` Root (and Additions) |
 | --- | --- |
-| `@fastgpt/sdk` | `FastGPT` (sole root export in `0.1.0-beta.2`) |
+| `@fastgpt/sdk` | `FastGPT` (sole root export in `0.1.0`) |
 | `@fastgpt/sdk/errors` | `FastGptError`, `FastGptAuthError`, `FastGptBadRequestError`, `FastGptNotFoundError`, `FastGptConflictError`, `FastGptRateLimitError`, `FastGptServerError`, `FastGptTimeoutError`, `FastGptNetworkError` (alongside `type FastGptErrorDetails`, `redactSecrets`, `createMappedApiError`) |
 | `@fastgpt/sdk/sse` | `ChatStream`, `type ChatSseEvent`, `type ChatStreamFinalResult` (plus `type ChatStreamTerminalState`, `parseChatSseFrame`, `iterateRawSseFrames`, `type RawSseFrame`) |
 | `@fastgpt/sdk/interactive` | `unwrapInteractive`, `extractInteractive`, `isInteractivePending`, `buildUserSelectMessage`, `buildUserFormMessage`, `type InteractivePayload`, `type InteractiveUserMessage`, `type ReplyUserSelectParams`, `type ReplyUserFormParams`, `type UserSelectInteractiveOption` (plus `isUserSelectInteractive`, `isUserInputInteractive`, `isPaymentPauseInteractive`) |
@@ -259,7 +259,7 @@ import type { ChatCompletionsV2Req } from '@fastgpt/sdk/types';
 
 #### Removed / No Longer Publicly Exported Symbols
 
-| `0.1.0-beta.1` Symbol | Status in `0.1.0-beta.2` | Migration Guidance |
+| `0.1.0-beta.1` Symbol | Status in `0.1.0` | Migration Guidance |
 | --- | --- | --- |
 | `ApiPromise` (class & type) | Not publicly exported | SDK methods still return a thenable supporting `await` and `.withRawResponse()`. For TypeScript annotations, use `Promise<T>` (unwrapped data), `Promise<WithRawResponseResult<T>>` from `@fastgpt/sdk/options` (for `.withRawResponse()`), or `ReturnType<FastGPT['models']['list']>` (to preserve `.withRawResponse()` on a method return). Avoid runtime `instanceof ApiPromise` checks and treat return values as standard thenables. |
 | `SDK_VERSION` (constant) | Not publicly exported | `./package.json` is not exposed via `exports`; inspect the `x-fastgpt-client` header (`fastgpt-js-sdk/<version>`) inside `hooks.onRequest` if needed for diagnostics or telemetry. |
@@ -267,11 +267,11 @@ import type { ChatCompletionsV2Req } from '@fastgpt/sdk/types';
 | Removed endpoint `*Req` / `*Res` types (`SystemHealthRes`, `SystemWhoamiRes`, `ChatResumeReq` / `ChatResumeRes`, `AppsLogsListReq` / `AppsLogsListRes`, `DatasetsTraining*`, `DatasetsFiles*`, `DatasetsSynonyms*`, `ChatFiles*`, `ChatSandbox*`) | Removed / Replaced | Replace `AppsLogsListReq` / `AppsLogsListRes` with `AppsLogsSearchReq` / `AppsLogsSearchRes` from `@fastgpt/sdk/types`; pin `@fastgpt/sdk@0.1.0-beta.1` or type raw HTTP calls directly for deferred endpoints. |
 | `@fastgpt/sdk/server` (`ApiDatasetHttpError`, `createApiDatasetHandler`, `toNodeHttpHandler`) | Removed | Use standard `fetch` / Web request handlers directly or pin `@fastgpt/sdk@0.1.0-beta.1`. |
 
-### Deferred / Removed in `0.1.0-beta.2`
+### Deferred / Removed in `0.1.0`
 
-The following surfaces shipped in the earlier `0.1.0-beta.1` preview are **removed in `0.1.0-beta.2`** until their underlying contracts enter System OpenAPI:
+The following surfaces shipped in the earlier `0.1.0-beta.1` preview are **removed in `0.1.0`** until their underlying contracts enter System OpenAPI:
 
-| `0.1.0-beta.1` API | Status in `0.1.0-beta.2` | Upgrade / Transition Guidance |
+| `0.1.0-beta.1` API | Status in `0.1.0` | Upgrade / Transition Guidance |
 | --- | --- | --- |
 | `client.chat.resume` / `chat.resumeStream` | **Removed** (disconnect SSE recovery) | Not in System OpenAPI yet; distinct from workflow `chat.interactive` continuation (which remains supported). Pin `@fastgpt/sdk@0.1.0-beta.1` or call `/api/core/chat/resume` directly if needed. |
 | `client.chat.interactive.*` | **Retained** (workflow pause/resume) | No action needed; continues to work via `POST /v2/chat/completions`. |

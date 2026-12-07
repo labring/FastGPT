@@ -1,4 +1,5 @@
 import { Box, Flex } from '@chakra-ui/react';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import type { ReactNode } from 'react';
 
@@ -18,9 +19,11 @@ export const ChannelImportToolbar = ({
         <Box fontWeight="500" flexShrink={0}>
           {t('config_model:channel_import_channel')}:
         </Box>
-        <Box color="myGray.700" isTruncated title={channelName}>
-          {channelName}
-        </Box>
+        <MyTooltip label={channelName} showOnlyWhenOverflow>
+          <Box color="myGray.700" isTruncated minW={0}>
+            {channelName}
+          </Box>
+        </MyTooltip>
       </Flex>
       {children}
     </Flex>

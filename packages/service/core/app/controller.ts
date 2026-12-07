@@ -2,7 +2,10 @@ import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { type AppSchemaType } from '@fastgpt/global/core/app/type';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import { isSystemOrCommercialToolId } from '@fastgpt/global/core/app/tool/utils';
 import { StoreSecretValueTypeSchema } from '@fastgpt/global/common/secret/type';
 import { HttpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
@@ -11,23 +14,22 @@ import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node'
 import { getClientToolPreviewNode } from './tool/utils/client';
 import { formatToolConfigHeaderSecrets, formatToolInputSecrets } from './tool/secretConfig';
 import { storeSecretValue } from '../../common/secret/utils';
-import { MongoEvaluation } from './evaluation/evalSchema';
+import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { removeEvaluationJob } from './evaluation/mq';
 import { MongoOutLink } from '../../support/outLink/schema';
-import { MongoOpenApi } from '../../support/openapi/schema';
-import { getOpenApiTypeFilter, getOpenApiAppIdFilter } from '../../support/openapi/utils';
-import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { MongoAppVersion } from './version/schema';
-import { MongoChatInputGuide } from '../chat/inputGuide/schema';
+import { chatInputGuideService } from '../chat/inputGuide/service';
 import { MongoChatFavouriteApp } from '../chat/favouriteApp/schema';
 import { MongoChatSetting } from '../chat/setting/schema';
 import { resourcePermissionRepo } from '../../support/permission/repository/resourcePermissionRepo';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { removeImageByPath } from '../../common/file/image/controller';
+import { AppChatLogRepoToken } from '@fastgpt/dal/db/repos/appChatLog/repo';
 import { appLogKeysService } from './logs/logKeysService';
-import { MongoAppChatLog } from './logs/chatLogsSchema';
 import { appRegistrationService } from '../../support/appRegistration/service';
-import { MongoMcpKey } from '../../support/mcp/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from './record/service';
 import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../common/mongo/sessionRun';
 import { type ClientSession } from '../../common/mongo';
@@ -38,9 +40,16 @@ import {
   StoredSelectedAgentSkillItemTypeSchema,
   type AppFormEditFormType
 } from '@fastgpt/global/core/app/formEdit/type';
+import { parseApiInput } from '../../common/zod/requestParseError';
 import z from 'zod';
-import { nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
-import { normalizeDatasetSelectValue } from '@fastgpt/global/common/workflow/input';
+import {
+  getSelectedInputRenderType,
+  nodeInputIsReference
+} from '@fastgpt/global/common/workflow/reference';
+import {
+  normalizeDatasetIdList,
+  normalizeDatasetSelectValue
+} from '@fastgpt/global/common/workflow/input';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { deleteChatResourcesBySource } from '../chat/delete';
 
@@ -71,6 +80,9 @@ export const beforeUpdateAppFormat = async ({
    */
   const formatDatasetSelectValue = (value: unknown) => {
     return normalizeDatasetSelectValue(value).map(({ datasetId }) => ({ datasetId }));
+  };
+  const formatToolDatasetSelectValue = (value: unknown) => {
+    return normalizeDatasetIdList(value).map((datasetId) => ({ datasetId }));
   };
 
   nodes.forEach((node) => {
@@ -131,9 +143,22 @@ export const beforeUpdateAppFormat = async ({
         }
       }
 
+      // 工具节点的知识库选择入参仅持久化 datasetId，展示摘要由详情接口实时补全。
+      if (
+        node.flowNodeType === FlowNodeTypeEnum.tool &&
+        getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.selectDataset &&
+        input.value !== undefined &&
+        input.value !== null
+      ) {
+        input.value = formatToolDatasetSelectValue(input.value);
+      }
+
       // Skills
-      if (input.key === NodeInputKeyEnum.skills) {
-        input.value = z.array(StoredSelectedAgentSkillItemTypeSchema).parse(input.value);
+      if (input.key === NodeInputKeyEnum.skills && input.value !== undefined) {
+        input.value = parseApiInput({
+          req: { body: input.value },
+          bodySchema: z.array(StoredSelectedAgentSkillItemTypeSchema)
+        }).body;
       }
     });
   });
@@ -172,6 +197,13 @@ export const beforeUpdateAppFormat = async ({
             });
             formatToolInputSecrets({ inputs: configInputs, flowNodeType: preview.flowNodeType });
             configInputs.forEach((input) => {
+              if (
+                getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.selectDataset &&
+                input.value !== undefined &&
+                input.value !== null
+              ) {
+                input.value = formatToolDatasetSelectValue(input.value);
+              }
               selectedTool.config[input.key] = input.value;
             });
           } catch {
@@ -298,10 +330,7 @@ export const deleteAppDataProcessor = async ({
     await cleanupWorkflowToolSystemToolAssociation([appId]);
   }
 
-  // 1. 删除应用头像
-  await removeImageByPath(app.avatar);
-
-  // 2. 删除聊天记录、S3 文件和 sandbox 资源。App logs 属于应用统计域，单独清理。
+  // 1. 删除聊天记录、S3 文件和 sandbox 资源。App logs 属于应用统计域，单独清理。
   await deleteAppSandboxes(appId);
   // 三类会话都属于应用，但按 sourceType 清理，避免误删独立 Skill 的同 ID 记录。
   for (const sourceType of [
@@ -311,16 +340,16 @@ export const deleteAppDataProcessor = async ({
   ] as const) {
     await deleteChatResourcesBySource({ sourceType, sourceId: appId });
   }
-  await MongoAppChatLog.deleteMany({ teamId, appId });
+  await injectRepo(AppChatLogRepoToken).deleteByApp({ teamId: String(teamId), appId });
 
-  // 3. 清理外部引用与快捷入口（分享链接、精选应用、快捷应用、MCP Key 关联，兼容旧 MQ 或补偿执行）
+  // 2. 清理外部引用与快捷入口（分享链接、精选应用、快捷应用、MCP Key 关联，兼容旧 MQ 或补偿执行）
   await cleanupAppDirectRefs({ teamId, appIds: [appId] });
 
   {
     // 删除应用版本
     await MongoAppVersion.deleteMany({ appId });
     // 删除聊天输入引导
-    await MongoChatInputGuide.deleteMany({ appId });
+    await chatInputGuideService.deleteByAppId({ appId });
     // 删除权限记录
     await resourcePermissionRepo.deleteByResource({
       resourceType: PerResourceTypeEnum.app,
@@ -332,7 +361,8 @@ export const deleteAppDataProcessor = async ({
     // 删除应用注册记录
     await appRegistrationService.deleteAppRegistrations({ teamId, appId });
 
-    // 删除应用本身
+    // 预约清理头像（S3 写延迟 TTL / 历史 Mongo 图片删除）后硬删主记录；app 已软删除且两步均幂等，无需额外事务。
+    await removeImageByPath(app.avatar);
     await MongoApp.deleteOne({ _id: appId });
   }
 };
@@ -352,21 +382,21 @@ export const cleanupAppDirectRefs = async ({
 }) => {
   if (appIds.length === 0) return;
 
+  const normalizedTeamId = String(teamId);
+  const normalizedAppIds = appIds.map((id) => String(id));
+  const tx = bridgeClientSessionToDbSession(session, 'main');
   // 应用凭证随绑定应用删除，不能解除绑定后提升为个人凭证。
-  await MongoOpenApi.deleteMany(
-    { teamId, ...getOpenApiTypeFilter(ApiKeyTypeEnum.app), ...getOpenApiAppIdFilter(appIds) },
-    { session }
-  );
+  await injectRepo(OpenApiRepoToken).deleteAppKeysByApps({
+    teamId: normalizedTeamId,
+    appIds: normalizedAppIds,
+    tx
+  });
   // 个人 Key 的历史 appId 只是默认目标；删除应用时解除默认值，保留凭证及其他资源权限。
-  await MongoOpenApi.updateMany(
-    {
-      teamId,
-      ...getOpenApiTypeFilter(ApiKeyTypeEnum.personal),
-      ...getOpenApiAppIdFilter(appIds)
-    },
-    { $unset: { appId: '', appName: '' } },
-    { session }
-  );
+  await injectRepo(OpenApiRepoToken).unsetDefaultAppByApps({
+    teamId: normalizedTeamId,
+    appIds: normalizedAppIds,
+    tx
+  });
   // 删除分享链接
   await MongoOutLink.deleteMany({ teamId, appId: { $in: appIds } }, { session });
   // 删除精选应用记录
@@ -378,11 +408,11 @@ export const cleanupAppDirectRefs = async ({
     { session }
   );
   // 从 MCP key apps 数组中移除对应应用
-  await MongoMcpKey.updateMany(
-    { teamId, 'apps.appId': { $in: appIds } },
-    { $pull: { apps: { appId: { $in: appIds } } } },
-    { session }
-  );
+  await injectRepo(McpKeyRepoToken).removeAppsFromTeam({
+    teamId: normalizedTeamId,
+    appIds: normalizedAppIds,
+    tx
+  });
 };
 
 /**
@@ -421,15 +451,12 @@ export const deleteAppsImmediate = async ({
   await cleanupAppDirectRefs({ teamId, appIds, session });
 
   // 终止运行中的评测任务
-  const evalJobs = await MongoEvaluation.find(
-    {
-      teamId,
-      appId: { $in: appIds }
-    },
-    '_id',
-    { session }
-  ).lean();
-  await Promise.all(evalJobs.map((evalJob) => removeEvaluationJob(evalJob._id)));
+  const evalIds = await injectRepo(EvaluationRepoToken).findIdsByTeamAndAppIds({
+    teamId: String(teamId),
+    appIds: appIds.map((id) => String(id)),
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
+  await Promise.all(evalIds.map((evalId) => removeEvaluationJob(evalId)));
 };
 
 export const updateParentFoldersUpdateTime = ({ parentId }: { parentId?: string | null }) => {

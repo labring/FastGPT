@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FastGPT } from '../src/index';
+import { parseJsonRecord } from './testUtils';
 
 describe('Generated Domain Resources End-to-End Transport Coverage', () => {
   it('handles rawJson completionsV2 vs SSE completionsV2Stream dual-mode methods', async () => {
@@ -9,7 +10,7 @@ describe('Generated Domain Resources End-to-End Transport Coverage', () => {
       baseUrl: 'https://api.example.com',
       apiKey: 'fastgpt-app-key',
       fetch: async (_url, init) => {
-        const parsedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const parsedBody = parseJsonRecord(init?.body);
         capturedBodies.push(parsedBody);
 
         if (parsedBody.stream === true) {

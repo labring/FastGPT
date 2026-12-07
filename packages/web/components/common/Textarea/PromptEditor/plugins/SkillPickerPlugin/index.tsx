@@ -13,14 +13,14 @@ import {
   KEY_SPACE_COMMAND,
   KEY_ENTER_COMMAND
 } from 'lexical';
-import React, { useState } from 'react';
+import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import ReactDOM from 'react-dom';
-import { useCallback, useEffect, useRef, useMemo } from 'react';
 import { Box, Flex } from '@chakra-ui/react';
 import { useBasicTypeaheadTriggerMatch } from '../../utils';
 import Avatar from '../../../../Avatar';
 import MyIcon from '../../../../Icon';
 import MyBox from '../../../../MyBox';
+import MyTooltip from '../../../../MyTooltip';
 import { useRequest } from '../../../../../../hooks/useRequest';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { useTranslation } from 'next-i18next';
@@ -1429,23 +1429,24 @@ export default function SkillPickerPlugin({
             </Box>
           )}
           {canLoadMore && pageState?.error && (
-            <Box
-              h={6}
-              display={'flex'}
-              alignItems={'center'}
-              justifyContent={'center'}
-              cursor={'pointer'}
-              title={t('common:core.chat.retry')}
-              aria-label={t('common:core.chat.retry')}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                retryColumnPage(columnIndex);
-              }}
-            >
-              <MyIcon name={'common/retryLight'} w={4} color={'myGray.500'} />
-            </Box>
+            <MyTooltip label={t('common:core.chat.retry')}>
+              <Box
+                h={6}
+                display={'flex'}
+                alignItems={'center'}
+                justifyContent={'center'}
+                cursor={'pointer'}
+                aria-label={t('common:core.chat.retry')}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  retryColumnPage(columnIndex);
+                }}
+              >
+                <MyIcon name={'common/retryLight'} w={4} color={'myGray.500'} />
+              </Box>
+            </MyTooltip>
           )}
         </MyBox>
       );

@@ -9,7 +9,8 @@ import {
   NumberIncrementStepper,
   NumberDecrementStepper,
   SimpleGrid,
-  Box
+  Box,
+  Switch
 } from '@chakra-ui/react';
 import { useForm, Controller, useWatch, type ControllerRenderProps } from 'react-hook-form';
 import MySelect from '@fastgpt/web/components/common/MySelect';
@@ -28,7 +29,10 @@ import { isValidHttpUrl, isValidServiceBaseUrl } from '@fastgpt/global/common/st
 import {
   AgentSandboxProxyConfigSchema,
   AgentSandboxVolumeNamePrefixSchema,
-  DEFAULT_SANDBOX_VOLUME_NAME_PREFIX
+  DEFAULT_SANDBOX_LIFECYCLE_CONCURRENCY,
+  DEFAULT_SANDBOX_VOLUME_NAME_PREFIX,
+  SANDBOX_LIFECYCLE_CONCURRENCY_MAX,
+  SANDBOX_LIFECYCLE_CONCURRENCY_MIN
 } from '@fastgpt/global/common/system/config/schemas/subservice';
 import type { SystemInstanceConfigDomainMap } from '@fastgpt/global/common/system/config/schema';
 import type { DeepPartial } from '@fastgpt/global/common/system/config/type';
@@ -356,7 +360,7 @@ url = "http://proxy.corp.local:3128"
               }
             />
 
-            <SimpleGrid columns={[1, 2]} spacing={5} mb={4}>
+            <SimpleGrid columns={[1, 2]} spacing={5} mb={6}>
               <AdminFormItem
                 label={t('admin:container_runtime')}
                 tooltip={t('admin:opensandbox_runtime_backend')}
@@ -402,108 +406,21 @@ url = "http://proxy.corp.local:3128"
                 />
               </AdminFormItem>
 
-              <SimpleGrid columns={[1, 2]} spacing={5} gridColumn={'1 / -1'}>
-                <Controller
-                  name="agentSandbox.opensandbox.useServerProxy"
-                  control={control}
-                  render={({ field }) => (
-                    <AdminSwitchRow
-                      name={field.name}
-                      label={t('admin:use_reverse_proxy_mode')}
-                      tooltip={t(
-                        'admin:traffic_is_tunneled_to_the_sandbox_through_the_main_site_pro'
-                      )}
-                      isChecked={field.value}
-                      onChange={field.onChange}
-                    />
-                  )}
-                />
-              </SimpleGrid>
-
-              {isKubernetesRuntime && (
-                <>
-                  <AdminFormItem
-                    label={t('admin:sandbox_cpu_overcommit_factor')}
-                    tooltip={t('admin:sandbox_cpu_overcommit_factor_tooltip')}
-                    isRequired
-                  >
-                    <Controller
-                      name="agentSandbox.opensandbox.cpuOvercommitFactor"
-                      control={control}
-                      rules={{ validate: (value) => Number.isFinite(value) && value >= 1 }}
-                      render={({ field, fieldState }) => (
-                        <AdminNumberInput
-                          min={1}
-                          step={0.1}
-                          value={field.value}
-                          fallbackValue={1}
-                          isInvalid={Boolean(fieldState.error)}
-                          onChange={field.onChange}
-                        />
-                      )}
-                    />
-                  </AdminFormItem>
-                  <AdminFormItem
-                    label={t('admin:sandbox_memory_overcommit_factor')}
-                    tooltip={t('admin:sandbox_memory_overcommit_factor_tooltip')}
-                    isRequired
-                  >
-                    <Controller
-                      name="agentSandbox.opensandbox.memoryOvercommitFactor"
-                      control={control}
-                      rules={{ validate: (value) => Number.isFinite(value) && value >= 1 }}
-                      render={({ field, fieldState }) => (
-                        <AdminNumberInput
-                          min={1}
-                          step={0.1}
-                          value={field.value}
-                          fallbackValue={1}
-                          isInvalid={Boolean(fieldState.error)}
-                          onChange={field.onChange}
-                        />
-                      )}
-                    />
-                  </AdminFormItem>
-                  <Box gridColumn={'1 / -1'}>
-                    <Controller
-                      name="agentSandbox.opensandbox.enableDynamicPvcResize"
-                      control={control}
-                      render={({ field }) => (
-                        <AdminSwitchRow
-                          name={field.name}
-                          label={t('admin:sandbox_enable_dynamic_pvc_resize')}
-                          tooltip={t('admin:sandbox_enable_dynamic_pvc_resize_tooltip')}
-                          isChecked={Boolean(field.value)}
-                          onChange={field.onChange}
-                        />
-                      )}
-                    />
-                    <SandboxPvcResizeTestBar
-                      control={control}
-                      savedSnapshot={effectiveConfig.agentSandbox}
-                      isSavedConfigReady={isSavedPvcResizeConfigReady}
-                    />
-                  </Box>
-                </>
-              )}
-
-              <AdminFormItem
-                name="agentSandbox.opensandbox.volumeNamePrefix"
-                label={t('admin:storage_volume_name_prefix')}
-                tooltip={t('admin:dynamic_volume_name_prefix')}
-                isRequired
-              >
-                <Input
-                  isInvalid={Boolean(
-                    form.getFieldState('agentSandbox.opensandbox.volumeNamePrefix', form.formState)
-                      .error
-                  )}
-                  {...register('agentSandbox.opensandbox.volumeNamePrefix', {
-                    validate: validateVolumeNamePrefix
-                  })}
-                  placeholder={DEFAULT_SANDBOX_VOLUME_NAME_PREFIX}
-                />
-              </AdminFormItem>
+              <Controller
+                name="agentSandbox.opensandbox.useServerProxy"
+                control={control}
+                render={({ field }) => (
+                  <AdminSwitchRow
+                    name={field.name}
+                    label={t('admin:use_reverse_proxy_mode')}
+                    tooltip={t(
+                      'admin:traffic_is_tunneled_to_the_sandbox_through_the_main_site_pro'
+                    )}
+                    isChecked={field.value}
+                    onChange={field.onChange}
+                  />
+                )}
+              />
             </SimpleGrid>
 
             <Controller
@@ -548,6 +465,55 @@ url = "http://proxy.corp.local:3128"
                 })
               }
             />
+
+            <SimpleGrid columns={[1, 2]} spacing={5}>
+              <AdminFormItem
+                name="agentSandbox.opensandbox.volumeNamePrefix"
+                label={t('admin:storage_volume_name_prefix')}
+                tooltip={t('admin:dynamic_volume_name_prefix')}
+                isRequired
+                mb={0}
+              >
+                <Input
+                  isInvalid={Boolean(
+                    form.getFieldState('agentSandbox.opensandbox.volumeNamePrefix', form.formState)
+                      .error
+                  )}
+                  {...register('agentSandbox.opensandbox.volumeNamePrefix', {
+                    validate: validateVolumeNamePrefix
+                  })}
+                  placeholder={DEFAULT_SANDBOX_VOLUME_NAME_PREFIX}
+                />
+              </AdminFormItem>
+              {isKubernetesRuntime && (
+                <AdminFormItem
+                  name="agentSandbox.opensandbox.enableDynamicPvcResize"
+                  label={t('admin:sandbox_enable_dynamic_pvc_resize')}
+                  tooltip={t('admin:sandbox_enable_dynamic_pvc_resize_tooltip')}
+                  mb={0}
+                  labelRight={
+                    <Controller
+                      name="agentSandbox.opensandbox.enableDynamicPvcResize"
+                      control={control}
+                      render={({ field }) => (
+                        <Switch
+                          display={'flex'}
+                          isChecked={Boolean(field.value)}
+                          onChange={(e) => field.onChange(e.target.checked)}
+                          colorScheme={'blue'}
+                        />
+                      )}
+                    />
+                  }
+                >
+                  <SandboxPvcResizeTestBar
+                    control={control}
+                    savedSnapshot={effectiveConfig.agentSandbox}
+                    isSavedConfigReady={isSavedPvcResizeConfigReady}
+                  />
+                </AdminFormItem>
+              )}
+            </SimpleGrid>
           </Box>
         )}
       </AdminSettingSection>
@@ -675,6 +641,40 @@ url = "http://proxy.corp.local:3128"
               )}
             />
           </AdminFormItem>
+
+          {isKubernetesRuntime &&
+            (
+              [
+                {
+                  name: 'agentSandbox.opensandbox.cpuOvercommitFactor',
+                  label: t('admin:sandbox_cpu_overcommit_factor'),
+                  tooltip: t('admin:sandbox_cpu_overcommit_factor_tooltip')
+                },
+                {
+                  name: 'agentSandbox.opensandbox.memoryOvercommitFactor',
+                  label: t('admin:sandbox_memory_overcommit_factor'),
+                  tooltip: t('admin:sandbox_memory_overcommit_factor_tooltip')
+                }
+              ] as const
+            ).map(({ name, label, tooltip }) => (
+              <AdminFormItem key={name} label={label} tooltip={tooltip} isRequired>
+                <Controller
+                  name={name}
+                  control={control}
+                  rules={{ validate: (value) => Number.isFinite(value) && value >= 1 }}
+                  render={({ field, fieldState }) => (
+                    <AdminNumberInput
+                      min={1}
+                      step={0.1}
+                      value={field.value}
+                      fallbackValue={1}
+                      isInvalid={Boolean(fieldState.error)}
+                      onChange={field.onChange}
+                    />
+                  )}
+                />
+              </AdminFormItem>
+            ))}
 
           <AdminFormItem
             label={t('admin:storage_volume_size_gi')}
@@ -819,6 +819,29 @@ url = "http://proxy.corp.local:3128"
                     <NumberDecrementStepper />
                   </NumberInputStepper>
                 </NumberInput>
+              )}
+            />
+          </AdminFormItem>
+
+          <AdminFormItem
+            label={t('admin:sandbox_lifecycle_concurrency')}
+            tooltip={t('admin:sandbox_lifecycle_concurrency_tip')}
+            isRequired
+          >
+            <Controller
+              name="agentSandbox.common.lifecycleConcurrency"
+              control={control}
+              render={({ field }) => (
+                <AdminNumberInput
+                  isInvalid={Boolean(form.getFieldState(field.name, form.formState).error)}
+                  min={SANDBOX_LIFECYCLE_CONCURRENCY_MIN}
+                  max={SANDBOX_LIFECYCLE_CONCURRENCY_MAX}
+                  step={1}
+                  precision={0}
+                  value={field.value}
+                  fallbackValue={DEFAULT_SANDBOX_LIFECYCLE_CONCURRENCY}
+                  onChange={field.onChange}
+                />
               )}
             />
           </AdminFormItem>

@@ -398,7 +398,7 @@ export const cleanupLegacySandboxResources = async (context: SystemMigrationCont
           }
 
           lease.assertValid();
-          await s3Source.deleteArchiveObject({ key });
+          await s3Source.removeObject(key);
           checkpoint.deletedZips += 1;
           failures.delete(key);
         }
@@ -470,7 +470,11 @@ export const cleanupLegacySandboxResources = async (context: SystemMigrationCont
   };
 
   if (activeZipRetries.length > 0) {
-    await batchRun(activeZipRetries, cleanupAndTrackZipKey, CLEANUP_CONCURRENCY);
+    await batchRun({
+      arr: activeZipRetries,
+      fn: cleanupAndTrackZipKey,
+      batchSize: CLEANUP_CONCURRENCY
+    });
     await context.reportFailedRecords([...failures.values()]);
     await saveCleanupCheckpoint();
     await zipProgressReporter.flush();
@@ -484,7 +488,7 @@ export const cleanupLegacySandboxResources = async (context: SystemMigrationCont
       await context.assertActive();
 
       const batch = keysToProcess.slice(i, i + systemMigrationBatchSize);
-      await batchRun(batch, cleanupAndTrackZipKey, CLEANUP_CONCURRENCY);
+      await batchRun({ arr: batch, fn: cleanupAndTrackZipKey, batchSize: CLEANUP_CONCURRENCY });
 
       if (failures.size >= MAX_FAILURE_RECORDS) {
         await zipProgressReporter.flush();

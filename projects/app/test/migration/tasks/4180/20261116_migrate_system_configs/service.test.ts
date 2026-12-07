@@ -1,9 +1,15 @@
+import { toPlainRecord as asRecord } from '@fastgpt/global/common/system/utils';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import {
   decryptDomainSecrets,
   encryptDomainSecrets
 } from '@fastgpt/service/common/system/systemInstanceConfig/secrets';
+import {
+  clearSystemInstanceConfigCollection,
+  findOneSystemInstanceConfigDoc,
+  getSystemInstanceConfigCollection,
+  seedSystemInstanceConfigDocs
+} from '@test/utils/systemInstanceConfigFixture';
 import { ProEnvConfigSchema } from '@fastgpt/global/common/system/config/proEnv';
 import {
   SYSTEM_INSTANCE_CONFIG_DOMAINS,
@@ -20,6 +26,7 @@ import {
 } from '@/migration/tasks/4180/20261116_migrate_system_configs/service';
 import { migrateSystemConfigs } from '@/migration/tasks/4180/20261116_migrate_system_configs';
 import { readLegacyInstanceConfigEnv } from '@/migration/tasks/4180/20261116_migrate_system_configs/env';
+const getCollection = () => getSystemInstanceConfigCollection();
 
 const logger = {
   info: () => {},
@@ -152,7 +159,7 @@ describe('legacy Alipay configuration migration', () => {
 
 describe('legacy CORS allowlist migration', () => {
   beforeEach(async () => {
-    await MongoSystemInstanceConfig.deleteMany({});
+    await clearSystemInstanceConfigCollection();
   });
 
   it.each([100, 101])(
@@ -170,7 +177,7 @@ describe('legacy CORS allowlist migration', () => {
       });
       const overrides = sanitizeOverridesForSchema({ overrides: raw, warnings });
       await applyInstanceConfigMigration({ overrides, logger });
-      const doc = await MongoSystemInstanceConfig.findOne({ domain: 'security' }).lean();
+      const doc = await findOneSystemInstanceConfigDoc({ domain: 'security' });
       const effective = resolveDomainEffectiveConfig({
         domain: 'security',
         overrides: doc?.overrides
@@ -355,7 +362,7 @@ describe('sanitizeOverridesForSchema', () => {
 
 describe('applyInstanceConfigMigration (per-domain idempotency)', () => {
   beforeEach(async () => {
-    await MongoSystemInstanceConfig.deleteMany({});
+    await clearSystemInstanceConfigCollection();
   });
 
   afterEach(() => vi.unstubAllEnvs());
@@ -370,7 +377,7 @@ describe('applyInstanceConfigMigration (per-domain idempotency)', () => {
     expect(first.migratedCount).toBe(SYSTEM_INSTANCE_CONFIG_DOMAINS.length);
 
     // 模拟管理员在首次迁移后修改了 site 配置
-    await MongoSystemInstanceConfig.updateOne(
+    await getCollection().updateOne(
       { domain: 'site' },
       { $set: { 'overrides.name': 'Admin Edited' }, $inc: { revision: 1 } }
     );
@@ -380,8 +387,8 @@ describe('applyInstanceConfigMigration (per-domain idempotency)', () => {
     expect(rerun.migratedCount).toBe(0);
     expect(rerun.domains).toEqual([]);
 
-    const siteDoc = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
-    expect(siteDoc?.overrides.name).toBe('Admin Edited');
+    const siteDoc = await findOneSystemInstanceConfigDoc({ domain: 'site' });
+    expect(asRecord(siteDoc?.overrides).name).toBe('Admin Edited');
     expect(siteDoc?.revision).toBe(2);
   });
 
@@ -392,7 +399,7 @@ describe('applyInstanceConfigMigration (per-domain idempotency)', () => {
     };
 
     // 模拟部分写入失败：仅 site 落库
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'site',
       schemaVersion: 1,
       revision: 1,
@@ -408,13 +415,13 @@ describe('applyInstanceConfigMigration (per-domain idempotency)', () => {
     expect(result.domains).toHaveLength(SYSTEM_INSTANCE_CONFIG_DOMAINS.length - 1);
     expect(result.domains).toContain('auth');
 
-    const authDoc = await MongoSystemInstanceConfig.findOne({ domain: 'auth' }).lean();
-    expect(authDoc?.overrides.teamMode).toBe('multi');
-    expect(authDoc?.updatedBy?.actor).toBe('migration');
+    const authDoc = await findOneSystemInstanceConfigDoc({ domain: 'auth' });
+    expect(asRecord(authDoc?.overrides).teamMode).toBe('multi');
+    expect(asRecord(authDoc?.updatedBy).actor).toBe('migration');
   });
 
   it('counts only business domains and preserves Pro configuration when backfilling', async () => {
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'proEnv',
       revision: 7,
       overrides: ProEnvConfigSchema.parse({
@@ -423,8 +430,8 @@ describe('applyInstanceConfigMigration (per-domain idempotency)', () => {
         show_workorder: true
       })
     });
-    const proBefore = await MongoSystemInstanceConfig.findOne({ domain: 'proEnv' }).lean();
-    await MongoSystemInstanceConfig.create({
+    const proBefore = await findOneSystemInstanceConfigDoc({ domain: 'proEnv' });
+    await seedSystemInstanceConfigDocs({
       domain: 'site',
       revision: 1,
       overrides: { name: 'Admin Site' }
@@ -443,7 +450,7 @@ describe('applyInstanceConfigMigration (per-domain idempotency)', () => {
     expect(result.createdDomains).toHaveLength(SYSTEM_INSTANCE_CONFIG_DOMAINS.length - 1);
     expect(result.backfilledDomains).toEqual(['site']);
     expect(result.backfilledPaths).toEqual(['site.docUrl']);
-    const site = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
+    const site = await findOneSystemInstanceConfigDoc({ domain: 'site' });
     expect(site?.overrides).toEqual({ name: 'Admin Site', docUrl: 'https://docs.example.test' });
 
     const rerun = await applyInstanceConfigMigration({ overrides, logger });
@@ -451,7 +458,7 @@ describe('applyInstanceConfigMigration (per-domain idempotency)', () => {
     const after = await inspectInstanceConfigMigration();
     expect(after.existingDomainCount).toBe(SYSTEM_INSTANCE_CONFIG_DOMAINS.length);
     expect(after.missingDomainCount).toBe(0);
-    expect(await MongoSystemInstanceConfig.findOne({ domain: 'proEnv' }).lean()).toEqual(proBefore);
+    expect(await findOneSystemInstanceConfigDoc({ domain: 'proEnv' })).toEqual(proBefore);
   });
 
   it('inspect reports missingDomainCount against migration target domains', async () => {
@@ -482,7 +489,7 @@ describe('applyInstanceConfigMigration (per-domain idempotency)', () => {
     expect(domain).toBeDefined();
 
     // 该域已落库但 overrides 为空：客户已配置的环境变量还没进库
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain,
       schemaVersion: 1,
       revision: 1,
@@ -502,7 +509,7 @@ describe('applyInstanceConfigMigration (per-domain idempotency)', () => {
 
 describe('applyInstanceConfigMigration (field-level backfill)', () => {
   beforeEach(async () => {
-    await MongoSystemInstanceConfig.deleteMany({});
+    await clearSystemInstanceConfigCollection();
   });
 
   it('backfills beside an encrypted secret without mistaking it for a missing object', async () => {
@@ -512,7 +519,7 @@ describe('applyInstanceConfigMigration (field-level backfill)', () => {
         loginProviders: { github: { secret: 'admin-secret' } }
       }
     });
-    await MongoSystemInstanceConfig.create({ domain: 'auth', revision: 1, overrides: stored });
+    await seedSystemInstanceConfigDocs({ domain: 'auth', revision: 1, overrides: stored });
 
     await applyInstanceConfigMigration({
       overrides: {
@@ -525,11 +532,13 @@ describe('applyInstanceConfigMigration (field-level backfill)', () => {
       },
       logger
     });
-    const after = await MongoSystemInstanceConfig.findOne({ domain: 'auth' }).lean();
-    expect(after?.overrides.loginProviders.github.secret).toEqual(
+    const after = await findOneSystemInstanceConfigDoc({ domain: 'auth' });
+    expect(asRecord(asRecord(asRecord(after?.overrides).loginProviders).github).secret).toEqual(
       stored.loginProviders.github.secret
     );
-    expect(after?.overrides.loginProviders.google.secret).toEqual({ secret: expect.any(String) });
+    expect(asRecord(asRecord(asRecord(after?.overrides).loginProviders).google).secret).toEqual({
+      secret: expect.any(String)
+    });
     expect(decryptDomainSecrets('auth', after?.overrides).loginProviders).toEqual({
       github: { clientId: 'legacy-client', secret: 'admin-secret' },
       google: { secret: 'legacy-google-secret' }
@@ -538,13 +547,13 @@ describe('applyInstanceConfigMigration (field-level backfill)', () => {
       overrides: { auth: { loginProviders: { github: { secret: 'legacy-secret' } } } },
       logger
     });
-    const replayed = await MongoSystemInstanceConfig.findOne({ domain: 'auth' }).lean();
+    const replayed = await findOneSystemInstanceConfigDoc({ domain: 'auth' });
     expect(replayed?.overrides).toEqual(after?.overrides);
     expect(replayed?.revision).toBe(after?.revision);
   });
 
   it('backfills only missing fields into an existing domain and keeps existing values', async () => {
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'site',
       schemaVersion: 1,
       revision: 1,
@@ -566,7 +575,7 @@ describe('applyInstanceConfigMigration (field-level backfill)', () => {
     expect(result.backfilledDomains).toEqual(['site']);
     expect(result.backfilledPaths).toEqual(['site.docUrl']);
 
-    const siteDoc = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
+    const siteDoc = await findOneSystemInstanceConfigDoc({ domain: 'site' });
     expect(siteDoc?.overrides).toEqual({
       name: 'Admin Site',
       favicon: '/admin.ico',
@@ -574,11 +583,11 @@ describe('applyInstanceConfigMigration (field-level backfill)', () => {
     });
     expect(siteDoc?.revision).toBe(2);
     // 回填不抢署名：该域最后仍是管理员保存的
-    expect(siteDoc?.updatedBy?.actor).toBe('admin');
+    expect(asRecord(siteDoc?.updatedBy).actor).toBe('admin');
   });
 
   it('backfills nested missing leaves and treats arrays as atomic values', async () => {
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'auth',
       schemaVersion: 1,
       revision: 1,
@@ -599,19 +608,19 @@ describe('applyInstanceConfigMigration (field-level backfill)', () => {
       logger
     });
 
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'auth' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'auth' });
     // 嵌套对象逐叶子补缺：已有叶子保持原值，缺失叶子补写
-    expect(doc?.overrides.sso).toEqual({
+    expect(asRecord(doc?.overrides).sso).toEqual({
       title: 'Admin SSO',
       autoLogin: true
     });
     // 数组按原子值处理：管理员显式清空后不会被迁移重新填回
-    expect(doc?.overrides.fastLogin).toEqual([]);
-    expect(doc?.overrides.openApiKeyMaxCount).toBe(200);
+    expect(asRecord(doc?.overrides).fastLogin).toEqual([]);
+    expect(asRecord(doc?.overrides).openApiKeyMaxCount).toBe(200);
   });
 
   it('does not touch a domain when nothing is missing (no revision bump)', async () => {
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'site',
       schemaVersion: 1,
       revision: 7,
@@ -628,7 +637,7 @@ describe('applyInstanceConfigMigration (field-level backfill)', () => {
     expect(result.domains).not.toContain('site');
     expect(result.backfilledPaths).toEqual([]);
 
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'site' });
     // 无写入就不递增 revision，避免无意义地打断管理员的乐观锁
     expect(doc?.revision).toBe(7);
     expect(doc?.overrides).toEqual({ name: 'Keep', docUrl: 'https://keep.example.com' });
@@ -636,7 +645,7 @@ describe('applyInstanceConfigMigration (field-level backfill)', () => {
 
   it('backfills conflicting legacy leaves without overwriting administrator values', async () => {
     // 冲突由保存边界约束；迁移补齐旧值并保留管理员的并发配置。
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'performance',
       schemaVersion: 1,
       revision: 1,
@@ -664,13 +673,13 @@ describe('applyInstanceConfigMigration (field-level backfill)', () => {
     expect(result.backfilledPaths).toContain('performance.workflow.maxLoopTimes');
     expect(result.backfillSkippedPaths).toEqual([]);
 
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'performance' }).lean();
-    expect(doc?.overrides.workflow).toEqual({
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'performance' });
+    expect(asRecord(doc?.overrides).workflow).toEqual({
       parallelMaxConcurrency: 100,
       maxRunTimes: 600,
       maxLoopTimes: 20
     });
-    expect((doc?.overrides as any).dataset?.parseMaxProcess).toBe(12);
+    expect(asRecord(asRecord(doc?.overrides).dataset).parseMaxProcess).toBe(12);
     expect(doc?.explicitDefaultPaths).not.toContain('workflow.maxLoopTimes');
     expect(doc?.explicitDefaultPaths).not.toContain('workflow.maxRunTimes');
 
@@ -681,7 +690,7 @@ describe('applyInstanceConfigMigration (field-level backfill)', () => {
   });
 
   it('is idempotent: rerunning after a backfill writes nothing', async () => {
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'site',
       schemaVersion: 1,
       revision: 1,
@@ -694,21 +703,21 @@ describe('applyInstanceConfigMigration (field-level backfill)', () => {
     });
     expect(first.backfilledDomains).toEqual(['site']);
 
-    const afterFirst = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
+    const afterFirst = await findOneSystemInstanceConfigDoc({ domain: 'site' });
     const second = await applyInstanceConfigMigration({
       overrides: { site: { name: 'Env', docUrl: 'https://env.example.com' } },
       logger
     });
 
     expect(second.domains).toEqual([]);
-    const afterSecond = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
+    const afterSecond = await findOneSystemInstanceConfigDoc({ domain: 'site' });
     expect(afterSecond?.revision).toBe(afterFirst?.revision);
     expect(afterSecond?.overrides).toEqual(afterFirst?.overrides);
   });
 
   it('preserves explicit default metadata past 200 entries while retaining conflicting values', async () => {
     const legacyMarkers = Array.from({ length: 205 }, (_, i) => `legacy.marker.${i}`);
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'performance',
       schemaVersion: 1,
       revision: 1,
@@ -728,9 +737,9 @@ describe('applyInstanceConfigMigration (field-level backfill)', () => {
       logger
     });
 
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'performance' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'performance' });
     expect(doc?.explicitDefaultPaths).not.toContain('workflow.maxLoopTimes');
-    expect(doc?.overrides.workflow.maxLoopTimes).toBe(20);
+    expect(asRecord(asRecord(doc?.overrides).workflow).maxLoopTimes).toBe(20);
     expect(doc?.explicitDefaultPaths).toContain('dataset.parseMaxProcess');
     expect(doc?.explicitDefaultPaths).toHaveLength(206);
 
@@ -777,7 +786,7 @@ describe('applyInstanceConfigMigration (field-level backfill)', () => {
     });
     expect(backfill.backfilledDomains).toEqual(['subservice']);
 
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'subservice' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'subservice' });
     expect(doc?.overrides).toMatchObject({
       codeSandbox: { url: 'https://code.example.test' },
       agentSandbox: {
@@ -820,15 +829,25 @@ describe('applyInstanceConfigMigration (field-level backfill)', () => {
 
 describe('upgraded deployment migration end-to-end (process.env -> DB)', () => {
   beforeEach(async () => {
-    await MongoSystemInstanceConfig.deleteMany({});
+    await clearSystemInstanceConfigCollection();
   });
 
   const runFullMigration = () =>
     migrateSystemConfigs({
-      logger,
+      migrationId: '20261116_migrate_system_configs',
+      runId: 'service-test-run',
+      signal: new AbortController().signal,
+      getCheckpoint: async () => undefined,
+      getFailedRecords: async () => [],
+      reportFailedRecords: async () => undefined,
+      saveCheckpoint: async () => undefined,
+      reportProgress: async () => undefined,
       assertActive: async () => undefined,
-      reportProgress: async () => undefined
-    } as any);
+      fail: async (error) => {
+        throw new Error(error.message);
+      },
+      logger
+    });
 
   it('preserves agentSandbox.enabled when upgrading via Helm/Compose env without AGENT_SANDBOX_PROVIDER', async () => {
     vi.stubEnv('AGENT_SANDBOX_PROVIDER', undefined);
@@ -843,7 +862,7 @@ describe('upgraded deployment migration end-to-end (process.env -> DB)', () => {
 
     await runFullMigration();
 
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'subservice' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'subservice' });
     const resolved = resolveDomainEffectiveConfig({
       domain: 'subservice',
       overrides: decryptDomainSecrets('subservice', doc?.overrides)
@@ -870,7 +889,7 @@ describe('upgraded deployment migration end-to-end (process.env -> DB)', () => {
 
     await runFullMigration();
 
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'subservice' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'subservice' });
     const resolved = resolveDomainEffectiveConfig({
       domain: 'subservice',
       overrides: decryptDomainSecrets('subservice', doc?.overrides)
@@ -891,7 +910,7 @@ describe('upgraded deployment migration end-to-end (process.env -> DB)', () => {
 
     await runFullMigration();
 
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'subservice' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'subservice' });
     const resolved = resolveDomainEffectiveConfig({
       domain: 'subservice',
       overrides: decryptDomainSecrets('subservice', doc?.overrides)
@@ -900,7 +919,7 @@ describe('upgraded deployment migration end-to-end (process.env -> DB)', () => {
   });
 
   it('preserves disabled state when existing subservice doc had provider=none', async () => {
-    await MongoSystemInstanceConfig.collection.insertOne({
+    await getCollection().insertOne({
       domain: 'subservice',
       schemaVersion: 1,
       revision: 1,
@@ -911,7 +930,7 @@ describe('upgraded deployment migration end-to-end (process.env -> DB)', () => {
         }
       },
       explicitDefaultPaths: []
-    } as any);
+    });
 
     vi.stubEnv('AGENT_SANDBOX_PROVIDER', undefined);
     vi.stubEnv('AGENT_SANDBOX_OPENSANDBOX_BASEURL', 'http://fgc-opensandbox-server:8090');
@@ -925,7 +944,7 @@ describe('upgraded deployment migration end-to-end (process.env -> DB)', () => {
 
     await runFullMigration();
 
-    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'subservice' }).lean();
+    const doc = await findOneSystemInstanceConfigDoc({ domain: 'subservice' });
     const resolved = resolveDomainEffectiveConfig({
       domain: 'subservice',
       overrides: decryptDomainSecrets('subservice', doc?.overrides)

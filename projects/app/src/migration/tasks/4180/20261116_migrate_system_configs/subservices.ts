@@ -1,10 +1,11 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import {
   agentSandboxProxyEnvKeys,
   readMigrationDomainConfig,
   readMigrationConfigValue
 } from './validation';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import {
   decryptDomainSecrets,
   encryptDomainSecrets
@@ -13,6 +14,7 @@ import { isDeepStrictEqual } from 'node:util';
 import z from 'zod';
 import { isValidServiceBaseUrl } from '@fastgpt/global/common/string/url';
 import { stripDeprecatedOverrides } from './cleanup';
+import { isPlainRecord, toPlainRecord } from '@fastgpt/global/common/system/utils';
 import { NumSchema } from '@fastgpt/global/common/zod';
 
 const logger = getLogger(LogCategories.SYSTEM.UPGRADE);
@@ -37,13 +39,12 @@ export const rehomeSubserviceConnections = async ({
   assertActive: () => Promise<void>;
   legacyEnv?: Record<string, string | undefined>;
 }) => {
+  const instanceConfigRepo = injectRepo(SystemInstanceConfigRepoToken);
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const doc = await MongoSystemInstanceConfig.collection.findOne(
-      {
-        $or: [{ domain: 'subservice' }, { $expr: { $eq: ['$_id', 'subservice'] } }]
-      },
-      { readPreference: 'primary' }
-    );
+    const doc = await instanceConfigRepo.findRawByDomain({
+      domain: 'subservice',
+      includeStringIdFallback: true
+    });
     if (!doc) throw new Error('Subservice instance config is missing');
     // 与统一清理阶段使用同一份废弃声明，单独重试补缺时也不带回旧键。
     const decodedOverrides = decryptDomainSecrets('subservice', doc.overrides ?? {});
@@ -57,7 +58,7 @@ export const rehomeSubserviceConnections = async ({
       }
     })();
     const paths = doc.explicitDefaultPaths ?? [];
-    if (!Array.isArray(paths) || !paths.every((path) => typeof path === 'string')) {
+    if (!Array.isArray(paths) || !paths.every((path): path is string => typeof path === 'string')) {
       throw new Error('Invalid subservice explicit-default metadata');
     }
     const hasCodeValue = (key: string) =>
@@ -96,21 +97,20 @@ export const rehomeSubserviceConnections = async ({
     if (isDeepStrictEqual(target, decodedOverrides)) return { updatedDocuments: 0 };
 
     await assertActive();
-    const result = await MongoSystemInstanceConfig.collection.updateOne(
-      { _id: doc._id, revision: doc.revision },
-      {
-        $set: {
-          overrides: encryptDomainSecrets({
-            domain: 'subservice',
-            data: target,
-            previousStored: doc.overrides
-          }),
-          updatedAt: new Date(),
-          updatedBy: { actor: 'migration' }
-        },
-        $inc: { revision: 1 }
+    const result = await instanceConfigRepo.updateRawByCas({
+      data: {
+        id: doc._id,
+        expectedRevision: doc.revision,
+        matchMissingRevision: doc.revision === undefined,
+        setOverrides: encryptDomainSecrets({
+          domain: 'subservice',
+          data: target,
+          previousStored: doc.overrides
+        }),
+        updatedAt: new Date(),
+        updatedBy: { actor: 'migration' }
       }
-    );
+    });
     if (result.modifiedCount === 1) return { updatedDocuments: 1 };
   }
   throw new Error('Subservice connection migration repeatedly conflicted with config updates');
@@ -118,17 +118,17 @@ export const rehomeSubserviceConnections = async ({
 
 /** 验证迁移叶子已持久化或被管理员明确保存为默认值，不能仅依赖默认快照判断完成。 */
 export const verifyRehomedSubserviceConnections = async () => {
-  const doc = await MongoSystemInstanceConfig.collection.findOne(
-    {
-      $or: [{ domain: 'subservice' }, { $expr: { $eq: ['$_id', 'subservice'] } }]
-    },
-    { readPreference: 'primary' }
-  );
+  const doc = await injectRepo(SystemInstanceConfigRepoToken).findRawByDomain({
+    domain: 'subservice',
+    includeStringIdFallback: true
+  });
   if (!doc) throw new Error('Subservice instance config is missing');
   readMigrationDomainConfig({
     domain: 'subservice',
     overrides: decryptDomainSecrets('subservice', doc.overrides)
   });
+  const storedOverrides = toPlainRecord(doc.overrides);
+  const explicitPaths = Array.isArray(doc.explicitDefaultPaths) ? doc.explicitDefaultPaths : [];
   for (const [group, key] of [
     ['codeSandbox', 'url'],
     ['codeSandbox', 'token'],
@@ -136,8 +136,8 @@ export const verifyRehomedSubserviceConnections = async () => {
     ['mcp', 'enabled']
   ] as const) {
     if (
-      !Object.hasOwn(doc.overrides?.[group] ?? {}, key) &&
-      !doc.explicitDefaultPaths?.includes(`${group}.${key}`)
+      !Object.hasOwn(toPlainRecord(storedOverrides[group]), key) &&
+      !explicitPaths.includes(`${group}.${key}`)
     ) {
       throw new Error('Subservice connection migration is incomplete');
     }
@@ -155,16 +155,14 @@ export const rehomeAgentSandboxProxy = async ({
   assertActive: () => Promise<void>;
   legacyEnv?: Record<string, string | undefined>;
 }) => {
+  const instanceConfigRepo = injectRepo(SystemInstanceConfigRepoToken);
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const doc = await MongoSystemInstanceConfig.collection.findOne(
-      { domain: 'subservice' },
-      { readPreference: 'primary' }
-    );
+    const doc = await instanceConfigRepo.findRawByDomain({ domain: 'subservice' });
     if (!doc) throw new Error('Subservice instance config is missing');
 
-    const overrides = decryptDomainSecrets('subservice', doc.overrides ?? {});
+    const overrides = decryptDomainSecrets('subservice', toPlainRecord(doc.overrides));
     const paths = doc.explicitDefaultPaths ?? [];
-    if (!Array.isArray(paths) || !paths.every((path) => typeof path === 'string')) {
+    if (!Array.isArray(paths) || !paths.every((path): path is string => typeof path === 'string')) {
       throw new Error('Invalid subservice explicit-default metadata');
     }
     try {
@@ -172,15 +170,13 @@ export const rehomeAgentSandboxProxy = async ({
     } catch {
       throw new Error('Invalid existing subservice configuration');
     }
-    const storedProxy = overrides.agentSandbox?.proxy;
-    if (
-      storedProxy !== undefined &&
-      (storedProxy === null || typeof storedProxy !== 'object' || Array.isArray(storedProxy))
-    ) {
+    const agentSandbox = toPlainRecord(overrides.agentSandbox);
+    const storedProxy = agentSandbox.proxy;
+    if (storedProxy !== undefined && !isPlainRecord(storedProxy)) {
       logger.warn('Invalid migrated proxy retained', { path: 'agentSandbox.proxy' });
       return { updatedDocuments: 0 };
     }
-    const previous = overrides.agentSandbox?.proxy ?? {};
+    const previous = toPlainRecord(storedProxy);
     const proxy = Object.fromEntries(
       Object.entries(agentSandboxProxyEnvKeys).map(([key, envKey]) => [
         key,
@@ -191,9 +187,9 @@ export const rehomeAgentSandboxProxy = async ({
             : (legacyEnv[envKey] ?? '')
       ])
     );
-    const target = {
+    const target: Record<string, unknown> = {
       ...overrides,
-      agentSandbox: { ...overrides.agentSandbox, proxy }
+      agentSandbox: { ...agentSandbox, proxy }
     };
 
     // 诊断整域保存约束后保留历史值；告警不携带可能含凭据的源值或 Zod 原始 issue。
@@ -205,21 +201,20 @@ export const rehomeAgentSandboxProxy = async ({
     if (isDeepStrictEqual(target, overrides)) return { updatedDocuments: 0 };
 
     await assertActive();
-    const result = await MongoSystemInstanceConfig.collection.updateOne(
-      { _id: doc._id, revision: doc.revision },
-      {
-        $set: {
-          overrides: encryptDomainSecrets({
-            domain: 'subservice',
-            data: target,
-            previousStored: doc.overrides
-          }),
-          updatedAt: new Date(),
-          updatedBy: { actor: 'migration' }
-        },
-        $inc: { revision: 1 }
+    const result = await instanceConfigRepo.updateRawByCas({
+      data: {
+        id: doc._id,
+        expectedRevision: doc.revision,
+        matchMissingRevision: doc.revision === undefined,
+        setOverrides: encryptDomainSecrets({
+          domain: 'subservice',
+          data: target,
+          previousStored: doc.overrides
+        }),
+        updatedAt: new Date(),
+        updatedBy: { actor: 'migration' }
       }
-    );
+    });
     if (result.modifiedCount === 1) return { updatedDocuments: 1 };
   }
   throw new Error('Agent Sandbox proxy migration repeatedly conflicted with config updates');
@@ -227,10 +222,9 @@ export const rehomeAgentSandboxProxy = async ({
 
 /** 验证三个目标叶子均已落库或显式清空，不能把 Schema 默认值当作迁移已完成。 */
 export const verifyAgentSandboxProxyMigration = async () => {
-  const doc = await MongoSystemInstanceConfig.collection.findOne(
-    { domain: 'subservice' },
-    { readPreference: 'primary' }
-  );
+  const doc = await injectRepo(SystemInstanceConfigRepoToken).findRawByDomain({
+    domain: 'subservice'
+  });
   if (!doc) throw new Error('Subservice instance config is missing');
   try {
     readMigrationDomainConfig({
@@ -240,18 +234,14 @@ export const verifyAgentSandboxProxyMigration = async () => {
   } catch {
     throw new Error('Invalid Agent Sandbox proxy configuration after migration');
   }
-  if (
-    Object.hasOwn(doc.overrides?.agentSandbox ?? {}, 'proxy') &&
-    (doc.overrides.agentSandbox.proxy === null ||
-      typeof doc.overrides.agentSandbox.proxy !== 'object' ||
-      Array.isArray(doc.overrides.agentSandbox.proxy))
-  )
+  const storedOverrides = toPlainRecord(doc.overrides);
+  const storedAgentSandbox = toPlainRecord(storedOverrides.agentSandbox);
+  if (Object.hasOwn(storedAgentSandbox, 'proxy') && !isPlainRecord(storedAgentSandbox.proxy))
     return;
+  const storedProxy = toPlainRecord(storedAgentSandbox.proxy);
+  const explicitPaths = Array.isArray(doc.explicitDefaultPaths) ? doc.explicitDefaultPaths : [];
   for (const key of Object.keys(agentSandboxProxyEnvKeys)) {
-    if (
-      !Object.hasOwn(doc.overrides?.agentSandbox?.proxy ?? {}, key) &&
-      !doc.explicitDefaultPaths?.includes(`agentSandbox.proxy.${key}`)
-    ) {
+    if (!Object.hasOwn(storedProxy, key) && !explicitPaths.includes(`agentSandbox.proxy.${key}`)) {
       throw new Error('Agent Sandbox proxy migration is incomplete');
     }
   }
@@ -264,14 +254,16 @@ const legacyKeys = {
 
 /** 迁移和完成校验共用的读取边界；错误仅报告配置位置，不复制原配置或源值。 */
 const readOvercommitDocument = async () => {
-  const doc = await MongoSystemInstanceConfig.collection.findOne(
-    { domain: 'subservice' },
-    { readPreference: 'primary' }
-  );
+  const doc = await injectRepo(SystemInstanceConfigRepoToken).findRawByDomain({
+    domain: 'subservice'
+  });
   if (!doc) throw new Error('Subservice instance config is missing');
-  const overrides = decryptDomainSecrets('subservice', doc.overrides ?? {});
+  const overrides = decryptDomainSecrets('subservice', toPlainRecord(doc.overrides));
   const explicitPaths = doc.explicitDefaultPaths ?? [];
-  if (!Array.isArray(explicitPaths) || !explicitPaths.every((path) => typeof path === 'string')) {
+  if (
+    !Array.isArray(explicitPaths) ||
+    !explicitPaths.every((path): path is string => typeof path === 'string')
+  ) {
     throw new Error('Invalid subservice explicit-default metadata');
   }
   readMigrationDomainConfig({ domain: 'subservice', overrides });
@@ -291,7 +283,8 @@ export const rehomeSandboxOvercommit = async ({
 }) => {
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const { doc, overrides, explicitPaths } = await readOvercommitDocument();
-    const previous = overrides.agentSandbox?.opensandbox ?? {};
+    const agentSandbox = toPlainRecord(overrides.agentSandbox);
+    const previous = toPlainRecord(agentSandbox.opensandbox);
     const missingKeys = (Object.keys(legacyKeys) as (keyof typeof legacyKeys)[]).filter(
       (key) =>
         !Object.hasOwn(previous, key) && !explicitPaths.has(`agentSandbox.opensandbox.${key}`)
@@ -309,10 +302,10 @@ export const rehomeSandboxOvercommit = async ({
         return [key, value];
       })
     );
-    const target = {
+    const target: Record<string, unknown> = {
       ...overrides,
       agentSandbox: {
-        ...overrides.agentSandbox,
+        ...agentSandbox,
         opensandbox: { ...previous, ...imported }
       }
     };
@@ -323,21 +316,20 @@ export const rehomeSandboxOvercommit = async ({
     }
 
     await assertActive();
-    const result = await MongoSystemInstanceConfig.collection.updateOne(
-      { _id: doc._id, revision: doc.revision },
-      {
-        $set: {
-          overrides: encryptDomainSecrets({
-            domain: 'subservice',
-            data: target,
-            previousStored: doc.overrides
-          }),
-          updatedAt: new Date(),
-          updatedBy: { actor: 'migration' }
-        },
-        $inc: { revision: 1 }
+    const result = await injectRepo(SystemInstanceConfigRepoToken).updateRawByCas({
+      data: {
+        id: doc._id,
+        expectedRevision: doc.revision,
+        matchMissingRevision: doc.revision === undefined,
+        setOverrides: encryptDomainSecrets({
+          domain: 'subservice',
+          data: target,
+          previousStored: doc.overrides
+        }),
+        updatedAt: new Date(),
+        updatedBy: { actor: 'migration' }
       }
-    );
+    });
     if (result.modifiedCount === 1) return { updatedDocuments: 1 };
     // 管理员可能并发保存了其中一个字段；重读后只迁移仍缺失的字段。
   }
@@ -347,7 +339,7 @@ export const rehomeSandboxOvercommit = async ({
 /** 两项均需有持久化依据；Schema 默认值本身不能证明迁移已完成。 */
 export const verifySandboxOvercommitMigration = async () => {
   const { overrides, explicitPaths } = await readOvercommitDocument();
-  const config = overrides.agentSandbox?.opensandbox ?? {};
+  const config = toPlainRecord(toPlainRecord(overrides.agentSandbox).opensandbox);
   for (const key of Object.keys(legacyKeys)) {
     if (!Object.hasOwn(config, key) && !explicitPaths.has(`agentSandbox.opensandbox.${key}`)) {
       throw new Error(`Sandbox overcommit migration is incomplete: ${key}`);

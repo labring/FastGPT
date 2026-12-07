@@ -21,7 +21,8 @@ const node: FlowNodeItemType = {
   inputs: [],
   outputs: []
 };
-const ids = (...keys: string[]) => keys.map((key) => getHandleId(node.nodeId, 'source', key));
+const ids = (...keys: string[]) =>
+  keys.map((key) => getHandleId({ nodeId: node.nodeId, type: 'source', key }));
 
 describe('getFoldedSourceHandleIds', () => {
   it('retains every if/else branch, including legacy branch IDs and the else branch', () => {
@@ -92,7 +93,10 @@ describe('getFoldedSourceHandleIds', () => {
           { ...output, key: 'value', type: FlowNodeOutputTypeEnum.static }
         ]
       })
-    ).toEqual([...ids('right', 'branch'), getHandleId('node', 'source_catch', 'right')]);
+    ).toEqual([
+      ...ids('right', 'branch'),
+      getHandleId({ nodeId: 'node', type: 'source_catch', key: 'right' })
+    ]);
   });
 
   it('keeps the default source handle when the template flag is present', () => {
@@ -102,6 +106,6 @@ describe('getFoldedSourceHandleIds', () => {
         flowNodeType: FlowNodeTypeEnum.textEditor,
         showSourceHandle: true
       } as FlowNodeItemType)
-    ).toEqual([getHandleId(node.nodeId, 'source', 'right')]);
+    ).toEqual([getHandleId({ nodeId: node.nodeId, type: 'source', key: 'right' })]);
   });
 });

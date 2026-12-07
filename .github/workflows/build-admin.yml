@@ -39,7 +39,8 @@ jobs:
             echo "::error::Version must start with v. Current value: ${VERSION}"
             exit 1
           fi
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          RANDOM_SUFFIX="$(openssl rand -hex 4)"
+          echo "version=${VERSION}-${RANDOM_SUFFIX}" >> "$GITHUB_OUTPUT"
 
   build-fastgpt-admin-images:
     needs: validate-version
@@ -79,7 +80,7 @@ jobs:
               exit 1
             fi
             git config --global url."https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
-            git submodule update --init --recursive
+            git submodule update --init --recursive -- pro
           fi
 
       - name: Set up Docker Buildx

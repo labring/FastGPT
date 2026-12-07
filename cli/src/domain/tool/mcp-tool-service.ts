@@ -318,7 +318,9 @@ export function createMcpToolService(): McpToolService {
       }
 
       const validatedUrl =
-        config.url !== undefined ? parseHttpUrl(config.url, 'MCP server URL') : undefined;
+        config.url !== undefined
+          ? parseHttpUrl({ rawUrl: config.url, label: 'MCP server URL' })
+          : undefined;
 
       if (dryRun) {
         return createDryRunResult({
@@ -378,7 +380,7 @@ export function createMcpToolService(): McpToolService {
             'Pass --url explicitly.'
           );
         }
-        parseHttpUrl(targetUrl, 'MCP server URL');
+        parseHttpUrl({ rawUrl: targetUrl, label: 'MCP server URL' });
 
         if (validatedUrl !== undefined && existing.url) {
           assertCredentialTargetUnchanged({
@@ -481,7 +483,9 @@ export function createMcpToolService(): McpToolService {
     run: async ({ client, input, dryRun }) => {
       const appId = trimIfString(input.appId);
       const explicitUrlRaw = trimIfString(input.url);
-      const explicitUrl = explicitUrlRaw ? parseHttpUrl(explicitUrlRaw, 'MCP server URL') : '';
+      const explicitUrl = explicitUrlRaw
+        ? parseHttpUrl({ rawUrl: explicitUrlRaw, label: 'MCP server URL' })
+        : '';
       const toolName = trimIfString(input.toolName);
       const normalizedHeaders = normalizeHeaderSecretInput(input.headerSecret);
 
@@ -536,7 +540,7 @@ export function createMcpToolService(): McpToolService {
           'Pass --url explicitly.'
         );
       }
-      parseHttpUrl(resolvedUrl, 'MCP server URL');
+      parseHttpUrl({ rawUrl: resolvedUrl, label: 'MCP server URL' });
 
       if (appId && explicitUrl) {
         assertCredentialTargetUnchanged({

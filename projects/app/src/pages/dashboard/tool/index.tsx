@@ -61,7 +61,11 @@ const MyTools = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
   const { userInfo } = useUserStore();
   const { feConfigs } = useSystemStore();
   const maxFolderDepth = feConfigs?.limit?.maxFolderDepth ?? DEFAULT_MAX_FOLDER_DEPTH;
-  const canCreateFolder = canCreateSubFolder(parentId, paths, maxFolderDepth);
+  const canCreateFolder = canCreateSubFolder({
+    parentId,
+    pathsOrLength: paths,
+    maxFolderLevel: maxFolderDepth
+  });
   const folderDepthLimitTip = t('common:folder_depth_limit_tip');
   // 与 Agent 列表一致：目录内只看该目录的写权限，避免详情未返回时退回团队创建权限。
   const hasCreatePer = parentId
@@ -84,7 +88,7 @@ const MyTools = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
     onSuccess() {
       loadMyApps();
     },
-    errorToast: 'Error'
+    errorToast: 'common:Error'
   });
   const { runAsync: onDeleFolder } = useRequest(delAppById, {
     onSuccess(data) {
@@ -98,7 +102,7 @@ const MyTools = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
         }
       });
     },
-    errorToast: 'Error'
+    errorToast: 'common:Error'
   });
 
   return (

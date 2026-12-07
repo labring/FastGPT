@@ -1,19 +1,19 @@
+import { toPlainRecord as asRecord } from '@fastgpt/global/common/system/utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import { getSystemInstanceConfigCollection } from '@test/utils/systemInstanceConfigFixture';
 import {
   rehomeSandboxOvercommit,
   verifySandboxOvercommitMigration
 } from '@/migration/tasks/4180/20261116_migrate_system_configs/subservices';
-
-const collection = MongoSystemInstanceConfig.collection;
+const getCollection = () => getSystemInstanceConfigCollection();
 const assertActive = vi.fn().mockResolvedValue(undefined);
 const run = (legacyEnv: Record<string, string | undefined> = {}) =>
   rehomeSandboxOvercommit({ assertActive, legacyEnv });
-const read = () => collection.findOne({ domain: 'subservice' });
+const read = () => getCollection().findOne({ domain: 'subservice' });
 
 beforeEach(async () => {
   assertActive.mockReset().mockResolvedValue(undefined);
-  await collection.insertOne({
+  await getSystemInstanceConfigCollection().insertOne({
     domain: 'subservice',
     revision: 4,
     overrides: {
@@ -56,7 +56,7 @@ describe('rehomeSandboxOvercommit', () => {
   });
 
   it('preserves stored values and explicit defaults without parsing obsolete invalid ENV', async () => {
-    await collection.updateOne(
+    await getCollection().updateOne(
       { domain: 'subservice' },
       {
         $set: {
@@ -71,13 +71,16 @@ describe('rehomeSandboxOvercommit', () => {
         AGENT_SANDBOX_MEMORY_OVERCOMMIT_FACTOR: '9'
       })
     ).toEqual({ updatedDocuments: 0 });
-    expect((await read())?.overrides.agentSandbox.opensandbox.cpuOvercommitFactor).toBe(7);
+    expect(
+      asRecord(asRecord(asRecord((await read())?.overrides).agentSandbox).opensandbox)
+        .cpuOvercommitFactor
+    ).toBe(7);
     await verifySandboxOvercommitMigration();
   });
 
   it('retries a real revision conflict and preserves the administrator value', async () => {
     assertActive.mockImplementationOnce(async () => {
-      await collection.updateOne(
+      await getCollection().updateOne(
         { domain: 'subservice' },
         {
           $set: { 'overrides.agentSandbox.opensandbox.cpuOvercommitFactor': 7 },
@@ -107,7 +110,7 @@ describe('rehomeSandboxOvercommit', () => {
     { AGENT_SANDBOX_CPU_OVERCOMMIT_FACTOR: '2', AGENT_SANDBOX_MEMORY_OVERCOMMIT_FACTOR: 'invalid' }
   ])('retains invalid legacy input while completing the migration: %j', async (env) => {
     await expect(run(env)).resolves.toEqual({ updatedDocuments: 1 });
-    const stored = (await read())?.overrides.agentSandbox.opensandbox;
+    const stored = asRecord(asRecord(asRecord((await read())?.overrides).agentSandbox).opensandbox);
     expect(stored.image).toBe('runtime:test');
     expect(stored.cpuOvercommitFactor).toBe(
       env.AGENT_SANDBOX_CPU_OVERCOMMIT_FACTOR === '2' ? 2 : env.AGENT_SANDBOX_CPU_OVERCOMMIT_FACTOR
@@ -123,23 +126,31 @@ describe('rehomeSandboxOvercommit', () => {
 
   it('stops after bounded retries without overwriting continuously changing configuration', async () => {
     assertActive.mockImplementation(async () => {
-      await collection.updateOne({ domain: 'subservice' }, { $inc: { revision: 1 } });
+      await getCollection().updateOne({ domain: 'subservice' }, { $inc: { revision: 1 } });
     });
     await expect(run()).rejects.toThrow('repeatedly conflicted');
     expect(assertActive).toHaveBeenCalledTimes(5);
-    expect((await read())?.overrides.agentSandbox.opensandbox).toEqual({ image: 'runtime:test' });
+    expect(asRecord(asRecord((await read())?.overrides).agentSandbox).opensandbox).toEqual({
+      image: 'runtime:test'
+    });
   });
 
   it('rejects invalid explicit-default metadata and missing source documents', async () => {
-    await collection.updateOne(
+    await getCollection().updateOne(
       { domain: 'subservice' },
       { $set: { 'overrides.agentSandbox.opensandbox.cpuOvercommitFactor': 0.5 } }
     );
     await run();
-    expect((await read())?.overrides.agentSandbox.opensandbox.cpuOvercommitFactor).toBe(0.5);
-    await collection.updateOne({ domain: 'subservice' }, { $set: { explicitDefaultPaths: [3] } });
+    expect(
+      asRecord(asRecord(asRecord((await read())?.overrides).agentSandbox).opensandbox)
+        .cpuOvercommitFactor
+    ).toBe(0.5);
+    await getCollection().updateOne(
+      { domain: 'subservice' },
+      { $set: { explicitDefaultPaths: [3] } }
+    );
     await expect(run()).rejects.toThrow('explicit-default');
-    await collection.deleteMany({});
+    await getCollection().deleteMany({});
     await expect(run()).rejects.toThrow('Subservice instance config is missing');
   });
 });

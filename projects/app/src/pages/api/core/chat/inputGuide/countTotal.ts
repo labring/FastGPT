@@ -1,7 +1,7 @@
 import type { NextApiResponse } from 'next';
 import { NextAPI } from '@/service/middleware/entry';
 import type { ApiRequestProps } from '@fastgpt/next/type';
-import { MongoChatInputGuide } from '@fastgpt/service/core/chat/inputGuide/schema';
+import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import {
@@ -24,7 +24,7 @@ async function handler(
   await authApp({ req, appId, authToken: true, per: ReadPermissionVal });
 
   return CountChatInputGuideTotalResponseSchema.parse({
-    total: await MongoChatInputGuide.countDocuments({ appId })
+    total: await chatInputGuideService.countTotal({ appId })
   });
 }
 

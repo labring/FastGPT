@@ -34,7 +34,6 @@ type Props = ModuleDispatchProps<{
   [NodeInputKeyEnum.extractKeys]: ContextExtractAgentItemType[];
   [NodeInputKeyEnum.description]: string;
   [NodeInputKeyEnum.aiModelId]?: string;
-  [NodeInputKeyEnum.aiModel]?: string;
 }>;
 type Response = DispatchNodeResultType<{
   [NodeOutputKeyEnum.success]: boolean;
@@ -53,7 +52,7 @@ export async function dispatchContentExtract(props: Props): Promise<Response> {
     runningUserInfo,
     node: { nodeId, name },
     histories,
-    params: { content, history = 6, modelId, model, description, extractKeys }
+    params: { content, history = 6, modelId, description, extractKeys }
   } = props;
 
   if (!content) {
@@ -62,8 +61,7 @@ export async function dispatchContentExtract(props: Props): Promise<Response> {
   const extractModel = await loadWorkflowModelResource({
     appTeamId: runningAppInfo.teamId,
     userInfo: runningUserInfo,
-    modelId,
-    model
+    modelId
   });
   const chatHistories = getHistories(history, histories);
   const memoryKey = getWorkflowNodeMemoryKey({

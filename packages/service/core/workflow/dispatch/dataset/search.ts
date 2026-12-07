@@ -46,7 +46,6 @@ type DatasetSearchProps = ModuleDispatchProps<{
 
   [NodeInputKeyEnum.datasetSearchUsingReRank]: boolean;
   [NodeInputKeyEnum.datasetSearchRerankModelId]?: string;
-  [NodeInputKeyEnum.datasetSearchRerankModel]?: string;
   [NodeInputKeyEnum.datasetSearchRerankWeight]?: number;
   [NodeInputKeyEnum.datasetSearchRerankCandidateNum]?: number;
 
@@ -55,7 +54,6 @@ type DatasetSearchProps = ModuleDispatchProps<{
 
   [NodeInputKeyEnum.datasetSearchUsingExtensionQuery]: boolean;
   [NodeInputKeyEnum.datasetSearchExtensionModelId]?: string;
-  [NodeInputKeyEnum.datasetSearchExtensionModel]?: string;
   [NodeInputKeyEnum.datasetSearchExtensionBg]: string;
 }>;
 export type DatasetSearchResponse = DispatchNodeResultType<{
@@ -103,13 +101,11 @@ export const dispatchDatasetSearch = async (
       embeddingWeight,
       usingReRank,
       rerankModelId,
-      rerankModel,
       rerankWeight,
       rerankCandidateNum,
 
       datasetSearchUsingExtensionQuery,
       datasetSearchExtensionModelId,
-      datasetSearchExtensionModel,
       datasetSearchExtensionBg
     }
   } = props as DatasetSearchProps;
@@ -191,7 +187,6 @@ export const dispatchDatasetSearch = async (
           appTeamId: teamId,
           userInfo,
           modelId: rerankModelId,
-          model: rerankModel,
           type: 'rerank',
           fallbackToDefault: true,
           modelHandle
@@ -202,7 +197,6 @@ export const dispatchDatasetSearch = async (
           appTeamId: teamId,
           userInfo,
           modelId: datasetSearchExtensionModelId,
-          model: datasetSearchExtensionModel,
           fallbackToDefault: true,
           modelHandle
         })

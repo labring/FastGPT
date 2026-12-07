@@ -271,7 +271,7 @@ const Upload = () => {
                     {item.errorMsg ? (
                       <Flex alignItems="center">
                         <MyTag colorSchema={'red'}>{t('common:Error')}</MyTag>
-                        <QuestionTip ml={2} color="red.500" label={t(item.errorMsg as any)} />
+                        <QuestionTip ml={2} color="red.500" label={t(item.errorMsg)} />
                       </Flex>
                     ) : (
                       <>

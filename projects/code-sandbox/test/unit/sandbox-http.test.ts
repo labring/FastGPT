@@ -502,7 +502,13 @@ describe('sandbox HTTP request lifecycle', () => {
       process.env.CHECK_INTERNAL_IP = 'true';
       vi.spyOn(dns, 'resolve4').mockResolvedValue(['93.184.216.34']);
       vi.spyOn(dns, 'resolve6').mockResolvedValue([]);
-      vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: '10.0.0.5', family: 4 }] as never);
+      vi.spyOn(dns, 'lookup').mockImplementation((async (
+        _hostname: string,
+        options?: number | { all?: boolean }
+      ) => {
+        const entry = { address: '10.0.0.5', family: 4 };
+        return typeof options === 'object' && options?.all ? [entry] : entry;
+      }) as typeof dns.lookup);
 
       await expect(
         runSandboxHttpRequest({

@@ -30,7 +30,7 @@ import type skill from './zh-CN/skill.json';
 import type price from './zh-CN/price.json';
 import type { I18N_NAMESPACES } from './constants';
 
-export interface I18nNamespaces {
+export type I18nNamespaces = {
   common: typeof common;
   dataset: typeof dataset;
   app: typeof app;
@@ -60,7 +60,7 @@ export interface I18nNamespaces {
   admin: typeof admin;
   skill: typeof skill;
   price: typeof price;
-}
+};
 
 export type I18nNsType = (keyof I18nNamespaces)[];
 

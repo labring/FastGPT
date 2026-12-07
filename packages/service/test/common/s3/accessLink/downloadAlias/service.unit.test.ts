@@ -61,6 +61,9 @@ const createMockRepo = () => {
   const touchLeases = vi.fn<S3DownloadAliasRepository['touchLeases']>(async () => undefined);
   const disableByAliasId = vi.fn<S3DownloadAliasRepository['disableByAliasId']>(async () => true);
   const deleteByObjects = vi.fn<S3DownloadAliasRepository['deleteByObjects']>(async () => 0);
+  const deleteExpiredBefore = vi.fn<S3DownloadAliasRepository['deleteExpiredBefore']>(
+    async () => 0
+  );
 
   const repo: S3DownloadAliasRepository = {
     findByAliasId,
@@ -68,7 +71,8 @@ const createMockRepo = () => {
     createMany,
     touchLeases,
     disableByAliasId,
-    deleteByObjects
+    deleteByObjects,
+    deleteExpiredBefore
   };
 
   return {
@@ -78,7 +82,8 @@ const createMockRepo = () => {
     createMany,
     touchLeases,
     disableByAliasId,
-    deleteByObjects
+    deleteByObjects,
+    deleteExpiredBefore
   };
 };
 

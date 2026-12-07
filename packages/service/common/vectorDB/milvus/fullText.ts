@@ -18,7 +18,9 @@ export const parseMilvusVersion = (
   return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]) };
 };
 
-export const assertMilvusVersion = async (client: MilvusClient): Promise<void> => {
+export const assertMilvusVersion = async (
+  client: Pick<MilvusClient, 'getVersion'>
+): Promise<void> => {
   let version = '';
   try {
     version = (await client.getVersion()).version;
@@ -91,7 +93,9 @@ export const buildCollectionFilter = (props: {
  * 2. sparse 字段存在,且存在 text -> sparse 的 BM25 function
  * 3. sparse 索引存在且 metric 为 BM25(全文检索依赖该索引)
  */
-export const assertFullTextCapability = async (client: MilvusClient): Promise<void> => {
+export const assertFullTextCapability = async (
+  client: Pick<MilvusClient, 'describeCollection' | 'describeIndex'>
+): Promise<void> => {
   const collectionName = getDatasetVectorTableName();
   const desc = await client.describeCollection({ collection_name: collectionName });
   const fields = desc.schema?.fields ?? [];

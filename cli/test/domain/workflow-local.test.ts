@@ -12,6 +12,7 @@ import {
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
+import { WorkflowPlanSchema } from '@fastgpt/workflow-core/command/type';
 import { checkExecutionConnection } from '@fastgpt/workflow-core/edge/validation';
 import { decompileStoreWorkflow } from '@fastgpt/workflow-core/store/decompile';
 import { createWorkflowTemplateBundle } from '@fastgpt/workflow-core/template/bundle';
@@ -351,7 +352,7 @@ describe('WorkflowLocalService', () => {
       inputSource: changeSetPath,
       output: planPath
     });
-    const plan = JSON.parse(await readFile(planPath, 'utf8')) as { targetChecksum: string };
+    const plan = WorkflowPlanSchema.parse(JSON.parse(await readFile(planPath, 'utf8')));
     expect(planRes.meta?.checksum).toBe(plan.targetChecksum);
 
     // 非 TTY 缺少 --confirm 必须被拦截
@@ -461,14 +462,14 @@ describe('WorkflowLocalService', () => {
           {
             source: 'source',
             target: 'branch',
-            sourceHandle: getHandleId('source', 'source_catch', 'right'),
-            targetHandle: getHandleId('branch', 'target', 'left')
+            sourceHandle: getHandleId({ nodeId: 'source', type: 'source_catch', key: 'right' }),
+            targetHandle: getHandleId({ nodeId: 'branch', type: 'target', key: 'left' })
           },
           {
             source: 'branch',
             target: input.nodeId,
-            sourceHandle: getHandleId('branch', 'source', branchKey),
-            targetHandle: getHandleId(input.nodeId, 'target', 'left')
+            sourceHandle: getHandleId({ nodeId: 'branch', type: 'source', key: branchKey }),
+            targetHandle: getHandleId({ nodeId: input.nodeId, type: 'target', key: 'left' })
           }
         ],
         chatConfig: {},

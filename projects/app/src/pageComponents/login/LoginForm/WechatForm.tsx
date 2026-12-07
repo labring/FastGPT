@@ -24,10 +24,10 @@ import type { LangEnum } from '@fastgpt/global/common/i18n/type';
 
 type LoginSuccessHandler = (res: LoginSuccessResponseType) => void | Promise<void>;
 
-interface Props {
+type Props = {
   loginSuccess: LoginSuccessHandler;
   setPageType: Dispatch<`${LoginPageTypeEnum}`>;
-}
+};
 
 const WechatForm = ({ setPageType, loginSuccess }: Props) => {
   const { t, i18n } = useTranslation();

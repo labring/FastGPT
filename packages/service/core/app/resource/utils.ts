@@ -1,10 +1,10 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import {
+  extractStaticModelId,
   getWorkflowNodeModelInputs,
-  isWorkflowModelExpression,
   isWorkflowModelSlotEnabled,
   isWorkflowSystemModelInput
-} from '@fastgpt/global/common/workflow/model';
-import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+} from '@fastgpt/global/common/workflow/model/parse';
 import {
   AppResourcesSchema,
   type AppChatConfigType,
@@ -30,7 +30,6 @@ import {
   workflowDatasetParamModelSlots,
   workflowSystemModelSlots
 } from '@fastgpt/global/core/workflow/model/constants';
-import { getCachedSystemModelHandle } from '../../ai/model/catalog/cache';
 
 const getValueList = (value: unknown) =>
   Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
@@ -53,6 +52,16 @@ const getEntityId = (value: unknown, specificKey?: string) =>
 
 /** 资源快照统一按 type + id 去重。 */
 export const getAppResourceKey = (resource: AppResource) => `${resource.type}:${resource.id}`;
+
+/** 从应用资源快照读取规范化后的稳定模型 ID。 */
+export const getAppResourceModelIds = (resources: AppResourcesType | undefined): string[] =>
+  Array.isArray(resources)
+    ? resources.flatMap((resource) =>
+        resource?.type === 'model' && typeof resource.id === 'string'
+          ? [normalizeEntityId(resource.id)]
+          : []
+      )
+    : [];
 
 /** 判断资源快照是否声明了指定资源。 */
 export const hasAppResource = ({
@@ -188,7 +197,6 @@ export const extractAppResources = ({
 }): AppResourcesType => {
   const resources: AppResource[] = [];
   const addResource = (resource: AppResource) => resources.push(resource);
-  const systemHandle = getCachedSystemModelHandle();
 
   const addTool = (toolId: unknown) => {
     const resource = normalizeAppToolResource(toolId);
@@ -216,57 +224,21 @@ export const extractAppResources = ({
     });
   };
 
-  /**
-   * 优先提取 canonical `modelId`；当 `modelId` 未设置且存在旧 `model` 标识时，
-   * 通过进程内系统模型目录映射为 `modelId`，保证未迁移草稿与系统工具静态资源能统一按 ID 校验。
-   */
-  const addModelReference = ({
-    modelId,
-    model,
-    type
-  }: {
-    modelId?: unknown;
-    model?: unknown;
-    type: ModelTypeEnum;
-  }) => {
-    const canonicalId = getEntityId(modelId, 'modelId');
+  /** 统一提取 canonical `modelId` 静态资源引用，排除空值与动态表达式 `{{...}}`。 */
+  const addModelReference = (modelId: unknown) => {
+    const canonicalId = extractStaticModelId(modelId);
     if (canonicalId) {
-      // 表达式尚未解析成真实模型 ID，不能固化为静态授权或在保存边界查目录。
-      if (!isWorkflowModelExpression(canonicalId)) {
-        addResource({ type: 'model', id: canonicalId });
-      }
-      return;
+      addResource({ type: 'model', id: normalizeEntityId(canonicalId) });
     }
-    if (modelId !== undefined) return;
-    const legacyModel = getStringValue(model);
-    if (!legacyModel || isWorkflowModelExpression(legacyModel)) return;
-    const resolvedId = systemHandle?.findModelData({ model: legacyModel }, { type })?.modelId;
-    if (resolvedId) {
-      addResource({ type: 'model', id: resolvedId });
-    }
-  };
-
-  const addLLMSelectorReference = (value: unknown) => {
-    const modelId = getEntityId(value, 'modelId');
-    if (!modelId || isWorkflowModelExpression(modelId)) return;
-    const resolvedId =
-      systemHandle?.findModelData({ modelId })?.modelId ??
-      systemHandle?.findModelData({ model: modelId }, { type: ModelTypeEnum.llm })?.modelId ??
-      modelId;
-    addResource({ type: 'model', id: resolvedId });
   };
 
   /** 从知识库搜索配置中提取已开启的模型 ID（rerankModelId / datasetSearchExtensionModelId）。 */
   const addDatasetParamsModels = (params: unknown) => {
     if (!isRecord(params)) return;
     if (!Array.isArray(params.datasets) || params.datasets.length === 0) return;
-    for (const { featureKey, modelIdKey, legacyKey, type } of workflowDatasetParamModelSlots) {
+    for (const { featureKey, modelIdKey } of workflowDatasetParamModelSlots) {
       if (params[featureKey] === true) {
-        addModelReference({
-          modelId: params[modelIdKey],
-          model: params[legacyKey],
-          type
-        });
+        addModelReference(params[modelIdKey]);
       }
     }
   };
@@ -296,18 +268,10 @@ export const extractAppResources = ({
     const inputs = node.inputs ?? [];
     for (const slot of workflowSystemModelSlots) {
       if (!isWorkflowModelSlotEnabled({ node, slot })) continue;
-      const { modelIdInputs, legacyInputs } = getWorkflowNodeModelInputs({ node, slot });
-      const fallbackLegacy =
-        legacyInputs[0] && !nodeInputIsReference(legacyInputs[0])
-          ? legacyInputs[0].value
-          : undefined;
-      (modelIdInputs.length > 0 ? modelIdInputs : legacyInputs).forEach((input) => {
+      const { modelIdInputs } = getWorkflowNodeModelInputs({ node, slot });
+      modelIdInputs.forEach((input) => {
         if (nodeInputIsReference(input)) return;
-        addModelReference({
-          modelId: input.key === slot.modelIdKey ? input.value : undefined,
-          model: input.key === slot.legacyKey ? input.value : fallbackLegacy,
-          type: slot.type
-        });
+        addModelReference(input.value);
       });
     }
 
@@ -317,7 +281,15 @@ export const extractAppResources = ({
         getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.selectLLMModel &&
         !isWorkflowSystemModelInput({ node, input })
       ) {
-        addLLMSelectorReference(input.value ?? input.defaultValue);
+        addModelReference(input.value ?? input.defaultValue);
+      }
+      if (
+        getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.selectDataset &&
+        input.key !== NodeInputKeyEnum.datasetSelectList &&
+        input.key !== NodeInputKeyEnum.datasetParams
+      ) {
+        // 仅提取用户在节点上显式绑定的知识库，不采信插件静态 Schema 默认值。
+        addDataset(input.value);
       }
       if (input.key === NodeInputKeyEnum.skills) {
         addSkills(input.value);
@@ -343,18 +315,10 @@ export const extractAppResources = ({
   });
 
   if (chatConfig?.questionGuide?.open === true) {
-    addModelReference({
-      modelId: chatConfig.questionGuide.modelId,
-      model: chatConfig.questionGuide.model,
-      type: ModelTypeEnum.llm
-    });
+    addModelReference(chatConfig.questionGuide.modelId);
   }
   if (chatConfig?.ttsConfig?.type === 'model') {
-    addModelReference({
-      modelId: chatConfig.ttsConfig.modelId,
-      model: chatConfig.ttsConfig.model,
-      type: ModelTypeEnum.tts
-    });
+    addModelReference(chatConfig.ttsConfig.modelId);
   }
 
   return mergeAppResources(resources);

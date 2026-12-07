@@ -1,6 +1,6 @@
 import TurndownService from 'turndown';
 import { simpleMarkdownText } from '@fastgpt/global/common/string/markdown';
-import { getLogger, LogCategories } from '../../common/logger';
+import { getWorkerLogger } from '../utils/logger';
 import { workerEnv } from '../env';
 import { gfm } from 'joplin-turndown-plugin-gfm';
 import { uploadBase64Image } from '../utils/base64ImageUpload';
@@ -8,7 +8,7 @@ import { type UploadFileHandler } from '../readFile/type';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 
 const MAX_HTML_SIZE = workerEnv.MAX_HTML_TRANSFORM_CHARS;
-const logger = getLogger(LogCategories.INFRA.WORKER);
+const logger = getWorkerLogger();
 const htmlBase64UploadConcurrency = 5;
 
 const htmlBase64SrcRegex = /\bsrc\s*=\s*(["'])data:([^;]+);base64,([A-Za-z0-9+/=]+)\1/gi;
@@ -28,9 +28,9 @@ const processBase64Images = async (
   const matches = Array.from(htmlContent.matchAll(htmlBase64SrcRegex));
   if (matches.length === 0) return htmlContent;
 
-  const replacements = await batchRun(
-    matches,
-    async (match) => {
+  const replacements = await batchRun({
+    arr: matches,
+    fn: async (match) => {
       const [, quote, mime, base64Data] = match;
 
       if (!options.uploadFile) {
@@ -49,8 +49,8 @@ const processBase64Images = async (
         return `src=${quote}${quote}`;
       }
     },
-    htmlBase64UploadConcurrency
-  );
+    batchSize: htmlBase64UploadConcurrency
+  });
 
   let result = '';
   let lastIndex = 0;

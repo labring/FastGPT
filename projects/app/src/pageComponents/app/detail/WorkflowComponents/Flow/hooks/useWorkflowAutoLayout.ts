@@ -13,6 +13,7 @@ import {
   useWorkflowCanvasRendererValue,
   useWorkflowCanvasValue
 } from '../canvas/workflowCanvasContext';
+import { isFlowNodeSnapshot } from '../nodes/render/useWorkflowDocument';
 import { getParentNodeSizeAndPosition } from '../utils/layout';
 import { getHandleIndex } from '../utils/edge';
 import type { DimensionReader } from '../canvas/nodeDimensions';
@@ -167,9 +168,9 @@ export const useWorkflowAutoLayout = () => {
       const workflowNodesById = new Map(
         layoutSnapshot.nodes.map((node) => [node.nodeId, node] as const)
       );
-      const getRuntimeNode = (node?: CanvasNode) => {
+      const getRuntimeNode = (node?: CanvasNode): Node<FlowNodeItemType> | undefined => {
         const data = node ? workflowNodesById.get(node.data.nodeId) : undefined;
-        return node && data ? ({ ...node, data } as unknown as Node<FlowNodeItemType>) : undefined;
+        return node && isFlowNodeSnapshot(data) ? { ...node, data } : undefined;
       };
       const updateNodesPosition = ({
         startNode,

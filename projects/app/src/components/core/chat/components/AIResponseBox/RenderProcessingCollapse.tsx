@@ -89,7 +89,7 @@ const RenderProcessingCollapse = React.memo(function RenderProcessingCollapse({
                     {isProcessing && label && (
                       <Box as="span">
                         {' · '}
-                        {t(label as any)}
+                        {t(label)}
                         {'...'}
                       </Box>
                     )}

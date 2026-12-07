@@ -18,7 +18,9 @@ export const prepareDraftModelForTest = (
     draft.config = {
       ...draft.config,
       quoteMaxToken:
-        draft.config.quoteMaxToken == null || Number.isNaN(draft.config.quoteMaxToken)
+        draft.config.quoteMaxToken === null ||
+        draft.config.quoteMaxToken === undefined ||
+        Number.isNaN(draft.config.quoteMaxToken)
           ? Math.floor(draft.config.maxContext * 0.8)
           : draft.config.quoteMaxToken
     };

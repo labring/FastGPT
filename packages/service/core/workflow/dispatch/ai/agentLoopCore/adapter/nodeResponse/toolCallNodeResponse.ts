@@ -45,11 +45,11 @@ export const createAgentLoopCoreToolCallNodeResponse = ({
   ...pickUsedCacheTokens({ cacheReadTokens, cacheCreationTokens }),
   model: modelName,
   query,
-  historyPreview: getHistoryPreview(
-    GPTMessages2Chats({ messages: completeMessages, reserveTool: false }),
-    10000,
+  historyPreview: getHistoryPreview({
+    completeMessages: GPTMessages2Chats({ messages: completeMessages, reserveTool: false }),
+    size: 10000,
     useVision
-  ),
+  }),
   finishReason,
   llmRequestIds: requestIds,
   firstTokenTime

@@ -1,6 +1,8 @@
 import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
 import { NextAPI } from '@/service/middleware/entry';
-import { type ApiRequestProps } from '@fastgpt/next/type';
+import type { ApiRequestProps } from '@fastgpt/next/type';
+import type { NextApiResponse } from 'next';
+import { getLinkErrorPageUrl, PREVIEW_ERROR_URL_HEADER } from '@/service/common/linkError';
 import { buildSandboxClientQueryFromChatSource } from '@fastgpt/service/core/ai/sandbox/interface/runtime';
 import { getAuthenticatedIdeAgentEndpoint } from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
 import { getSandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
@@ -29,7 +31,10 @@ import {
   SANDBOX_IDE_AGENT_WS_PORT
 } from '@fastgpt/global/core/ai/sandbox/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { resolveSandboxPreviewSession } from '@fastgpt/service/core/ai/sandbox/application/preview';
+import {
+  resolveSandboxPreviewSession,
+  SandboxPreviewSessionInvalidError
+} from '@fastgpt/service/core/ai/sandbox/application/preview';
 
 const SANDBOX_PREVIEW_SESSION_HEADER = 'x-sandbox-preview-session';
 
@@ -52,7 +57,8 @@ const SandboxTicketClaimsSchema = z.object({
  * 校验 WebSocket ticket 或 Preview session，并返回 IDE Agent 的代理连接地址及上游数据面鉴权头。
  */
 async function handler(
-  req: ApiRequestProps<Record<string, never>, SandboxVerifyTicketQuery>
+  req: ApiRequestProps<Record<string, never>, SandboxVerifyTicketQuery>,
+  res?: NextApiResponse
 ): Promise<SandboxVerifyTicketResponse> {
   const secret = authAgentSandboxProxy(req);
 
@@ -70,11 +76,22 @@ async function handler(
         throw new ApiRequestInputParseError(parsedPreviewSession.error, { inputSource: 'header' });
       }
 
-      return {
-        sandboxQuery: await resolveSandboxPreviewSession(parsedPreviewSession.data),
-        ideAgentPort: SANDBOX_IDE_AGENT_HTTP_PORT,
-        forceRefresh
-      };
+      try {
+        return {
+          sandboxQuery: await resolveSandboxPreviewSession(parsedPreviewSession.data),
+          ideAgentPort: SANDBOX_IDE_AGENT_HTTP_PORT,
+          forceRefresh
+        };
+      } catch (error) {
+        // 仅在确认 preview session 无效/过期时附带错误页跳转头，避免将 Redis/沙盒故障误报为链接过期。
+        if (error instanceof SandboxPreviewSessionInvalidError && res) {
+          const errorUrl = getLinkErrorPageUrl(true);
+          if (errorUrl) {
+            res.setHeader(PREVIEW_ERROR_URL_HEADER, errorUrl);
+          }
+        }
+        throw error;
+      }
     }
 
     const { ticket, forceRefresh } = parseApiInput({

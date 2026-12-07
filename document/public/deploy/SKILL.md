@@ -12,10 +12,10 @@ description: FastGPT Docker Compose self-hosting deployment workflow. Use when a
 ## 工作边界
 
 - 优先使用官方脚本：`https://doc.fastgpt.cn/deploy/install.sh`。
-- 默认使用脚本非交互模式：国内镜像源、自动随机密钥、检测到的第一个主 IP、`PostgreSQL + pgvector` 向量库。
+- 默认使用脚本非交互模式：最新稳定版（`main`，即 `v4.18.x`）、国内镜像源、自动随机密钥、`PostgreSQL + pgvector` 向量库，并显式传入用户访问地址与 Sandbox 代理地址。
 - 不要覆盖用户已有的 `docker-compose.yml` 或数据卷，除非用户明确同意。
 - 不要在公开输出里泄露除 `root` 初始登录密码外的服务 Token、数据库密码或应用密钥。
-- 如果宿主机已有反向代理、域名或云厂商防火墙，先完成本机部署验证，再提醒用户开放或映射脚本最终输出的宿主机端口。默认 FastGPT/Sandbox Proxy 为 `3000`/`3006`，MCP 为 `3003`；仅旧版外部 S3 下载链路还需要开放 `9000`。
+- 如果宿主机已有反向代理、域名或云厂商防火墙，先完成本机部署验证，再提醒用户开放或映射脚本最终输出及实际 Compose 服务映射的宿主机端口。默认 FastGPT / Sandbox Proxy 为 `3000` / `3006`；选择 `v4.16` 等包含 `fastgpt-mcp-server` 服务的模板时按 Compose 映射一并列出 MCP 端口（默认 `3003`）；仅外部直连 S3（如 `short-redirect` 模式）时还需要开放 `9000`。
 
 ## 部署流程
 
@@ -46,23 +46,30 @@ description: FastGPT Docker Compose self-hosting deployment workflow. Use when a
 
    ```bash
    curl -fsSL https://doc.fastgpt.cn/deploy/install.sh -o install.sh
-   FASTGPT_NON_INTERACTIVE=true bash install.sh
+   FASTGPT_NON_INTERACTIVE=true \
+   FASTGPT_FE_DOMAIN=https://fastgpt.example.com \
+   FASTGPT_SANDBOX_PROXY_URL=wss://sandbox-proxy.example.com \
+   FASTGPT_SANDBOX_PREVIEW_PROXY_URL=https://sandbox-proxy.example.com \
+   bash install.sh
    ```
 
-   非交互模式会默认选择最新稳定版本、国内镜像源、`PostgreSQL + pgvector`、自动随机密钥，并把 MCP 地址设置为检测到的第一个主 IP。还必须提供用户访问地址 `FASTGPT_FE_DOMAIN`；启用 Agent/Skill Sandbox 时，再提供 `FASTGPT_SANDBOX_PROXY_URL` 和 `FASTGPT_SANDBOX_PREVIEW_PROXY_URL`。当前版本的默认 `short-proxy` 下载模式不需要配置外部 S3 地址。
+   非交互模式会默认选择最新稳定版本（`main`，`v4.18.x`）、国内镜像源、`PostgreSQL + pgvector`、自动随机密钥。必须提供用户访问地址 `FASTGPT_FE_DOMAIN`；启用 Agent/Skill Sandbox 的版本（默认开启）还必须提供 `FASTGPT_SANDBOX_PROXY_URL`（`ws://` 或 `wss://`）和 `FASTGPT_SANDBOX_PREVIEW_PROXY_URL`（`http://` 或 `https://`）。当前版本的默认 `short-proxy` 下载模式不需要配置外部 S3 地址。
 
-   如果用户明确给了 MCP 公网域名或固定 IP，用环境变量覆盖 endpoint：
+   如果是无域名、IP 直连测试环境，可将上述地址替换为服务器实际 IP（不要用 `localhost`/`127.0.0.1`）：
 
    ```bash
    FASTGPT_NON_INTERACTIVE=true \
-   FASTGPT_MCP_ENDPOINT=https://mcp.example.com:3003 \
+   FASTGPT_FE_DOMAIN=http://<服务器IP>:3000 \
+   FASTGPT_SANDBOX_PROXY_URL=ws://<服务器IP>:3006 \
+   FASTGPT_SANDBOX_PREVIEW_PROXY_URL=http://<服务器IP>:3006 \
    bash install.sh
    ```
 
    `FASTGPT_S3_ENDPOINT` 仅用于仍包含 `STORAGE_EXTERNAL_ENDPOINT` 的本地旧版 Compose。
 
    可选覆盖项：
-   - `FASTGPT_DEPLOY_VERSION`：部署版本，`main`（v4.17）或 `v4.16`。
+   - `FASTGPT_DEPLOY_BASE_URL`：自定义下载源（站点根地址或 `/deploy` 路径），默认 `https://doc.fastgpt.cn/deploy`。
+   - `FASTGPT_DEPLOY_VERSION`：部署版本，`main`（v4.18.x）、`v4.17` 或 `v4.16`。
    - `FASTGPT_REGION`：镜像源，`cn` 或 `global`。
    - `FASTGPT_VECTOR`：向量库，`pg`、`milvus`、`zilliz`、`oceanbase` 或 `seekdb`。
    - `FASTGPT_AUTO_GENERATE_CREDENTIALS`：是否自动随机密钥，默认 `true`。
@@ -74,13 +81,15 @@ description: FastGPT Docker Compose self-hosting deployment workflow. Use when a
 
    记录脚本最终输出中的 `root` 登录密码和提示的访问地址。
 
-4. 启动服务：
+4. 预拉取镜像并启动服务：
 
    ```bash
+   # 预拉取所有服务及沙盒运行时镜像
+   docker compose --profile prepull pull
+
+   # 启动服务
    docker compose up -d
    ```
-
-   如果脚本提示需要先预热 OpenSandbox 镜像，先执行脚本输出的 `docker compose --profile prepull pull ...` 命令，再启动服务。
 
 5. 监听运行状态：
 
@@ -101,10 +110,11 @@ description: FastGPT Docker Compose self-hosting deployment workflow. Use when a
 6. 验证访问：
 
    ```bash
-   curl -I http://localhost:3000
+   curl -fsS http://localhost:3000/api/common/system/getInitData
+   curl -I http://localhost:3000/login
    ```
 
-   如果用户设置了 `FASTGPT_PORT`，将命令中的 `3000` 替换为脚本输出的 FastGPT 宿主机端口；如果用户提供了公网 IP 或域名，也验证对应地址。浏览器访问地址应以 `FASTGPT_FE_DOMAIN` 为准。
+   确认 `getInitData` 返回 `"code":200` 且登录页返回 HTTP 200。如果用户设置了 `FASTGPT_PORT`，将命令中的 `3000` 替换为脚本输出的 FastGPT 宿主机端口；如果用户提供了公网 IP 或域名，也验证对应地址。浏览器访问地址应以 `FASTGPT_FE_DOMAIN` 为准。
 
 ## 常见问题处理
 
@@ -123,7 +133,7 @@ description: FastGPT Docker Compose self-hosting deployment workflow. Use when a
 - FastGPT 访问地址：脚本中设置的 `FASTGPT_FE_DOMAIN`。
 - 登录账号：`root`。
 - 登录密码：以脚本最终输出为准。支持账号激活的新版本初始密码为 `123456`，首次登录会强制要求修改密码（请提示用户提前准备新密码）；旧版本则为脚本输出的随机密码或 `docker-compose.yml` 中的 `DEFAULT_ROOT_PSW`。
-- 已开放或需要开放的宿主机端口：以脚本最终输出的 FastGPT/Sandbox Proxy 映射为准（默认 `3000`、`3006`），MCP 为 `3003`；仅旧版外部 S3 下载链路还需要 `9000`。
-- 下一步动作：登录后到 `管理员-模型提供商` 配置语言模型和索引模型；如需使用系统插件，到插件市场安装；如需公网 HTTPS，配置域名和反向代理。
+- 已开放或需要开放的宿主机端口：以脚本最终输出及实际 Compose 服务映射为准（默认 FastGPT `3000`、Sandbox Proxy `3006`）；若当前 Compose 包含 `fastgpt-mcp-server`（如 `v4.16`），一并列出其宿主机端口（默认 `3003`）；仅外部直连 S3（如 `short-redirect` 模式）时还需要 `9000`。
+- 下一步动作：登录后到 `管理员 → 系统资源 → 系统模型` 配置语言模型和索引模型；如需使用系统插件，到插件市场安装；如需公网 HTTPS，配置域名和反向代理。
 
 如果未完全成功，返回当前卡住的容器、关键日志、已尝试的修复动作和下一步需要用户确认的事项。

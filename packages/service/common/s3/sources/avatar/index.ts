@@ -1,8 +1,15 @@
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import type { ClientSession } from 'mongoose';
-import { getFileS3Key } from '../../utils';
-import { MongoS3TTL } from '../../models/ttl';
+import type { DbSession } from '@fastgpt/dal/db/types';
+import {
+  getFileS3Key,
+  isS3ObjectKey,
+  removeS3TTL,
+  resolveS3TtlTx,
+  scheduleS3Deletion
+} from '../../utils';
 import { S3PublicBucket } from '../../buckets/public';
+import { S3_OBJECT_DELETE_DELAY_MS } from '../../config/constants';
 import { avatarAllowedExtensions, createUploadConstraints } from '../../utils/uploadConstraints';
 
 /** 站点图片源对象已不存在，调用方应提示重新上传。 */
@@ -13,16 +20,22 @@ export class SiteAvatarReferenceUnavailableError extends Error {
   }
 }
 
-/** 站点图片失去引用后的回收宽限期：留出撤销/改回以及旧异步清理完成的时间。 */
-export const SITE_AVATAR_DELETE_DELAY_MS = 24 * 60 * 60 * 1000;
-
-class S3AvatarSource extends S3PublicBucket {
+export class S3AvatarSource extends S3PublicBucket {
   constructor() {
     super();
   }
 
   get prefix(): string {
     return imageBaseUrl;
+  }
+
+  /**
+   * 提取本服务 S3 托管头像的对象 key；内置静态图标、外部 URL 或历史 Mongo 图片返回 null。
+   */
+  extractManagedKey(avatar?: string | null): string | null {
+    if (!avatar || !avatar.startsWith(this.prefix)) return null;
+    const key = avatar.slice(this.prefix.length);
+    return isS3ObjectKey(key, 'avatar') ? key : null;
   }
 
   async createUploadAvatarURL({
@@ -55,8 +68,13 @@ class S3AvatarSource extends S3PublicBucket {
   }
 
   async removeAvatarTTL(avatar: string, session?: ClientSession): Promise<void> {
-    const key = avatar.slice(this.prefix.length);
-    await MongoS3TTL.deleteOne({ minioKey: key, bucketName: this.bucketName }, session);
+    const key = this.extractManagedKey(avatar);
+    if (!key) return;
+    await removeS3TTL({
+      key,
+      bucketName: 'public',
+      session
+    });
   }
 
   /**
@@ -66,19 +84,23 @@ class S3AvatarSource extends S3PublicBucket {
    */
   async scheduleAvatarDeletion({
     avatar,
-    delayMs = SITE_AVATAR_DELETE_DELAY_MS,
-    session
+    delayMs = S3_OBJECT_DELETE_DELAY_MS,
+    session,
+    tx
   }: {
     avatar: string;
     delayMs?: number;
     session?: ClientSession;
+    tx?: DbSession;
   }): Promise<void> {
-    const key = avatar.slice(this.prefix.length);
-    await MongoS3TTL.updateOne(
-      { minioKey: key, bucketName: this.bucketName },
-      { $max: { expiredTime: new Date(Date.now() + delayMs) } },
-      { upsert: true, session }
-    );
+    const key = this.extractManagedKey(avatar);
+    if (!key) return;
+    await scheduleS3Deletion({
+      key,
+      bucketName: 'public',
+      delayMs,
+      tx: resolveS3TtlTx({ session, tx })
+    });
   }
 
   /**
@@ -89,8 +111,8 @@ class S3AvatarSource extends S3PublicBucket {
    * 生命周期同步会移除 TTL；保存失败时由 TTL 自动回收。
    */
   async copyForSiteReference({ avatar }: { avatar: string }): Promise<string> {
-    const from = avatar.slice(this.prefix.length);
-    if (!(await this.isObjectExists(from))) {
+    const from = this.extractManagedKey(avatar);
+    if (!from || !(await this.isObjectExists(from))) {
       throw new SiteAvatarReferenceUnavailableError(avatar);
     }
 
@@ -110,16 +132,22 @@ class S3AvatarSource extends S3PublicBucket {
     return this.prefix.concat(fileKey);
   }
 
+  /**
+   * 标记头像在宽限期后由 S3 TTL 生命周期任务异步删除，不直接调用 S3 物理删除。
+   * 传入 session 时 TTL 写入与业务变更同事务提交/回滚，避免事务回滚后旧头像被提前删除。
+   */
   async deleteAvatar(avatar: string, session?: ClientSession): Promise<void> {
-    const key = avatar.slice(this.prefix.length);
-    await MongoS3TTL.deleteOne({ minioKey: key, bucketName: this.bucketName }, session);
-    await this.removeObject(key);
+    await this.scheduleAvatarDeletion({
+      avatar,
+      delayMs: S3_OBJECT_DELETE_DELAY_MS,
+      session
+    });
   }
 
   /**
-   * 更新头像的文件生命周期：新图取消临时 TTL，旧图在替换后删除。
+   * 更新头像的文件生命周期：新图取消临时 TTL，旧图在替换后预约延迟删除（`deleteAvatar`）。
    * undefined/空字符串沿用原调用约定，表示本次不更新；null 明确表示清空头像。
-   * session 只覆盖 Mongo TTL 记录，S3 对象删除不属于 Mongo 事务。
+   * 两步均为纯数据库 TTL 写入，不执行 S3 网络 I/O，随同一 session 原子提交或回滚。
    */
   async refreshAvatar(newAvatar?: string | null, oldAvatar?: string, session?: ClientSession) {
     if (newAvatar === undefined || newAvatar === '' || newAvatar === oldAvatar) return;
@@ -129,25 +157,27 @@ class S3AvatarSource extends S3PublicBucket {
     }
 
     if (oldAvatar) {
-      // delete the old avatar
-      // 1. delete the TTL record if it exists
-      // 2. delete the avatar in S3
       await this.deleteAvatar(oldAvatar, session);
     }
   }
 
+  /**
+   * 同桶拷贝托管头像。
+   * 默认写入 24h 临时 TTL，需在数据库事务内调用 `refreshAvatar` / `removeAvatarTTL` 转正。
+   */
   async copyAvatar({
     key,
     teamId,
     filename,
-    temporary = false
+    temporary = true
   }: {
     key: string;
     teamId: string;
     filename: string;
-    temporary: boolean;
+    temporary?: boolean;
   }) {
-    const from = key.slice(this.prefix.length);
+    const from = this.extractManagedKey(key);
+    if (!from) return key;
     const to = getFileS3Key.avatar({ teamId, filename }).fileKey;
     await this.copy({ from, to, options: { temporary } });
     return this.prefix.concat(to);

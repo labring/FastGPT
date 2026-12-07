@@ -1,18 +1,24 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const resourceMock = vi.hoisted(() => ({
-  getSystemCpuInfo: vi.fn()
+  getSystemCpuInfo: vi.fn(),
+  getSystemMemoryInfo: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/common/system/resource', () => ({
-  getSystemCpuInfo: resourceMock.getSystemCpuInfo
+  getSystemCpuInfo: resourceMock.getSystemCpuInfo,
+  getSystemMemoryInfo: resourceMock.getSystemMemoryInfo
 }));
 
-import { getTokenWorkerCount } from '@fastgpt/service/worker/tokenWorkerConfig';
+import {
+  getTokenWorkerCount,
+  getTokenWorkerResourceLimits
+} from '@fastgpt/service/worker/tokenWorkerConfig';
 
 describe('token worker config', () => {
   beforeEach(() => {
     resourceMock.getSystemCpuInfo.mockReset();
+    resourceMock.getSystemMemoryInfo.mockReset();
   });
 
   it('should cap token workers at 4 even when more CPU is available', () => {
@@ -40,5 +46,28 @@ describe('token worker config', () => {
     });
 
     expect(getTokenWorkerCount()).toBe(1);
+  });
+
+  it('should cap token worker heap at 1024 MB and clamp to half memory on small containers', () => {
+    const GIB = 1024 * 1024 * 1024;
+    resourceMock.getSystemMemoryInfo.mockReturnValueOnce({
+      totalMemoryBytes: 16 * GIB,
+      constrainedMemoryBytes: 8 * GIB,
+      availableMemoryBytes: 6 * GIB
+    });
+    expect(getTokenWorkerResourceLimits()).toEqual({
+      maxOldGenerationSizeMb: 1024,
+      maxYoungGenerationSizeMb: 48
+    });
+
+    resourceMock.getSystemMemoryInfo.mockReturnValueOnce({
+      totalMemoryBytes: 16 * GIB,
+      constrainedMemoryBytes: GIB,
+      availableMemoryBytes: GIB
+    });
+    expect(getTokenWorkerResourceLimits()).toEqual({
+      maxOldGenerationSizeMb: 512,
+      maxYoungGenerationSizeMb: 48
+    });
   });
 });

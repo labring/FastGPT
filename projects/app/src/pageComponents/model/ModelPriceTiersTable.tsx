@@ -1,5 +1,9 @@
 import { Box, Button, Flex, Input, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
-import type { AIModelDocumentDataType } from '@fastgpt/global/core/ai/model/schema';
+import type {
+  AIModelDocumentDataType,
+  ModelPriceTierType
+} from '@fastgpt/global/core/ai/model/schema';
+import type { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { MAX_MODEL_PRICE_TIERS, roundModelPrice } from '@fastgpt/global/core/ai/model/pricing';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React, { useCallback, useState } from 'react';
@@ -81,6 +85,26 @@ const getOptionalNumber = (value: unknown) => {
   return undefined;
 };
 
+type PriceTierDraft = Partial<ModelPriceTierType>;
+type PriceTiersForm = Omit<
+  Extract<AIModelDocumentDataType, { type: ModelTypeEnum.llm }>,
+  'pricing'
+> & {
+  pricing?: {
+    tiers?: PriceTierDraft[];
+  };
+};
+
+const isPriceTiersControl = (
+  control: Control<AIModelDocumentDataType>
+): control is Control<AIModelDocumentDataType> & Control<PriceTiersForm> =>
+  typeof control === 'object' && control !== null && '_updateFieldArray' in control;
+
+const isPriceTiersSetValue = (
+  setValue: UseFormSetValue<AIModelDocumentDataType>
+): setValue is UseFormSetValue<AIModelDocumentDataType> & UseFormSetValue<PriceTiersForm> =>
+  typeof setValue === 'function';
+
 /** 管理模型计费梯度的动态空行、范围校验和清空行为。 */
 const ModelPriceTiersTable = React.memo(function ModelPriceTiersTable({
   control,
@@ -101,11 +125,17 @@ const ModelPriceTiersTable = React.memo(function ModelPriceTiersTable({
     cacheCreationPrice: t('common:model.cache_creation_price')
   };
   const [invalidMaxInputMap, setInvalidMaxInputMap] = useState<Record<number, boolean>>({});
+  const priceTiersControl: Control<PriceTiersForm> | undefined = isPriceTiersControl(control)
+    ? control
+    : undefined;
   const {
     fields: priceTierFields,
     append: appendPriceTier,
     remove: removePriceTier
-  } = useFieldArray({ control, name: 'pricing.tiers' as never });
+  } = useFieldArray<PriceTiersForm, 'pricing.tiers'>({
+    control: priceTiersControl,
+    name: 'pricing.tiers'
+  });
   const watchedPriceTiers = useWatch({ control, name: 'pricing.tiers' });
 
   const ensureNextEmptyPriceTier = useCallback(
@@ -116,7 +146,7 @@ const ModelPriceTiersTable = React.memo(function ModelPriceTiersTable({
       const tiers = getValues('pricing.tiers') ?? [];
       if (index !== tiers.length - 1 || tiers.length >= MAX_MODEL_PRICE_TIERS) return;
 
-      appendPriceTier(emptyPriceTier as never);
+      appendPriceTier(emptyPriceTier);
       if (!inputEl) return;
 
       const selectionStart = inputEl.selectionStart;
@@ -134,12 +164,14 @@ const ModelPriceTiersTable = React.memo(function ModelPriceTiersTable({
   const clearPriceTier = useCallback(
     (index: number) => {
       if (priceTierFields.length === 1) {
-        setValue(`pricing.tiers.${index}.maxInputTokensK` as never, undefined as never, {
-          shouldDirty: true
-        });
-        priceFields.forEach((key) => {
-          setValue(`pricing.tiers.${index}.${key}`, undefined as never, { shouldDirty: true });
-        });
+        if (isPriceTiersSetValue(setValue)) {
+          setValue(`pricing.tiers.${index}.maxInputTokensK`, undefined, {
+            shouldDirty: true
+          });
+          priceFields.forEach((key) => {
+            setValue(`pricing.tiers.${index}.${key}`, undefined, { shouldDirty: true });
+          });
+        }
         return;
       }
       removePriceTier(index);

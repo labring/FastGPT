@@ -13,12 +13,12 @@ import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   getMongoServerTime,
   isMongoIndexScanStage,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TimerLockRepoToken } from '@fastgpt/dal/db/repos/timerLock/repo';
 import { DEFAULT_TIMER_LOCK_DELETE_BATCH_LIMIT } from '@fastgpt/dal/db/repos/timerLock/repo.type';
@@ -932,30 +932,28 @@ describe('TimerLockRepository MongoDB indexes, query plans, bounded cleanup & hy
   });
 
   it('routes TimerLockRepoToken through companion fallbackMongo in hybrid mode and rejects oceanbase tx', async () => {
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [timerLockMongoCollection],
-      oceanBaseTransactionRunner: async ({ execute }) => execute({ mockOceanBaseTx: true })
-    });
-    try {
-      const repo = injectRepo(TimerLockRepoToken);
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(TimerLockRepoToken);
 
-      const acquired = await runInTransaction(
-        (tx) =>
-          repo.tryAcquire({
-            data: {
-              timerId: 'hybrid-mongo-tx-lock',
-              ttlMs: 60_000
-            },
-            tx
-          }),
-        { dialect: 'mongo' }
-      );
-      expect(acquired?.timerId).toBe('hybrid-mongo-tx-lock');
-      expect(await repo.findByTimerId({ timerId: 'hybrid-mongo-tx-lock' })).toEqual(acquired);
+        const acquired = await runInTransaction(
+          (tx) =>
+            repo.tryAcquire({
+              data: {
+                timerId: 'hybrid-mongo-tx-lock',
+                ttlMs: 60_000
+              },
+              tx
+            }),
+          { dialect: 'mongo' }
+        );
+        expect(getOceanBaseTxCalls()).toBe(0);
+        expect(acquired?.timerId).toBe('hybrid-mongo-tx-lock');
+        expect(await repo.findByTimerId({ timerId: 'hybrid-mongo-tx-lock' })).toEqual(acquired);
 
-      // 混合模式下默认主事务为 oceanbase，传入 Mongo-only 仓储必须 fail-closed 报错
-      await expect(
-        runInTransaction((tx) =>
+        // 混合模式下默认主事务为 oceanbase，传入 Mongo-only 仓储必须 fail-closed 报错
+        await assertRejectsOceanBaseTx((tx) =>
           repo.tryAcquire({
             data: {
               timerId: 'hybrid-ob-tx-mismatch',
@@ -963,10 +961,8 @@ describe('TimerLockRepository MongoDB indexes, query plans, bounded cleanup & hy
             },
             tx
           })
-        )
-      ).rejects.toThrow(DbConfigurationError);
-    } finally {
-      await harness.close();
-    }
+        );
+      }
+    });
   });
 });

@@ -1,7 +1,7 @@
 import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import { MongoDatasetData } from '../data/schema';
 import { formatDatasetDataTextValue } from '../data/controller';
-import { getCachedDatasetSynonymConfig, getDatasetSynonymMatcher } from './entity';
+import { getCachedDatasetSynonymConfig, getDatasetSynonymMatcher } from './service';
 import { normalizeSynonymTerm, type DatasetSynonymMatcher } from './utils';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { serviceEnv } from '../../../env';

@@ -175,8 +175,13 @@ const ChatInput = ({
     showSelectAudio ||
     showSelectCustomFileExtension;
   const isFileTypeAllowed = useCallback(
-    (file: File) => isChatFileAllowedBySelectConfig({ file, fileSelectConfig }),
-    [fileSelectConfig]
+    (file: File) =>
+      isChatFileAllowedBySelectConfig({
+        file,
+        fileSelectConfig,
+        sourceType: sourceTarget.sourceType
+      }),
+    [fileSelectConfig, sourceTarget.sourceType]
   );
   const canUseInputGuide =
     enableInputGuide &&

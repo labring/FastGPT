@@ -100,7 +100,11 @@ export const refreshModelHandle = async () => {
     modelRefresh ??= refresh().finally(() => {
       modelRefresh = undefined;
     });
-    await withTimeout(modelRefresh, 5000, 'Model catalog refresh timed out');
+    await withTimeout({
+      promise: modelRefresh,
+      timeoutMs: 5000,
+      timeoutMessage: 'Model catalog refresh timed out'
+    });
   } catch (error) {
     const handle = getCachedSystemModelHandle();
     if (!handle) throw error;

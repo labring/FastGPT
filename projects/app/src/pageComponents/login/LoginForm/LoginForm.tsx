@@ -43,15 +43,15 @@ import { AccountVerificationPanel } from '@/components/support/user/safe/Account
 
 type LoginSuccessHandler = (res: LoginSuccessResponseType) => void | Promise<void>;
 
-interface Props {
+type Props = {
   setPageType: Dispatch<`${LoginPageTypeEnum}`>;
   loginSuccess: LoginSuccessHandler;
-}
+};
 
-interface LoginFormType {
+type LoginFormType = {
   username: string;
   password: string;
-}
+};
 
 const LoginVerificationModal = ({
   children,

@@ -22,10 +22,10 @@ describe('password account API', () => {
 
     await createPasswordVerification(body);
 
-    expect(POST).toHaveBeenCalledWith(
-      '/proApi/support/user/account/password/verification/create',
-      body
-    );
+    expect(POST).toHaveBeenCalledWith({
+      url: '/proApi/support/user/account/password/verification/create',
+      data: body
+    });
   });
 
   it('starts the password-change verification flow', async () => {
@@ -33,7 +33,10 @@ describe('password account API', () => {
 
     await authorizePasswordChange(body);
 
-    expect(POST).toHaveBeenCalledWith('/proApi/support/user/account/password/authorization', body);
+    expect(POST).toHaveBeenCalledWith({
+      url: '/proApi/support/user/account/password/authorization',
+      data: body
+    });
   });
 
   it('hashes the raw password before submitting the short-lived token', async () => {
@@ -42,9 +45,12 @@ describe('password account API', () => {
       passwordChangeSession: 'password-change-session'
     });
 
-    expect(POST).toHaveBeenCalledWith('/support/user/account/password/update', {
-      newPsw: hashStr('Strong-password-123'),
-      passwordChangeSession: 'password-change-session'
+    expect(POST).toHaveBeenCalledWith({
+      url: '/support/user/account/password/update',
+      data: {
+        newPsw: hashStr('Strong-password-123'),
+        passwordChangeSession: 'password-change-session'
+      }
     });
   });
 
@@ -54,17 +60,23 @@ describe('password account API', () => {
       newPassword: 'Strong-password-123'
     });
 
-    expect(POST).toHaveBeenCalledWith('/support/user/account/password/updateRoot', {
-      oldPsw: hashStr('Old-password-123'),
-      newPsw: hashStr('Strong-password-123')
+    expect(POST).toHaveBeenCalledWith({
+      url: '/support/user/account/password/updateRoot',
+      data: {
+        oldPsw: hashStr('Old-password-123'),
+        newPsw: hashStr('Strong-password-123')
+      }
     });
   });
 
   it('omits oldPsw when setting the first root password in open-source', async () => {
     await updateRootPassword({ newPassword: 'Strong-password-123' });
 
-    expect(POST).toHaveBeenCalledWith('/support/user/account/password/updateRoot', {
-      newPsw: hashStr('Strong-password-123')
+    expect(POST).toHaveBeenCalledWith({
+      url: '/support/user/account/password/updateRoot',
+      data: {
+        newPsw: hashStr('Strong-password-123')
+      }
     });
   });
 });

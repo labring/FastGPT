@@ -1,6 +1,6 @@
 import { availableParallelism } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
-import { WorkerNameEnum } from '@fastgpt/service/worker/utils';
+import { getWorkerResourceLimits, WorkerNameEnum } from '@fastgpt/service/worker/utils';
 
 const { mockRun, mockGetWorkerController } = vi.hoisted(() => ({
   mockRun: vi.fn(),
@@ -37,7 +37,10 @@ describe('worker/function production text2Chunks', () => {
 
     const poolConfig = mockGetWorkerController.mock.calls[0][0];
     expect(poolConfig.name).toBe(WorkerNameEnum.text2Chunks);
-    expect(poolConfig.maxReservedThreads).toBe(Math.min(availableParallelism(), 5));
+    expect(poolConfig.maxReservedThreads).toBe(Math.min(availableParallelism(), 8));
+    expect(poolConfig.resourceLimits()).toEqual(
+      getWorkerResourceLimits({ maxOldGenerationSizeMbCap: 1024 })
+    );
     expect(poolConfig.taskTimeoutMs).toBe(5 * 60 * 1000);
     expect(poolConfig.maxTasksPerWorker).toBe(100);
     expect(poolConfig.resourcePolicy.queueTimeoutMs).toBe(30 * 60 * 1000);

@@ -4,7 +4,10 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getNiceTickValues } from 'recharts-scale';
-import { computeYAxisWidth } from '../../../../components/common/charts/yAxisWidth';
+import {
+  computeYAxisWidth,
+  createLatencyYAxisFormatter
+} from '../../../../components/common/charts/yAxisWidth';
 
 const reactGlobals = globalThis as typeof globalThis & {
   IS_REACT_ACT_ENVIRONMENT?: boolean;
@@ -158,6 +161,54 @@ describe('computeYAxisWidth', () => {
     });
     expect(seenLatencyTicks).toEqual(getNiceTickValues([0, 9600], 5, true));
     expect(seenLatencyTicks).toEqual([0, 2500, 5000, 7500, 10000]);
+  });
+});
+
+describe('createLatencyYAxisFormatter', () => {
+  it('switches all ticks to seconds when every non-zero Y-axis tick is at least 1000ms', () => {
+    const formatter12s = createLatencyYAxisFormatter({
+      data: [{ p50Ms: 200, p99Ms: 10500 }],
+      dataKeys: ['p50Ms', 'p99Ms']
+    });
+    expect([0, 3000, 6000, 9000, 12000].map(formatter12s)).toEqual(['0s', '3s', '6s', '9s', '12s']);
+
+    const formatter6s = createLatencyYAxisFormatter({
+      data: [{ p99Ms: 6000 }],
+      dataKeys: ['p99Ms']
+    });
+    expect([0, 1500, 3000, 4500, 6000].map(formatter6s)).toEqual([
+      '0s',
+      '1.5s',
+      '3s',
+      '4.5s',
+      '6s'
+    ]);
+
+    const formatter4s = createLatencyYAxisFormatter({
+      data: [{ p99Ms: 4000 }],
+      dataKeys: ['p99Ms']
+    });
+    expect([0, 1000, 2000, 3000, 4000].map(formatter4s)).toEqual(['0s', '1s', '2s', '3s', '4s']);
+  });
+
+  it('keeps milliseconds when any non-zero tick is below 1000ms or data is empty', () => {
+    const formatter3800 = createLatencyYAxisFormatter({
+      data: [{ p99Ms: 3800 }],
+      dataKeys: ['p99Ms']
+    });
+    expect([0, 950, 1900, 2850, 3800].map(formatter3800)).toEqual([
+      '0ms',
+      '950ms',
+      '1,900ms',
+      '2,850ms',
+      '3,800ms'
+    ]);
+
+    const emptyFormatter = createLatencyYAxisFormatter({
+      data: [],
+      dataKeys: ['p99Ms']
+    });
+    expect([0, 1, 2].map(emptyFormatter)).toEqual(['0ms', '1ms', '2ms']);
   });
 });
 

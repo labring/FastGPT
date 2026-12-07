@@ -3,11 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import JSZip from 'jszip';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { Types } from '@fastgpt/service/common/mongo';
+import { S3SandboxSource } from '@fastgpt/service/common/s3/sources/sandbox';
+import { getS3SkillSource, S3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoAgentSkillsVersion } from '@fastgpt/service/core/ai/skill/version/schema';
 import { importSkill } from '@fastgpt/service/core/ai/skill/manage';
-import { deleteSkillPackage } from '@fastgpt/service/core/ai/skill/package/storage';
 import {
   getSkillEditRuntimeContext,
   initSkillEditRuntimeSandbox
@@ -37,7 +39,6 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
   const originalConfig = global.systemInstanceConfig;
   const originalSandboxBucket = global.sandboxBucket;
   const originalSkillBucket = global.skillBucket;
-  const cleanupArchive = vi.fn(async () => undefined);
 
   afterEach(async () => {
     global.systemInstanceConfig = originalConfig;
@@ -54,9 +55,7 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
         agentSandbox: { ...snapshot.subservice.agentSandbox, enabled: true }
       }
     };
-    global.sandboxBucket = {
-      deleteSandboxArchives: cleanupArchive
-    } as unknown as typeof global.sandboxBucket;
+    global.sandboxBucket = Object.create(S3SandboxSource.prototype);
 
     const teamId = new Types.ObjectId().toString();
     const tmbId = new Types.ObjectId().toString();
@@ -72,7 +71,15 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
       }
       return Buffer.concat(chunks);
     };
-    global.skillBucket = {
+    const skillBucketStub: Pick<
+      S3SkillSource,
+      'uploadPackage' | 'uploadPackageStream' | 'removePackageTTL'
+    > & {
+      client: Pick<
+        S3SkillSource['client'],
+        'getObjectMetadata' | 'downloadObject' | 'deleteObject'
+      >;
+    } = {
       uploadPackage: vi.fn(
         async ({
           teamId: uploadTeamId,
@@ -114,7 +121,7 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
           };
         }
       ),
-      removePackageTTL: vi.fn(async () => undefined),
+      removePackageTTL: vi.fn(() => undefined),
       client: {
         getObjectMetadata: vi.fn(async ({ key }: { key: string }) => ({
           bucket: 'test-bucket',
@@ -122,16 +129,24 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
           metadata: {},
           contentLength: storedPackage?.length ?? 0
         })),
-        downloadObject: vi.fn(async ({ range }: { range?: { start: number; end: number } }) => ({
-          body: Readable.from([
-            storedPackage && range
-              ? storedPackage.subarray(range.start, range.end + 1)
-              : storedPackage
-          ])
-        })),
-        deleteObject: vi.fn(async () => undefined)
+        downloadObject: vi.fn(
+          async ({ key, range }: { key: string; range?: { start: number; end: number } }) => ({
+            bucket: 'test-bucket',
+            key,
+            body: Readable.from([
+              storedPackage && range
+                ? storedPackage.subarray(range.start, range.end + 1)
+                : storedPackage
+            ])
+          })
+        ),
+        deleteObject: vi.fn(async ({ key }: { key: string }) => ({
+          bucket: 'test-bucket',
+          key
+        }))
       }
-    } as unknown as typeof global.skillBucket;
+    };
+    global.skillBucket = Object.assign(Object.create(S3SkillSource.prototype), skillBucketStub);
 
     const skillId = await importSkill({
       skill: {
@@ -145,7 +160,14 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
       contentLength: packageBuffer.length
     });
 
-    const skillVersion = await MongoAgentSkillsVersion.findOne({ skillId }).lean();
+    const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
+    const importedSkill = await MongoAgentSkills.findById(skillId).lean();
+    const skillVersion = importedSkill?.currentVersionId
+      ? await versionRepo.findByIdAndSkillId({
+          id: String(importedSkill.currentVersionId),
+          skillId
+        })
+      : null;
     if (!skillVersion) throw new Error(`Imported skill version not found: ${skillId}`);
 
     const sandboxId = getEditDebugSandboxId(skillId);
@@ -181,11 +203,11 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
       if (sandboxInstance) {
         await deleteSandboxResource(sandboxInstance);
       }
-      await deleteSkillPackage(skillVersion.storageKey);
-      await MongoAgentSkillsVersion.deleteMany({ skillId });
+      await getS3SkillSource().client.deleteObject({ key: skillVersion.storageKey });
+      await versionRepo.deleteBySkillIds({ skillIds: [skillId] });
       await MongoAgentSkills.deleteOne({ _id: skillId });
     }
 
-    expect(cleanupArchive).toHaveBeenCalledWith(expect.objectContaining({ sandboxId }));
+    expect(await MongoSandboxInstance.exists({ sandboxId })).toBeNull();
   });
 });

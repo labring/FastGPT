@@ -1,15 +1,18 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { OpenApiTagRepoToken } from '@fastgpt/dal/db/repos/openApiTag/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import type { UpdateApiKeyBodyType } from '@fastgpt/global/openapi/support/openapi/api';
 import handler from '@/pages/api/support/openapi/update';
+import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { getFakeUsers } from '@test/datas/users';
+import { createOpenApiKey, insertRawOpenApiDoc } from '@test/utils/openApiFixture';
 import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
 
 const openApiTagRepo = injectRepo(OpenApiTagRepoToken);
+const openApiRepo = injectRepo(OpenApiRepoToken);
 
 describe('support/openapi/update', () => {
   it('owner cannot enable proxy on a historical personal key with a default app', async () => {
@@ -20,25 +23,26 @@ describe('support/openapi/update', () => {
       tmbId: owner.tmbId,
       teamId: owner.teamId
     });
-    const key = await MongoOpenApi.create({
+    const key = await insertRawOpenApiDoc({
       type: 'personal',
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       apiKey: 'default-app-proxy',
-      appId: String(app._id)
+      appId: new Types.ObjectId(app._id),
+      authProxy: false
     });
     const result = await Call(handler, {
       auth: owner,
       body: { _id: String(key._id), authProxy: true }
     });
     expect(result.error).toBeDefined();
-    expect((await MongoOpenApi.findById(key._id).lean())?.authProxy).toBe(false);
+    expect((await openApiRepo.findById({ id: String(key._id) }))?.authProxy).toBe(false);
   });
 
   it('member can update their own APIKey base fields', async () => {
     const { members } = await getFakeUsers(1);
     const [member] = members;
-    const openapi = await MongoOpenApi.create({
+    const openapi = await createOpenApiKey({
       type: ApiKeyTypeEnum.personal,
       teamId: member.teamId,
       tmbId: member.tmbId,
@@ -63,7 +67,7 @@ describe('support/openapi/update', () => {
     expect(res.error).toBeUndefined();
     expect(res.code).toBe(200);
 
-    const updated = await MongoOpenApi.findById(openapi._id).lean();
+    const updated = await openApiRepo.findById({ id: openapi._id });
     expect(updated?.name).toBe('member updated key');
     expect(updated?.limit?.maxUsagePoints).toBe(200);
   });
@@ -71,7 +75,7 @@ describe('support/openapi/update', () => {
   it('team owner cannot update other member APIKey', async () => {
     const { owner, members } = await getFakeUsers(1);
     const [member] = members;
-    const openapi = await MongoOpenApi.create({
+    const openapi = await createOpenApiKey({
       type: ApiKeyTypeEnum.personal,
       teamId: member.teamId,
       tmbId: member.tmbId,
@@ -89,13 +93,13 @@ describe('support/openapi/update', () => {
 
     expect(res.code).toBe(500);
 
-    const updated = await MongoOpenApi.findById(openapi._id).lean();
+    const updated = await openApiRepo.findById({ id: openapi._id });
     expect(updated?.name).toBe('member private key');
   });
 
   it('team owner can enable authProxy for global APIKey', async () => {
     const { owner } = await getFakeUsers(1);
-    const openapi = await MongoOpenApi.create({
+    const openapi = await createOpenApiKey({
       type: ApiKeyTypeEnum.personal,
       teamId: owner.teamId,
       tmbId: owner.tmbId,
@@ -115,14 +119,14 @@ describe('support/openapi/update', () => {
     expect(res.error).toBeUndefined();
     expect(res.code).toBe(200);
 
-    const updated = await MongoOpenApi.findById(openapi._id).lean();
+    const updated = await openApiRepo.findById({ id: openapi._id });
     expect(updated?.authProxy).toBe(true);
   });
 
   it('non-owner cannot enable authProxy for global APIKey', async () => {
     const { members } = await getFakeUsers(1);
     const [member] = members;
-    const openapi = await MongoOpenApi.create({
+    const openapi = await createOpenApiKey({
       type: ApiKeyTypeEnum.personal,
       teamId: member.teamId,
       tmbId: member.tmbId,
@@ -141,7 +145,7 @@ describe('support/openapi/update', () => {
 
     expect(res.code).toBe(500);
 
-    const updated = await MongoOpenApi.findById(openapi._id).lean();
+    const updated = await openApiRepo.findById({ id: openapi._id });
     expect(updated?.authProxy).toBe(false);
   });
 
@@ -153,7 +157,7 @@ describe('support/openapi/update', () => {
       tmbId: owner.tmbId,
       teamId: owner.teamId
     });
-    const openapi = await MongoOpenApi.create({
+    const openapi = await createOpenApiKey({
       type: ApiKeyTypeEnum.app,
       teamId: owner.teamId,
       tmbId: owner.tmbId,
@@ -173,7 +177,7 @@ describe('support/openapi/update', () => {
 
     expect(res.code).toBe(500);
 
-    const updated = await MongoOpenApi.findById(openapi._id).lean();
+    const updated = await openApiRepo.findById({ id: openapi._id });
     expect(updated?.authProxy).toBe(false);
   });
 
@@ -201,7 +205,7 @@ describe('support/openapi/update', () => {
         }
       })
     ]);
-    const openapi = await MongoOpenApi.create({
+    const openapi = await createOpenApiKey({
       type: ApiKeyTypeEnum.personal,
       teamId: owner.teamId,
       tmbId: owner.tmbId,
@@ -219,8 +223,8 @@ describe('support/openapi/update', () => {
     });
 
     expect(replaced.code).toBe(200);
-    const replacedKey = await MongoOpenApi.findById(openapi._id).lean();
-    expect((replacedKey?.tagIds || []).map(String)).toEqual([tagB._id]);
+    const replacedKey = await openApiRepo.findById({ id: openapi._id });
+    expect(replacedKey?.tagIds || []).toEqual([tagB._id]);
 
     const cleared = await Call<UpdateApiKeyBodyType>(handler, {
       auth: owner,
@@ -231,7 +235,7 @@ describe('support/openapi/update', () => {
     });
 
     expect(cleared.code).toBe(200);
-    const clearedKey = await MongoOpenApi.findById(openapi._id).lean();
+    const clearedKey = await openApiRepo.findById({ id: openapi._id });
     expect(clearedKey?.tagIds || []).toHaveLength(0);
   });
 
@@ -248,7 +252,7 @@ describe('support/openapi/update', () => {
         order: 100
       }
     });
-    const openapi = await MongoOpenApi.create({
+    const openapi = await createOpenApiKey({
       type: ApiKeyTypeEnum.personal,
       teamId: owner.teamId,
       tmbId: owner.tmbId,
@@ -265,7 +269,30 @@ describe('support/openapi/update', () => {
     });
 
     expect(res.code).toBe(500);
-    const updated = await MongoOpenApi.findById(openapi._id).lean();
+    const updated = await openApiRepo.findById({ id: openapi._id });
     expect(updated?.tagIds || []).toHaveLength(0);
+  });
+
+  it('rejects updating a disabled personal APIKey', async () => {
+    const { owner } = await getFakeUsers(1);
+    const openapi = await createOpenApiKey({
+      type: ApiKeyTypeEnum.personal,
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      apiKey: 'fastgpt-disabled-update',
+      name: 'disabled key',
+      disabled: true
+    });
+
+    const res = await Call<UpdateApiKeyBodyType>(handler, {
+      auth: owner,
+      body: {
+        _id: String(openapi._id),
+        name: 'renamed disabled key'
+      }
+    });
+
+    expect(res.code).toBe(500);
+    expect((await openApiRepo.findById({ id: openapi._id }))?.name).toBe('disabled key');
   });
 });

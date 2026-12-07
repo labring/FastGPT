@@ -130,7 +130,7 @@ describe('validateSystemMigrationRegistry', () => {
       id: '20261120_migrate_model_pricing',
       version: '4.18.0',
       independent: true,
-      progressSteps: [{ key: 'stt' }, { key: 'llmTiers' }, { key: 'validation' }]
+      progressSteps: [{ key: 'stt' }, { key: 'tts' }, { key: 'llmTiers' }, { key: 'validation' }]
     });
     expect(task).not.toHaveProperty('blockStartup', true);
   });
@@ -227,7 +227,7 @@ describe('validateSystemMigrationRegistry', () => {
     expect(task).not.toHaveProperty('delay');
   });
 
-  it('registers document training migration as a manual task with its four progress stages', () => {
+  it('registers document training migration with verification before publication', () => {
     const task = systemMigrations.find(
       ({ id }) => id === '20261125_migrate_dataset_document_training'
     );
@@ -239,6 +239,7 @@ describe('validateSystemMigrationRegistry', () => {
         { key: 'preflight' },
         { key: 'legacyTasks' },
         { key: 'remainingData' },
+        { key: 'verifyPrepared' },
         { key: 'validation' }
       ]
     });

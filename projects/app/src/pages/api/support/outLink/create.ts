@@ -1,14 +1,13 @@
-import { serviceEnv } from '@fastgpt/service/env';
-import { getNewOutLinkBrandConfig } from '@fastgpt/service/support/outLink/branding/utils';
+import { getOutLinkBrandCreate } from '@fastgpt/service/support/outLink/branding/service';
+import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
-import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
+import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -34,13 +33,18 @@ export async function handler(
   });
 
   const shareId = getNanoid(24);
+  const brandConfig = await getOutLinkBrandCreate({
+    teamId,
+    type: props.type,
+    getTeamCanHideShareBrand
+  });
   await MongoOutLink.create({
     shareId,
     teamId,
     tmbId,
     appId,
     ...props,
-    ...getNewOutLinkBrandConfig({ enabled: serviceEnv.SHOW_OUTLINK_BRAND, type: props.type })
+    ...brandConfig
   });
 
   (async () => {

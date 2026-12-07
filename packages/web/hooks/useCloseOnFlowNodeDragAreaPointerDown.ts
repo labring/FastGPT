@@ -1,11 +1,15 @@
 import { useEffect, type RefObject } from 'react';
 
 /** 在 React Flow 节点或画布拖拽区域、引用元素之外按下时调用关闭处理。 */
-export const useCloseOnFlowNodeDragAreaPointerDown = <T extends HTMLElement>(
-  ref: RefObject<T>,
-  handler: (event: Event) => void,
-  enabled: boolean
-) => {
+export const useCloseOnFlowNodeDragAreaPointerDown = <T extends HTMLElement>({
+  ref,
+  handler,
+  enabled
+}: {
+  ref: RefObject<T>;
+  handler: (event: Event) => void;
+  enabled: boolean;
+}) => {
   useEffect(() => {
     if (!enabled) return;
 

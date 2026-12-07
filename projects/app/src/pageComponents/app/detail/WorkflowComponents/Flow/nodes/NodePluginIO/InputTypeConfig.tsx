@@ -1,5 +1,8 @@
-import { DYNAMIC_OPTION_EXCLUDED_VALUE_TYPES } from '@fastgpt/global/common/workflow/reference';
-import React from 'react';
+import {
+  DYNAMIC_OPTION_EXCLUDED_VALUE_TYPES,
+  getWorkflowReferenceItems
+} from '@fastgpt/global/common/workflow/reference';
+import React, { useCallback, useMemo } from 'react';
 import MyTextarea from '@/components/common/Textarea/MyTextarea';
 import TimeInput from '@/components/core/app/formRender/TimeInput';
 import {
@@ -25,6 +28,7 @@ import {
   FlowNodeInputTypeEnum,
   FlowValueTypeMap
 } from '@fastgpt/global/core/workflow/node/constant';
+import { normalizeOptionalNumericLimit } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import DndDrag, { Draggable } from '@fastgpt/web/components/common/DndDrag';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -33,8 +37,7 @@ import MySelect from '@fastgpt/web/components/common/MySelect';
 import MultipleSelect from '@fastgpt/web/components/common/MySelect/MultipleSelect';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import JsonEditor from '@fastgpt/web/components/common/Textarea/JsonEditor';
-import { useTranslation } from 'next-i18next';
-import { useCallback, useMemo } from 'react';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useFieldArray, type UseFormReturn } from 'react-hook-form';
 import { DatasetSelectModal } from '@/components/core/app/DatasetSelectModal';
 import AIModelSelector from '@/components/Select/AIModelSelector';
@@ -43,7 +46,6 @@ import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { canInputBeAgentGenerated } from '@fastgpt/global/core/app/formEdit/utils';
 import { getUserFileAmountLimit } from '@fastgpt/global/core/workflow/fileLimit';
-import { getWorkflowReferenceItems } from '@fastgpt/global/common/workflow/reference';
 import {
   MAX_SELECT_OPTION_COUNT,
   MAX_SELECT_OPTION_LENGTH
@@ -73,7 +75,7 @@ const DynamicOptionReferenceSelector = ({
   value: ReferenceArrayValueType;
   onSelect: (value?: ReferenceArrayValueType) => void;
 }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { referenceList } = useReference({
     nodeId: nodeId ?? '',
     valueType: WorkflowIOValueTypeEnum.any,
@@ -121,7 +123,7 @@ const InputTypeConfig = ({
   onSubmitSuccess: (data: any, action: 'confirm' | 'continue') => void;
   onSubmitError: (e: object) => void;
 }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { maxUploadFileCount } = useFileUploadLimits();
   const appId = useContextSelector(AppContext, (v) => v.appId);
 
@@ -252,7 +254,7 @@ const InputTypeConfig = ({
   const valueTypeSelectList = Object.values(FlowValueTypeMap)
     .filter((item) => !item.abandon)
     .map((item) => ({
-      label: t(item.label as any),
+      label: t(item.label),
       value: item.value
     }));
 
@@ -353,11 +355,11 @@ const InputTypeConfig = ({
       switch (inputType) {
         case FlowNodeInputTypeEnum.input:
         case FlowNodeInputTypeEnum.textarea:
-          commonData.maxLength = data.maxLength;
+          commonData.maxLength = normalizeOptionalNumericLimit(data.maxLength);
           break;
         case FlowNodeInputTypeEnum.numberInput:
-          commonData.max = data.max;
-          commonData.min = data.min;
+          commonData.max = normalizeOptionalNumericLimit(data.max);
+          commonData.min = normalizeOptionalNumericLimit(data.min);
           break;
         case FlowNodeInputTypeEnum.addInputParam:
           commonData.customInputConfig = data.customInputConfig;
@@ -380,7 +382,7 @@ const InputTypeConfig = ({
           commonData.timeRangeEnd = data.timeRangeEnd;
           break;
         case FlowNodeInputTypeEnum.password:
-          commonData.minLength = data.minLength;
+          commonData.minLength = normalizeOptionalNumericLimit(data.minLength);
           break;
       }
 
@@ -496,7 +498,7 @@ const InputTypeConfig = ({
               </Box>
             ) : (
               <Box fontSize={'14px'}>
-                {defaultValueType ? t(FlowValueTypeMap[defaultValueType]?.label as any) : ''}
+                {defaultValueType ? t(FlowValueTypeMap[defaultValueType]?.label) : ''}
               </Box>
             )}
           </Grid>
@@ -530,7 +532,6 @@ const InputTypeConfig = ({
               value={maxLength}
               max={50000}
               onChange={(e) => {
-                // @ts-ignore
                 setValue('maxLength', e ?? '');
               }}
             />
@@ -546,7 +547,6 @@ const InputTypeConfig = ({
               <MyNumberInput
                 value={max}
                 onChange={(e) => {
-                  // @ts-ignore
                   setValue('max', e ?? '');
                 }}
               />
@@ -558,7 +558,6 @@ const InputTypeConfig = ({
               <MyNumberInput
                 value={min}
                 onChange={(e) => {
-                  // @ts-ignore
                   setValue('min', e ?? '');
                 }}
               />
@@ -635,7 +634,6 @@ const InputTypeConfig = ({
                   min={min ? min : undefined}
                   max={max ? max : undefined}
                   onChange={(e) => {
-                    // @ts-ignore
                     setValue('defaultValue', e ?? '');
                   }}
                 />

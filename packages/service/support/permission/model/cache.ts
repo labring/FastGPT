@@ -1,30 +1,71 @@
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { TmpDataEnum } from '@fastgpt/global/support/tmpData/constants';
-import type { ClientSession, MongoDeleteResult } from '../../../common/mongo';
+import type { ClientSession } from '../../../common/mongo';
+import {
+  bridgeClientSessionToDbSession,
+  bridgeDbSessionToClientSession
+} from '../../../common/mongo/sessionRun';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { getTmpData, setTmpData } from '../../tmpData/controller';
-import { MongoTmpData } from '../../tmpData/schema';
 
 /** dataId 固定为 `my_models--{teamId}--{tmbId}`，按前缀即可定位团队或全部成员缓存。 */
 const getMemberModelsCachePrefix = (teamId?: string) =>
-  new RegExp(`^${TmpDataEnum.MemberModels}--${teamId ? `${teamId}--` : ''}`);
+  `${TmpDataEnum.MemberModels}--${teamId ? `${teamId}--` : ''}`;
+
+/** 统一解析并强校验同时传入的 `session` 与 `tx`，防止双会话指向不同事务或半边脱出事务。 */
+const resolveCacheTx = ({
+  session,
+  tx
+}: {
+  session?: ClientSession;
+  tx?: DbSession;
+}): DbSession | undefined => {
+  if (session !== undefined && tx !== undefined) {
+    const unwrapped = bridgeDbSessionToClientSession(tx, 'main');
+    if (unwrapped !== session) {
+      throw new DbConfigurationError('Conflicting session and tx passed to member models cache');
+    }
+    return tx;
+  }
+  return tx ?? bridgeClientSessionToDbSession(session, 'main');
+};
 
 /**
  * 删除团队下所有成员的模型使用权缓存，下一次鉴权惰性重建。
  * 模型 ACL、用户组、组织、成员变更时调用；模型目录变化由 catalogVersion 自动失效，无需调用。
  */
-export const clearMemberModelsCache = ({
+export const clearMemberModelsCache = async ({
   teamId,
-  session
+  session,
+  tx
 }: {
   teamId: string;
   session?: ClientSession;
-}): Promise<MongoDeleteResult> =>
-  MongoTmpData.deleteMany({ dataId: { $regex: getMemberModelsCachePrefix(teamId) } }, { session });
+  tx?: DbSession;
+}): Promise<{ deletedCount: number }> => {
+  const deletedCount = await injectRepo(TmpDataRepoToken).deleteByDataIdPrefix({
+    prefix: getMemberModelsCachePrefix(teamId),
+    tx: resolveCacheTx({ session, tx })
+  });
+  return { deletedCount };
+};
 
 /** 删除全部成员的模型使用权缓存，仅用于批量迁移权限数据。 */
-export const clearAllMemberModelsCache = ({
-  session
-}: { session?: ClientSession } = {}): Promise<MongoDeleteResult> =>
-  MongoTmpData.deleteMany({ dataId: { $regex: getMemberModelsCachePrefix() } }, { session });
+export const clearAllMemberModelsCache = async ({
+  session,
+  tx
+}: {
+  session?: ClientSession;
+  tx?: DbSession;
+} = {}): Promise<{ deletedCount: number }> => {
+  const deletedCount = await injectRepo(TmpDataRepoToken).deleteByDataIdPrefix({
+    prefix: getMemberModelsCachePrefix(),
+    tx: resolveCacheTx({ session, tx })
+  });
+  return { deletedCount };
+};
 
 /** 读取与当前模型目录和管理身份匹配的完整成员 active 模型使用权缓存。 */
 export const getMemberModelsCache = async ({

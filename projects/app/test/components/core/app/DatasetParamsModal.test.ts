@@ -455,12 +455,13 @@ describe('DatasetParamsModal', () => {
   });
 
   it('normalizes a cleared rerank candidate num on submit', () => {
-    expect(
-      formatDatasetParamsForSubmit({
-        searchMode: DatasetSearchModeEnum.embedding,
-        rerankCandidateNum: '' as unknown as number
-      } as DatasetParamsModalFormType)
-    ).toMatchObject({ rerankCandidateNum: 100 });
+    const clearedForm: Record<string, unknown> = {
+      searchMode: DatasetSearchModeEnum.embedding,
+      rerankCandidateNum: ''
+    };
+    expect(Reflect.apply(formatDatasetParamsForSubmit, undefined, [clearedForm])).toMatchObject({
+      rerankCandidateNum: 100
+    });
 
     expect(
       formatDatasetParamsForSubmit({

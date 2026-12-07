@@ -14,6 +14,7 @@ import {
 import { type ListItemType, type MultipleArraySelectProps, type MultipleSelectProps } from './type';
 import EmptyTip from '../EmptyTip';
 import MyLoading from '../MyLoading';
+import MyTooltip from '../MyTooltip';
 import { useTranslation } from 'next-i18next';
 import MyIcon from '../../common/Icon';
 import FilterSearchInput, { filterSelectOptionsBySearch } from '../TagFilter/FilterSearchInput';
@@ -426,18 +427,40 @@ const MultipleRowSelect = React.memo(function MultipleRowSelect({
       : {})
   };
 
+  const isTriggerDisabled = Boolean(
+    ButtonProps?.isDisabled || (ButtonProps && 'disabled' in ButtonProps && ButtonProps.disabled)
+  );
+  const displayLabel = label ?? placeholder;
+  const labelNode = (
+    <Box
+      data-preserve-width
+      flex={'1 1 auto'}
+      minW={0}
+      overflow={'hidden'}
+      textOverflow={'ellipsis'}
+      whiteSpace={'nowrap'}
+    >
+      {displayLabel}
+    </Box>
+  );
+
   const buttonContent = (
-    <Flex alignItems={'center'} minW={0} w={'100%'} overflow={'hidden'} data-preserve-width>
-      <Box
-        data-preserve-width
-        flex={'1 1 auto'}
-        minW={0}
-        overflow={'hidden'}
-        textOverflow={'ellipsis'}
-        whiteSpace={'nowrap'}
-      >
-        {label ?? placeholder}
-      </Box>
+    <Flex
+      alignItems={'center'}
+      minW={0}
+      w={'100%'}
+      overflow={'hidden'}
+      data-preserve-width
+      // Chakra MenuButton 内部 span 默认设置 pointer-events: none，启用态恢复以允许触发器内溢出 Tooltip 响应悬停。
+      pointerEvents={isTriggerDisabled ? undefined : 'auto'}
+    >
+      {typeof displayLabel === 'string' && displayLabel.length > 0 ? (
+        <MyTooltip label={displayLabel} showOnlyWhenOverflow shouldWrapChildren={false}>
+          {labelNode}
+        </MyTooltip>
+      ) : (
+        labelNode
+      )}
       <MyIcon name={'core/chat/chevronDown'} w={4} flexShrink={0} color={'myGray.500'} />
     </Flex>
   );
@@ -518,7 +541,11 @@ const MultipleRowSelect = React.memo(function MultipleRowSelect({
       )}
     </CanvasMenuList>
   ) : null;
-  useCloseOnFlowNodeDragAreaPointerDown(OutsideClickRef, onClose, isOpen);
+  useCloseOnFlowNodeDragAreaPointerDown({
+    ref: OutsideClickRef,
+    handler: onClose,
+    enabled: isOpen
+  });
 
   return (
     // 保留标签自身的截断宽度，避免长名称撑大控件和后续音色列。
@@ -586,7 +613,7 @@ const MultipleRowArraySelect = React.memo(function MultipleRowArraySelect({
     onOpenFunc?.();
   }, [onOpen, onOpenFunc]);
 
-  useCloseOnFlowNodeDragAreaPointerDown(ref, onClose, isOpen);
+  useCloseOnFlowNodeDragAreaPointerDown({ ref, handler: onClose, enabled: isOpen });
 
   return (
     <Box
@@ -634,7 +661,7 @@ const MultipleRowArraySelect = React.memo(function MultipleRowArraySelect({
               })}
           className={[ButtonProps?.className, 'nowheel'].filter(Boolean).join(' ')}
         >
-          <Box w="100%" textAlign="left">
+          <Box w="100%" textAlign="left" pointerEvents={isTriggerDisabled ? undefined : 'auto'}>
             {label ?? placeholder}
           </Box>
         </MenuButton>

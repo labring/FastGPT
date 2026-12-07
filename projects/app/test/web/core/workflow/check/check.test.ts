@@ -18,7 +18,8 @@ import {
   FlowNodeTypeEnum,
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum,
-  EDGE_TYPE
+  EDGE_TYPE,
+  LoopRunModeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import {
   WorkflowIOValueTypeEnum,
@@ -26,7 +27,6 @@ import {
   NodeOutputKeyEnum,
   VARIABLE_NODE_ID
 } from '@fastgpt/global/core/workflow/constants';
-import { LoopRunModeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   checkWorkflowNodeIssues,
   checkWorkflowBeforeRunOrPublish,
@@ -2338,9 +2338,7 @@ describe('checkWorkflowBeforeRunOrPublish', () => {
   });
 
   describe('getToolErrorMessage and non-system input label boundary', () => {
-    const mockT = ((key: string) => `translated:${key}`) as unknown as Parameters<
-      typeof getToolErrorMessage
-    >[0]['t'];
+    const mockT = ((key: string) => `translated:${key}`) as TFunction;
 
     it('translates offline, permission, missing, appErrList, and fallback tool errors via t', () => {
       expect(getToolErrorMessage({ status: PluginStatusEnum.Offline, t: mockT })).toBe(
@@ -2411,7 +2409,7 @@ describe('checkWorkflowBeforeRunOrPublish', () => {
         t: ((key: string, params?: { inputName?: string }) =>
           key === 'common:core.workflow.check.required_input_empty'
             ? `missing:${params?.inputName ?? ''}`
-            : `i18n:${key}`) as unknown as Parameters<typeof checkWorkflowNodeIssues>[0]['t']
+            : `i18n:${key}`) as TFunction
       });
 
       expect(result['tool-1']).toEqual([

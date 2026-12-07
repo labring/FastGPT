@@ -69,6 +69,11 @@ const collectArchiveCandidates = async (inactiveBefore: Date, limit = 20) => {
   return resources;
 };
 
+const getMigrationStateCollection = () =>
+  MongoSandboxInstance.db.collection<{ _id: string; status: string }>(
+    systemMigrationStateCollectionName
+  );
+
 describe('sandbox instance lifecycle repository', () => {
   beforeAll(async () => {
     await MongoSandboxInstance.init();
@@ -77,17 +82,13 @@ describe('sandbox instance lifecycle repository', () => {
   beforeEach(async () => {
     await MongoSandboxInstance.deleteMany({ sandboxId: new RegExp(`^${prefix}`) });
     await getLegacySandboxInstanceCollection().deleteMany({ sandboxId: new RegExp(`^${prefix}`) });
-    await MongoSandboxInstance.db
-      .collection(systemMigrationStateCollectionName)
-      .deleteMany({ _id: sandboxMigrationId as never });
+    await getMigrationStateCollection().deleteMany({ _id: sandboxMigrationId });
   });
 
   afterAll(async () => {
     await MongoSandboxInstance.deleteMany({ sandboxId: new RegExp(`^${prefix}`) });
     await getLegacySandboxInstanceCollection().deleteMany({ sandboxId: new RegExp(`^${prefix}`) });
-    await MongoSandboxInstance.db
-      .collection(systemMigrationStateCollectionName)
-      .deleteMany({ _id: sandboxMigrationId as never });
+    await getMigrationStateCollection().deleteMany({ _id: sandboxMigrationId });
   });
 
   it('selects recent rollback phases without admitting recent forward operations or other statuses', async () => {
@@ -641,9 +642,7 @@ describe('sandbox instance lifecycle repository', () => {
     const deletingIdentity = createAppIdentity();
     const skillId = `${prefix}skill-${getNanoid()}`;
     const skillSandboxId = `${prefix}skill-sb-${getNanoid()}`;
-    const migrationStateCol = MongoSandboxInstance.db.collection(
-      systemMigrationStateCollectionName
-    );
+    const migrationStateCol = getMigrationStateCollection();
 
     await getLegacySandboxInstanceCollection().insertMany([
       {
@@ -705,7 +704,7 @@ describe('sandbox instance lifecycle repository', () => {
 
     // migration 状态非 succeeded（如 failed/running）时仍阻断
     await migrationStateCol.insertOne({
-      _id: sandboxMigrationId as never,
+      _id: sandboxMigrationId,
       status: SystemMigrationStatusEnum.failed
     });
     await expect(
@@ -718,7 +717,7 @@ describe('sandbox instance lifecycle repository', () => {
 
     // migration succeeded 后，即便 v2 尚未清理，v3 删除后重建也应放行
     await migrationStateCol.updateOne(
-      { _id: sandboxMigrationId as never },
+      { _id: sandboxMigrationId },
       { $set: { status: SystemMigrationStatusEnum.succeeded } }
     );
     await expect(
@@ -766,8 +765,6 @@ describe('sandbox instance lifecycle repository', () => {
     ) =>
       getSandboxOpsOverviewStats({
         now,
-        suspendMinutes: 30,
-        archiveInactiveDays: 7,
         currentImageForms,
         maxPerTeam: 2,
         topTeamsLimit: 50,
@@ -882,8 +879,6 @@ describe('sandbox instance lifecycle repository', () => {
       transitional: 2,
       totalArchiveSizeBytes: 5120,
       warmVolumeCount: 3,
-      pendingSuspendCount: 1,
-      pendingArchiveCount: 1,
       outdatedImageCount: 2,
       errorCount: 2,
       teamsAtLimitCount: 1
@@ -1002,8 +997,6 @@ describe('sandbox instance lifecycle repository', () => {
       const currentImageForms = getSandboxImageStoredForms(testCase.currentImage);
       const baseline = await getSandboxOpsOverviewStats({
         now,
-        suspendMinutes: 30,
-        archiveInactiveDays: 7,
         currentImageForms,
         maxPerTeam: null
       });
@@ -1036,8 +1029,6 @@ describe('sandbox instance lifecycle repository', () => {
 
       const stats = await getSandboxOpsOverviewStats({
         now,
-        suspendMinutes: 30,
-        archiveInactiveDays: 7,
         currentImageForms,
         maxPerTeam: null
       });
@@ -1176,8 +1167,6 @@ describe('sandbox instance lifecycle repository', () => {
 
     const baseline = await getSandboxOpsOverviewStats({
       now,
-      suspendMinutes: 30,
-      archiveInactiveDays: 7,
       maxPerTeam: null
     });
 
@@ -1221,8 +1210,6 @@ describe('sandbox instance lifecycle repository', () => {
     });
     const stats = await getSandboxOpsOverviewStats({
       now,
-      suspendMinutes: 30,
-      archiveInactiveDays: 7,
       maxPerTeam: null
     });
 

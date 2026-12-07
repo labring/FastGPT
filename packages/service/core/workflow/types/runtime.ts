@@ -63,6 +63,10 @@ export type WorkflowDispatchProps = {
     contact: string;
     teamId: string;
     tmbId: string;
+    /** 显式成员身份校验标记：仅当入口确认调用方代表已鉴权团队成员时为 true（应用 Key 与匿名访客不设置）。 */
+    hasVerifiedMember?: boolean;
+    /** 免登录外链/第三方渠道匿名访客标记：此时 tmbId 仅用于归属与计费，不可作为成员 ACL 身份回退。 */
+    isAnonymousVisitor?: boolean;
     timezone?: string;
     externalProvider?: ExternalProviderType;
   };
@@ -160,8 +164,6 @@ export type DispatchNodeResultType<
 /* Single node props */
 export type AIChatNodeProps = {
   [NodeInputKeyEnum.aiModelId]?: string;
-  /** @deprecated */
-  [NodeInputKeyEnum.aiModel]?: string;
   [NodeInputKeyEnum.aiSystemPrompt]?: string;
   [NodeInputKeyEnum.aiChatTemperature]?: number;
   [NodeInputKeyEnum.aiChatMaxToken]?: number;

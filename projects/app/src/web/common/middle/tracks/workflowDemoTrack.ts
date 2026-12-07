@@ -3,8 +3,21 @@ import { useEffect, useRef } from 'react';
 import { webPushTrack } from './utils';
 import type { ClientTrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import type { PushTrackDataType } from '@fastgpt/global/openapi/common/other/api';
+import { z } from 'zod';
 
 type WorkflowDemoTrackData = PushTrackDataType<typeof ClientTrackEnum.workflowDemoMode>;
+
+const WorkflowDemoTrackDataSchema = z.object({
+  appId: z.string().min(1),
+  sessionId: z.string().min(1),
+  initNodeCount: z.number(),
+  demoSessions: z.array(
+    z.object({
+      nodeCount: z.number(),
+      duration: z.number()
+    })
+  )
+});
 
 const STORAGE_KEY = 'workflowDemoTrack';
 
@@ -20,9 +33,9 @@ async function init(appId: string, nodeCount: number) {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const prev = JSON.parse(raw) as WorkflowDemoTrackData;
-      if (prev.appId && prev.sessionId) {
-        await webPushTrack.workflowDemoMode(prev);
+      const parsed = WorkflowDemoTrackDataSchema.safeParse(JSON.parse(raw));
+      if (parsed.success) {
+        await webPushTrack.workflowDemoMode(parsed.data);
       }
     }
   } catch {
@@ -78,7 +91,15 @@ function report() {
 
 export const workflowDemoTrack = { init, onDemoChange, report };
 
-export function useWorkflowDemoTrack(appId: string, nodeAmount: number, presentationMode: boolean) {
+export function useWorkflowDemoTrack({
+  appId,
+  nodeAmount,
+  presentationMode
+}: {
+  appId: string;
+  nodeAmount: number;
+  presentationMode: boolean;
+}) {
   const nodeAmountRef = useRef(nodeAmount);
   useEffect(() => {
     nodeAmountRef.current = nodeAmount;

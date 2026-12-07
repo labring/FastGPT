@@ -1,8 +1,9 @@
 import fs from 'fs';
 import json5 from 'json5';
 import { defaultTemplateTypes } from '@fastgpt/web/core/workflow/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppTemplateTypeRepoToken } from '@fastgpt/dal/db/repos/appTemplateType/repo';
 import { MongoPluginToolTag } from '@fastgpt/service/core/plugin/tool/tagSchema';
-import { MongoTemplateTypes } from '@fastgpt/service/core/app/templates/templateTypeSchema';
 import {
   postConcatUsage,
   postCreateUsage,
@@ -141,23 +142,14 @@ export async function initSystemPluginTags() {
 
 export async function initAppTemplateTypes() {
   try {
+    const appTemplateTypeRepo = injectRepo(AppTemplateTypeRepoToken);
     await Promise.all(
-      defaultTemplateTypes.map((templateType) => {
-        return MongoTemplateTypes.updateOne(
-          {
-            typeId: templateType.typeId
-          },
-          {
-            $set: {
-              typeId: templateType.typeId,
-              typeName: templateType.typeName
-            }
-          },
-          {
-            upsert: true
-          }
-        );
-      })
+      defaultTemplateTypes.map((templateType) =>
+        appTemplateTypeRepo.upsert({
+          typeId: templateType.typeId,
+          typeName: templateType.typeName
+        })
+      )
     );
   } catch (error) {
     logger.error('Error initializing system templates:', { error });

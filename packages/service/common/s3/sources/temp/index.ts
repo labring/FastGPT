@@ -1,11 +1,7 @@
 import type { Readable } from 'node:stream';
-import { MongoS3TTL } from '../../models/ttl';
-import { getFileS3Key } from '../../utils';
+import { getFileS3Key, scheduleS3Deletion } from '../../utils';
 import { S3PrivateBucket } from '../../buckets/private';
 import { createS3FileSource } from '../../../file/read/source';
-import { getLogger, LogCategories } from '../../../logger';
-
-const logger = getLogger(LogCategories.INFRA.S3);
 
 export class S3TempFileSource extends S3PrivateBucket {
   /**
@@ -51,16 +47,13 @@ export class S3TempFileSource extends S3PrivateBucket {
     };
   }
 
-  /** 先确认临时对象已删除，再移除 TTL；删除失败时保留 TTL 供生命周期任务重试。 */
+  /** 通过 s3_ttls Outbox 预约立即删除并冲刷，不再在业务路径直接物理删 S3。 */
   async cleanup(key: string) {
-    try {
-      await this.removeObject(key);
-    } catch (error) {
-      logger.warn('Temporary S3 file cleanup failed; keep TTL for retry', { key, error });
-      throw error;
-    }
-
-    await MongoS3TTL.deleteOne({ minioKey: key, bucketName: this.bucketName });
+    await scheduleS3Deletion({
+      bucketName: 'private',
+      key,
+      delayMs: 0
+    });
   }
 }
 

@@ -19,12 +19,13 @@ describe('R2StorageAdapter.constructor', () => {
   });
 
   it('rejects a non-R2 vendor before creating the AWS-compatible client', () => {
-    expect(
-      () =>
-        new R2StorageAdapter({
+    expect(() =>
+      Reflect.construct(R2StorageAdapter, [
+        {
           ...createOptions(),
           vendor: 'aws-s3'
-        } as never)
+        }
+      ])
     ).toThrow('Invalid storage vendor: expected "r2"');
   });
 });

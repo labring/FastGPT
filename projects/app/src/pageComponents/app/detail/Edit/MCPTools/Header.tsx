@@ -50,14 +50,20 @@ const Header = ({
     [router, lastAppListRouteType]
   );
 
-  const { runAsync: saveMCPTools, loading: isSavingMCPTools } = useRequest(
-    async () => {
-      return await postUpdateMCPTools({ appId, url, toolList, headerSecret });
+  const { run: saveMCPTools, loading: isSavingMCPTools } = useRequest(
+    async (trimmedUrl: string) => {
+      return await postUpdateMCPTools({ appId, url: trimmedUrl, toolList, headerSecret });
     },
     {
       successToast: t('common:update_success')
     }
   );
+
+  const onClickSave = () => {
+    const trimmedUrl = url.trim();
+    if (!trimmedUrl) return;
+    saveMCPTools(trimmedUrl);
+  };
 
   return (
     <Box h={14}>
@@ -82,7 +88,12 @@ const Header = ({
             <RouteTab />
           </Box>
         )} */}
-        <Button size={'sm'} isLoading={isSavingMCPTools} onClick={() => saveMCPTools()}>
+        <Button
+          size={'sm'}
+          isDisabled={!url.trim()}
+          isLoading={isSavingMCPTools}
+          onClick={onClickSave}
+        >
           {t('common:Save')}
         </Button>
       </Flex>

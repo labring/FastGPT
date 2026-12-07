@@ -9,7 +9,8 @@ import {
   FlowNodeOutputTypeEnum,
   FlowNodeTypeEnum,
   isNestedChildSystemNodeType,
-  isNestedParentNodeType
+  isNestedParentNodeType,
+  LoopRunModeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import {
@@ -18,7 +19,6 @@ import {
 } from '@fastgpt/global/core/workflow/type/document';
 import { WorkflowCommandError, type WorkflowDiagnostic } from '../domain/diagnostic';
 import { assertExecutionEdge } from '../edge/validation';
-import { LoopRunModeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { VariableConditionEnum } from '@fastgpt/global/core/workflow/template/system/ifElse/constant';
 import { assertParentAssignment } from '../nesting/service';
 import { resolveWorkflowDocumentOutput } from '../reference/codec';

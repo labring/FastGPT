@@ -3,9 +3,9 @@
 import {
   getTeamSystemPluginList,
   getTeamToolDetail,
-  getTeamToolVersions
+  getTeamToolVersions,
+  deleteTeamPlugin
 } from '@/web/core/plugin/team/api';
-import { deleteTeamPlugin } from '@/web/core/plugin/team/api';
 import { getPluginToolTags } from '@/web/core/plugin/toolTag/api';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -49,8 +49,7 @@ import type {
   EnablePluginDebugChannelResponseType,
   GetPluginDebugChannelResponseType
 } from '@fastgpt/global/openapi/core/plugin/debug/api';
-import { isDebugToolSource } from '@fastgpt/global/core/app/tool/utils';
-import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
+import { isDebugToolSource, isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import MyMenu from '@fastgpt/web/components/common/MyMenu';
 import dynamic from 'next/dynamic';

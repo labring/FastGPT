@@ -10,8 +10,9 @@ import {
 } from '@fastgpt/global/support/permission/user/controller';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { getAppByApiKey } from '../../../openapi/auth';
-import { MongoOpenApi } from '../../../openapi/schema';
 import { resolveApiKeyScope } from '../../../openapi/utils';
 import type { AuthResponseType } from '../../../permission/type';
 import { MongoUser } from '../../schema';
@@ -37,7 +38,7 @@ export async function getWhoamiDetail({
   const normalizeTeamMemberRole = (role: unknown): TeamMemberRoleEnum | null =>
     role === TeamMemberRoleEnum.owner ? TeamMemberRoleEnum.owner : null;
 
-  // .lean() 查询不会触发 Mongoose getter，必须在此显式脱敏，绝不返回明文 API Key。
+  // OpenApiRepository 返回明文 apiKey，必须在此显式脱敏，绝不返回明文 API Key。
   const maskApiKey = (apiKey: string) => `******${apiKey.slice(-4)}`;
 
   const formatApiKeyLimit = (
@@ -134,10 +135,9 @@ export async function getWhoamiDetail({
       return Promise.reject(ERROR_ENUM.unAuthApiKey);
     }
 
-    const apiKeyDoc = await MongoOpenApi.findById(
-      certificate.apiKeyId,
-      'name apiKey type appId authProxy usagePoints limit'
-    ).lean();
+    const apiKeyDoc = await injectRepo(OpenApiRepoToken).findById({
+      id: certificate.apiKeyId
+    });
     if (!apiKeyDoc) {
       return Promise.reject(ERROR_ENUM.unAuthApiKey);
     }
@@ -179,9 +179,9 @@ export async function getWhoamiDetail({
           permission: null
         },
         apiKey: {
-          id: String(apiKeyDoc._id),
-          name: apiKeyDoc.name ?? 'Api Key',
-          maskedKey: maskApiKey(apiKeyDoc.apiKey ?? ''),
+          id: apiKeyDoc._id,
+          name: apiKeyDoc.name,
+          maskedKey: maskApiKey(apiKeyDoc.apiKey),
           boundAppId: String(boundApp._id),
           boundAppName: boundApp.name,
           authProxy: false,

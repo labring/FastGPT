@@ -1,5 +1,5 @@
 import type { AgentLoopPause } from '../../../domain/result';
-import type { AgentAskInteractive } from '@fastgpt/global/core/ai/agent/type';
+import type { AgentAskInteractive, AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
 import type {
   ChatCompletionMessageParam,
   ChatCompletionMessageToolCall,
@@ -33,7 +33,6 @@ import type {
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { normalizeToolResponseContent } from '@fastgpt/global/core/ai/llm/utils';
-import type { AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import {
   isModerationBlockErrorMessage,
@@ -952,14 +951,14 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             toolIndex++;
           }
 
-          const toolRunResults = await batchRun(
-            batchTools,
-            async (tool) =>
+          const toolRunResults = await batchRun({
+            arr: batchTools,
+            fn: async (tool) =>
               runTool({
                 tool
               }),
-            safeBatchToolSize
-          );
+            batchSize: safeBatchToolSize
+          });
           await appendToolRunResults(toolRunResults);
 
           // 同一并发批次已经启动的工具无法撤回，但后续批次不应在暂停信号后继续调度。

@@ -2,6 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
+import type { TFunction } from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import {
@@ -20,7 +21,7 @@ import { useNode } from '@/web/core/workflow/editor/react/useNode';
 import { useWorkflow, useWorkflowActions } from '@/web/core/workflow/editor/react/useWorkflow';
 import type { WorkflowActionsHandle } from '@/web/core/workflow/editor/react/workflowEditorAdapter';
 
-const t = ((key: string) => key) as never;
+const t = ((key: string) => key) as TFunction;
 
 const createStoreWorkflow = () => ({
   nodes: [
@@ -53,7 +54,11 @@ const createStoreWorkflow = () => ({
     {
       source: 'start',
       target: 'answer',
-      sourceHandle: getHandleId('start', 'source', NodeOutputKeyEnum.userChatInput),
+      sourceHandle: getHandleId({
+        nodeId: 'start',
+        type: 'source',
+        key: NodeOutputKeyEnum.userChatInput
+      }),
       targetHandle: 'answer-target-left'
     }
   ],
@@ -73,7 +78,7 @@ describe('workflow editor subscription API', () => {
   ) => {
     await act(async () => {
       root.render(
-        React.createElement(WorkflowEditorProvider, { runtime: currentRuntime, children })
+        React.createElement(WorkflowEditorProvider, { runtime: currentRuntime }, children)
       );
     });
   };

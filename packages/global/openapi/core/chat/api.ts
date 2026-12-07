@@ -1,14 +1,15 @@
-import { ChatAuthProxySchema, ChatAuthProxyQuerySchema } from '../../../support/permission/chat';
-import { withChatApiIdentity } from './identity';
-import { ObjectIdSchema } from '../../../common/type/mongo';
-import { ChatGenerateStatusEnum, ChatSourceTypeEnum } from '../../../core/chat/constants';
-import { isAuxiliaryGenerationSourceType } from '../../../common/chat/source';
 import {
+  ChatAuthProxySchema,
+  ChatAuthProxyQuerySchema,
   OutLinkChatAuthSchema,
   OutLinkChatAuthQuerySchema,
   parseOutLinkChatAuthInput,
   type OutLinkChatAuthProps
 } from '../../../support/permission/chat';
+import { withChatApiIdentity } from './identity';
+import { ObjectIdSchema } from '../../../common/type/mongo';
+import { ChatGenerateStatusEnum, ChatSourceTypeEnum } from '../../../core/chat/constants';
+import { isAuxiliaryGenerationSourceType } from '../../../common/chat/source';
 import z from 'zod';
 import type { ZodOpenApiMetadata } from 'zod-openapi';
 import { createPaginationSchema } from '../../api';

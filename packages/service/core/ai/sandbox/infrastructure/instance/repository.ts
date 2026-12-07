@@ -3,7 +3,9 @@
  *
  * Repository 只负责 v3 记录查询和 `status + operation.id` CAS，以及只读查询 v2/迁移状态用于门禁与对账保护，不执行任何远端副作用。
  */
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { MongoDeleteResult } from '../../../../../common/mongo';
+import { bridgeDbSessionToClientSession } from '../../../../../common/mongo/sessionRun';
 import { readFromSecondary } from '../../../../../common/mongo/utils';
 import { sandboxStableStatusList } from '@fastgpt/global/core/ai/sandbox/constants';
 import type {
@@ -13,7 +15,6 @@ import type {
   SandboxStableStatusType
 } from '@fastgpt/global/core/ai/sandbox/type';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
-import { subDays, subMinutes } from 'date-fns';
 import {
   SANDBOX_CREATE_UNCERTAIN_TIMEOUT_MS,
   SANDBOX_IN_FLIGHT_CREATE_PHASES,
@@ -254,14 +255,16 @@ export async function claimSandboxOperation(params: ClaimSandboxOperationParams)
   ).lean<SandboxResourceDoc | null>();
 }
 
-/** 按 operation token 持久化一个幂等阶段，旧执行者无法推进新 operation。 */
+/** 按 operation token 持久化一个幂等阶段，旧执行者无法推进新 operation；支持通过可选 `tx` 加入事务。 */
 export async function advanceSandboxOperation(params: {
   resource: SandboxResourceRef;
   operationId: string;
   status: Exclude<SandboxInstanceStatusType, SandboxStableStatusType>;
   phase: string;
   set?: Record<string, unknown>;
+  tx?: DbSession;
 }) {
+  const session = bridgeDbSessionToClientSession(params.tx, 'main');
   return MongoSandboxInstance.findOneAndUpdate(
     {
       ...buildSandboxResourceRecordFilter(params.resource),
@@ -280,7 +283,7 @@ export async function advanceSandboxOperation(params: {
         'operation.error': ''
       }
     },
-    { new: true }
+    { new: true, ...(session ? { session } : {}) }
   ).lean<SandboxResourceDoc | null>();
 }
 
@@ -362,17 +365,22 @@ export async function completeSandboxOperation(params: {
   ).lean<SandboxResourceDoc | null>();
 }
 
-/** 仅在当前 operation 仍持有 token 时删除记录（默认 deleting，也支持撤回尚未产生副作用的 provisioning 占位）。 */
+/** 仅在当前 operation 仍持有 token 时删除记录（默认 deleting，也支持撤回尚未产生副作用的 provisioning 占位）；支持通过可选 `tx` 加入事务。 */
 export async function deleteClaimedSandboxRecord(params: {
   resource: SandboxResourceRef;
   operationId: string;
   status?: Exclude<SandboxInstanceStatusType, SandboxStableStatusType>;
+  tx?: DbSession;
 }): Promise<MongoDeleteResult> {
-  return MongoSandboxInstance.deleteOne({
-    ...buildSandboxResourceRecordFilter(params.resource),
-    status: params.status ?? SandboxInstanceStatusEnum.deleting,
-    'operation.id': params.operationId
-  });
+  const session = bridgeDbSessionToClientSession(params.tx, 'main');
+  return MongoSandboxInstance.deleteOne(
+    {
+      ...buildSandboxResourceRecordFilter(params.resource),
+      status: params.status ?? SandboxInstanceStatusEnum.deleting,
+      'operation.id': params.operationId
+    },
+    session ? { session } : undefined
+  );
 }
 
 /** 创建带团队归属的首次 provisioning 占位；唯一键冲突时返回已经存在的逻辑记录。 */
@@ -661,20 +669,20 @@ export async function findLegacySandboxInstancesBySandboxIds(
   sandboxIds: string[]
 ): Promise<SandboxResourceDoc[]> {
   if (sandboxIds.length === 0) return [];
-  const rows = await getLegacySandboxInstanceCollection()
-    .find({ sandboxId: { $in: sandboxIds } })
+  return getLegacySandboxInstanceCollection()
+    .find<SandboxResourceDoc>({ sandboxId: { $in: sandboxIds } })
     .toArray();
-  return rows as unknown as SandboxResourceDoc[];
 }
 
 /** 按逻辑 `sandboxId` 只读查询单条 v2 遗留记录，仅用于孤儿容器反向对账锁内复核。 */
 export async function findLegacySandboxInstanceBySandboxId(params: {
   sandboxId: string;
 }): Promise<SandboxResourceDoc | null> {
-  const row = await getLegacySandboxInstanceCollection().findOne({
-    sandboxId: params.sandboxId
-  });
-  return (row as unknown as SandboxResourceDoc | null) ?? null;
+  return (
+    (await getLegacySandboxInstanceCollection().findOne<SandboxResourceDoc>({
+      sandboxId: params.sandboxId
+    })) ?? null
+  );
 }
 
 /**
@@ -702,10 +710,13 @@ export async function hasPendingLegacySandboxInstance(params: {
   if (!legacyDoc) return false;
 
   const migrationSucceeded = await MongoSandboxInstance.db
-    .collection(systemMigrationStateCollectionName)
+    .collection<{
+      _id: string;
+      status: SystemMigrationStatusEnum;
+    }>(systemMigrationStateCollectionName)
     .findOne(
       {
-        _id: sandboxMigrationId as never,
+        _id: sandboxMigrationId,
         status: SystemMigrationStatusEnum.succeeded
       },
       { projection: { _id: 1 } }
@@ -844,8 +855,6 @@ export type SandboxOpsOverviewStats = {
   errorCount: number;
   totalArchiveSizeBytes: number;
   warmVolumeCount: number;
-  pendingSuspendCount: number;
-  pendingArchiveCount: number;
   outdatedImageCount: number;
   teamsAtLimitCount: number;
   topTeams: Array<{
@@ -887,20 +896,16 @@ function buildSandboxImageMatchExpr(
 
 /**
  * 聚合 Agent 沙盒运维总览统计（纯 Mongo v3 只读从库聚合，不穿透容器或 volume-manager）。
- * 合并为 1 次全量 `$group`（状态、存储、积压、异常、旧镜像）+ 1 次按团队聚合，避免多次全表扫描。
+ * 合并为 1 次全量 `$group`（状态、存储、异常、旧镜像）+ 1 次按团队聚合，避免多次全表扫描。
  */
 export async function getSandboxOpsOverviewStats(params: {
   now: Date;
-  suspendMinutes: number;
-  archiveInactiveDays: number;
   currentImageForms?: readonly SandboxImageStoredForm[];
   maxPerTeam: number | null;
   topTeamsLimit?: number;
 }): Promise<SandboxOpsOverviewStats> {
-  const { now, suspendMinutes, archiveInactiveDays, currentImageForms, maxPerTeam } = params;
+  const { now, currentImageForms, maxPerTeam } = params;
   const topTeamsLimit = params.topTeamsLimit ?? 10;
-  const suspendBefore = subMinutes(now, suspendMinutes);
-  const archiveBefore = subDays(now, archiveInactiveDays);
   const isErrorExpr = {
     $and: [{ $in: ['$status', [...sandboxTransitionalStatusList]] }, buildSandboxOpsErrorExpr(now)]
   };
@@ -1001,38 +1006,6 @@ export async function getSandboxOpsOverviewStats(params: {
                 ]
               }
             },
-            pendingSuspendCount: {
-              $sum: {
-                $cond: [
-                  {
-                    $and: [
-                      { $eq: ['$status', SandboxInstanceStatusEnum.running] },
-                      { $eq: [{ $type: '$lastActiveAt' }, 'date'] },
-                      { $lt: ['$lastActiveAt', suspendBefore] },
-                      { $eq: [{ $type: '$operation' }, 'missing'] }
-                    ]
-                  },
-                  1,
-                  0
-                ]
-              }
-            },
-            pendingArchiveCount: {
-              $sum: {
-                $cond: [
-                  {
-                    $and: [
-                      { $eq: ['$status', SandboxInstanceStatusEnum.stopped] },
-                      { $eq: [{ $type: '$lastActiveAt' }, 'date'] },
-                      { $lt: ['$lastActiveAt', archiveBefore] },
-                      { $eq: [{ $type: '$operation' }, 'missing'] }
-                    ]
-                  },
-                  1,
-                  0
-                ]
-              }
-            },
             outdatedImageCount: outdatedImageAccumulator
           }
         }
@@ -1083,8 +1056,6 @@ export async function getSandboxOpsOverviewStats(params: {
       ? Math.max(0, Math.round(summary!.totalArchiveSizeBytes))
       : 0,
     warmVolumeCount: summary?.warmVolumeCount ?? 0,
-    pendingSuspendCount: summary?.pendingSuspendCount ?? 0,
-    pendingArchiveCount: summary?.pendingArchiveCount ?? 0,
     outdatedImageCount: summary?.outdatedImageCount ?? 0,
     teamsAtLimitCount: teamResult.teamsAtLimitCount,
     topTeams: teamResult.topTeams.map((item) => ({

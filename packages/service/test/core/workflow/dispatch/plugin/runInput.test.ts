@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatFileTypeEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
@@ -7,7 +7,6 @@ import { dispatchPluginInput } from '@fastgpt/service/core/workflow/dispatch/plu
 import { getWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context';
 import { runWithTestWorkflowContext as runWithContext } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
 const { mockRegisterInputFile, mockResolveInputFile } = vi.hoisted(() => ({
   mockRegisterInputFile: vi.fn(),

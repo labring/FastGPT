@@ -439,7 +439,9 @@ describe('POST /api/core/ai/skill/listV2', () => {
 
     const legacyModel = getCachedSystemModelHandle()
       ?.getActiveModels()
-      .find((model) => model.type === ModelTypeEnum.llm)!;
+      .find((model) => model.type === ModelTypeEnum.llm);
+    expect(legacyModel).toBeDefined();
+    if (!legacyModel) return;
     const draftNode = createSkillNode(draftSkill);
     draftNode.inputs.push({
       key: NodeInputKeyEnum.aiModel,

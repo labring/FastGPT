@@ -1,4 +1,5 @@
 import z from 'zod';
+import { EntityIdStringSchema } from '../../../../common/string/entityId';
 import {
   DatasetCollectionTagTypeEnum,
   CollectionTagValueSchema,
@@ -20,7 +21,7 @@ const BatchCollectionTagModeSchema = z.enum([
  * Route: POST /proApi/core/dataset/tag/create
  * ============================================================================ */
 export const CreateDatasetCollectionTagBodySchema = z.object({
-  datasetId: z.string().meta({ description: '数据集 ID' }),
+  datasetId: EntityIdStringSchema.meta({ description: '数据集 ID' }),
   tag: z.string().trim().min(1).meta({ description: '标签名称' }),
   tagType: z.enum(DatasetCollectionTagTypeEnum).optional().meta({
     description: '标签类型：string(默认)/number/datetime/array'
@@ -34,11 +35,15 @@ export type CreateDatasetCollectionTagParams = z.infer<typeof CreateDatasetColle
  * ============================================================================ */
 export const AddTagsToCollectionsBodySchema = z.object({
   originCollectionIds: z
-    .array(z.string())
+    .array(EntityIdStringSchema)
     .meta({ description: '来源集合 ID 列表（用于复制标签）' }),
-  collectionIds: z.array(z.string()).meta({ description: '目标集合 ID 列表' }),
-  datasetId: z.string().meta({ description: '数据集 ID' }),
-  tag: z.string().trim().min(1).meta({ description: '标签名称' }),
+  collectionIds: z.array(EntityIdStringSchema).meta({ description: '目标集合 ID 列表' }),
+  datasetId: EntityIdStringSchema.meta({ description: '数据集 ID' }),
+  tag: z
+    .string()
+    .trim()
+    .min(1)
+    .meta({ description: '标签 ID（无集合变更的空操作请求仅校验非空）' }),
   value: z.string().optional().meta({ description: '标签值（仅 string 类型标签支持）' })
 });
 
@@ -47,8 +52,8 @@ export const AddTagsToCollectionsBodySchema = z.object({
  * Route: POST /proApi/core/dataset/tag/update
  * ============================================================================ */
 export const UpdateDatasetCollectionTagBodySchema = z.object({
-  datasetId: z.string().meta({ description: '数据集 ID' }),
-  tagId: z.string().meta({ description: '标签 ID' }),
+  datasetId: EntityIdStringSchema.meta({ description: '数据集 ID' }),
+  tagId: EntityIdStringSchema.meta({ description: '标签 ID' }),
   tag: z.string().trim().min(1).meta({ description: '新标签名称' }),
   options: DatasetCollectionTagOptionsSchema.optional().meta({
     description: '选项类标签的预设选项，传入时覆盖原有选项'
@@ -72,8 +77,8 @@ export type UpdateDatasetCollectionTagParams = z.infer<typeof UpdateDatasetColle
  * Route: DELETE /proApi/core/dataset/tag/delete
  * ============================================================================ */
 export const DeleteDatasetCollectionTagQuerySchema = z.object({
-  datasetId: z.string().meta({ description: '数据集 ID' }),
-  id: z.string().meta({ description: '标签 ID' })
+  datasetId: EntityIdStringSchema.meta({ description: '数据集 ID' }),
+  id: EntityIdStringSchema.meta({ description: '标签 ID' })
 });
 
 /* ============================================================================
@@ -81,7 +86,7 @@ export const DeleteDatasetCollectionTagQuerySchema = z.object({
  * Route: GET /proApi/core/dataset/tag/getAllTags
  * ============================================================================ */
 export const GetAllDatasetTagsQuerySchema = z.object({
-  datasetId: z.string().meta({ description: '数据集 ID' })
+  datasetId: EntityIdStringSchema.meta({ description: '数据集 ID' })
 });
 
 /* ============================================================================
@@ -93,7 +98,7 @@ const BatchUpsertTagItemSchema = z.object({
   tagType: z.enum(DatasetCollectionTagTypeEnum).optional().meta({ description: '标签类型' })
 });
 export const BatchUpsertTagsBodySchema = z.object({
-  datasetId: z.string().meta({ description: '数据集 ID' }),
+  datasetId: EntityIdStringSchema.meta({ description: '数据集 ID' }),
   tags: z.array(BatchUpsertTagItemSchema).min(1).meta({ description: '标签列表' })
 });
 
@@ -102,9 +107,15 @@ export const BatchUpsertTagsBodySchema = z.object({
  * Route: POST /proApi/core/dataset/tag/setCollectionTags
  * ============================================================================ */
 export const SetCollectionTagsBodySchema = z.object({
-  datasetId: z.string().meta({ description: '数据集 ID' }),
-  collectionId: z.string().meta({ description: '集合 ID' }),
-  tags: z.array(CollectionTagValueSchema).meta({ description: '标签值列表' })
+  datasetId: EntityIdStringSchema.meta({ description: '数据集 ID' }),
+  collectionId: EntityIdStringSchema.meta({ description: '集合 ID' }),
+  tags: z
+    .array(
+      CollectionTagValueSchema.extend({
+        tagId: EntityIdStringSchema.meta({ description: '引用 dataset_collection_tags_v2._id' })
+      })
+    )
+    .meta({ description: '标签值列表' })
 });
 export type SetCollectionTagsParams = z.infer<typeof SetCollectionTagsBodySchema>;
 
@@ -113,7 +124,7 @@ export type SetCollectionTagsParams = z.infer<typeof SetCollectionTagsBodySchema
  * Route: POST /proApi/core/dataset/tag/batchSetCollectionTags
  * ============================================================================ */
 const BatchSetCollectionTagItemSchema = z.object({
-  tagId: z.string().meta({ description: '引用 dataset_collection_tags_v2._id' }),
+  tagId: EntityIdStringSchema.meta({ description: '引用 dataset_collection_tags_v2._id' }),
   value: CollectionTagValueFieldSchema.optional().meta({
     description: 'add：必填标签值。remove：省略则移除整个标签；array 传入 string[] 时只移除这些选项'
   }),
@@ -125,8 +136,8 @@ const BatchSetCollectionTagItemSchema = z.object({
 export type BatchSetCollectionTagItem = z.infer<typeof BatchSetCollectionTagItemSchema>;
 
 export const BatchSetCollectionTagsBodySchema = z.object({
-  datasetId: z.string().meta({ description: '数据集 ID' }),
-  collectionIds: z.array(z.string()).min(1).meta({ description: '集合 ID 列表' }),
+  datasetId: EntityIdStringSchema.meta({ description: '数据集 ID' }),
+  collectionIds: z.array(EntityIdStringSchema).min(1).meta({ description: '集合 ID 列表' }),
   mode: BatchCollectionTagModeSchema.default(BatchCollectionTagModeEnum.add).meta({
     description: 'add：批量添加/覆盖标签；remove：批量移除标签或选项值'
   }),

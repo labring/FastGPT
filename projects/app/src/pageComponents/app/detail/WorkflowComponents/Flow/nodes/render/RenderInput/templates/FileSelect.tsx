@@ -7,6 +7,7 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyDivider from '@fastgpt/web/components/common/MyDivider';
 import { getFileIcon } from '@fastgpt/global/common/file/icon';
 import MyAvatar from '@fastgpt/web/components/common/Avatar';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
 import { useFileUploadLimits } from '@/web/common/file/hooks/useFileUploadLimits';
 import { getFileAmountLimit } from '@fastgpt/global/core/workflow/fileLimit';
@@ -92,9 +93,11 @@ const FileSelectRender = ({ item, nodeId }: RenderInputProps) => {
                 <Box key={index} w={'full'}>
                   <HStack py={2} px={3} bg={'white'} borderRadius={'md'} border={'sm'}>
                     <MyAvatar src={fileIcon} w={'1.2rem'} />
-                    <Box fontSize={'sm'} flex={'1 0 0'} title={url} className="textEllipsis">
-                      {url}
-                    </Box>
+                    <MyTooltip label={url} showOnlyWhenOverflow>
+                      <Box fontSize={'sm'} flex={'1 0 0'} minW={0} className="textEllipsis">
+                        {url}
+                      </Box>
+                    </MyTooltip>
                     {/* Status icon */}
                     <MyIconButton
                       icon={'close'}

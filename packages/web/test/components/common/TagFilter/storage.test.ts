@@ -6,18 +6,37 @@ import {
   writeFilterSelection
 } from '../../../../components/common/TagFilter/storage';
 
-beforeEach(() => localStorage.clear());
-afterEach(() => vi.restoreAllMocks());
+let storage: Pick<Storage, 'clear' | 'getItem' | 'removeItem' | 'setItem'>;
+
+beforeEach(() => {
+  // Node 26 内置的 experimental localStorage getter 会阻止 Vitest jsdom 注入 window.localStorage。
+  const store = new Map<string, string>();
+  storage = {
+    clear: () => store.clear(),
+    getItem: (key: string) => store.get(key) ?? null,
+    removeItem: (key: string) => {
+      store.delete(key);
+    },
+    setItem: (key: string, value: string) => {
+      store.set(key, String(value));
+    }
+  };
+  vi.stubGlobal('localStorage', storage);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('readFilterSelection', () => {
   it('returns only owned keys and tolerates missing, invalid and unavailable storage', () => {
     expect(readFilterSelection('missing')).toBeUndefined();
     expect(readFilterSelection('toString')).toBeUndefined();
     for (const value of ['null', '[]', '1', 'broken']) {
-      localStorage.setItem(FILTER_STORAGE_KEY, value);
+      storage.setItem(FILTER_STORAGE_KEY, value);
       expect(readFilterSelection('range')).toBeUndefined();
     }
-    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    vi.spyOn(storage, 'getItem').mockImplementation(() => {
       throw new Error('Storage disabled');
     });
     expect(readFilterSelection('range')).toBeUndefined();
@@ -30,7 +49,7 @@ describe('writeFilterSelection', () => {
     writeFilterSelection('granularity', 'month');
     writeFilterSelection('enabled', false);
     writeFilterSelection('empty', '');
-    expect(JSON.parse(localStorage.getItem(FILTER_STORAGE_KEY)!)).toEqual({
+    expect(JSON.parse(storage.getItem(FILTER_STORAGE_KEY)!)).toEqual({
       range: 90,
       granularity: 'month',
       enabled: false,
@@ -44,10 +63,10 @@ describe('writeFilterSelection', () => {
   });
 
   it('recovers malformed data and ignores write failures', () => {
-    localStorage.setItem(FILTER_STORAGE_KEY, '{');
+    storage.setItem(FILTER_STORAGE_KEY, '{');
     writeFilterSelection('range', 30);
     expect(readFilterSelection('range')).toBe(30);
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    vi.spyOn(storage, 'setItem').mockImplementation(() => {
       throw new Error('Quota exceeded');
     });
     expect(() => writeFilterSelection('range', 90)).not.toThrow();

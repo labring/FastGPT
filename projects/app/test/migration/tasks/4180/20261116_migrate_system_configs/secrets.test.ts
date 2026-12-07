@@ -1,6 +1,7 @@
+import { toPlainRecord as asRecord } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { describe, expect, it, vi } from 'vitest';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import { getSystemInstanceConfigCollection } from '@test/utils/systemInstanceConfigFixture';
 import { Types } from '@fastgpt/service/common/mongo';
 import {
   decryptDomainSecrets,
@@ -13,12 +14,12 @@ import {
 
 // 密钥编解码由公共 setup 提前加载，使用同一真实 logger 检查迁移告警。
 vi.unmock('@fastgpt/service/common/logger');
-
-const collection = MongoSystemInstanceConfig.collection;
+const getCollection = () => getSystemInstanceConfigCollection();
 const assertActive = async () => {};
 
 describe('encryptStoredConfigSecrets', () => {
   it('encrypts old secrets across domains, preserves existing ciphertext and is idempotent', async () => {
+    const collection = getCollection();
     const alreadyEncrypted = encryptDomainSecrets({
       domain: 'auth',
       data: {
@@ -58,9 +59,13 @@ describe('encryptStoredConfigSecrets', () => {
     const auth = after.find((item) => item.domain === 'auth')!;
     expect(auth.revision).toBe(4);
     expect(auth.explicitDefaultPaths).toEqual(['loginProviders.microsoft.secret']);
-    expect(auth.overrides.loginProviders.github).toEqual(alreadyEncrypted.loginProviders.github);
-    expect(auth.overrides.loginProviders.email.pass).toEqual({ secret: expect.any(String) });
-    expect(auth.overrides.loginProviders.google.secret).toBe('');
+    expect(asRecord(asRecord(auth.overrides).loginProviders).github).toEqual(
+      alreadyEncrypted.loginProviders.github
+    );
+    expect(asRecord(asRecord(asRecord(auth.overrides).loginProviders).email).pass).toEqual({
+      secret: expect.any(String)
+    });
+    expect(asRecord(asRecord(asRecord(auth.overrides).loginProviders).google).secret).toBe('');
     expect(decryptDomainSecrets('auth', auth.overrides).loginProviders.email.pass).toBe(
       'legacy-password'
     );
@@ -76,35 +81,37 @@ describe('encryptStoredConfigSecrets', () => {
   });
 
   it('retries a concurrent write and encrypts the latest administrator value', async () => {
-    await collection.insertOne({
+    await getCollection().insertOne({
       domain: 'auth',
       revision: 1,
       overrides: { loginProviders: { github: { secret: 'old-value' } } }
     });
     const onWrite = vi.fn().mockImplementationOnce(async () => {
-      await collection.updateOne(
+      await getCollection().updateOne(
         { domain: 'auth' },
         { $set: { 'overrides.loginProviders.github.secret': 'new-value' }, $inc: { revision: 1 } }
       );
     });
 
     await encryptStoredConfigSecrets({ assertActive: onWrite });
-    const doc = await collection.findOne({ domain: 'auth' });
+    const doc = await getCollection().findOne({ domain: 'auth' });
     expect(onWrite).toHaveBeenCalledTimes(2);
     expect(doc?.revision).toBe(3);
-    expect(doc?.overrides.loginProviders.github.secret).toEqual({ secret: expect.any(String) });
+    expect(asRecord(asRecord(asRecord(doc?.overrides).loginProviders).github).secret).toEqual({
+      secret: expect.any(String)
+    });
     expect(decryptDomainSecrets('auth', doc?.overrides).loginProviders.github.secret).toBe(
       'new-value'
     );
   });
 
   it('refuses writes after lease loss but retains corrupt ciphertext with path-only warnings', async () => {
-    await collection.insertOne({
+    await getCollection().insertOne({
       domain: 'auth',
       revision: 1,
       overrides: { loginProviders: { github: { secret: 'private-value' } } }
     });
-    const before = await collection.findOne({ domain: 'auth' });
+    const before = await getCollection().findOne({ domain: 'auth' });
     await expect(
       encryptStoredConfigSecrets({
         assertActive: async () => {
@@ -112,17 +119,17 @@ describe('encryptStoredConfigSecrets', () => {
         }
       })
     ).rejects.toThrow('lease lost');
-    expect(await collection.findOne({ domain: 'auth' })).toEqual(before);
+    expect(await getCollection().findOne({ domain: 'auth' })).toEqual(before);
 
-    await collection.updateOne(
+    await getCollection().updateOne(
       { domain: 'auth' },
       { $set: { 'overrides.loginProviders.github.secret': { secret: 'private-value' } } }
     );
     const warn = vi.spyOn(getLogger(LogCategories.SYSTEM), 'warn').mockImplementation(() => {});
     await expect(verifyStoredConfigSecrets()).resolves.toBeUndefined();
-    const invalid = await collection.findOne({ domain: 'auth' });
+    const invalid = await getCollection().findOne({ domain: 'auth' });
     await encryptStoredConfigSecrets({ assertActive: async () => {} });
-    expect(await collection.findOne({ domain: 'auth' })).toEqual(invalid);
+    expect(await getCollection().findOne({ domain: 'auth' })).toEqual(invalid);
     expect(JSON.stringify(warn.mock.calls)).toContain('auth.loginProviders.github.secret');
     expect(JSON.stringify(warn.mock.calls)).not.toContain('private-value');
     warn.mockRestore();
@@ -133,7 +140,7 @@ describe('encryptStoredConfigSecrets', () => {
       date: new Date('2026-01-01T00:00:00Z'),
       id: new Types.ObjectId()
     };
-    await collection.insertOne({
+    await getCollection().insertOne({
       domain: 'commercial',
       revision: 1,
       overrides: {
@@ -141,14 +148,16 @@ describe('encryptStoredConfigSecrets', () => {
         subPlans: { legacyMetadata: metadata }
       }
     });
-    const before = await collection.findOne({ domain: 'commercial' });
+    const before = await getCollection().findOne({ domain: 'commercial' });
 
     await encryptStoredConfigSecrets({ assertActive });
-    const after = await collection.findOne({ domain: 'commercial' });
-    expect(after?.overrides.subPlans.legacyMetadata).toEqual(
-      before?.overrides.subPlans.legacyMetadata
+    const after = await getCollection().findOne({ domain: 'commercial' });
+    expect(asRecord(asRecord(after?.overrides).subPlans).legacyMetadata).toEqual(
+      asRecord(asRecord(before?.overrides).subPlans).legacyMetadata
     );
-    expect(after?.overrides.payment.alipay.appPrivateKey).toEqual({ secret: expect.any(String) });
+    expect(asRecord(asRecord(asRecord(after?.overrides).payment).alipay).appPrivateKey).toEqual({
+      secret: expect.any(String)
+    });
     await verifyStoredConfigSecrets();
   });
 });

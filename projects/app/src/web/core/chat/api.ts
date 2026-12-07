@@ -21,41 +21,48 @@ import type { GetRecentlyUsedAppsResponseType } from '@fastgpt/global/openapi/co
 import { toChatAuthQueryInput } from '@/web/core/chat/utils';
 
 export const getRecentlyUsedApps = () =>
-  GET<GetRecentlyUsedAppsResponseType>('/core/chat/recentlyUsed', undefined, { maxQuantity: 1 });
+  GET<GetRecentlyUsedAppsResponseType>({
+    url: '/core/chat/recentlyUsed',
+    config: { maxQuantity: 1 }
+  });
 
 /**
  * 获取初始化聊天内容
  */
 export const getInitChatInfo = (data: InitChatQueryType) =>
-  GET<InitChatResponseType>(`/core/chat/init`, data);
+  GET<InitChatResponseType>({ url: `/core/chat/init`, params: data });
 export const getInitOutLinkChatInfo = (data: InitOutLinkChatQueryType) =>
-  GET<InitOutLinkChatResponseType>(`/core/chat/outLink/init`, toChatAuthQueryInput(data));
+  GET<InitOutLinkChatResponseType>({
+    url: `/core/chat/outLink/init`,
+    params: toChatAuthQueryInput(data)
+  });
 
 /** 上报外链品牌事件；成功表示接口已完成处理，不依赖第三方统计脚本。 */
 export const postOutLinkBrandTrack = (data: PushOutLinkBrandTrackBodyType) =>
-  POST('/common/tracks/push', data, { timeout: 10000 });
+  POST({ url: '/common/tracks/push', data, config: { timeout: 10000 } });
 
 /*---------- chat setting ------------*/
-export const getChatSetting = () => GET<ChatSettingType>('/proApi/core/chat/setting/detail');
+export const getChatSetting = () =>
+  GET<ChatSettingType>({ url: '/proApi/core/chat/setting/detail' });
 
 export const updateChatSetting = (data: UpdateChatSettingBody) =>
-  POST<Partial<ChatSettingType>>('/proApi/core/chat/setting/update', data);
+  POST<Partial<ChatSettingType>>({ url: '/proApi/core/chat/setting/update', data });
 
 export const getFavouriteApps = (data?: GetChatFavouriteListParamsType) =>
-  GET<ChatFavouriteAppType[]>('/proApi/core/chat/setting/favourite/list', data);
+  GET<ChatFavouriteAppType[]>({ url: '/proApi/core/chat/setting/favourite/list', params: data });
 
 export const updateFavouriteApps = (data: UpdateFavouriteAppParamsType[]) =>
-  POST<ChatFavouriteAppType[]>('/proApi/core/chat/setting/favourite/update', data);
+  POST<ChatFavouriteAppType[]>({ url: '/proApi/core/chat/setting/favourite/update', data });
 
 export const updateFavouriteAppOrder = (data: { id: string; order: number }[]) =>
-  PUT<null>('/proApi/core/chat/setting/favourite/order', data);
+  PUT<null>({ url: '/proApi/core/chat/setting/favourite/order', data });
 
 export const updateFavouriteAppTags = (data: { id: string; tags: string[] }[]) =>
-  PUT<null>('/proApi/core/chat/setting/favourite/tags', data);
+  PUT<null>({ url: '/proApi/core/chat/setting/favourite/tags', data });
 
 export const deleteFavouriteApp = (data: { id: string }) =>
-  DELETE<null>('/proApi/core/chat/setting/favourite/delete', data);
+  DELETE<null>({ url: '/proApi/core/chat/setting/favourite/delete', data });
 
 /* Chat controller */
 export const postStopV2Chat = (data: StopV2ChatParams) =>
-  POST<StopV2ChatResponse>('/v2/chat/stop', data);
+  POST<StopV2ChatResponse>({ url: '/v2/chat/stop', data });

@@ -1,6 +1,10 @@
 import type { RedisOptions } from 'ioredis';
-import type { RedisClient, RedisConnectionRole, RedisConnectionState } from './connection';
-import type { RedisRuntimeLogger } from '../types';
+import type {
+  RedisClient,
+  RedisConnectionRole,
+  RedisConnectionState,
+  RedisRuntimeLogger
+} from '../types';
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 5_000;
 

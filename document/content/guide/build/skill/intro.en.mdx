@@ -12,9 +12,9 @@ In FastGPT, a **Skill** packages domain instructions (`SKILL.md`), scripts, refe
 Under the latest ecosystem designs of mainstream AI providers, a **"Skill"** is defined as a **persistent, reusable, and modular workflow and capability package**.
 
 <Alert icon="🤖" context="success">
-  For example, to compare two complex financial spreadsheets and generate an analysis, package the
-  calculation code and report template into a Skill. In later chats, upload the spreadsheets and let
-  the Agent use the Skill to calculate the results and format the report.
+
+For example, to compare two complex financial spreadsheets and generate an analysis, package the calculation code and report template into a Skill. In later chats, upload the spreadsheets and let the Agent use the Skill to calculate the results and format the report.
+
 </Alert>
 
 ---
@@ -40,7 +40,7 @@ Following the industry-standard design of Skills, FastGPT provides you with a "*
 
 ### 1. Isolated Secure Runtime Sandbox
 
-Skill editing uses a sandbox workspace supplied by the configured execution service, such as Sealos Devbox or OpenSandbox. Isolation, network access, filesystem permissions, and resource limits depend on that service and its deployment configuration.
+Skill editing runs inside an isolated sandbox workspace powered by **OpenSandbox** (see [OpenSandbox Configuration](/en/self-host/config/sandbox/opensandbox) for self-hosted setup). Isolation, network access, filesystem permissions, and resource limits depend on your deployment and Admin configuration.
 
 ### 2. Instant Hot-Reloading Debugging
 
@@ -50,6 +50,6 @@ Provides an online debugging environment integrating a file tree, code editor, a
 
 Edits in the workspace will only take effect instantly in the "Debug Chat" area. Publish a version to apply the changes to production Agents and Workflows.
 
-### 4. Auto-Sleep & Seamless Invocation
+### 4. Auto-Sleep and Seamless Wake-Up
 
-Idle-workspace archiving and restoration depend on the execution service and storage configuration. Reopening an archived workspace may require initialization. Check the service or subscription terms for compute and storage charges, and save required artifacts before cleanup.
+Idle workspaces automatically pause compute to save resources and archive automatically after extended inactivity. Reopening an archived Skill workspace restores your code and files seamlessly without losing saved work. Be sure to export needed files before deleting a Skill.

@@ -529,17 +529,19 @@ export async function syncDatasetToCollections({
     pendingParentIds = inheritingChildren.map((child) => String(child._id));
   }
 
-  // 批量加载后代 dataset 物化快照（无 N+1）
+  // 批量加载后代 dataset 物化快照（无 N+1；同一事务 session 内必须串行读取）
   const descendantIds = Array.from(datasetNodes.keys());
-  const [allClbs, rootCollectionPermissionEnabled] = await Promise.all([
-    resourcePermissionRepo.findByResourceIds({
-      teamId,
-      resourceType: PerResourceTypeEnum.dataset,
-      resourceIds: descendantIds,
-      session
-    }),
-    getDatasetCollectionPermissionEnabled({ teamId, datasetId, session })
-  ]);
+  const allClbs = await resourcePermissionRepo.findByResourceIds({
+    teamId,
+    resourceType: PerResourceTypeEnum.dataset,
+    resourceIds: descendantIds,
+    session
+  });
+  const rootCollectionPermissionEnabled = await getDatasetCollectionPermissionEnabled({
+    teamId,
+    datasetId,
+    session
+  });
   const ownClbsMap = new Map<string, CollaboratorItemType[]>();
   for (const clb of allClbs) {
     const id = String(clb.resourceId);
@@ -846,20 +848,19 @@ export async function moveCollectionPermissionsBatch({
           .map(String)
       )
     );
-    const [collectionRows, datasetClbs] = await Promise.all([
-      resourcePermissionRepo.findByResourceIds({
-        teamId,
-        resourceType: PerResourceTypeEnum.collection,
-        resourceIds: snapshotIds,
-        session
-      }),
-      resourcePermissionRepo.findByResource({
-        teamId,
-        resourceType: PerResourceTypeEnum.dataset,
-        resourceId: datasetId,
-        session
-      })
-    ]);
+    // 同一事务 session 内必须串行读取，避免同会话并发触发驱动状态机竞态
+    const collectionRows = await resourcePermissionRepo.findByResourceIds({
+      teamId,
+      resourceType: PerResourceTypeEnum.collection,
+      resourceIds: snapshotIds,
+      session
+    });
+    const datasetClbs = await resourcePermissionRepo.findByResource({
+      teamId,
+      resourceType: PerResourceTypeEnum.dataset,
+      resourceId: datasetId,
+      session
+    });
     // 统一保留所有节点的旧快照；中间节点剥离旧继承时也需要移动祖先和外部父级的旧 ACL。
     const snapshotById = indexByResourceId(collectionRows);
     const oldParentClbsOf = (parentId: ParentIdType) =>

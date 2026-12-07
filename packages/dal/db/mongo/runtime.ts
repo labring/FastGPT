@@ -8,7 +8,7 @@ import type {
   MongoCollectionDescriptor,
   MongoModelBinder
 } from '../types';
-import { createMongoTransactionRunner } from './base';
+import { createMongoTransactionRunner } from './session';
 import type { MongoCollectionDefinition } from './collection';
 
 type GlobalMongoHandles = typeof globalThis & {
@@ -47,7 +47,8 @@ export const getSharedMongoLogConnection = (): Mongoose => {
 
 const instrumentedSchemas = new WeakSet<Schema>();
 const modelTimingStorage = new AsyncLocalStorage<{ startedAt: number; operation: string }>();
-const DAL_MANAGED_MONGO_MODEL_SYMBOL = Symbol.for('fastgpt.dal.mongo.managedModel');
+/** 标记由 `@fastgpt/dal` `mongoModelBinder` 注册的 Mongoose Model（供 `testing` 清理复用，单一事实源）。 */
+export const DAL_MANAGED_MONGO_MODEL_SYMBOL = Symbol.for('fastgpt.dal.mongo.managedModel');
 
 const TIMED_MONGO_OPERATIONS = [
   /^find/,
@@ -182,25 +183,32 @@ export const createMongoRuntimeDeps = ({
     return getMainClient();
   };
 
-  const mongoModelBinder: MongoModelBinder = <TDoc, TModel = Model<TDoc>>({
+  const bindMongoModel = <TDoc>({
     collection,
     datasource
   }: {
     collection: MongoCollectionDescriptor<TDoc>;
     datasource: DbDatasource;
-  }): TModel => {
+  }): unknown => {
     const def = collection as MongoCollectionDefinition<TDoc>;
     const client = resolveClient(datasource);
     const modelKey = def.modelName ?? def.name;
 
     const existing = client.models[modelKey];
     if (existing !== undefined) {
-      if (existing.schema === def.schema && existing.collection.name === def.name) {
-        return existing as unknown as TModel;
+      if (existing.collection.name !== def.name) {
+        throw new DbConfigurationError(
+          `Mongo model key "${modelKey}" is already registered for a different collection ("${existing.collection.name}" vs "${def.name}")`
+        );
       }
-      throw new DbConfigurationError(
-        `Mongo model key "${modelKey}" is already registered with a different schema or collection ("${existing.collection.name}" vs "${def.name}")`
-      );
+      // 过渡期拦截 DAL 漏配 modelName 撞上存量非 DAL getMongoModel；
+      // 同物理集合且同为 DAL 托管的既有 Model（Next.js 多服务端 chunk / HMR）直接幂等复用，不自写 Schema 反射。
+      if (Reflect.get(existing, DAL_MANAGED_MONGO_MODEL_SYMBOL) !== true) {
+        throw new DbConfigurationError(
+          `Mongo model key "${modelKey}" is already registered by a non-DAL model on collection "${existing.collection.name}"`
+        );
+      }
+      return existing;
     }
 
     installDalMongoObservabilityMiddleware(def.schema, {
@@ -211,8 +219,13 @@ export const createMongoRuntimeDeps = ({
     // 显式传入第三参数 collectionName，禁止 Mongoose 自动复数化或改写物理集合名
     const compiled = client.model(modelKey, def.schema, def.name);
     Reflect.set(compiled, DAL_MANAGED_MONGO_MODEL_SYMBOL, true);
-    return compiled as unknown as TModel;
+    return compiled;
   };
+
+  const mongoModelBinder: MongoModelBinder = <TDoc, TModel = Model<TDoc>>(params: {
+    collection: MongoCollectionDescriptor<TDoc>;
+    datasource: DbDatasource;
+  }): TModel => bindMongoModel(params) as TModel;
 
   return {
     transactionRunner: createMongoTransactionRunner({

@@ -289,8 +289,8 @@ describe('workflow start auto-fill runtime', () => {
   }) => ({
     source,
     target,
-    sourceHandle: getHandleId(source, 'source', sourceKey),
-    targetHandle: getHandleId(target, 'target', targetKey)
+    sourceHandle: getHandleId({ nodeId: source, type: 'source', key: sourceKey }),
+    targetHandle: getHandleId({ nodeId: target, type: 'target', key: targetKey })
   });
 
   it('keeps auto-filled input while another start path remains, then clears it on final disconnect', () => {
@@ -303,7 +303,7 @@ describe('workflow start auto-fill runtime', () => {
       ],
       edges: [],
       chatConfig: {}
-    } as never);
+    });
 
     [
       edge({
@@ -369,7 +369,7 @@ describe('workflow start auto-fill runtime', () => {
       ],
       edges: [],
       chatConfig: {}
-    } as never);
+    });
     const fileEdge = edge({
       source: 'start',
       target: 'target',
@@ -507,7 +507,7 @@ describe('workflow editor runtime modules', () => {
             nodeId: 'answer2',
             flowNodeType: FlowNodeTypeEnum.answerNode,
             name: 'Answer 2'
-          }) as never
+          })
         },
         {
           type: 'connectEdge',
@@ -541,7 +541,7 @@ describe('workflow editor runtime modules', () => {
         nodeId: 'answer2',
         flowNodeType: FlowNodeTypeEnum.answerNode,
         name: 'Answer 2'
-      }) as never
+      })
     });
     const connected = editor.dispatch({
       type: 'connectEdge',
@@ -713,19 +713,21 @@ describe('workflow editor runtime modules', () => {
 
   it('replaces a node record and carries its delete protection forward', () => {
     const editor = createRuntime();
-    const result = editor.dispatch({
-      type: 'replaceNode',
-      nodeId: 'answer',
-      node: {
+    const result: WorkflowDispatchResult = Reflect.apply(editor.dispatch, editor, [
+      {
+        type: 'replaceNode',
         nodeId: 'answer',
-        flowNodeType: FlowNodeTypeEnum.answerNode,
-        name: 'Replaced',
-        position: { x: 10, y: 12 },
-        forbidDelete: true,
-        inputs: [],
-        outputs: []
-      } as never
-    });
+        node: {
+          nodeId: 'answer',
+          flowNodeType: FlowNodeTypeEnum.answerNode,
+          name: 'Replaced',
+          position: { x: 10, y: 12 },
+          forbidDelete: true,
+          inputs: [],
+          outputs: []
+        }
+      }
+    ]);
 
     expect(result.ok).toBe(true);
     expect(result.change?.changedRecords.nodeIds).toEqual(['answer']);
@@ -1144,7 +1146,11 @@ describe('workflow editor runtime modules', () => {
         {
           source: 'select',
           target: 'answer',
-          sourceHandle: getHandleId('select', 'source', USER_SELECT_REFERENCE_HANDLE_KEY),
+          sourceHandle: getHandleId({
+            nodeId: 'select',
+            type: 'source',
+            key: USER_SELECT_REFERENCE_HANDLE_KEY
+          }),
           targetHandle: 'target'
         }
       ],
@@ -1159,8 +1165,9 @@ describe('workflow editor runtime modules', () => {
 
   it('rejects array references in string inputs consistently with workflow-core', () => {
     const editor = createRuntime();
-    const start = editor.getNode('start');
+    const start = editor.getWorkflowData().nodes.find((item) => item.nodeId === 'start');
     expect(start).toBeDefined();
+    if (!start) throw new Error('Expected start node');
 
     expect(
       editor.dispatch({
@@ -1169,7 +1176,7 @@ describe('workflow editor runtime modules', () => {
         node: {
           ...start,
           outputs: [
-            ...(start?.outputs ?? []),
+            ...start.outputs,
             {
               id: NodeOutputKeyEnum.userFiles,
               key: NodeOutputKeyEnum.userFiles,
@@ -1177,7 +1184,7 @@ describe('workflow editor runtime modules', () => {
               valueType: WorkflowIOValueTypeEnum.arrayString
             }
           ]
-        } as never
+        }
       }).ok
     ).toBe(true);
 
@@ -1377,7 +1384,7 @@ describe('workflow editor runtime modules', () => {
           {
             source: 'branch',
             target: 'answer',
-            sourceHandle: getHandleId('branch', 'source', 'option1'),
+            sourceHandle: getHandleId({ nodeId: 'branch', type: 'source', key: 'option1' }),
             targetHandle: 'target'
           }
         ],
@@ -1639,7 +1646,7 @@ describe('workflow editor runtime modules', () => {
         nodeId: 'answer2',
         flowNodeType: FlowNodeTypeEnum.answerNode,
         name: 'Answer 2'
-      }) as never
+      })
     });
     const connected = editor.dispatch({
       type: 'connectEdge',
@@ -1703,7 +1710,7 @@ describe('workflow editor runtime modules', () => {
         nodeId: 'answer2',
         flowNodeType: FlowNodeTypeEnum.answerNode,
         name: 'Answer 2'
-      }) as never
+      })
     });
     expect(added.change?.affectedRecords.structure).toBe(true);
     expect(added.change?.affectedRecords.nodeIds).toContain('answer2');
@@ -1727,7 +1734,7 @@ describe('workflow editor runtime modules', () => {
             valueType: WorkflowIOValueTypeEnum.string
           }
         ]
-      } as never
+      }
     });
     expect(outputsChanged.ok).toBe(true);
     expect(outputsChanged.change?.affectedRecords.structure).toBe(true);
@@ -1841,7 +1848,7 @@ describe('workflow editor runtime modules', () => {
 
     const noop = editor.dispatch({
       type: 'updateChatConfig',
-      chatConfig: editor.getWorkflowData().chatConfig as never
+      chatConfig: editor.getWorkflowData().chatConfig ?? {}
     });
     expect(noop).toEqual({ ok: true });
     expect(editor.getHistory()).toEqual(beforeHistory);
@@ -2073,7 +2080,7 @@ describe('workflow editor runtime modules', () => {
         position: { x: 3, y: 4 },
         inputs: [],
         outputs: []
-      } as never
+      }
     });
     expect(editor.getNodeView('answer2')?.position).toEqual({ x: 3, y: 4 });
 
@@ -2097,7 +2104,7 @@ describe('workflow editor runtime modules', () => {
         nodes: document.nodes.map((node) =>
           node.nodeId === 'answer' ? { ...node, position: { x: 9, y: 9 } } : { ...node }
         )
-      } as never
+      }
     });
     expect(editor.getNodeView('answer')?.position).toEqual({ x: 9, y: 9 });
 
@@ -2252,7 +2259,7 @@ describe('workflow editor runtime modules', () => {
         parentNodeId: 'loop',
         inputs: [],
         outputs: []
-      } as never
+      }
     });
     expect(added.ok).toBe(true);
     expect(getChildren()).toEqual(['child']);
@@ -2274,7 +2281,7 @@ describe('workflow editor runtime modules', () => {
         nodeId: 'floating',
         flowNodeType: FlowNodeTypeEnum.answerNode,
         name: 'Floating'
-      }) as never
+      })
     });
     expect(getChildren()).toEqual([]);
     editor.dispatch({ type: 'attachToContainer', nodeId: 'floating', containerId: 'loop' });
@@ -2297,7 +2304,7 @@ describe('workflow editor runtime modules', () => {
             outputs: []
           }
         ]
-      } as never
+      }
     });
     expect(getChildren()).toEqual(['floating', 'c1']);
   });
@@ -2530,8 +2537,16 @@ describe('workflow editor runtime modules', () => {
     const staleEdge = {
       source: 'loopStart',
       target: 'answer',
-      sourceHandle: getHandleId('loopStart', 'source', NodeOutputKeyEnum.currentIteration),
-      targetHandle: getHandleId('answer', 'target', NodeInputKeyEnum.userChatInput)
+      sourceHandle: getHandleId({
+        nodeId: 'loopStart',
+        type: 'source',
+        key: NodeOutputKeyEnum.currentIteration
+      }),
+      targetHandle: getHandleId({
+        nodeId: 'answer',
+        type: 'target',
+        key: NodeInputKeyEnum.userChatInput
+      })
     };
     const editor = createWorkflowEditor({
       nodes: [
@@ -3037,7 +3052,7 @@ describe('workflow editor runtime modules', () => {
             valueType: WorkflowIOValueTypeEnum.number,
             value: 1200
           }
-        ] as never
+        ]
       }
     });
     expect(editor.getWorkflowData().nodes[0].inputs).toEqual([]);

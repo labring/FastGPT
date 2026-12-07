@@ -2,6 +2,7 @@ import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import { type BoxProps } from '@chakra-ui/react';
 import { useAudioPlay } from '@/web/common/utils/voice';
 import { type OutLinkChatAuthProps } from '@fastgpt/global/support/permission/chat';
+import type { FileUploadLimitsType } from '@fastgpt/global/common/file/limit';
 import {
   type AppQGConfigType,
   type AppTTSConfigType,
@@ -11,7 +12,7 @@ import {
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import { type AppFileSelectConfigType } from '@fastgpt/global/core/app/type/config.schema';
 import { type ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
-import { ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   defaultAppSelectFileConfig,
   defaultChatInputGuideConfig,
@@ -31,7 +32,6 @@ import {
   type ChatSourceTarget,
   toChatAuthApiTarget
 } from '@/web/core/chat/utils';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { resolveChatFileUploadMode } from './utils/file';
 
 export type ChatProviderProps = {
@@ -39,6 +39,7 @@ export type ChatProviderProps = {
   sourceTarget: ChatSourceTarget;
   chatId: string;
   outLinkAuthData?: OutLinkChatAuthProps;
+  fileUploadLimits?: FileUploadLimitsType;
 
   InputLeftComponent?: React.ReactNode;
 
@@ -142,7 +143,7 @@ export const ChatBoxContext = createContext<useChatStoreType>({
   },
   boxBodyProps: undefined,
   inputBodyProps: undefined,
-  // @ts-ignore
+  // @ts-expect-error -- createContext 默认占位值，运行时由 Provider 注入真实表单实例
   variablesForm: undefined
 });
 
@@ -312,6 +313,7 @@ const Provider = ({
       chatId={chatId}
       outLinkAuthData={outLinkAuthData}
       fileUploadMode={fileUploadMode}
+      fileUploadLimits={props.fileUploadLimits}
     >
       <ChatBoxContext.Provider value={value}>{children}</ChatBoxContext.Provider>
     </WorkflowRuntimeContextProvider>

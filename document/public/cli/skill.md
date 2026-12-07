@@ -12,11 +12,11 @@ description: Install FastGPT CLI, sign in on the user's behalf with their creden
 检查 Node.js 版本是否满足 `>= 20.12.0`。已有 CLI 可直接复用；未安装或需要升级时执行：
 
 ```bash
-npm install -g @fastgpt/cli@beta
+npm install -g @fastgpt/cli
 fastgpt --version
 ```
 
-也可使用 `pnpm add -g @fastgpt/cli@beta` 安装。
+也可使用 `pnpm add -g @fastgpt/cli` 安装。
 
 ## 2. 登录并确认身份
 

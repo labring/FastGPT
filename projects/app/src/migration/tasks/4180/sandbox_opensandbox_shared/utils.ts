@@ -300,7 +300,7 @@ export async function commitMigratedSandboxArchive(params: {
   const deleteUploadedArchive = async () => {
     if (archive.sizeBytes > 0) {
       await getS3SandboxSource()
-        .deleteArchiveObject({ key: archive.objectKey })
+        .removeObject(archive.objectKey)
         .catch(() => undefined);
     }
   };
@@ -516,7 +516,7 @@ export async function retryFailedSandboxDocs(params: {
         failures.delete(id);
       }
     }
-    await batchRun(retryDocs, processDoc, concurrency);
+    await batchRun({ arr: retryDocs, fn: processDoc, batchSize: concurrency });
     await context.reportFailedRecords([...failures.values()]);
     await saveCheckpoint();
     await onChunkComplete?.();
@@ -659,7 +659,7 @@ export async function runSandboxDocCursorStage(params: {
       break;
     }
 
-    await batchRun(batch, runAndTrackDoc, concurrency);
+    await batchRun({ arr: batch, fn: runAndTrackDoc, batchSize: concurrency });
 
     if (failures.size >= maxFailures) {
       await progressReporter.flush();

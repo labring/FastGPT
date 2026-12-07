@@ -68,12 +68,15 @@ const makeMockRes = () => {
 
 const makeMockStream = () => Readable.from([Buffer.from('hello')]);
 
-const createDownloadReq = (signedAlias: string) => {
+const createDownloadReq = (
+  signedAlias: string,
+  options?: { headers?: Record<string, string>; method?: string }
+) => {
   const req = new EventEmitter();
   return Object.assign(req, {
-    method: 'GET',
+    method: options?.method ?? 'GET',
     url: `/api/system/file/d/${signedAlias}`,
-    headers: {},
+    headers: options?.headers ?? {},
     query: { signedAlias },
     aborted: false
   }) as any;
@@ -271,6 +274,31 @@ describe('s3 short access link api', () => {
 
     expect(res.statusCode).toBe(404);
     expect(res.body.statusText).toBe(CommonErrEnum.fileNotFound);
+  });
+
+  it('redirects browser document navigation on expired links to /error/link and keeps JSON otherwise', async () => {
+    const alias = buildSignedAlias({ expiresAt: getFutureDate(-10), extension: 'html' });
+    const browserRes = makeMockRes() as any;
+    await downloadAccessHandler(
+      createDownloadReq(alias, {
+        headers: { accept: 'text/html,*/*;q=0.8', 'sec-fetch-dest': 'document' }
+      }),
+      browserRes
+    );
+    expect(browserRes.statusCode).toBe(302);
+    expect(browserRes.headers['Cache-Control']).toBe('private, no-store');
+    expect(browserRes.headers.Location).toMatch(/\/error\/link$/);
+
+    for (const opts of [
+      { headers: { accept: 'image/webp,*/*', 'sec-fetch-dest': 'image' } },
+      { headers: { accept: 'text/html', 'sec-fetch-dest': 'iframe' } },
+      { headers: { accept: 'text/html', 'sec-fetch-dest': 'document' }, method: 'HEAD' }
+    ]) {
+      const res = makeMockRes() as any;
+      await downloadAccessHandler(createDownloadReq(alias, opts), res);
+      expect(res.statusCode).toBe(403);
+      expect(res.body.statusText).toBe(CommonErrEnum.unAuthFile);
+    }
   });
 
   it('streams a valid short download alias with S3 metadata headers', async () => {

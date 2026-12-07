@@ -12,20 +12,20 @@ import type { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/cons
 import { useSafeTranslation } from '../../../../../../hooks/useSafeTranslation';
 import Avatar from '../../../../Avatar';
 
-interface EditorVariableItemType {
+type EditorVariableItemType = {
   key: string;
   label: string;
   required?: boolean;
   icon?: string;
   valueType?: WorkflowIOValueTypeEnum;
   index: number;
-}
-interface TransformedParent {
+};
+type TransformedParent = {
   id: string;
   label: string;
   avatar: string;
   children: EditorVariableItemType[];
-}
+};
 
 export default function VariableLabelPickerPlugin({
   variables,
@@ -48,7 +48,11 @@ export default function VariableLabelPickerPlugin({
     (selectedOption: any, nodeToRemove: TextNode | null, closeMenu: () => void) => {
       editor.update(() => {
         const selection = $getSelection();
-        if (!$isRangeSelection(selection) || selectedOption == null) {
+        if (
+          !$isRangeSelection(selection) ||
+          selectedOption === null ||
+          selectedOption === undefined
+        ) {
           return;
         }
         if (nodeToRemove) {
@@ -85,7 +89,7 @@ export default function VariableLabelPickerPlugin({
       triggerFn={checkForTriggerMatch}
       options={filteredVariables}
       menuRenderFn={(anchorElementRef, { selectedIndex, selectOptionAndCleanUp }) => {
-        if (anchorElementRef.current == null) {
+        if (anchorElementRef.current === null || anchorElementRef.current === undefined) {
           return null;
         }
         if (currentIndex !== selectedIndex) {

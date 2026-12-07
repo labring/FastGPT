@@ -14,9 +14,14 @@ import { serviceEnv } from '@fastgpt/service/env';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoAppChatLog } from '@fastgpt/service/core/app/logs/chatLogsSchema';
+import {
+  findAppChatLogDocs,
+  findOneAppChatLogDoc,
+  updateOneAppChatLogDoc
+} from '@test/utils/appChatLogFixture';
 import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
-import { MongoS3TTL } from '@fastgpt/service/common/s3/models/ttl';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import {
   ChatSourceEnum,
@@ -219,12 +224,12 @@ describe('pushChatRecords', () => {
         publishSource: { type: ChatSourceEnum.api, id: testAppId },
         sourceName: '第二渠道'
       });
-      let buckets = await MongoAppChatLog.find({ appId: testAppId, chatId: props.chatId }).lean();
+      let buckets = await findAppChatLogDocs({ appId: testAppId, chatId: props.chatId });
       expect(buckets).toHaveLength(1);
       expect(String(buckets[0].publishSource?.id)).toBe(testTmbId);
       expect(buckets[0].sourceName).toBe('首条渠道');
       expect(buckets[0].chatItemCount).toBe(2);
-      await MongoAppChatLog.updateOne(
+      await updateOneAppChatLogDoc(
         { _id: buckets[0]._id },
         { $set: { updateTime: new Date(Date.now() - 16 * 60 * 1000) } }
       );
@@ -233,9 +238,10 @@ describe('pushChatRecords', () => {
         publishSource: { type: ChatSourceEnum.api, id: testAppId },
         sourceName: '新桶渠道'
       });
-      buckets = await MongoAppChatLog.find({ appId: testAppId, chatId: props.chatId })
-        .sort({ _id: 1 })
-        .lean();
+      buckets = await findAppChatLogDocs(
+        { appId: testAppId, chatId: props.chatId },
+        { sort: { _id: 1 } }
+      );
       expect(buckets).toHaveLength(2);
       expect(String(buckets[1].publishSource?.id)).toBe(testAppId);
       expect(buckets[1].sourceName).toBe('新桶渠道');
@@ -490,7 +496,7 @@ describe('pushChatRecords', () => {
       const [aiItem, responseCount, log] = await Promise.all([
         MongoChatItem.findOne({ appId: testAppId, chatId: props.chatId, obj: ChatRoleEnum.AI }),
         MongoChatItemResponse.countDocuments({ appId: testAppId, chatId: props.chatId }),
-        MongoAppChatLog.findOne({ appId: testAppId, chatId: props.chatId })
+        findOneAppChatLogDoc({ appId: testAppId, chatId: props.chatId })
       ]);
       expect(aiItem?.responseData).toBeUndefined();
       expect(responseCount).toBe(0);
@@ -522,7 +528,7 @@ describe('pushChatRecords', () => {
 
       await pushChatRecords(props);
 
-      const logs = await MongoAppChatLog.find({ appId: testAppId, chatId: props.chatId });
+      const logs = await findAppChatLogDocs({ appId: testAppId, chatId: props.chatId });
       expect(logs).toHaveLength(1);
       expect(logs[0].errorCount).toBe(0);
     });
@@ -547,7 +553,7 @@ describe('pushChatRecords', () => {
 
       await pushChatRecords(props);
 
-      const logs = await MongoAppChatLog.find({ appId: testAppId, chatId: props.chatId });
+      const logs = await findAppChatLogDocs({ appId: testAppId, chatId: props.chatId });
       expect(logs).toHaveLength(1);
       expect(logs[0].totalPoints).toBe(15);
     });
@@ -575,7 +581,7 @@ describe('pushChatRecords', () => {
       const [chat, aiItem, log, responseCount] = await Promise.all([
         MongoChat.findOne({ appId: testAppId, chatId: props.chatId }),
         MongoChatItem.findOne({ appId: testAppId, chatId: props.chatId, obj: ChatRoleEnum.AI }),
-        MongoAppChatLog.findOne({ appId: testAppId, chatId: props.chatId }),
+        findOneAppChatLogDoc({ appId: testAppId, chatId: props.chatId }),
         MongoChatItemResponse.countDocuments({ appId: testAppId, chatId: props.chatId })
       ]);
 
@@ -932,6 +938,16 @@ describe('pushChatRecords', () => {
       });
       expect(responses).toHaveLength(0);
       expect(aiItem?.responseData).toBeUndefined();
+
+      const finalizedLog = await findOneAppChatLogDoc({ appId: testAppId, chatId: props.chatId });
+      expect(finalizedLog).toMatchObject({
+        chatItemCount: 1,
+        errorCount: 0,
+        totalPoints: 0,
+        totalInputTokens: 13,
+        totalOutputTokens: 17,
+        isFirstChat: true
+      });
     });
 
     it('should persist skill edit uploaded files by removing S3 TTL after finalization', async () => {
@@ -971,7 +987,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await MongoS3TTL.create({
+      await injectRepo(S3TtlRepoToken).create({
         bucketName: S3Buckets.private,
         minioKey: fileKey,
         expiredTime: new Date(Date.now() + 60 * 60 * 1000)
@@ -1010,11 +1026,12 @@ describe('pushChatRecords', () => {
 
       await finalizeChatRound(props);
 
-      const ttl = await MongoS3TTL.findOne({
-        bucketName: S3Buckets.private,
-        minioKey: fileKey
-      }).lean();
-      expect(ttl).toBeNull();
+      expect(
+        await injectRepo(S3TtlRepoToken).findPendingKeys({
+          bucketName: S3Buckets.private,
+          keys: [fileKey]
+        })
+      ).toEqual([]);
 
       const humanItem = await MongoChatItem.findOne({
         sourceType: ChatSourceTypeEnum.skillEdit,
@@ -1142,6 +1159,89 @@ describe('pushChatRecords', () => {
         [rootKey]: rootMemory,
         [recursiveKey]: { city: 'recursive-city' },
         [scopedChildKey]: { updated: true }
+      });
+    });
+
+    it('increments active app_chat_logs bucket metrics on interactive continuation without creating a new bucket', async () => {
+      const chatId = 'interactive-log-merge-chat';
+      const baseProps = createMockProps(
+        {
+          chatId,
+          workflowRuntimeSummary: {
+            citeCollectionIds: [],
+            responseIds: [],
+            finishedNodeIds: [],
+            hasLoopRunBreak: false,
+            hasToolStop: false,
+            hasNestedEnd: false,
+            errorCount: 0,
+            totalPoints: 2,
+            llmInputTokens: 10,
+            llmOutputTokens: 20
+          }
+        },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      );
+      await pushChatRecords(baseProps);
+
+      await MongoChatItem.create({
+        chatId,
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId: testAppId,
+        obj: ChatRoleEnum.AI,
+        dataId: 'interactive-log-submit',
+        value: [
+          {
+            interactive: {
+              type: 'userSelect',
+              params: { userSelectedVal: undefined, options: ['Continue'] }
+            }
+          }
+        ]
+      });
+
+      await updateInteractiveChat({
+        ...createMockProps(
+          {
+            chatId,
+            userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Continue' } }] },
+            aiContent: { obj: ChatRoleEnum.AI, value: [] },
+            durationSeconds: 1.5,
+            workflowRuntimeSummary: {
+              citeCollectionIds: [],
+              responseIds: [],
+              finishedNodeIds: [],
+              hasLoopRunBreak: false,
+              hasToolStop: false,
+              hasNestedEnd: false,
+              errorCount: 1,
+              totalPoints: 3,
+              llmInputTokens: 5,
+              llmOutputTokens: 8
+            }
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        ),
+        interactive: {
+          type: 'userSelect',
+          entryNodeIds: [],
+          memoryEdges: [],
+          nodeOutputs: [],
+          params: { description: '', userSelectOptions: [{ key: 'continue', value: 'Continue' }] }
+        }
+      });
+
+      const buckets = await findAppChatLogDocs({ appId: testAppId, chatId });
+      expect(buckets).toHaveLength(1);
+      expect(buckets[0]).toMatchObject({
+        chatItemCount: 2,
+        errorCount: 1,
+        totalPoints: 5,
+        totalInputTokens: 15,
+        totalOutputTokens: 28,
+        totalResponseTime: 4
       });
     });
 

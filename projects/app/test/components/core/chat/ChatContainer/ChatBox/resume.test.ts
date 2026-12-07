@@ -503,16 +503,20 @@ describe('resume interactive compatibility', () => {
   it.each(['userInput', 'workflowBuilderPreview'])(
     'skips invalid replayed %s interactions and accepts a valid replacement',
     (type) => {
-      const invalid = { type, params: null } as unknown as WorkflowInteractiveResponseType;
+      const invalid = { type, params: null };
       const valid = { type: 'paymentPause', params: {} } as WorkflowInteractiveResponseType;
       expect(
-        shouldAppendResumeInteractive({ existingValues: [], incomingInteractive: invalid })
+        Reflect.apply(shouldAppendResumeInteractive, undefined, [
+          { existingValues: [], incomingInteractive: invalid }
+        ])
       ).toBe(false);
       expect(
-        shouldAppendResumeInteractive({
-          existingValues: [{ interactive: invalid }],
-          incomingInteractive: valid
-        })
+        Reflect.apply(shouldAppendResumeInteractive, undefined, [
+          {
+            existingValues: [{ interactive: invalid }],
+            incomingInteractive: valid
+          }
+        ])
       ).toBe(true);
     }
   );

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
 import { storeNodes2RuntimeNodes } from '@fastgpt/global/common/workflow/runtime';
 import {
@@ -16,9 +17,38 @@ import {
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { createTestVariableContext, createTestWorkflowDispatch } from '../context/fixtures';
 import { dispatchUserSelect as dispatchUserSelectWithoutContext } from '@fastgpt/service/core/workflow/dispatch/interactive/userSelect';
+import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 import { createEdge, createNode } from '../../utils';
 
 const dispatchUserSelect = createTestWorkflowDispatch(dispatchUserSelectWithoutContext);
+
+const baseWorkflowProps = {
+  timezone: 'Asia/Shanghai',
+  externalProvider: {},
+  runningAppInfo: {
+    sourceType: ChatSourceTypeEnum.app,
+    sourceId: 'app-id',
+    teamId: 'team-id',
+    tmbId: 'tmb-id',
+    name: 'Test App'
+  },
+  runningUserInfo: {
+    username: 'tester',
+    teamName: 'team',
+    memberName: 'member',
+    contact: '',
+    teamId: 'team-id',
+    tmbId: 'tmb-id'
+  },
+  uid: 'uid',
+  chatId: 'chat-id',
+  responseChatItemId: 'response-id',
+  stream: false,
+  runtimeNodes: [],
+  runtimeEdges: [],
+  usagePush: vi.fn(),
+  nodeSummary: createNodeSummary()
+};
 
 describe('dispatchUserSelect', () => {
   it.each([
@@ -26,30 +56,45 @@ describe('dispatchUserSelect', () => {
     ['Option B', ['a']],
     ['Unknown option', ['a', 'b']]
   ] as const)('only activates a matching manual branch for %s', async (selected, skippedKeys) => {
+    const userSelectOptions = [
+      { key: 'a', value: 'Option A' },
+      { key: 'b', value: 'Option B' }
+    ];
     const result = await dispatchUserSelect({
+      ...baseWorkflowProps,
       histories: [],
       node: {
         nodeId: 'selectNode',
+        name: 'selectNode',
+        flowNodeType: FlowNodeTypeEnum.userSelect,
         isEntry: true,
         inputs: [
           {
             key: NodeInputKeyEnum.userSelectOptions,
+            label: 'options',
             renderTypeList: [FlowNodeInputTypeEnum.custom],
             selectedType: FlowNodeInputTypeEnum.custom
           }
-        ]
+        ],
+        outputs: []
       },
       runtimeNodesMap: new Map(),
       params: {
         [NodeInputKeyEnum.description]: 'Choose one',
-        [NodeInputKeyEnum.userSelectOptions]: [
-          { key: 'a', value: 'Option A' },
-          { key: 'b', value: 'Option B' }
-        ]
+        [NodeInputKeyEnum.userSelectOptions]: userSelectOptions
       },
       query: [{ text: { content: selected } }],
-      lastInteractive: { type: 'userSelect' }
-    } as unknown as Parameters<typeof dispatchUserSelect>[0]);
+      lastInteractive: {
+        type: 'userSelect',
+        entryNodeIds: [],
+        memoryEdges: [],
+        nodeOutputs: [],
+        params: {
+          description: 'Choose one',
+          userSelectOptions
+        }
+      }
+    });
 
     expect(result.data?.[NodeOutputKeyEnum.selectResult]).toBe(selected);
     expect(result[DispatchNodeResponseKeyEnum.skipHandleId]).toEqual(
@@ -191,7 +236,7 @@ describe('dispatchUserSelect', () => {
           [source.nodeId, source],
           [selectNode.nodeId, selectNode]
         ]),
-        runtimeEdges: [createEdge('source', 'selectNode', 'active')],
+        runtimeEdges: [createEdge({ source: 'source', target: 'selectNode', status: 'active' })],
         params: { userSelectOptions: optionRefs },
         query: []
       } as Parameters<typeof dispatchUserSelect>[0]);
@@ -434,39 +479,62 @@ describe('dispatchUserSelect', () => {
 
   it.each(['removed', 'kept', 'right'])('respects branch handle %s', async (key) => {
     const result = await dispatchUserSelect({
+      ...baseWorkflowProps,
       histories: [],
       node: {
         nodeId: 'selectNode',
+        name: 'selectNode',
+        flowNodeType: FlowNodeTypeEnum.userSelect,
         inputs: [
           {
             key: NodeInputKeyEnum.userSelectOptions,
+            label: 'options',
             renderTypeList: [FlowNodeInputTypeEnum.reference]
           }
-        ]
+        ],
+        outputs: []
       },
       runtimeNodesMap: new Map([
         [
           'upstream',
           {
             nodeId: 'upstream',
+            name: 'upstream',
             flowNodeType: FlowNodeTypeEnum.userSelect,
             inputs: [
               {
                 key: NodeInputKeyEnum.userSelectOptions,
+                label: 'options',
                 renderTypeList: [FlowNodeInputTypeEnum.custom],
                 value: [{ key: 'kept', value: 'Keep' }]
               }
             ],
-            outputs: [{ id: 'opts', value: ['Upstream option'] }]
+            outputs: [
+              {
+                id: 'opts',
+                key: 'opts',
+                type: FlowNodeOutputTypeEnum.static,
+                value: ['Upstream option']
+              }
+            ]
           }
         ]
       ]),
       runtimeEdges: [
-        { source: 'upstream', target: 'selectNode', sourceHandle: `upstream-source-${key}` }
+        {
+          source: 'upstream',
+          target: 'selectNode',
+          sourceHandle: `upstream-source-${key}`,
+          targetHandle: 'selectNode-target-left',
+          status: 'active'
+        }
       ],
-      params: { userSelectOptions: [['upstream', 'opts']] },
+      params: {
+        [NodeInputKeyEnum.description]: '',
+        userSelectOptions: [['upstream', 'opts']]
+      },
       query: []
-    } as unknown as Parameters<typeof dispatchUserSelect>[0]);
+    });
 
     expect(result[DispatchNodeResponseKeyEnum.interactive]?.params?.userSelectOptions).toEqual(
       key === 'removed' ? undefined : [{ key: 'option_1', value: 'Upstream option' }]

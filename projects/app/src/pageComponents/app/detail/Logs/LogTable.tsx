@@ -35,9 +35,9 @@ import {
 } from '@fastgpt/web/components/common/TagFilter';
 import SingleSelectFilter from '@fastgpt/web/components/common/TagFilter/SingleSelectFilter';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useDebounce, useEventListener, useLocalStorageState } from 'ahooks';
-import { getLogKeys } from '@/web/core/app/api/log';
+import { getLogKeys, searchAppChatLogs } from '@/web/core/app/api/log';
 import type { AppLogKeysType } from '@fastgpt/global/core/app/logs/type';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import {
@@ -50,7 +50,6 @@ import SyncLogKeysPopover from './SyncLogKeysPopover';
 import LogKeysConfigPopover from './LogKeysConfigPopover';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
 import { downloadFetch } from '@/web/common/system/utils';
-import { searchAppChatLogs } from '@/web/core/app/api/log';
 import { useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import type {
@@ -93,7 +92,7 @@ const LogSearchInput = React.memo(
     searchType: AppChatLogSearchType;
     setSearchType: (value: AppChatLogSearchType) => void;
   }) => {
-    const { t } = useTranslation();
+    const { t } = useSafeTranslation();
     const [value, setValue] = useState('');
     const debouncedValue = useDebounce(value, { wait: 400 });
 
@@ -154,7 +153,7 @@ const LogTable = ({
   showSourceSelector = true,
   px = [4, 8]
 }: LogTableProps) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const labels = useCommonFilterLabels();
   const { feConfigs } = useSystemStore();
 
@@ -171,7 +170,7 @@ const LogTable = ({
   const sourceOptions = useMemo(
     () =>
       Object.entries(ChatSourceMap).map(([key, value]) => ({
-        label: t(value.name as any),
+        label: t(value.name),
         value: key as ChatSourceEnum
       })),
     [t]
@@ -259,7 +258,7 @@ const LogTable = ({
           Object.entries(ChatSourceMap).map(([key, config]) => [
             key,
             {
-              label: t(config.name as any)
+              label: t(config.name)
             }
           ])
         ),
@@ -810,26 +809,30 @@ const LogTable = ({
             )}
           </Tbody>
         </Table>
-        <Box mt={2} h={8} position={'relative'} fontSize={'xs'} color={'blackAlpha.500'}>
-          {searchResult.loading ? (
-            <MyLoading fixed={false} bg={'transparent'} size={'md'} />
-          ) : searchResult.error ? (
-            <Flex alignItems={'center'} justifyContent={'center'} gap={1}>
-              <Box>{t('common:load_failed')}</Box>
-              <Box
-                as={'button'}
-                type={'button'}
-                color={'primary.600'}
-                cursor={'pointer'}
-                onClick={() => loadSearchPage({ reset: searchResult.list.length === 0 })}
-              >
-                {t('common:refresh')}
-              </Box>
-            </Flex>
-          ) : (
-            !searchResult.nextCursor && <Box textAlign={'center'}>{t('common:request_end')}</Box>
-          )}
-        </Box>
+        {(searchResult.loading ||
+          searchResult.error ||
+          (!searchResult.nextCursor && logs.length > 0)) && (
+          <Box mt={2} h={8} position={'relative'} fontSize={'xs'} color={'blackAlpha.500'}>
+            {searchResult.loading ? (
+              <MyLoading fixed={false} bg={'transparent'} size={'md'} />
+            ) : searchResult.error ? (
+              <Flex alignItems={'center'} justifyContent={'center'} gap={1}>
+                <Box>{t('common:load_failed')}</Box>
+                <Box
+                  as={'button'}
+                  type={'button'}
+                  color={'primary.600'}
+                  cursor={'pointer'}
+                  onClick={() => loadSearchPage({ reset: searchResult.list.length === 0 })}
+                >
+                  {t('common:refresh')}
+                </Box>
+              </Flex>
+            ) : (
+              <Box textAlign={'center'}>{t('common:request_end')}</Box>
+            )}
+          </Box>
+        )}
         {logs.length === 0 && !searchResult.loading && !searchResult.error && (
           <EmptyTip text={t('app:logs_empty')}></EmptyTip>
         )}

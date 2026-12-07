@@ -15,29 +15,40 @@ import type {
 import { toChatAuthQueryInput } from '@/web/core/chat/utils';
 
 export const getCountChatInputGuideTotal = (data: CountChatInputGuideTotalQueryType) =>
-  GET<CountChatInputGuideTotalResponseType>(`/core/chat/inputGuide/countTotal`, data);
+  GET<CountChatInputGuideTotalResponseType>({
+    url: `/core/chat/inputGuide/countTotal`,
+    params: data
+  });
 /**
  * Get chat input guide list
  */
 export const getChatInputGuideList = (data: ChatInputGuideListBodyType) =>
-  POST<ChatInputGuideListResponseType>(`/core/chat/inputGuide/list`, data);
+  POST<ChatInputGuideListResponseType>({ url: `/core/chat/inputGuide/list`, data });
 
 export const queryChatInputGuideList = (data: QueryChatInputGuideBodyType, url?: string) => {
   if (url) {
-    return GET<QueryChatInputGuideResponseType>(url, toChatAuthQueryInput(data), {
-      withCredentials: !url
+    return GET<QueryChatInputGuideResponseType>({
+      url,
+      params: toChatAuthQueryInput(data),
+      config: {
+        withCredentials: !url
+      }
     });
   }
-  return POST<QueryChatInputGuideResponseType>(`/core/chat/inputGuide/query`, data, {
-    maxQuantity: 1
+  return POST<QueryChatInputGuideResponseType>({
+    url: `/core/chat/inputGuide/query`,
+    data,
+    config: {
+      maxQuantity: 1
+    }
   });
 };
 
 export const postChatInputGuides = (data: CreateChatInputGuideBodyType) =>
-  POST<CreateChatInputGuideResponseType>(`/core/chat/inputGuide/create`, data);
+  POST<CreateChatInputGuideResponseType>({ url: `/core/chat/inputGuide/create`, data });
 export const putChatInputGuide = (data: UpdateChatInputGuideBodyType) =>
-  PUT(`/core/chat/inputGuide/update`, data);
+  PUT({ url: `/core/chat/inputGuide/update`, data });
 export const delChatInputGuide = (data: DeleteChatInputGuideBodyType) =>
-  POST(`/core/chat/inputGuide/delete`, data);
+  POST({ url: `/core/chat/inputGuide/delete`, data });
 export const delAllChatInputGuide = (data: DeleteAllChatInputGuideBodyType) =>
-  POST(`/core/chat/inputGuide/deleteAll`, data);
+  POST({ url: `/core/chat/inputGuide/deleteAll`, data });

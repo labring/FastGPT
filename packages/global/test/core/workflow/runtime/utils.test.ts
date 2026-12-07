@@ -305,115 +305,193 @@ describe('getMaxHistoryLimitFromNodes', () => {
 
 describe('valueTypeFormat', () => {
   it('should return undefined/null as is', () => {
-    expect(valueTypeFormat(undefined, WorkflowIOValueTypeEnum.string)).toBe(undefined);
-    expect(valueTypeFormat(null, WorkflowIOValueTypeEnum.string)).toBe(null);
+    expect(valueTypeFormat({ value: undefined, valueType: WorkflowIOValueTypeEnum.string })).toBe(
+      undefined
+    );
+    expect(valueTypeFormat({ value: null, valueType: WorkflowIOValueTypeEnum.string })).toBe(null);
   });
 
   it('should return value as is when no valueType or any type', () => {
-    expect(valueTypeFormat('test')).toBe('test');
-    expect(valueTypeFormat('test', WorkflowIOValueTypeEnum.any)).toBe('test');
+    expect(valueTypeFormat({ value: 'test' })).toBe('test');
+    expect(valueTypeFormat({ value: 'test', valueType: WorkflowIOValueTypeEnum.any })).toBe('test');
   });
 
   it('should preserve secret wrappers only for explicit secret inputs', () => {
     const secretVal = { secret: 'cipher' };
-    expect(valueTypeFormat(secretVal, WorkflowIOValueTypeEnum.string)).toBe('{"secret":"cipher"}');
-    expect(valueTypeFormat(secretVal, WorkflowIOValueTypeEnum.string, true)).toEqual(secretVal);
-    expect(valueTypeFormat({ value: 'plain' }, WorkflowIOValueTypeEnum.string, true)).toEqual({
+    expect(valueTypeFormat({ value: secretVal, valueType: WorkflowIOValueTypeEnum.string })).toBe(
+      '{"secret":"cipher"}'
+    );
+    expect(
+      valueTypeFormat({
+        value: secretVal,
+        valueType: WorkflowIOValueTypeEnum.string,
+        isSecretInput: true
+      })
+    ).toEqual(secretVal);
+    expect(
+      valueTypeFormat({
+        value: { value: 'plain' },
+        valueType: WorkflowIOValueTypeEnum.string,
+        isSecretInput: true
+      })
+    ).toEqual({
       value: 'plain'
     });
   });
 
   it('should return value when already matches target type', () => {
-    expect(valueTypeFormat('hello', WorkflowIOValueTypeEnum.string)).toBe('hello');
-    expect(valueTypeFormat(123, WorkflowIOValueTypeEnum.number)).toBe(123);
-    expect(valueTypeFormat(true, WorkflowIOValueTypeEnum.boolean)).toBe(true);
-    expect(valueTypeFormat([1, 2], WorkflowIOValueTypeEnum.arrayNumber)).toEqual([1, 2]);
-    expect(valueTypeFormat({ a: 1 }, WorkflowIOValueTypeEnum.object)).toEqual({ a: 1 });
+    expect(valueTypeFormat({ value: 'hello', valueType: WorkflowIOValueTypeEnum.string })).toBe(
+      'hello'
+    );
+    expect(valueTypeFormat({ value: 123, valueType: WorkflowIOValueTypeEnum.number })).toBe(123);
+    expect(valueTypeFormat({ value: true, valueType: WorkflowIOValueTypeEnum.boolean })).toBe(true);
+    expect(
+      valueTypeFormat({ value: [1, 2], valueType: WorkflowIOValueTypeEnum.arrayNumber })
+    ).toEqual([1, 2]);
+    expect(valueTypeFormat({ value: { a: 1 }, valueType: WorkflowIOValueTypeEnum.object })).toEqual(
+      { a: 1 }
+    );
   });
 
   it('should handle chatHistory type', () => {
     expect(
-      valueTypeFormat([{ obj: 'Human', value: 'hi' }], WorkflowIOValueTypeEnum.chatHistory)
+      valueTypeFormat({
+        value: [{ obj: 'Human', value: 'hi' }],
+        valueType: WorkflowIOValueTypeEnum.chatHistory
+      })
     ).toEqual([{ obj: 'Human', value: 'hi' }]);
-    expect(valueTypeFormat(5, WorkflowIOValueTypeEnum.chatHistory)).toBe(5);
+    expect(valueTypeFormat({ value: 5, valueType: WorkflowIOValueTypeEnum.chatHistory })).toBe(5);
   });
 
   it('should convert to string type', () => {
-    expect(valueTypeFormat(123, WorkflowIOValueTypeEnum.string)).toBe('123');
-    expect(valueTypeFormat({ a: 1 }, WorkflowIOValueTypeEnum.string)).toBe('{"a":1}');
-    expect(valueTypeFormat({ value: 'hello' }, WorkflowIOValueTypeEnum.string)).toBe(
-      '{"value":"hello"}'
+    expect(valueTypeFormat({ value: 123, valueType: WorkflowIOValueTypeEnum.string })).toBe('123');
+    expect(valueTypeFormat({ value: { a: 1 }, valueType: WorkflowIOValueTypeEnum.string })).toBe(
+      '{"a":1}'
     );
-    expect(valueTypeFormat({ value: 1, other: 'data' }, WorkflowIOValueTypeEnum.string)).toBe(
-      '{"value":1,"other":"data"}'
+    expect(
+      valueTypeFormat({ value: { value: 'hello' }, valueType: WorkflowIOValueTypeEnum.string })
+    ).toBe('{"value":"hello"}');
+    expect(
+      valueTypeFormat({
+        value: { value: 1, other: 'data' },
+        valueType: WorkflowIOValueTypeEnum.string
+      })
+    ).toBe('{"value":1,"other":"data"}');
+    expect(valueTypeFormat({ value: true, valueType: WorkflowIOValueTypeEnum.string })).toBe(
+      'true'
     );
-    expect(valueTypeFormat(true, WorkflowIOValueTypeEnum.string)).toBe('true');
   });
 
   it('should convert to number type', () => {
-    expect(valueTypeFormat('123', WorkflowIOValueTypeEnum.number)).toBe(123);
-    expect(valueTypeFormat('', WorkflowIOValueTypeEnum.number)).toBe(null);
-    expect(valueTypeFormat('3.14', WorkflowIOValueTypeEnum.number)).toBe(3.14);
+    expect(valueTypeFormat({ value: '123', valueType: WorkflowIOValueTypeEnum.number })).toBe(123);
+    expect(valueTypeFormat({ value: '', valueType: WorkflowIOValueTypeEnum.number })).toBe(null);
+    expect(valueTypeFormat({ value: '3.14', valueType: WorkflowIOValueTypeEnum.number })).toBe(
+      3.14
+    );
   });
 
   it('should convert to boolean type with native Boolean semantics', () => {
-    expect(valueTypeFormat('true', WorkflowIOValueTypeEnum.boolean)).toBe(true);
-    expect(valueTypeFormat('TRUE', WorkflowIOValueTypeEnum.boolean)).toBe(true);
+    expect(valueTypeFormat({ value: 'true', valueType: WorkflowIOValueTypeEnum.boolean })).toBe(
+      true
+    );
+    expect(valueTypeFormat({ value: 'TRUE', valueType: WorkflowIOValueTypeEnum.boolean })).toBe(
+      true
+    );
     // JS 原生 Boolean：非空字符串（含 'false'）均为 true
-    expect(valueTypeFormat('false', WorkflowIOValueTypeEnum.boolean)).toBe(true);
-    expect(valueTypeFormat('FALSE', WorkflowIOValueTypeEnum.boolean)).toBe(true);
-    expect(valueTypeFormat('', WorkflowIOValueTypeEnum.boolean)).toBe(false);
-    expect(valueTypeFormat(1, WorkflowIOValueTypeEnum.boolean)).toBe(true);
-    expect(valueTypeFormat(0, WorkflowIOValueTypeEnum.boolean)).toBe(false);
+    expect(valueTypeFormat({ value: 'false', valueType: WorkflowIOValueTypeEnum.boolean })).toBe(
+      true
+    );
+    expect(valueTypeFormat({ value: 'FALSE', valueType: WorkflowIOValueTypeEnum.boolean })).toBe(
+      true
+    );
+    expect(valueTypeFormat({ value: '', valueType: WorkflowIOValueTypeEnum.boolean })).toBe(false);
+    expect(valueTypeFormat({ value: 1, valueType: WorkflowIOValueTypeEnum.boolean })).toBe(true);
+    expect(valueTypeFormat({ value: 0, valueType: WorkflowIOValueTypeEnum.boolean })).toBe(false);
   });
 
   it('should convert string to object type', () => {
-    expect(valueTypeFormat('{"a":1}', WorkflowIOValueTypeEnum.object)).toEqual({ a: 1 });
-    expect(valueTypeFormat('  {"b":2}  ', WorkflowIOValueTypeEnum.object)).toEqual({ b: 2 });
-    expect(valueTypeFormat('invalid', WorkflowIOValueTypeEnum.object)).toEqual({});
-    expect(valueTypeFormat('true', WorkflowIOValueTypeEnum.object)).toEqual({});
-    expect(valueTypeFormat('false', WorkflowIOValueTypeEnum.object)).toEqual({});
+    expect(
+      valueTypeFormat({ value: '{"a":1}', valueType: WorkflowIOValueTypeEnum.object })
+    ).toEqual({ a: 1 });
+    expect(
+      valueTypeFormat({ value: '  {"b":2}  ', valueType: WorkflowIOValueTypeEnum.object })
+    ).toEqual({ b: 2 });
+    expect(
+      valueTypeFormat({ value: 'invalid', valueType: WorkflowIOValueTypeEnum.object })
+    ).toEqual({});
+    expect(valueTypeFormat({ value: 'true', valueType: WorkflowIOValueTypeEnum.object })).toEqual(
+      {}
+    );
+    expect(valueTypeFormat({ value: 'false', valueType: WorkflowIOValueTypeEnum.object })).toEqual(
+      {}
+    );
   });
 
   it('should convert to array type', () => {
-    expect(valueTypeFormat('[1,2,3]', WorkflowIOValueTypeEnum.arrayNumber)).toEqual([1, 2, 3]);
-    expect(valueTypeFormat('["a","b"]', WorkflowIOValueTypeEnum.arrayString)).toEqual(['a', 'b']);
-    expect(valueTypeFormat('single', WorkflowIOValueTypeEnum.arrayString)).toEqual(['single']);
-    expect(valueTypeFormat('invalid{', WorkflowIOValueTypeEnum.arrayString)).toEqual(['invalid{']);
+    expect(
+      valueTypeFormat({ value: '[1,2,3]', valueType: WorkflowIOValueTypeEnum.arrayNumber })
+    ).toEqual([1, 2, 3]);
+    expect(
+      valueTypeFormat({ value: '["a","b"]', valueType: WorkflowIOValueTypeEnum.arrayString })
+    ).toEqual(['a', 'b']);
+    expect(
+      valueTypeFormat({ value: 'single', valueType: WorkflowIOValueTypeEnum.arrayString })
+    ).toEqual(['single']);
+    expect(
+      valueTypeFormat({ value: 'invalid{', valueType: WorkflowIOValueTypeEnum.arrayString })
+    ).toEqual(['invalid{']);
   });
 
   it('should wrap a single JSON object string into a one-item array for array types', () => {
     // 与 'single' → ['single'] 一致：数组类型收到的非数组值包成单元素数组，
     // 不能把对象原样交给期望数组的节点（如循环、并行执行）
-    expect(valueTypeFormat('{"name":"a"}', WorkflowIOValueTypeEnum.arrayObject)).toEqual([
-      { name: 'a' }
-    ]);
-    expect(valueTypeFormat(' {"id": 1} ', WorkflowIOValueTypeEnum.arrayAny)).toEqual([{ id: 1 }]);
-    expect(valueTypeFormat('[{"name":"a"}]', WorkflowIOValueTypeEnum.arrayObject)).toEqual([
-      { name: 'a' }
-    ]);
+    expect(
+      valueTypeFormat({ value: '{"name":"a"}', valueType: WorkflowIOValueTypeEnum.arrayObject })
+    ).toEqual([{ name: 'a' }]);
+    expect(
+      valueTypeFormat({ value: ' {"id": 1} ', valueType: WorkflowIOValueTypeEnum.arrayAny })
+    ).toEqual([{ id: 1 }]);
+    expect(
+      valueTypeFormat({ value: '[{"name":"a"}]', valueType: WorkflowIOValueTypeEnum.arrayObject })
+    ).toEqual([{ name: 'a' }]);
   });
 
   it('should handle special types (datasetQuote, selectDataset, selectApp)', () => {
-    expect(valueTypeFormat('[{"id":"1"}]', WorkflowIOValueTypeEnum.datasetQuote)).toEqual([
-      { id: '1' }
-    ]);
-    expect(valueTypeFormat('invalid', WorkflowIOValueTypeEnum.datasetQuote)).toEqual([]);
-    expect(valueTypeFormat('[{"datasetId":"1"}]', WorkflowIOValueTypeEnum.selectDataset)).toEqual([
-      { datasetId: '1' }
-    ]);
-    expect(valueTypeFormat('invalid', WorkflowIOValueTypeEnum.selectDataset)).toEqual([]);
-    expect(valueTypeFormat('{"appId":"1"}', WorkflowIOValueTypeEnum.selectApp)).toEqual({
+    expect(
+      valueTypeFormat({ value: '[{"id":"1"}]', valueType: WorkflowIOValueTypeEnum.datasetQuote })
+    ).toEqual([{ id: '1' }]);
+    expect(
+      valueTypeFormat({ value: 'invalid', valueType: WorkflowIOValueTypeEnum.datasetQuote })
+    ).toEqual([]);
+    expect(
+      valueTypeFormat({
+        value: '[{"datasetId":"1"}]',
+        valueType: WorkflowIOValueTypeEnum.selectDataset
+      })
+    ).toEqual([{ datasetId: '1' }]);
+    expect(
+      valueTypeFormat({ value: 'invalid', valueType: WorkflowIOValueTypeEnum.selectDataset })
+    ).toEqual([]);
+    expect(
+      valueTypeFormat({ value: '{"appId":"1"}', valueType: WorkflowIOValueTypeEnum.selectApp })
+    ).toEqual({
       appId: '1'
     });
-    expect(valueTypeFormat('invalid', WorkflowIOValueTypeEnum.selectApp)).toEqual([]);
+    expect(
+      valueTypeFormat({ value: 'invalid', valueType: WorkflowIOValueTypeEnum.selectApp })
+    ).toEqual([]);
   });
 
   it('should handle chatHistory conversion from string', () => {
     expect(
-      valueTypeFormat('[{"obj":"Human","value":"hi"}]', WorkflowIOValueTypeEnum.chatHistory)
+      valueTypeFormat({
+        value: '[{"obj":"Human","value":"hi"}]',
+        valueType: WorkflowIOValueTypeEnum.chatHistory
+      })
     ).toEqual([{ obj: 'Human', value: 'hi' }]);
-    expect(valueTypeFormat('invalid', WorkflowIOValueTypeEnum.chatHistory)).toEqual([]);
+    expect(
+      valueTypeFormat({ value: 'invalid', valueType: WorkflowIOValueTypeEnum.chatHistory })
+    ).toEqual([]);
   });
 
   // value 为字符串
@@ -496,7 +574,7 @@ describe('valueTypeFormat', () => {
   ];
   strTestList.forEach((item, index) => {
     it(`String test ${index}`, () => {
-      expect(valueTypeFormat(item.value, item.type)).toEqual(item.result);
+      expect(valueTypeFormat({ value: item.value, valueType: item.type })).toEqual(item.result);
     });
   });
 
@@ -545,7 +623,7 @@ describe('valueTypeFormat', () => {
   ];
   numTestList.forEach((item, index) => {
     it(`Number test ${index}`, () => {
-      expect(valueTypeFormat(item.value, item.type)).toEqual(item.result);
+      expect(valueTypeFormat({ value: item.value, valueType: item.type })).toEqual(item.result);
     });
   });
 
@@ -589,7 +667,7 @@ describe('valueTypeFormat', () => {
   ];
   boolTestList.forEach((item, index) => {
     it(`Boolean test ${index}`, () => {
-      expect(valueTypeFormat(item.value, item.type)).toEqual(item.result);
+      expect(valueTypeFormat({ value: item.value, valueType: item.type })).toEqual(item.result);
     });
   });
 
@@ -623,7 +701,7 @@ describe('valueTypeFormat', () => {
   ];
   objTestList.forEach((item, index) => {
     it(`Object test ${index}`, () => {
-      expect(valueTypeFormat(item.value, item.type)).toEqual(item.result);
+      expect(valueTypeFormat({ value: item.value, valueType: item.type })).toEqual(item.result);
     });
   });
 
@@ -657,7 +735,7 @@ describe('valueTypeFormat', () => {
   ];
   arrayTestList.forEach((item, index) => {
     it(`Array test ${index}`, () => {
-      expect(valueTypeFormat(item.value, item.type)).toEqual(item.result);
+      expect(valueTypeFormat({ value: item.value, valueType: item.type })).toEqual(item.result);
     });
   });
 
@@ -681,7 +759,7 @@ describe('valueTypeFormat', () => {
   ];
   chatHistoryTestList.forEach((item, index) => {
     it(`ChatHistory test ${index}`, () => {
-      expect(valueTypeFormat(item.value, item.type)).toEqual(item.result);
+      expect(valueTypeFormat({ value: item.value, valueType: item.type })).toEqual(item.result);
     });
   });
 
@@ -720,33 +798,47 @@ describe('valueTypeFormat', () => {
   ];
   nullTestList.forEach((item, index) => {
     it(`Null test ${index}`, () => {
-      expect(valueTypeFormat(item.value, item.type)).toEqual(item.result);
+      expect(valueTypeFormat({ value: item.value, valueType: item.type })).toEqual(item.result);
     });
   });
 
   it('should return default value when json5.parse throws for object type', () => {
     // '{a: }' passes isObjectString but fails json5.parse
-    expect(valueTypeFormat('{a: }', WorkflowIOValueTypeEnum.object)).toEqual({});
+    expect(valueTypeFormat({ value: '{a: }', valueType: WorkflowIOValueTypeEnum.object })).toEqual(
+      {}
+    );
   });
 
   it('should return [value] when json5.parse throws for array type', () => {
     // '[a]' passes isObjectString but fails json5.parse (bare identifier is not a valid json5 value)
-    expect(valueTypeFormat('[a]', WorkflowIOValueTypeEnum.arrayString)).toEqual(['[a]']);
+    expect(
+      valueTypeFormat({ value: '[a]', valueType: WorkflowIOValueTypeEnum.arrayString })
+    ).toEqual(['[a]']);
   });
 
   it('should return [] when json5.parse throws for special types', () => {
-    expect(valueTypeFormat('[a]', WorkflowIOValueTypeEnum.datasetQuote)).toEqual([]);
-    expect(valueTypeFormat('[a]', WorkflowIOValueTypeEnum.selectDataset)).toEqual([]);
-    expect(valueTypeFormat('[a]', WorkflowIOValueTypeEnum.selectApp)).toEqual([]);
+    expect(
+      valueTypeFormat({ value: '[a]', valueType: WorkflowIOValueTypeEnum.datasetQuote })
+    ).toEqual([]);
+    expect(
+      valueTypeFormat({ value: '[a]', valueType: WorkflowIOValueTypeEnum.selectDataset })
+    ).toEqual([]);
+    expect(valueTypeFormat({ value: '[a]', valueType: WorkflowIOValueTypeEnum.selectApp })).toEqual(
+      []
+    );
   });
 
   it('should return [] when json5.parse throws for chatHistory type', () => {
-    expect(valueTypeFormat('[a]', WorkflowIOValueTypeEnum.chatHistory)).toEqual([]);
+    expect(
+      valueTypeFormat({ value: '[a]', valueType: WorkflowIOValueTypeEnum.chatHistory })
+    ).toEqual([]);
   });
 
   it('should return value as-is for unhandled valueType (dynamic)', () => {
-    expect(valueTypeFormat('hello', WorkflowIOValueTypeEnum.dynamic)).toBe('hello');
-    expect(valueTypeFormat(42, WorkflowIOValueTypeEnum.dynamic)).toBe(42);
+    expect(valueTypeFormat({ value: 'hello', valueType: WorkflowIOValueTypeEnum.dynamic })).toBe(
+      'hello'
+    );
+    expect(valueTypeFormat({ value: 42, valueType: WorkflowIOValueTypeEnum.dynamic })).toBe(42);
   });
 });
 
@@ -755,12 +847,14 @@ describe('isValidInteractive', () => {
     'ignores missing, malformed and obsolete %s payloads without blocking chat',
     (type) => {
       for (const params of [undefined, null, 'legacy', {}, { questions: [] }]) {
-        const interactive = { type, params } as unknown as WorkflowInteractiveResponseType;
+        const interactive = { type, params };
         // paymentPause 的空对象是合法载荷，所有展示字段均可选。
         const valid = type === 'paymentPause' && typeof params === 'object' && params !== null;
         expect(isValidInteractive(interactive)).toBe(valid);
-        const histories: ChatItemMiniType[] = [{ obj: ChatRoleEnum.AI, value: [{ interactive }] }];
-        expect(getLastInteractiveValue(histories)).toBe(valid ? interactive : undefined);
+        const histories = [{ obj: ChatRoleEnum.AI, value: [{ interactive }] }];
+        expect(Reflect.apply(getLastInteractiveValue, undefined, [histories])).toBe(
+          valid ? interactive : undefined
+        );
       }
     }
   );
@@ -775,9 +869,11 @@ describe('isValidInteractive', () => {
       const interactive = {
         type: 'childrenInteractive',
         params: { childrenResponse }
-      } as unknown as WorkflowInteractiveResponseType;
+      };
       expect(
-        getLastInteractiveValue([{ obj: ChatRoleEnum.AI, value: [{ interactive }] }])
+        Reflect.apply(getLastInteractiveValue, undefined, [
+          [{ obj: ChatRoleEnum.AI, value: [{ interactive }] }]
+        ])
       ).toBeUndefined();
     }
   );
@@ -1063,9 +1159,11 @@ describe('getLastInteractiveValue', () => {
     const interactive = {
       type: 'agentAsk',
       params: { options: ['A', 'B'] }
-    } as unknown as WorkflowInteractiveResponseType;
+    };
     expect(
-      getLastInteractiveValue([{ obj: ChatRoleEnum.AI, value: [{ interactive }] }])
+      Reflect.apply(getLastInteractiveValue, undefined, [
+        [{ obj: ChatRoleEnum.AI, value: [{ interactive }] }]
+      ])
     ).toBeUndefined();
   });
 
@@ -1227,9 +1325,9 @@ describe('getLastInteractiveValue', () => {
       memoryEdges: undefined,
       nodeOutputs: [],
       params: { description: '', userSelectOptions: [] }
-    } as any as WorkflowInteractiveResponseType;
+    };
 
-    const result = storeEdges2RuntimeEdges(edges, lastInteractive);
+    const result = Reflect.apply(storeEdges2RuntimeEdges, undefined, [edges, lastInteractive]);
     expect(result).toEqual([
       { source: 'n1', sourceHandle: 'out1', target: 'n2', targetHandle: 'in1', status: 'waiting' }
     ]);
@@ -1359,9 +1457,9 @@ describe('getWorkflowEntryNodeIds', () => {
       memoryEdges: [],
       nodeOutputs: [],
       params: { description: '', userSelectOptions: [] }
-    } as any as WorkflowInteractiveResponseType;
+    };
 
-    const result = getWorkflowEntryNodeIds(nodes, lastInteractive);
+    const result = Reflect.apply(getWorkflowEntryNodeIds, undefined, [nodes, lastInteractive]);
     expect(result).toEqual(['start1']);
   });
 });
@@ -1891,9 +1989,9 @@ describe('rewriteNodeOutputByHistories', () => {
       memoryEdges: [],
       nodeOutputs: undefined,
       params: { description: '', userSelectOptions: [] }
-    } as unknown as WorkflowInteractiveResponseType;
+    };
 
-    const result = rewriteNodeOutputByHistories(nodes, lastInteractive);
+    const result = Reflect.apply(rewriteNodeOutputByHistories, undefined, [nodes, lastInteractive]);
     expect(result).toBe(nodes);
   });
 

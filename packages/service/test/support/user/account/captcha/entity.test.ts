@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { claimCaptchaAttempt } from '@fastgpt/service/support/user/account/captcha/entity';
 import { getDataId, verification } from '@fastgpt/service/support/tmpData/verification';
-import { MongoTmpData } from '@fastgpt/service/support/tmpData/schema';
+import { expireTmpDataByFilter, getTmpDataCollection } from '@test/utils/tmpDataFixture';
 
 describe('claimCaptchaAttempt', () => {
   it('increments the attempt without extending the image expiration', async () => {
@@ -12,11 +12,11 @@ describe('claimCaptchaAttempt', () => {
       data: { angle: 140, scopeKey: 'a@example.com', createdAt: Date.now(), attempts: 0 },
       ttlPreset: 'medium'
     });
-    const before = await MongoTmpData.findOne({ dataId: getDataId(params) }).lean();
+    const before = await getTmpDataCollection().findOne({ dataId: getDataId(params) });
     expect(await claimCaptchaAttempt({ challengeId, purpose: 'register' })).toMatchObject({
       attempts: 1
     });
-    const after = await MongoTmpData.findOne({ dataId: getDataId(params) }).lean();
+    const after = await getTmpDataCollection().findOne({ dataId: getDataId(params) });
     expect(after!.expireAt).toEqual(before!.expireAt);
   });
 
@@ -31,10 +31,11 @@ describe('claimCaptchaAttempt', () => {
       ttlPreset: 'medium'
     });
     expect(await claim()).toBeNull();
-    await MongoTmpData.updateOne(
+    await getTmpDataCollection().updateOne(
       { dataId: getDataId(params) },
-      { $set: { 'data.attempts': 0, expireAt: new Date(Date.now() - 1) } }
+      { $set: { 'data.attempts': 0 } }
     );
+    await expireTmpDataByFilter({ filter: { dataId: getDataId(params) } });
     expect(await claim()).toBeNull();
   });
 });

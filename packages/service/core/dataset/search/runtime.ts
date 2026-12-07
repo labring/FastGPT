@@ -26,7 +26,7 @@ export const createDatasetSearchRuntime = ({
     const key = JSON.stringify([actor.teamId, actor.tmbId]);
     const cached = memberReads.get(key);
     if (cached) return cached;
-    const promise = getTmbInfoByTmbId({ tmbId: actor.tmbId });
+    const promise = getTmbInfoByTmbId({ tmbId: actor.tmbId, allowPendingLeave: true });
     memberReads.set(key, promise);
     return promise;
   };

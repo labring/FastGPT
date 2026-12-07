@@ -408,7 +408,7 @@ const TemplateConfigModal = ({
                     color={'myGray.600'}
                     fontSize={'xs'}
                   >
-                    {templateTypeName ? t(templateTypeName as any) : '未分类'}
+                    {templateTypeName ? t(templateTypeName) : '未分类'}
                   </Box>
                   <Box
                     px={2}
@@ -538,7 +538,7 @@ const TemplateConfigModal = ({
                 <MySelect
                   value={templateType}
                   list={templateTypes.map((templateType) => ({
-                    label: t(templateType.typeName as any),
+                    label: t(templateType.typeName),
                     value: templateType.typeId
                   }))}
                   onChange={(e) => {

@@ -23,11 +23,15 @@ const AGENT_NODE_ID = 'skill-debug-agent';
  * 运行态只包含 workflowStart -> agent 两个节点；agent 通过 editSkillId 进入当前
  * Skill 的编辑沙盒，避免调试链路依赖真实应用配置。
  */
-export function buildDebugRuntimeNodes(
-  skillId: string,
-  modelId: string,
-  systemPrompt: string
-): {
+export function buildDebugRuntimeNodes({
+  skillId,
+  modelId,
+  systemPrompt
+}: {
+  skillId: string;
+  modelId: string;
+  systemPrompt: string;
+}): {
   runtimeNodes: RuntimeNodeItemType[];
   runtimeEdges: RuntimeEdgeItemType[];
 } {
@@ -130,9 +134,9 @@ export function buildDebugRuntimeNodes(
   const runtimeEdges: RuntimeEdgeItemType[] = [
     {
       source: START_NODE_ID,
-      sourceHandle: getHandleId(START_NODE_ID, 'source', 'right'),
+      sourceHandle: getHandleId({ nodeId: START_NODE_ID, type: 'source', key: 'right' }),
       target: AGENT_NODE_ID,
-      targetHandle: getHandleId(AGENT_NODE_ID, 'target', 'left'),
+      targetHandle: getHandleId({ nodeId: AGENT_NODE_ID, type: 'target', key: 'left' }),
       status: 'waiting'
     }
   ];

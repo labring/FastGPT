@@ -2,8 +2,7 @@ import type {
   ChatCompletionMessageParam,
   CompletionFinishReason
 } from '@fastgpt/global/core/ai/llm/type';
-import type { AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
-import type { AgentAskInteractive } from '@fastgpt/global/core/ai/agent/type';
+import type { AgentPlanType, AgentAskInteractive } from '@fastgpt/global/core/ai/agent/type';
 import type { AgentLoopUsage } from './usage';
 
 /** 工具暂停只携带原调用关联及业务交互，Loop 不分类或包装工作流状态。 */

@@ -12,9 +12,10 @@ import {
 } from '@fastgpt/global/openapi/core/ai/sandbox/api';
 import { getAgentSandboxDiskBytes } from '@fastgpt/service/core/ai/sandbox/config';
 import {
-  assertSandboxWorkspaceWritable,
+  assertDockerSandboxWorkspaceWritable,
   rethrowSandboxDiskQuotaExceededError
 } from '@fastgpt/service/core/ai/sandbox/application/quota';
+import { enqueueSandboxDiskCheck } from '@fastgpt/service/core/ai/sandbox/application/diskCheck';
 import { prepareSandboxFileParentDirectories } from '@fastgpt/service/core/ai/sandbox/application/file';
 import { getSandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
 import { buildSandboxClientQueryFromChatSource } from '@fastgpt/service/core/ai/sandbox/interface/runtime';
@@ -67,10 +68,7 @@ async function handler(
 
   const providerPath = sandbox.resolveRuntimePath(path, { allowAbsolutePath: true });
   await sandbox.runWithRecovery(async () => {
-    await assertSandboxWorkspaceWritable(sandbox.opensandbox, {
-      rethrowRecoverable: true,
-      ...(contentLength !== undefined ? { incomingBytes: contentLength } : {})
-    });
+    await assertDockerSandboxWorkspaceWritable(sandbox.opensandbox);
     await prepareSandboxFileParentDirectories(sandbox.opensandbox, [providerPath]).catch(
       rethrowSandboxDiskQuotaExceededError
     );
@@ -81,22 +79,26 @@ async function handler(
     maxBytes: maxFileBytes,
     createExceededError: createFileTooLargeError
   });
-  const [writeResult] = await sandbox.opensandbox.writeFiles([
-    {
-      path: providerPath,
-      data: Readable.toWeb(boundedStream) as ReadableStream<Uint8Array>
+  try {
+    const [writeResult] = await sandbox.opensandbox.writeFiles([
+      {
+        path: providerPath,
+        data: Readable.toWeb(boundedStream) as ReadableStream<Uint8Array>
+      }
+    ]);
+    if (!writeResult || writeResult.error) {
+      rethrowSandboxDiskQuotaExceededError(
+        writeResult?.error ?? new Error('Sandbox did not return a file write result')
+      );
     }
-  ]);
-  if (!writeResult || writeResult.error) {
-    rethrowSandboxDiskQuotaExceededError(
-      writeResult?.error ?? new Error('Sandbox did not return a file write result')
-    );
-  }
 
-  return SandboxUploadResponseSchema.parse({
-    path,
-    bytesWritten: writeResult.bytesWritten
-  });
+    return SandboxUploadResponseSchema.parse({
+      path,
+      bytesWritten: writeResult.bytesWritten
+    });
+  } finally {
+    enqueueSandboxDiskCheck(sandbox.opensandbox);
+  }
 }
 
 export default NextAPI(handler);

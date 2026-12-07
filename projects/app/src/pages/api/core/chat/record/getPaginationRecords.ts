@@ -10,12 +10,15 @@ import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { authChatTargetCrud } from '@fastgpt/service/core/chat/auth';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
-import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatRoleEnum,
+  ChatSourceTypeEnum,
+  GetChatTypeEnum
+} from '@fastgpt/global/core/chat/constants';
 import {
   stripModerationRecordsFromNodeResponses,
   removeAIResponseCite
 } from '@fastgpt/global/core/chat/utils';
-import { GetChatTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { parsePaginationRequest } from '@fastgpt/service/common/api/pagination';
 import { addPreviewUrlToChatItems } from '@fastgpt/service/core/chat/utils';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -95,7 +98,10 @@ export async function handler(req: ApiRequestProps): Promise<GetPaginationRecord
 
   // Presign file urls
   const histories = (
-    await addPreviewUrlToChatItems(sourceHistories, isPlugin ? 'workflowTool' : 'chatFlow')
+    await addPreviewUrlToChatItems({
+      histories: sourceHistories,
+      type: isPlugin ? 'workflowTool' : 'chatFlow'
+    })
   ).map((rawItem) => {
     let item = rawItem;
     // Remove important information

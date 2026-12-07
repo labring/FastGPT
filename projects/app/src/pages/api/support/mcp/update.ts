@@ -3,7 +3,8 @@ import { NextAPI } from '@/service/middleware/entry';
 import { authMcp } from '@fastgpt/service/support/permission/mcp/auth';
 import { ReadPermissionVal, WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
-import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   McpUpdateBodySchema,
@@ -22,7 +23,7 @@ async function handler(req: ApiRequestProps): Promise<McpUpdateResponseType> {
     req,
     bodySchema: McpUpdateBodySchema
   }).body;
-  const { tmbId, permission } = await authMcp({
+  const { teamId, tmbId, permission } = await authMcp({
     req,
     authToken: true,
     authApiKey: true,
@@ -55,16 +56,15 @@ async function handler(req: ApiRequestProps): Promise<McpUpdateResponseType> {
     )
   );
 
-  await MongoMcpKey.updateOne(
-    { _id: mcpId },
-    {
-      $set: {
-        ...(name && { name }),
-        ...(authProxy !== undefined && { authProxy }),
-        apps: uniqueApps
-      }
+  await injectRepo(McpKeyRepoToken).updateById({
+    id: mcpId,
+    teamId,
+    data: {
+      ...(name !== undefined && { name }),
+      ...(authProxy !== undefined && { authProxy }),
+      apps: uniqueApps
     }
-  );
+  });
 
   return McpUpdateResponseSchema.parse(undefined);
 }

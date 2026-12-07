@@ -46,8 +46,10 @@ export const createWorkflowCheckDocument = ({
     const storeEdge = {
       source: edge.source,
       target: edge.target,
-      sourceHandle: edge.sourceHandle ?? getHandleId(edge.source, 'source', 'right'),
-      targetHandle: edge.targetHandle ?? getHandleId(edge.target, 'target', 'left')
+      sourceHandle:
+        edge.sourceHandle ?? getHandleId({ nodeId: edge.source, type: 'source', key: 'right' }),
+      targetHandle:
+        edge.targetHandle ?? getHandleId({ nodeId: edge.target, type: 'target', key: 'left' })
     };
     try {
       document.executionEdges.push(decompileStoreEdge(storeEdge, document));

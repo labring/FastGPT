@@ -1,0 +1,428 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  buildRepoDependencyIndex,
+  computeAffectedTestPlan,
+  extractModuleSpecifiers,
+  findUnregisteredFsTests,
+  formatActionOutputs,
+  formatUnregisteredFsGuardError,
+  parseGitNameStatus,
+  resolveModuleSpecifier,
+  shouldRunRandomFull
+} from '../../scripts/test/affected.mjs';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
+
+describe('affected test planner', () => {
+  it('extracts static, dynamic, mock and asset specifiers while ignoring strings and comments', () => {
+    const sample = `
+      // import { ignored1 } from './ignored-line-comment';
+      /* export * from './ignored-block-comment'; */
+      import './side-effect';
+      import {
+        alpha,
+        type Beta
+      } from '@fastgpt/global/core/app/type';
+      export { gamma } from './gamma';
+      const dyn = await import('@fastgpt/service/common/mongo');
+      const req = require('./legacy');
+      const resolved = require.resolve('@fastgpt/dal/db/runtime');
+      vi.mock('@fastgpt/service/core/chat/controller', () => ({}));
+      const actual = await vi.importActual<typeof import('./actual')>('./actual');
+      const certUrl = new URL('./fixtures/cert.pem', import.meta.url);
+      const fakeMarkdown = "~~~js\\nimport { fake } from './fake-in-string';\\n~~~";
+      const fakeTpl = \`import { fake2 } from './fake-in-template'; \${dyn}\`;
+    `;
+
+    const specifiers = extractModuleSpecifiers(sample);
+
+    expect(specifiers).toEqual(
+      expect.arrayContaining([
+        './side-effect',
+        '@fastgpt/global/core/app/type',
+        './gamma',
+        '@fastgpt/service/common/mongo',
+        './legacy',
+        '@fastgpt/dal/db/runtime',
+        '@fastgpt/service/core/chat/controller',
+        './actual',
+        './fixtures/cert.pem'
+      ])
+    );
+    expect(specifiers).not.toContain('./ignored-line-comment');
+    expect(specifiers).not.toContain('./ignored-block-comment');
+    expect(specifiers).not.toContain('./fake-in-string');
+    expect(specifiers).not.toContain('./fake-in-template');
+  });
+
+  it('resolves workspace aliases, package exports and ts-esm .js imports accurately', () => {
+    const fileSet = new Set([
+      'packages/global/common/string/entityId.ts',
+      'packages/service/core/app/controller.ts',
+      'packages/workflow-core/src/index.ts',
+      'projects/app/src/pages/api/core/app/detail.ts',
+      'projects/app/test/helpers/auth.ts',
+      'pro/admin/src/service/init.ts',
+      'sdk/storage/src/access-link/index.ts',
+      'sdk/otel/src/logger-entry.ts',
+      'test/utils/env.ts'
+    ]);
+
+    expect(
+      resolveModuleSpecifier({
+        fromFile: 'packages/global/test/a.test.ts',
+        specifier: '@/global/common/string/entityId',
+        fileSet
+      })
+    ).toBe('packages/global/common/string/entityId.ts');
+
+    expect(
+      resolveModuleSpecifier({
+        fromFile: 'projects/app/test/a.test.ts',
+        specifier: '@/pages/api/core/app/detail',
+        fileSet
+      })
+    ).toBe('projects/app/src/pages/api/core/app/detail.ts');
+
+    expect(
+      resolveModuleSpecifier({
+        fromFile: 'pro/admin/test/a.test.ts',
+        specifier: '@/service/init',
+        fileSet
+      })
+    ).toBe('pro/admin/src/service/init.ts');
+
+    expect(
+      resolveModuleSpecifier({
+        fromFile: 'projects/app/test/a.test.ts',
+        specifier: '#fastgpt/app/test/helpers/auth.js',
+        fileSet
+      })
+    ).toBe('projects/app/test/helpers/auth.ts');
+
+    expect(
+      resolveModuleSpecifier({
+        fromFile: 'cli/test/a.test.ts',
+        specifier: '@fastgpt/workflow-core',
+        fileSet
+      })
+    ).toBe('packages/workflow-core/src/index.ts');
+
+    expect(
+      resolveModuleSpecifier({
+        fromFile: 'packages/service/test/a.test.ts',
+        specifier: '@fastgpt-sdk/storage/access-link',
+        fileSet
+      })
+    ).toBe('sdk/storage/src/access-link/index.ts');
+
+    expect(
+      resolveModuleSpecifier({
+        fromFile: 'packages/service/test/a.test.ts',
+        specifier: '@fastgpt-sdk/otel/logger',
+        fileSet
+      })
+    ).toBe('sdk/otel/src/logger-entry.ts');
+
+    expect(
+      resolveModuleSpecifier({
+        fromFile: 'projects/app/test/a.test.ts',
+        specifier: '@test/utils/env',
+        fileSet
+      })
+    ).toBe('test/utils/env.ts');
+  });
+
+  it('triggers random full regression according to probability threshold (default 5%)', () => {
+    expect(shouldRunRandomFull({ fullProbability: 0.05, random: () => 0.0499 })).toBe(true);
+    expect(shouldRunRandomFull({ fullProbability: 0.05, random: () => 0.05 })).toBe(false);
+    expect(shouldRunRandomFull({ fullProbability: 0.05, random: () => 0.9 })).toBe(false);
+    expect(shouldRunRandomFull({ fullProbability: 0, random: () => 0 })).toBe(false);
+    expect(shouldRunRandomFull({ fullProbability: 1, random: () => 0.9999 })).toBe(true);
+    expect(shouldRunRandomFull({ fullProbability: Number.NaN, random: () => 0 })).toBe(false);
+  });
+
+  it('parses git name-status keeping deleted and renamed old paths for dead-import detection', () => {
+    const parsed = parseGitNameStatus(
+      [
+        'M\tpackages/service/a.ts',
+        'A\tpackages/service/b.ts',
+        'D\tpackages/service/removed.ts',
+        'R100\tpackages/service/old.ts\tpackages/service/new.ts'
+      ].join('\n')
+    );
+
+    expect(parsed.changedPaths).toEqual([
+      'packages/service/a.ts',
+      'packages/service/b.ts',
+      'packages/service/new.ts',
+      'packages/service/old.ts',
+      'packages/service/removed.ts'
+    ]);
+    expect(parsed.deletedPaths).toEqual(['packages/service/old.ts', 'packages/service/removed.ts']);
+  });
+
+  it('computes precise incremental scope plan, random full, scoped setup full and implicit guards', () => {
+    const repoIndex = buildRepoDependencyIndex({ repoRoot: REPO_ROOT });
+
+    // 1. 5% 随机概率命中时触发全局全量
+    const randomFull = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: ['packages/service/common/middle/reqFrequencyLimit.ts'],
+      fullProbability: 0.05,
+      random: () => 0.02
+    });
+    expect(randomFull.globalFull).toBe(true);
+    expect(randomFull.globalFullReason).toBe('random-full (5% sampling)');
+    expect(randomFull.scopes.service.mode).toBe('full');
+
+    // 2. 单文件业务改动精准裁剪：命中对应 service 测试与 DAL AST 守卫，无关 scope 自动 skip
+    const narrow = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: ['packages/service/common/middle/reqFrequencyLimit.ts'],
+      fullProbability: 0.05,
+      random: () => 0.5
+    });
+    expect(narrow.globalFull).toBe(false);
+    expect(narrow.scopes.service.mode).toBe('incremental');
+    expect(narrow.scopes.service.selectedTests).toContain(
+      'test/common/middle/reqFrequencyLimit.test.ts'
+    );
+    expect(narrow.scopes.service.changedCoverageFiles).toEqual([
+      'common/middle/reqFrequencyLimit.ts'
+    ]);
+    expect(narrow.scopes.dal.mode).toBe('incremental');
+    expect(narrow.scopes.dal.selectedTests).toEqual(['test/db/package-exports.test.ts']);
+    expect(narrow.scopes.global.mode).toBe('skip');
+    expect(narrow.scopes.web.mode).toBe('skip');
+    expect(narrow.scopes.cli.mode).toBe('skip');
+    expect(narrow.runPlannerGuard).toBe(false);
+
+    // 2b. Worker 源码与单测不能被误剪枝，且产物目录 projects/app/worker 仍被排除
+    const workerSrcChange = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: ['packages/service/worker/readFile/extension/xlsxPreflight.ts']
+    });
+    expect(workerSrcChange.scopes.service.mode).toBe('incremental');
+    expect(workerSrcChange.scopes.service.selectedTests).toContain(
+      'test/worker/readFile/extension/xlsxPreflight.test.ts'
+    );
+
+    const workerTestChange = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: ['packages/service/test/worker/utils.test.ts']
+    });
+    expect(workerTestChange.scopes.service.mode).toBe('incremental');
+    expect(workerTestChange.scopes.service.selectedTests).toContain('test/worker/utils.test.ts');
+    expect(workerTestChange.runPlannerGuard).toBe(true);
+
+    expect(repoIndex.existingFileSet.has('packages/service/test/worker/utils.test.ts')).toBe(true);
+    expect(
+      [...repoIndex.existingFileSet].some((file) => file.startsWith('projects/app/worker/'))
+    ).toBe(false);
+
+    // 3. 公共 setup 及其传递依赖（test/mocks 与 test/utils/env.ts）触发挂载该 setup 的 service/app 全量
+    const mockChange = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: ['test/mocks/common/redis.ts']
+    });
+    expect(mockChange.globalFull).toBe(false);
+    expect(mockChange.scopes.service.mode).toBe('full');
+    expect(mockChange.scopes.app.mode).toBe('full');
+    expect(mockChange.scopes.global.mode).toBe('skip');
+    expect(mockChange.scopes.dal.mode).toBe('skip');
+    expect(mockChange.scopes.web.mode).toBe('skip');
+
+    const setupHelperChange = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: ['test/utils/env.ts']
+    });
+    expect(setupHelperChange.globalFull).toBe(false);
+    expect(setupHelperChange.scopes.service.mode).toBe('full');
+    expect(setupHelperChange.scopes.service.reason).toContain('setup-dependency-changed');
+    expect(setupHelperChange.scopes.app.mode).toBe('full');
+    expect(setupHelperChange.scopes.global.mode).toBe('skip');
+    expect(setupHelperChange.scopes.dal.mode).toBe('skip');
+
+    // 4. eslint.config.mjs 触发 lint-diff、cli 静态检查与 DAL ESLint 规则守卫，不触发全量单测
+    const eslintChange = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: ['eslint.config.mjs']
+    });
+    expect(eslintChange.globalFull).toBe(false);
+    expect(eslintChange.scopes.cli.mode).toBe('skip');
+    expect(eslintChange.scopes.cli.runChecks).toBe(true);
+    expect(eslintChange.scopes.dal.mode).toBe('incremental');
+    expect(eslintChange.scopes.dal.selectedTests).toEqual(['test/db/package-exports.test.ts']);
+    const outputs = formatActionOutputs(eslintChange);
+    expect(outputs.run_lint_diff).toBe('true');
+    expect(outputs.should_report).toBe('true');
+    expect(outputs.run_cli).toBe('true');
+    expect(outputs.checks_cli).toBe('true');
+    expect(outputs.mode_cli).toBe('skip');
+    expect(outputs.run_service).toBe('false');
+
+    // 4b. 仅改动非 scope TS 文件（projects/mcp_server）→ 仅触发 lint-diff，不触发单测与覆盖率评论
+    const mcpServerChange = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: ['projects/mcp_server/src/index.ts']
+    });
+    const mcpOutputs = formatActionOutputs(mcpServerChange);
+    expect(mcpOutputs.run_lint_diff).toBe('true');
+    expect(mcpOutputs.should_report).toBe('true');
+    expect(mcpOutputs.should_report_coverage).toBe('false');
+
+    // 4c. redactProPaths 模式隐藏私有 pro 路径且保持计数与脱敏 reason
+    const redacted = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: ['pro/admin/src/service/secret.ts'],
+      redactProPaths: true,
+      forceFull: true,
+      forceFullReason: 'pro-file-changed (pro/admin/src/service/secret.ts)'
+    });
+    expect(redacted.changedFiles).toEqual([]);
+    expect(redacted.changedFileCount).toBe(1);
+    expect(redacted.globalFullReason).toBe('pro-file-changed (pro/**)');
+
+    // 5. 隐式依赖规则：修改 API 路由文件自动命中 OpenAPI contract 守卫与直读测试
+    const apiChange = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: ['projects/app/src/pages/api/v1/chat/completions.ts']
+    });
+    expect(apiChange.scopes.global.mode).toBe('incremental');
+    expect(apiChange.scopes.global.selectedTests).toContain('test/openapi/sdkContract.test.ts');
+    expect(apiChange.scopes.app.selectedTests).toContain(
+      'test/api/chat/completionsHistoryFields.test.ts'
+    );
+
+    // 6. 隐式依赖规则：修改 i18n JSON 命中 web i18n 测试、静态 loader 校验及 app issueView 测试；
+    //    并在命中数超过单包阈值时自动升级为 full 模式。
+    const i18nChange = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: ['packages/web/i18n/zh-CN/app.json']
+    });
+    expect(i18nChange.scopes.web.runChecks).toBe(true);
+    expect(
+      i18nChange.scopes.web.selectedTests.some((f: string) => f.startsWith('test/i18n/'))
+    ).toBe(true);
+    expect(i18nChange.scopes.app.mode).toBe('full');
+    expect(i18nChange.scopes.app.reason).toContain('fanout-threshold');
+
+    const i18nChangeNoUpgrade = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: ['packages/web/i18n/zh-CN/app.json'],
+      maxIncrementalFiles: 1000,
+      maxIncrementalRatio: 1
+    });
+    expect(i18nChangeNoUpgrade.scopes.app.selectedTests).toContain(
+      'test/web/core/workflow/issueView.test.ts'
+    );
+  });
+
+  it('detects tests referencing deleted source files and skips deleted test files themselves', () => {
+    const tempRoot = mkdtempSync(path.join(tmpdir(), 'fastgpt-affected-test-'));
+    try {
+      mkdirSync(path.join(tempRoot, 'packages/global/common'), { recursive: true });
+      mkdirSync(path.join(tempRoot, 'packages/global/test'), { recursive: true });
+      writeFileSync(
+        path.join(tempRoot, 'packages/global/test/consumer.test.ts'),
+        "import { gone } from '../common/removed';\nexport const x = gone;\n"
+      );
+
+      const plan = computeAffectedTestPlan({
+        repoRoot: tempRoot,
+        scopes: ['global'],
+        changedFiles: ['packages/global/common/removed.ts', 'packages/global/test/deleted.test.ts'],
+        deletedFiles: ['packages/global/common/removed.ts', 'packages/global/test/deleted.test.ts']
+      });
+
+      expect(plan.scopes.global.mode).toBe('incremental');
+      expect(plan.scopes.global.selectedTests).toEqual(['test/consumer.test.ts']);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('guards against unregistered filesystem-scanning tests across main and pro (when present)', () => {
+    const hasProAdminTest = existsSync(path.join(REPO_ROOT, 'pro/admin/test'));
+    const unregistered = findUnregisteredFsTests({
+      repoRoot: REPO_ROOT,
+      includePro: hasProAdminTest
+    });
+
+    expect(
+      unregistered,
+      'New fs-reading test files must be registered in IMPLICIT_DEPENDENCY_RULES or KNOWN_SAFE_FS_TESTS in scripts/test/affected.mjs'
+    ).toEqual([]);
+  });
+
+  it('detects unregistered fs-reading tests in pro/admin/test and enforces requirePro', () => {
+    const tempRoot = mkdtempSync(path.join(tmpdir(), 'fastgpt-fs-guard-test-'));
+    try {
+      expect(() =>
+        findUnregisteredFsTests({ repoRoot: tempRoot, includePro: true, requirePro: true })
+      ).toThrow('Required Pro test directory not found: pro/admin/test');
+
+      mkdirSync(path.join(tempRoot, 'pro/admin/test/custom'), { recursive: true });
+      writeFileSync(
+        path.join(tempRoot, 'pro/admin/test/custom/unregisteredGuard.test.ts'),
+        "import { readFileSync } from 'node:fs';\nexport const content = readFileSync('a.ts', 'utf8');\n"
+      );
+
+      expect(findUnregisteredFsTests({ repoRoot: tempRoot, includePro: false })).toEqual([]);
+      expect(
+        findUnregisteredFsTests({ repoRoot: tempRoot, includePro: true, requirePro: true })
+      ).toEqual(['pro/admin/test/custom/unregisteredGuard.test.ts']);
+
+      // 公开 CI 日志脱敏模式：不泄露私有 Pro 路径，保留数量、本地排查命令与公仓路径
+      const redactedMsg = formatUnregisteredFsGuardError({
+        unregistered: [
+          'packages/service/test/custom.test.ts',
+          'pro/admin/test/custom/unregisteredGuard.test.ts'
+        ],
+        redactProPaths: true
+      });
+      expect(redactedMsg).toContain('packages/service/test/custom.test.ts');
+      expect(redactedMsg).toContain('1 redacted Pro test file(s)');
+      expect(redactedMsg).toContain(
+        'node ./scripts/test/affected.mjs --check-fs-guard --include-pro --require-pro'
+      );
+      expect(redactedMsg).not.toContain('unregisteredGuard.test.ts');
+
+      const cliRes = spawnSync(
+        process.execPath,
+        [
+          path.join(REPO_ROOT, 'scripts/test/affected.mjs'),
+          '--repo-root',
+          tempRoot,
+          '--check-fs-guard',
+          '--include-pro',
+          '--require-pro',
+          '--redact-pro-paths'
+        ],
+        { encoding: 'utf8' }
+      );
+      expect(cliRes.status).toBe(1);
+      expect(cliRes.stderr).toContain('1 redacted Pro test file(s)');
+      expect(cliRes.stderr).not.toContain('unregisteredGuard.test.ts');
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+});

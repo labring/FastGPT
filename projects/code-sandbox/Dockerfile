@@ -90,7 +90,7 @@ RUN set -eux; \
       "$root/etc" \
       "$root/dev" \
       "$root/tmp"; \
-    chmod 755 "$root/tmp"; \
+    chmod 711 "$root/tmp"; \
     cp -a /app/code-sandbox/. "$root/app/code-sandbox/"; \
     cp -a /usr/bin/python3 /usr/bin/python3.* "$root/usr/bin/" 2>/dev/null || true; \
     cp -a /usr/lib/python3* "$root/usr/lib/"; \
@@ -112,7 +112,7 @@ RUN set -eux; \
     chmod -R a+rX "$root"; \
     chmod -R go-w "$root"; \
     chmod 666 "$root/dev/null" "$root/dev/zero" "$root/dev/random" "$root/dev/urandom"; \
-    chmod 755 "$root/tmp"
+    chmod 711 "$root/tmp"
 
 RUN set -eux; \
     root=/tmp/fastgpt-js-sandbox; \
@@ -137,7 +137,7 @@ RUN groupadd -g 65537 sandbox && useradd -u 65537 -g 65537 -M -r -s /usr/sbin/no
     chown root:root /tmp/fastgpt-python-sandbox && \
     chmod 755 /tmp/fastgpt-python-sandbox && \
     chown root:root /tmp/fastgpt-python-sandbox/tmp && \
-    chmod 755 /tmp/fastgpt-python-sandbox/tmp && \
+    chmod 711 /tmp/fastgpt-python-sandbox/tmp && \
     chown -R root:root /tmp/fastgpt-js-sandbox && \
     chmod 755 /tmp/fastgpt-js-sandbox /tmp/fastgpt-js-sandbox/tmp
 

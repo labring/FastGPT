@@ -44,9 +44,9 @@ export const dispatchWorkflowReadFiles = async ({
   signal
 }: DispatchWorkflowReadFilesParams) => {
   const usages: ChatNodeUsageType[] = [];
-  const readFilesResult = await batchRun(
-    files.slice(0, maxFileAmount),
-    async ({ url, name: inputName }) => {
+  const readFilesResult = await batchRun({
+    arr: files.slice(0, maxFileAmount),
+    fn: async ({ url, name: inputName }) => {
       if (signal?.aborted) {
         return {
           url,
@@ -86,8 +86,8 @@ export const dispatchWorkflowReadFiles = async ({
         };
       }
     },
-    5
-  );
+    batchSize: 5
+  });
   const toolResponse = readFilesResult.map((item) =>
     'error' in item
       ? { name: item.name, content: item.content, error: item.error }

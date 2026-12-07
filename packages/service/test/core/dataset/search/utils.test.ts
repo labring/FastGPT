@@ -7,13 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 (global as any).systemInstanceConfig = createDefaultInstanceConfig();
 
 import { serviceEnv } from '@fastgpt/service/env';
-import { Types } from '@fastgpt/service/common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
-import {
-  MongoDatasetSynonym,
-  MongoDatasetSynonymMapping
-} from '@fastgpt/service/core/dataset/synonym/schema';
+import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 
 const mockQueryExtension = vi.hoisted(() => vi.fn());
 const mockGetImageBase64 = vi.hoisted(() => vi.fn());
@@ -107,7 +104,7 @@ describe('mergeDatasetSynonymQueryMatches', () => {
 describe('standardizeDatasetSearchQueries', () => {
   it('returns original queries without reading synonym configs when disabled', async () => {
     serviceEnv.DATASET_SYNONYM_ENABLED = false;
-    const findConfig = vi.spyOn(MongoDatasetSynonym, 'findOne');
+    const findConfig = vi.spyOn(datasetSynonymService, 'getConfig');
 
     await expect(
       standardizeDatasetSearchQueries({
@@ -120,32 +117,37 @@ describe('standardizeDatasetSearchQueries', () => {
   });
 
   it('always preserves the original query for eventual-consistency rebuilds', async () => {
-    const teamId = new Types.ObjectId();
-    const datasetId = new Types.ObjectId();
-    const synonym = await MongoDatasetSynonym.create({
-      teamId,
-      datasetId,
-      version: 1,
-      enabled: true
+    const teamId = createEntityId();
+    const datasetId = createEntityId();
+    const synonym = await datasetSynonymService.createConfig({
+      data: {
+        teamId,
+        datasetId,
+        version: 1,
+        enabled: true
+      }
     });
-    await MongoDatasetSynonymMapping.create({
-      logicalMappingId: new Types.ObjectId(),
-      teamId,
-      datasetId,
-      synonymFileId: synonym._id,
-      fileVersion: 1,
-      standardizedTerm: '退款',
-      normalizedStandardizedTerm: '退款',
-      synonymTerms: ['退钱'],
-      normalizedSynonymTerms: ['退钱'],
-      allTerms: '退款 退钱',
-      fingerprint: 'refund'
+    await datasetSynonymService.createMappings({
+      items: [
+        {
+          teamId,
+          datasetId,
+          synonymFileId: synonym._id,
+          fileVersion: 1,
+          standardizedTerm: '退款',
+          normalizedStandardizedTerm: '退款',
+          synonymTerms: ['退钱'],
+          normalizedSynonymTerms: ['退钱'],
+          allTerms: '退款 退钱',
+          fingerprint: 'refund'
+        }
+      ]
     });
 
     await expect(
       standardizeDatasetSearchQueries({
-        teamId: String(teamId),
-        datasetIds: [String(datasetId)],
+        teamId,
+        datasetIds: [datasetId],
         queries: ['怎么退钱']
       })
     ).resolves.toEqual(['怎么退钱 退款']);
@@ -444,32 +446,37 @@ describe('datasetSearchQueryExtension', () => {
   });
 
   it('should apply synonyms to recall queries without changing the rerank query', async () => {
-    const teamId = new Types.ObjectId();
-    const datasetId = new Types.ObjectId();
-    const synonym = await MongoDatasetSynonym.create({
-      teamId,
-      datasetId,
-      version: 1,
-      enabled: true
+    const teamId = createEntityId();
+    const datasetId = createEntityId();
+    const synonym = await datasetSynonymService.createConfig({
+      data: {
+        teamId,
+        datasetId,
+        version: 1,
+        enabled: true
+      }
     });
-    await MongoDatasetSynonymMapping.create({
-      logicalMappingId: new Types.ObjectId(),
-      teamId,
-      datasetId,
-      synonymFileId: synonym._id,
-      fileVersion: 1,
-      standardizedTerm: '退款',
-      normalizedStandardizedTerm: '退款',
-      synonymTerms: ['退钱'],
-      normalizedSynonymTerms: ['退钱'],
-      allTerms: '退款 退钱',
-      fingerprint: 'refund'
+    await datasetSynonymService.createMappings({
+      items: [
+        {
+          teamId,
+          datasetId,
+          synonymFileId: synonym._id,
+          fileVersion: 1,
+          standardizedTerm: '退款',
+          normalizedStandardizedTerm: '退款',
+          synonymTerms: ['退钱'],
+          normalizedSynonymTerms: ['退钱'],
+          allTerms: '退款 退钱',
+          fingerprint: 'refund'
+        }
+      ]
     });
 
     const result = await datasetSearchQueryExtension({
       query: '怎么退钱',
-      teamId: String(teamId),
-      datasetIds: [String(datasetId)]
+      teamId,
+      datasetIds: [datasetId]
     });
 
     expect(result.searchQueries).toEqual(['怎么退钱 退款']);

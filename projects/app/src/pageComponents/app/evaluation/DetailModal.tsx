@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ModelStatusLabel } from '@/components/Select/ModelStatusLabel';
 import { downloadFetch } from '@/web/common/system/utils';
 import { useModelSummary } from '@/web/core/ai/model/useModelSummary';
@@ -37,8 +37,7 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { type TFunction } from 'i18next';
-import { useTranslation } from 'next-i18next';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useForm } from 'react-hook-form';
 
 const formatEvaluationStatus = (item: { status: number; errorMessage?: string }, t: TFunction) => {
@@ -84,7 +83,7 @@ const EvaluationDetailModal = ({
   onClose: () => void;
   fetchEvalList: () => void;
 }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [editing, setEditing] = useState(false);
   const [pollingInterval, setPollingInterval] = useState(10000);
@@ -127,10 +126,7 @@ const EvaluationDetailModal = ({
   const statusMap = useMemo(
     () =>
       Object.fromEntries(
-        Object.entries(EvaluationStatusMap).map(([key, config]) => [
-          key,
-          { label: t(config.name as any) }
-        ])
+        Object.entries(EvaluationStatusMap).map(([key, config]) => [key, { label: t(config.name) }])
       ),
     [t]
   );

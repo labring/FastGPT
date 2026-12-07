@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { ChatSourceTypeEnum, ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -34,18 +36,23 @@ beforeEach(async () => {
     }))
   );
   [appId, otherAppId] = apps.map((app) => String(app._id));
-  const key = await MongoOpenApi.create({
-    teamId: user.teamId,
-    tmbId: user.tmbId,
-    type: 'app',
-    appId,
-    apiKey: 'app-target-fixture-key'
+  const openApiRepo = injectRepo(OpenApiRepoToken);
+  const key = await openApiRepo.create({
+    data: {
+      teamId: user.teamId,
+      tmbId: user.tmbId,
+      type: ApiKeyTypeEnum.app,
+      appId,
+      apiKey: 'app-target-fixture-key'
+    }
   });
-  await MongoOpenApi.create({
-    teamId: user.teamId,
-    tmbId: user.tmbId,
-    type: 'personal',
-    apiKey: 'personal-target-fixture-key'
+  await openApiRepo.create({
+    data: {
+      teamId: user.teamId,
+      tmbId: user.tmbId,
+      type: ApiKeyTypeEnum.personal,
+      apiKey: 'personal-target-fixture-key'
+    }
   });
   await MongoChat.create(
     [

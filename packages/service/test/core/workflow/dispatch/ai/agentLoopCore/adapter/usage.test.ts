@@ -22,17 +22,19 @@ describe('agentLoopUsagesToChatNodeUsages', () => {
 
   it('filters empty usage records and preserves model token fields', () => {
     expect(
-      agentLoopUsagesToChatNodeUsages([
-        undefined as never,
-        {
-          moduleName: 'agent',
-          totalPoints: 2,
-          modelId: 'model-id',
-          inputTokens: 10,
-          outputTokens: 5,
-          cacheReadTokens: 6,
-          cacheCreationTokens: 0
-        }
+      Reflect.apply(agentLoopUsagesToChatNodeUsages, undefined, [
+        [
+          undefined,
+          {
+            moduleName: 'agent',
+            totalPoints: 2,
+            modelId: 'model-id',
+            inputTokens: 10,
+            outputTokens: 5,
+            cacheReadTokens: 6,
+            cacheCreationTokens: 0
+          }
+        ]
       ])
     ).toEqual([
       {

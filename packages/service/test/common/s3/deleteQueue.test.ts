@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InvalidStorageObjectKeyError } from '@fastgpt-sdk/storage';
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import {
+  clearSystemInstanceConfigCollection,
+  seedSystemInstanceConfigDocs
+} from '@test/utils/systemInstanceConfigFixture';
 
 vi.unmock('@fastgpt/service/common/s3/queue/delete');
 
@@ -17,7 +20,7 @@ describe('executeS3DeleteJob', () => {
 
   afterEach(async () => {
     global.s3BucketMap = originalS3BucketMap;
-    await MongoSystemInstanceConfig.deleteMany({ domain: 'site' });
+    await clearSystemInstanceConfigCollection();
     vi.clearAllMocks();
   });
 
@@ -67,7 +70,7 @@ describe('executeS3DeleteJob', () => {
 
   it('skips a queued avatar deletion when the latest site config references it', async () => {
     const avatarKey = 'avatar/team-1/referenced.png';
-    await MongoSystemInstanceConfig.create({
+    await seedSystemInstanceConfigDocs({
       domain: 'site',
       revision: 1,
       overrides: { favicon: `${imageBaseUrl}${avatarKey}` },
@@ -86,6 +89,41 @@ describe('executeS3DeleteJob', () => {
 
     await executeS3DeleteJob({ bucketName: S3Buckets.public, keys: [avatarKey] });
 
+    expect(deleteObjectsByMultiKeys).not.toHaveBeenCalled();
+  });
+
+  it('still protects site avatar when site doc has legacy string explicitDefaultPaths and defers deletion when core config row is corrupted', async () => {
+    const avatarKey = 'avatar/team-1/protected-legacy-meta.png';
+    await seedSystemInstanceConfigDocs({
+      domain: 'site',
+      revision: 2,
+      overrides: { name: 'Site With Legacy Meta', favicon: `${imageBaseUrl}${avatarKey}` },
+      explicitDefaultPaths: 'legacy-string-meta'
+    });
+
+    const deleteObjectsByMultiKeys = vi.fn().mockResolvedValue({ keys: [] });
+    global.s3BucketMap = {
+      [S3Buckets.public]: {
+        client: {
+          deleteObjectsByMultiKeys,
+          deleteObjectsByPrefix: vi.fn()
+        }
+      }
+    } as any;
+
+    await executeS3DeleteJob({ bucketName: S3Buckets.public, keys: [avatarKey] });
+    expect(deleteObjectsByMultiKeys).not.toHaveBeenCalled();
+
+    await clearSystemInstanceConfigCollection();
+    await seedSystemInstanceConfigDocs({
+      domain: 'site',
+      revision: -5,
+      overrides: {}
+    });
+
+    await expect(
+      executeS3DeleteJob({ bucketName: S3Buckets.public, keys: [avatarKey] })
+    ).rejects.toThrow('Cannot verify site avatar references before S3 deletion');
     expect(deleteObjectsByMultiKeys).not.toHaveBeenCalled();
   });
 

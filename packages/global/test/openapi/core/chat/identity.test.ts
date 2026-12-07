@@ -2,11 +2,11 @@ import { createSchema } from 'zod-openapi';
 import { openApiDocumentOptions } from '@fastgpt/global/openapi/generation';
 import {
   ChatBatchDeleteBodyRawSchema,
-  ChatBatchDeleteBodySchema
+  ChatBatchDeleteBodySchema,
+  GetHistoriesBodySchema
 } from '@fastgpt/global/openapi/core/chat/history/api';
 import { describe, it, expect } from 'vitest';
 import { InitChatQuerySchema } from '@fastgpt/global/openapi/core/chat/controler/api';
-import { GetHistoriesBodySchema } from '@fastgpt/global/openapi/core/chat/history/api';
 import { GetResDataQuerySchema } from '@fastgpt/global/openapi/core/chat/record/api';
 
 const appId = '68ad85a7463006c963799a05';

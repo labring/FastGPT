@@ -8,10 +8,10 @@ import type { PluginInstallResultType } from '@fastgpt/global/sdk/fastgpt-plugin
 
 // Pkg plugin
 export const uploadPkgPlugin = (formData: FormData) =>
-  POST<UploadPkgPluginResponseType>(`/core/plugin/admin/pkg/upload`, formData);
+  POST<UploadPkgPluginResponseType>({ url: `/core/plugin/admin/pkg/upload`, data: formData });
 
 export const confirmPkgPluginUpload = (data: ConfirmUploadPkgPluginBodyType) =>
-  POST(`/core/plugin/admin/pkg/confirm`, data);
+  POST({ url: `/core/plugin/admin/pkg/confirm`, data });
 
 export const intallPluginWithUrl = (data: InstallPluginFromUrlBodyType) =>
-  POST<PluginInstallResultType>('/core/plugin/admin/installWithUrl', data);
+  POST<PluginInstallResultType>({ url: '/core/plugin/admin/installWithUrl', data });

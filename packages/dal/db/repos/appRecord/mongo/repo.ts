@@ -1,18 +1,12 @@
-import {
-  createEntityId,
-  isValidEntityId,
-  normalizeEntityId
-} from '@fastgpt/global/common/string/entityId';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   DbTransactionConflictError,
   DbUniqueConflictError,
   isDbUniqueConflictError
 } from '../../../errors';
-import {
-  isMongoUniqueConflictOnFields,
-  MongoRepositoryBase,
-  unwrapMongoSession
-} from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { isMongoUniqueConflictOnFields } from '../../../mongo/errors';
+import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -55,9 +49,8 @@ export class MongoAppRecordRepository
     data: UpsertAppRecordWriteInput;
     tx?: DbSession;
   }): Promise<void> {
-    const session = unwrapMongoSession(tx, this.datasource);
-    const txOpts = session !== undefined ? { session } : {};
-    const inActiveTransaction = session?.inTransaction() === true;
+    const txOpts = this.txOpts(tx);
+    const inActiveTransaction = this.isInActiveTransaction(txOpts);
     const parsed = UpsertAppRecordWriteSchema.parse(data);
     const lastUsedTime = parsed.lastUsedTime ?? new Date();
 
@@ -139,18 +132,18 @@ export class MongoAppRecordRepository
     useReadReplica?: boolean;
   }): Promise<RecentAppRecordDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    if (!isValidEntityId(tmbId)) {
+    const tmbOid = this.tryOid(tmbId);
+    if (tmbOid === null) {
       return [];
     }
 
-    const rawLimit =
-      typeof limit === 'number' && Number.isFinite(limit)
-        ? Math.trunc(limit)
-        : DEFAULT_RECENT_APP_RECORD_LIMIT;
-    const normalizedLimit = Math.min(MAX_RECENT_APP_RECORD_LIMIT, Math.max(1, rawLimit));
+    const normalizedLimit = clampQueryLimit(limit, {
+      defaultLimit: DEFAULT_RECENT_APP_RECORD_LIMIT,
+      maxLimit: MAX_RECENT_APP_RECORD_LIMIT
+    });
 
     const docs = await this.model
-      .find({ tmbId: this.oid(tmbId) }, RECENT_APP_RECORD_PROJECTION, {
+      .find({ tmbId: tmbOid }, RECENT_APP_RECORD_PROJECTION, {
         ...readOpts,
         // 对齐存量索引 { tmbId: 1, lastUsedTime: -1 }，避免引入索引外排序键导致内存 SORT。
         sort: { lastUsedTime: -1 },
@@ -171,18 +164,13 @@ export class MongoAppRecordRepository
     tx?: DbSession;
   }): Promise<number> {
     const txOpts = this.txOpts(tx);
-    if (!isValidEntityId(tmbId) || !isValidEntityId(appId)) {
+    const tmbOid = this.tryOid(tmbId);
+    const appOid = this.tryOid(appId);
+    if (tmbOid === null || appOid === null) {
       return 0;
     }
 
-    const res = await this.model.deleteOne(
-      {
-        tmbId: this.oid(tmbId),
-        appId: this.oid(appId)
-      },
-      txOpts
-    );
-    return res.deletedCount ?? 0;
+    return this.deleteOneCount({ tmbId: tmbOid, appId: appOid }, txOpts);
   }
 
   async deleteByTeamAndAppIds({
@@ -195,22 +183,23 @@ export class MongoAppRecordRepository
     tx?: DbSession;
   }): Promise<number> {
     const txOpts = this.txOpts(tx);
-    if (!isValidEntityId(teamId)) {
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
       return 0;
     }
 
-    const validAppIds = Array.from(new Set(appIds.filter(isValidEntityId).map(normalizeEntityId)));
-    if (validAppIds.length === 0) {
+    const validAppOids = this.validUniqueOids(appIds);
+    if (validAppOids.length === 0) {
       return 0;
     }
 
-    const res = await this.model.deleteMany(
-      {
-        teamId: this.oid(teamId),
-        appId: { $in: this.oids(validAppIds) }
-      },
-      txOpts
-    );
-    return res.deletedCount ?? 0;
+    return this.deleteManyByInChunks({
+      values: validAppOids,
+      txOpts,
+      buildFilter: (appIdFilter) => ({
+        teamId: teamOid,
+        appId: appIdFilter
+      })
+    });
   }
 }

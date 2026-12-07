@@ -152,7 +152,7 @@ export const finishPasswordLogin = async ({
 
   pushTrack.login({
     type: 'password',
-    uid: user._id
+    uid: String(user._id)
   });
   void addAuditLog({
     tmbId: userDetail.team.tmbId,

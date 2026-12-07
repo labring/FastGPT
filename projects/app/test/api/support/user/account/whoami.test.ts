@@ -11,9 +11,10 @@ import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/constants';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
+import { createOpenApiKeys } from '@test/utils/openApiFixture';
 import { TokenName } from '@fastgpt/service/support/permission/auth/common';
-import { MongoAccountCancellation } from '@fastgpt/service/support/user/account/cancellation/schema';
 import * as sessionService from '@fastgpt/service/support/user/session';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getFakeUsers } from '@test/datas/users';
@@ -87,7 +88,7 @@ describe('GET /api/support/user/account/whoami', () => {
       type: AppTypeEnum.simple
     });
 
-    await MongoOpenApi.create([
+    await createOpenApiKeys([
       {
         teamId: owner.teamId,
         tmbId: owner.tmbId,
@@ -175,7 +176,7 @@ describe('GET /api/support/user/account/whoami', () => {
       type: AppTypeEnum.simple
     });
 
-    await MongoOpenApi.create([
+    await createOpenApiKeys([
       {
         teamId: owner.teamId,
         tmbId: owner.tmbId,
@@ -207,10 +208,12 @@ describe('GET /api/support/user/account/whoami', () => {
     ).rejects.toThrow('API Key is expired');
 
     // 创建者账号注销中会阻止 token，但应用 Key 仍受团队而非个人注销状态影响。
-    await MongoAccountCancellation.create({
-      userId: member.userId,
-      status: AccountCancellationStatus.pending,
-      requestedAt: new Date()
+    await injectRepo(AccountCancellationRepoToken).create({
+      data: {
+        userId: member.userId,
+        status: AccountCancellationStatus.pending,
+        requestedAt: new Date()
+      }
     });
     vi.spyOn(sessionService, 'authUserSession').mockResolvedValueOnce({
       userId: member.userId,

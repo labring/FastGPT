@@ -1,9 +1,14 @@
-import { createWorkflowRuntimeSummary } from '../utils/summary';
+import {
+  createWorkflowRuntimeSummary,
+  getWorkflowRuntimeSummary,
+  mergeWorkflowRuntimeSummary,
+  stripNodeSummaryErrorFields
+} from '../utils/summary';
 import { cloneDeep } from 'lodash-es';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { FlowNodeTypeEnum, LoopRunModeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
 import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
@@ -11,7 +16,6 @@ import {
   rewriteNodeOutputByHistories,
   storeEdges2RuntimeEdges
 } from '@fastgpt/global/core/workflow/runtime/utils';
-import { LoopRunModeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { runWorkflow } from '..';
 import { getWorkflowMaxLoopTimes } from '../../constants';
@@ -22,11 +26,6 @@ import {
   pushSubWorkflowUsage,
   removeUnfinishedInteractiveHistories
 } from '../utils';
-import {
-  getWorkflowRuntimeSummary,
-  mergeWorkflowRuntimeSummary,
-  stripNodeSummaryErrorFields
-} from '../utils/summary';
 import {
   hasLoopRunBreakChild,
   injectLoopRunStart,

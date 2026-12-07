@@ -213,7 +213,7 @@ services:
       start_period: 40s
   fastgpt-code-sandbox:
     container_name: fastgpt-code-sandbox
-    image: ghcr.dockerproxy.net/labring/fastgpt-code-sandbox:v5.0.0
+    image: ghcr.dockerproxy.net/labring/fastgpt-code-sandbox:v5.0.2
     ports:
       - 3002:3000
     networks:
@@ -274,7 +274,7 @@ services:
       timeout: 20s
       retries: 3
   fastgpt-plugin:
-    image: ghcr.dockerproxy.net/labring/fastgpt-plugin:v1.2.0
+    image: ghcr.dockerproxy.net/labring/fastgpt-plugin:v1.3.0
     container_name: fastgpt-plugin
     restart: always
     network_mode: host
@@ -404,7 +404,7 @@ services:
 
   # AI Proxy
   fastgpt-aiproxy:
-    image: registry.cn-hangzhou.aliyuncs.com/labring/aiproxy:v0.7.7
+    image: registry.cn-hangzhou.aliyuncs.com/labring/aiproxy:v0.8.1
     container_name: fastgpt-aiproxy
     restart: unless-stopped
     ports:

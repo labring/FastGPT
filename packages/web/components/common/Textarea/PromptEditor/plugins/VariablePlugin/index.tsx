@@ -51,7 +51,12 @@ export default function VariablePlugin({ variables }: { variables: EditorVariabl
 
   useEffect(() => {
     return mergeRegister(
-      ...registerLexicalTextEntity(editor, getVariableMatch, VariableNode, createVariableNode)
+      ...registerLexicalTextEntity({
+        editor,
+        getMatch: getVariableMatch,
+        targetNode: VariableNode,
+        createNode: createVariableNode
+      })
     );
   }, [createVariableNode, editor, getVariableMatch]);
 

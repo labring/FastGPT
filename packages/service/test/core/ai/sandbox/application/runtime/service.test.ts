@@ -76,9 +76,7 @@ vi.mock('@fastgpt/service/common/s3/sources/sandbox', () => ({
     `sandbox/${sandboxId}/${generation}.tar.zst`,
   getS3SandboxSource: () => ({
     downloadArchiveStream: mocks.downloadArchiveStream,
-    uploadArchiveStream: vi.fn(),
-    deleteArchiveObject: vi.fn(),
-    deleteSandboxArchives: vi.fn()
+    uploadArchiveStream: vi.fn()
   })
 }));
 vi.mock('@fastgpt/service/common/logger', () => ({
@@ -188,6 +186,11 @@ const makeClientMock = () => ({
   )
 });
 
+const getMigrationStateCollection = () =>
+  MongoSandboxInstance.db.collection<{ _id: string; status: string }>(
+    systemMigrationStateCollectionName
+  );
+
 beforeAll(async () => {
   await MongoSandboxInstance.init();
 });
@@ -195,9 +198,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await MongoSandboxInstance.deleteMany({ teamId });
   await getLegacySandboxInstanceCollection().deleteMany({ teamId });
-  await MongoSandboxInstance.db
-    .collection(systemMigrationStateCollectionName)
-    .deleteMany({ _id: sandboxMigrationId as never });
+  await getMigrationStateCollection().deleteMany({ _id: sandboxMigrationId });
 });
 
 beforeEach(async () => {
@@ -219,9 +220,7 @@ beforeEach(async () => {
   });
   await MongoSandboxInstance.deleteMany({ teamId });
   await getLegacySandboxInstanceCollection().deleteMany({ teamId });
-  await MongoSandboxInstance.db
-    .collection(systemMigrationStateCollectionName)
-    .deleteMany({ _id: sandboxMigrationId as never });
+  await getMigrationStateCollection().deleteMany({ _id: sandboxMigrationId });
   lease.assertValid.mockReset();
   remoteRunning = false;
   events.length = 0;
@@ -395,8 +394,8 @@ describe('ensureSandboxRuntime', () => {
     expect(mocks.lease).not.toHaveBeenCalled();
 
     // migration 完成后（即使 v2 尚未被 Step 8 清理），v3 重建应放行且 v3 PVC 不再传 allowLegacyUnlabeled
-    await MongoSandboxInstance.db.collection(systemMigrationStateCollectionName).insertOne({
-      _id: sandboxMigrationId as never,
+    await getMigrationStateCollection().insertOne({
+      _id: sandboxMigrationId,
       status: SystemMigrationStatusEnum.succeeded
     });
     const recreated = await ensureSandboxRuntime({ query });
@@ -407,9 +406,7 @@ describe('ensureSandboxRuntime', () => {
 
     // 若 v2 记录处于 deleting 且无 migration succeeded 状态，同样不阻断新建
     await MongoSandboxInstance.deleteMany({ teamId });
-    await MongoSandboxInstance.db
-      .collection(systemMigrationStateCollectionName)
-      .deleteMany({ _id: sandboxMigrationId as never });
+    await getMigrationStateCollection().deleteMany({ _id: sandboxMigrationId });
     await legacyCollection.updateOne({ teamId }, { $set: { status: 'deleting' } });
     const afterDeleting = await ensureSandboxRuntime({ query });
     expect(afterDeleting.resource.status).toBe('running');
@@ -762,18 +759,32 @@ describe('ensureSandboxRuntime', () => {
     const connectSpy = vi.spyOn(Sandbox, 'connect');
     const managerSpy = vi.spyOn(SandboxManager, 'create');
 
-    const mockManager = {
-      getSandboxInfo: vi.fn(async (id: string) => ({
-        id,
-        metadata: { app: 'fastgpt', sessionId: query.sandboxId },
-        status: { state: 'Running' },
-        createdAt: new Date()
+    type SandboxManagerInstance = ReturnType<typeof SandboxManager.create>;
+    type SandboxInfoResult = Awaited<ReturnType<SandboxManagerInstance['getSandboxInfo']>>;
+    const mockManager: Partial<SandboxManagerInstance> = {
+      getSandboxInfo: vi.fn<SandboxManagerInstance['getSandboxInfo']>(async (id: string) => {
+        const info: Partial<SandboxInfoResult> = {
+          id,
+          metadata: { app: 'fastgpt', sessionId: query.sandboxId },
+          status: { state: 'Running' },
+          createdAt: new Date()
+        };
+        return info as SandboxInfoResult;
+      }),
+      listSandboxInfos: vi.fn<SandboxManagerInstance['listSandboxInfos']>(async () => ({
+        items: [],
+        pagination: {
+          page: 1,
+          pageSize: 10,
+          totalItems: 0,
+          totalPages: 0,
+          hasNextPage: false
+        }
       })),
-      listSandboxInfos: vi.fn(async () => ({ items: [], pagination: { hasNextPage: false } })),
-      killSandbox: vi.fn(async () => undefined),
-      close: vi.fn(async () => undefined)
+      killSandbox: vi.fn<SandboxManagerInstance['killSandbox']>(async () => undefined),
+      close: vi.fn<SandboxManagerInstance['close']>(async () => undefined)
     };
-    managerSpy.mockReturnValue(mockManager as never);
+    managerSpy.mockReturnValue(mockManager as SandboxManagerInstance);
 
     // 真实 OpenSandboxClient + 真实 SandboxReadyTimeoutException(cause: SandboxApiException(503))
     connectSpy

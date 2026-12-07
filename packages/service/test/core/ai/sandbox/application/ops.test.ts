@@ -153,71 +153,70 @@ describe('sandbox ops application service', () => {
       errorCount: 0,
       totalArchiveSizeBytes: 0,
       warmVolumeCount: 1,
-      pendingSuspendCount: 0,
-      pendingArchiveCount: 0,
       outdatedImageCount: 0,
       teamsAtLimitCount: 0,
       topTeams: []
     });
-    await getAgentSandboxOpsOverviewData(now);
-    expect(mocks.getSandboxOpsOverviewStats).toHaveBeenCalledWith(
-      expect.objectContaining({
-        currentImageForms: expect.arrayContaining([
-          'registry.local/fastgpt-agent-sandbox:v0.5.0',
-          { repository: 'registry.local/fastgpt-agent-sandbox', tag: 'v0.5.0' }
-        ])
-      })
-    );
+    const overview = await getAgentSandboxOpsOverviewData(now);
+    expect('backlog' in overview).toBe(false);
+    expect(mocks.getSandboxOpsOverviewStats).toHaveBeenCalledWith({
+      now,
+      currentImageForms: expect.arrayContaining([
+        'registry.local/fastgpt-agent-sandbox:v0.5.0',
+        { repository: 'registry.local/fastgpt-agent-sandbox', tag: 'v0.5.0' }
+      ]),
+      maxPerTeam: 10,
+      topTeamsLimit: 10
+    });
+
+    const oldImgDoc = makeDoc({
+      sandboxId: 'app-old-img',
+      image: 'registry.local/fastgpt-agent-sandbox:v0.4.0',
+      storage: {
+        archive: {
+          objectKey: 'k1',
+          generation: 'g1',
+          format: 'tar.zst',
+          sizeBytes: Number.NaN,
+          archivedAt: new Date('2026-11-29T00:00:00.000Z')
+        }
+      }
+    });
+    Reflect.set(oldImgDoc, 'limit', { cpuCount: null, memoryMiB: 2048 });
+
+    const badDateDoc = makeDoc({
+      sandboxId: 'app-bad-date',
+      status: SandboxInstanceStatusEnum.archived,
+      storage: {
+        archive: {
+          objectKey: 'k2',
+          generation: 'g2',
+          format: 'tar.zst',
+          sizeBytes: 123,
+          archivedAt: new Date('2026-11-29T00:00:00.000Z')
+        }
+      }
+    });
+    Reflect.set(badDateDoc.storage!.archive!, 'archivedAt', 'not-a-date');
+
+    const staleOpDoc = makeDoc({
+      sandboxId: 'app-stale-op',
+      status: SandboxInstanceStatusEnum.stopping,
+      operation: {
+        id: 'op-1',
+        type: 'stop',
+        phase: 'claimed',
+        previousStatus: 'running',
+        startedAt: new Date('2026-11-30T01:50:00.000Z'),
+        heartbeatAt: new Date('2026-11-30T01:55:00.000Z'),
+        error: 'Failed key super-secret-api-key x-fastgpt-agent-token: top-secret'
+      }
+    });
+    Reflect.set(staleOpDoc, 'limit', { cpuCount: null, memoryMiB: null });
 
     mocks.findSandboxOpsInstancesPage.mockResolvedValueOnce({
       total: 3,
-      list: [
-        {
-          ...makeDoc({
-            sandboxId: 'app-old-img',
-            image: 'registry.local/fastgpt-agent-sandbox:v0.4.0',
-            storage: {
-              archive: {
-                objectKey: 'k1',
-                generation: 'g1',
-                format: 'tar.zst',
-                sizeBytes: Number.NaN,
-                archivedAt: new Date('2026-11-29T00:00:00.000Z')
-              }
-            }
-          }),
-          limit: { cpuCount: null, memoryMiB: 2048 }
-        } as unknown as SandboxResourceDoc,
-        makeDoc({
-          sandboxId: 'app-bad-date',
-          status: SandboxInstanceStatusEnum.archived,
-          storage: {
-            archive: {
-              objectKey: 'k2',
-              generation: 'g2',
-              format: 'tar.zst',
-              sizeBytes: 123,
-              archivedAt: 'not-a-date' as unknown as Date
-            }
-          }
-        }),
-        {
-          ...makeDoc({
-            sandboxId: 'app-stale-op',
-            status: SandboxInstanceStatusEnum.stopping,
-            operation: {
-              id: 'op-1',
-              type: 'stop',
-              phase: 'claimed',
-              previousStatus: 'running',
-              startedAt: new Date('2026-11-30T01:50:00.000Z'),
-              heartbeatAt: new Date('2026-11-30T01:55:00.000Z'),
-              error: 'Failed key super-secret-api-key x-fastgpt-agent-token: top-secret'
-            }
-          }),
-          limit: { cpuCount: null, memoryMiB: null }
-        } as unknown as SandboxResourceDoc
-      ]
+      list: [oldImgDoc, badDateDoc, staleOpDoc]
     });
 
     const res = await listAgentSandboxOpsInstancesData({ offset: 0, pageSize: 20, now });

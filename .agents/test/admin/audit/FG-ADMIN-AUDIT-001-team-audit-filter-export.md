@@ -20,7 +20,7 @@ sources:
   - packages/web/components/common/DateRangePicker/index.tsx
   - packages/global/openapi/support/user/team/audit/api.ts
   - packages/service/common/http/entry.ts
-  - packages/service/support/user/audit/schema.ts
+  - packages/dal/db/repos/teamAudit/mongo/schema.ts
   - packages/web/support/user/audit/processors/index.ts
   - packages/web/support/user/audit/processors/commonProcessor.ts
   - packages/service/common/file/csv.ts

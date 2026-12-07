@@ -97,11 +97,15 @@ export const syncSelectedFilterValuesForRequest = <T extends string>({
  * 把已选但不在当前列表里的项补回去，只影响展示，不改筛选值。
  * 日志用户列表随日期变化时，触发器和下拉仍能显示之前选中的人。
  */
-export const mergeRememberedFilterOptions = <T extends string>(
-  options: Array<MultiSelectFilterOption<T>>,
-  selectedValues: T[],
-  remembered: Array<MultiSelectFilterOption<T>>
-): Array<MultiSelectFilterOption<T>> => {
+export const mergeRememberedFilterOptions = <T extends string>({
+  options,
+  selectedValues,
+  remembered
+}: {
+  options: Array<MultiSelectFilterOption<T>>;
+  selectedValues: T[];
+  remembered: Array<MultiSelectFilterOption<T>>;
+}): Array<MultiSelectFilterOption<T>> => {
   if (selectedValues.length === 0) return options;
   const seen = new Set(options.map((item) => item.value));
   const rememberedMap = new Map(remembered.map((item) => [item.value, item]));

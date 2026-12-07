@@ -8,8 +8,11 @@ import { RedisLeaseUnavailableError, type RedisLeaseContext } from '@fastgpt/dal
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { batchRun, batchRunSettled } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
-import { getS3SandboxSource } from '../../../../common/s3/sources/sandbox';
-import { isAgentSandboxOpenSandboxConfigured } from '../config';
+import { scheduleS3Deletion } from '../../../../common/s3/utils';
+import {
+  getAgentSandboxLifecycleConcurrency,
+  isAgentSandboxOpenSandboxConfigured
+} from '../config';
 import {
   findExistingSandboxVolumeClaimNames,
   findLegacySandboxInstanceBySandboxId,
@@ -43,7 +46,6 @@ import {
   ORPHAN_VOLUME_GRACE_PERIOD_MS,
   ORPHAN_VOLUME_OBSERVATION_TTL_SECONDS,
   SANDBOX_STALE_OPERATION_TIMEOUT_MS,
-  SOURCE_DELETE_CONCURRENCY,
   SandboxInstanceStatusEnum,
   expectedOperationByStatus
 } from '../constants';
@@ -254,15 +256,6 @@ export async function deleteSandboxResourceWithinLease({
           await deleteSessionVolume(claimName);
         }
       }
-    },
-    {
-      fromPhase: 'volumeDeleted',
-      toPhase: 'archiveDeleted',
-      run: async ({ resource: claimed }) => {
-        await getS3SandboxSource().deleteSandboxArchives({
-          sandboxId: claimed.sandboxId
-        });
-      }
     }
   ];
 
@@ -272,7 +265,24 @@ export async function deleteSandboxResourceWithinLease({
     definition: {
       status: SandboxInstanceStatusEnum.deleting,
       steps,
-      finish: { type: 'delete' }
+      // 滚动升级兼容：允许续跑升级前已推进到 `archiveDeleted` 阶段的删除记录，避免重放前置容器/卷删除。
+      legacyTerminalPhases: ['archiveDeleted'],
+      finish: {
+        type: 'delete',
+        onDeleteTx: async ({ resource, tx }) => {
+          const archive = resource.storage?.archive;
+          // 仅登记当前被删实例已提交的唯一代次 objectKey，严禁按可复用的 sandboxId 前缀删除，
+          // 避免旧删除任务延后执行时误删重建沙盒的新归档；未提交代次由上传期 Write-Ahead TTL 兜底。
+          if (archive?.objectKey && archive.sizeBytes > 0) {
+            await scheduleS3Deletion({
+              bucketName: 'private',
+              key: archive.objectKey,
+              delayMs: 0,
+              tx
+            });
+          }
+        }
+      }
     }
   });
 }
@@ -307,11 +317,11 @@ export async function deleteSandboxResource(
 
 /** 删除一批 Sandbox 资源；全部任务收敛后统一记录失败资源并阻止后续清理阶段。 */
 const deleteSandboxResourceBatch = async (instances: SandboxResourceRef[]) => {
-  const results = await batchRunSettled(
-    instances,
-    (instance) => deleteSandboxResource(instance),
-    SOURCE_DELETE_CONCURRENCY
-  );
+  const results = await batchRunSettled({
+    arr: instances,
+    fn: (instance) => deleteSandboxResource(instance),
+    batchSize: getAgentSandboxLifecycleConcurrency()
+  });
   const failures: SandboxBatchDeleteFailure[] = results.flatMap((result, index) => {
     if (result.success) return [];
     const instance = instances[index];
@@ -350,20 +360,24 @@ export const deleteSkillEditSandboxes = async (skillIds: string[]) => {
 
 /** cron 批量 stop（非阻塞让路前台）；单条失败会记录并允许同批其他资源继续。 */
 export async function stopSandboxResources(resources: SandboxResourceRef[]): Promise<void> {
-  await batchRun(resources, async (resource) => {
-    await stopSandboxResource(resource, { waitTimeoutMs: 0 }).catch((error) => {
-      if (error instanceof SandboxLifecycleStateError) {
-        logger.debug('Skipped stopping sandbox in transitional state', {
+  await batchRun({
+    arr: resources,
+    fn: async (resource) => {
+      await stopSandboxResource(resource, { waitTimeoutMs: 0 }).catch((error) => {
+        if (error instanceof SandboxLifecycleStateError) {
+          logger.debug('Skipped stopping sandbox in transitional state', {
+            sandboxId: resource.sandboxId,
+            reason: error.message
+          });
+          return;
+        }
+        logger.error('Failed to stop sandbox', {
           sandboxId: resource.sandboxId,
-          reason: error.message
+          error
         });
-        return;
-      }
-      logger.error('Failed to stop sandbox', {
-        sandboxId: resource.sandboxId,
-        error
       });
-    });
+    },
+    batchSize: getAgentSandboxLifecycleConcurrency()
   });
 }
 
@@ -388,9 +402,9 @@ export async function retryStaleDeletingSandboxes(now = new Date()): Promise<voi
     now,
     heartbeatBefore: new Date(now.getTime() - SANDBOX_STALE_OPERATION_TIMEOUT_MS)
   });
-  await batchRun(
-    stale.filter((resource) => canResumeSandboxOperation(resource, now)),
-    async (resource) => {
+  await batchRun({
+    arr: stale.filter((resource) => canResumeSandboxOperation(resource, now)),
+    fn: async (resource) => {
       await deleteSandboxResource(resource, { waitTimeoutMs: 0 }).catch((error) => {
         if (error instanceof SandboxLifecycleStateError) {
           logger.debug('Skipped retrying stale deleting sandbox', {
@@ -404,8 +418,9 @@ export async function retryStaleDeletingSandboxes(now = new Date()): Promise<voi
           error
         });
       });
-    }
-  );
+    },
+    batchSize: getAgentSandboxLifecycleConcurrency()
+  });
 }
 
 /** 判断带 `operationId` 标签的容器是否已被当前 Mongo 记录状态或新代次操作取代。 */
@@ -505,9 +520,9 @@ async function reconcileOrphanSandboxContainers({
   });
   if (candidates.length === 0) return;
 
-  await batchRun(
-    candidates,
-    async (item) => {
+  await batchRun({
+    arr: candidates,
+    fn: async (item) => {
       const targetSessionId = item.sessionId;
       if (!targetSessionId) {
         try {
@@ -561,8 +576,8 @@ async function reconcileOrphanSandboxContainers({
         });
       }
     },
-    5
-  );
+    batchSize: getAgentSandboxLifecycleConcurrency()
+  });
 }
 
 /**
@@ -645,9 +660,9 @@ export async function reconcileOrphanSandboxVolumes({
       .filter((id): id is string => Boolean(id))
   );
 
-  await batchRun(
-    unreferencedVolumes,
-    async ({ claimName, candidateSandboxId }) => {
+  await batchRun({
+    arr: unreferencedVolumes,
+    fn: async ({ claimName, candidateSandboxId }) => {
       const markerKey = getOrphanVolumeMarkerKey(claimName);
       const normalizedSandboxId = candidateSandboxId.toLowerCase();
       const mongoActiveClaims = activeClaimNamesBySandboxId.get(normalizedSandboxId);
@@ -704,8 +719,8 @@ export async function reconcileOrphanSandboxVolumes({
         });
       }
     },
-    5
-  );
+    batchSize: getAgentSandboxLifecycleConcurrency()
+  });
 }
 
 /** 执行本部署容器与持久卷的双向孤儿资源对账清理，子任务互不影响；可传入 `scope` 收窄处理范围。 */

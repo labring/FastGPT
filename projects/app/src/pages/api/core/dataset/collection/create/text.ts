@@ -5,7 +5,6 @@ import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constant
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
-import { removeS3TTL } from '@fastgpt/service/common/s3/utils';
 import {
   CreateTextCollectionBodySchema,
   type CreateCollectionWithResultResponseType
@@ -51,6 +50,7 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
   });
 
   const collectionType = DatasetCollectionTypeEnum.file;
+  // createCollectionAndInsertData 事务内已原子移除 fileId 的 S3 TTL，避免在事务外重复删除。
   const res = await createCollectionAndInsertData({
     dataset,
     modelAuthContext,
@@ -63,7 +63,6 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
       name: filename
     }
   });
-  await removeS3TTL({ key, bucketName: 'private' });
 
   void addAuditLog(
     await buildCollectionCreateAuditLog({

@@ -47,7 +47,7 @@ async function handler(
       skillId,
       per: ReadPermissionVal
     });
-    return await getSkillFolderPath(skillId, type, teamId);
+    return await getSkillFolderPath({ skillId, type, teamId });
   }
 
   const { folder, hasReadPermission, canBrowse } = await getAgentSkillFolderAccess({
@@ -77,7 +77,7 @@ async function handler(
     });
   }
 
-  const paths = await getSkillFolderPath(skillId, type, teamId);
+  const paths = await getSkillFolderPath({ skillId, type, teamId });
   return paths.map((path) =>
     path.parentId === skillId
       ? { ...path, folderAccessMode: hasReadPermission ? 'read' : 'navigate' }

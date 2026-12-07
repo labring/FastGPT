@@ -24,6 +24,7 @@ export type AdminMenuItem = {
   value: string;
   id?: string;
   isProOnly?: boolean;
+  dividerAfter?: boolean;
   children?: AdminSubMenuItem[];
 };
 
@@ -66,7 +67,6 @@ const createLabelGetter = (t?: MenuTranslateFn) => {
     menu_ops_agent_sandbox: t?.('admin:menu_ops_agent_sandbox'),
     menu_operation: t?.('admin:menu_operation'),
     menu_inform: t?.('admin:menu_inform'),
-    menu_user_team: t?.('admin:menu_user_team'),
     menu_users: t?.('admin:menu_users'),
     menu_teams: t?.('admin:menu_teams'),
     menu_commercial: t?.('admin:menu_commercial'),
@@ -117,217 +117,227 @@ export const getAdminMenuList = (params: GetAdminMenuListParams): AdminMenuItem[
     hasExternalProviderWorkflowVariables: params.hasExternalProviderWorkflowVariables ?? false
   };
 
-  const rawMenuTree: AdminMenuItem[] = [
-    {
-      icon: 'common/dashboardLight',
-      label: lbl('menu_dashboard', '数据面板'),
-      value: '/admin/dashboard'
-    },
-    {
-      icon: 'core/chat/monitor',
-      label: lbl('menu_ops_dashboard', '运维看板'),
-      value: '/admin/ops/performance',
-      children: [
-        {
-          label: lbl('menu_ops_performance', '性能分析'),
-          value: '/admin/ops/performance',
-          isProOnly: true
-        },
-        {
-          label: lbl('menu_ops_agent_sandbox', 'Agent 沙盒'),
-          value: '/admin/ops/agent-sandbox'
-        }
-      ]
-    },
-
-    {
-      icon: 'common/overviewLight',
-      label: lbl('menu_overview', '系统概览'),
-      value: '/admin/license'
-    },
-
-    {
-      icon: 'common/operationLight',
-      label: lbl('menu_operation', '运营管理'),
-      value: '/admin/inform',
-      children: [
-        {
-          label: lbl('menu_inform', '通知管理'),
-          value: '/admin/inform'
-        }
-      ]
-    },
-    {
-      icon: 'common/userGroupLight',
-      label: lbl('menu_user_team', '用户与团队'),
-      value: '/admin/users',
-      children: [
-        {
-          label: lbl('menu_users', '用户信息'),
-          value: '/admin/users'
-        },
-        {
-          label: lbl('menu_teams', '团队管理'),
-          value: '/admin/teams'
-        }
-      ]
-    },
-    {
-      icon: 'common/commercialLight',
-      label: lbl('menu_commercial', '商业化'),
-      value: '/admin/plans',
-      isProOnly: true,
-      children: [
-        {
-          label: lbl('menu_plans', '套餐管理'),
-          value: '/admin/plans'
-        },
-        {
-          label: lbl('menu_pays', '支付记录'),
-          value: '/admin/pays'
-        },
-        {
-          label: lbl('menu_invoice', '开票管理'),
-          value: '/admin/invoice'
-        },
-        {
-          label: lbl('menu_pay_settings', '支付配置'),
-          value: '/admin/settings/pay'
-        }
-      ]
-    },
-    {
-      icon: 'common/userResourceLight',
-      label: lbl('menu_user_resources', '用户资源'),
-      value: '/admin/apps',
-      children: [
-        {
-          label: lbl('menu_apps', '应用管理'),
-          value: '/admin/apps'
-        },
-        {
-          label: lbl('menu_datasets', '知识库管理'),
-          value: '/admin/datasets'
-        }
-      ]
-    },
-    {
-      icon: 'common/systemResourceLight',
-      label: lbl('menu_system_resources', '系统资源'),
-      value: '/admin/resources/model',
-      children: [
-        {
-          label: lbl('menu_models', '系统模型'),
-          value: '/admin/resources/model'
-        },
-        {
-          label: lbl('menu_tools', '系统工具'),
-          value: '/admin/resources/tool'
-        },
-        {
-          label: lbl('menu_app_templates', '应用模板'),
-          value: '/admin/resources/app_template'
-        }
-      ]
-    },
-    {
-      icon: 'common/subserviceLight',
-      label: lbl('menu_subservices', '子服务'),
-      value: '/admin/subservice/code-sandbox',
-      children: [
-        {
-          label: lbl('menu_subservice_code_sandbox', '代码沙盒'),
-          value: '/admin/subservice/code-sandbox'
-        },
-        {
-          label: lbl('menu_subservice_agent_sandbox', 'Agent 沙盒'),
-          value: '/admin/subservice/agent-sandbox'
-        },
-        {
-          label: lbl('menu_subservice_mcp', 'MCP SSE 服务'),
-          value: '/admin/subservice/mcp'
-        }
-      ]
-    },
-    {
-      icon: 'common/systemSettingLight',
-      label: lbl('menu_system_settings', '系统配置'),
-      value: '/admin/settings/core',
-      children: [
-        {
-          label: lbl('menu_setting_core', '核心配置'),
-          value: '/admin/settings/core'
-        },
-        {
-          label: lbl('menu_setting_site', '站点信息'),
-          value: '/admin/settings/site'
-        },
-        {
-          label: lbl('menu_setting_custom_domain', '自定义域名'),
-          value: '/admin/settings/custom-domain'
-        },
-        {
-          label: lbl('menu_setting_feature', '功能开关'),
-          value: '/admin/settings/feature'
-        },
-        {
-          label: lbl('menu_setting_auth', '账号与登录'),
-          value: '/admin/settings/auth'
-        },
-        {
-          label: lbl('menu_setting_security', '安全策略'),
-          value: '/admin/settings/security'
-        },
-        {
-          label: lbl('menu_setting_limits', '限制与并发'),
-          value: '/admin/settings/limits'
-        },
-        {
-          label: lbl('menu_setting_providers', '外部提供商'),
-          value: '/admin/settings/providers'
-        }
-      ]
-    },
-    {
-      icon: 'support/bill/payRecordLight',
-      label: lbl('menu_moderation', '内容审核'),
-      value: '/admin/moderation/policy',
-      isProOnly: true,
-      children: [
-        {
-          label: lbl('menu_moderation_policy', '审核策略配置'),
-          value: '/admin/moderation/policy'
-        }
-      ]
-    },
-    {
-      icon: 'common/rocket',
-      label: lbl('menu_migration', '版本升级'),
-      value: '/admin/migration'
-    },
-    {
-      icon: 'common/audit',
-      label: lbl('menu_audit_log', '审计日志'),
-      value: '/admin/audit'
-    }
+  // 按三大业务板块分组，过滤出非空分组后自动在相邻分组之间插入分割线。
+  const rawMenuGroups: AdminMenuItem[][] = [
+    [
+      {
+        icon: 'common/dashboardLight',
+        label: lbl('menu_dashboard', '数据面板'),
+        value: '/admin/dashboard'
+      },
+      {
+        icon: 'common/operationLight',
+        label: lbl('menu_operation', '运营管理'),
+        value: '/admin/users',
+        children: [
+          {
+            label: lbl('menu_users', '用户信息'),
+            value: '/admin/users'
+          },
+          {
+            label: lbl('menu_teams', '团队管理'),
+            value: '/admin/teams'
+          },
+          {
+            label: lbl('menu_inform', '通知管理'),
+            value: '/admin/inform'
+          }
+        ]
+      },
+      {
+        icon: 'common/userResourceLight',
+        label: lbl('menu_user_resources', '用户资源'),
+        value: '/admin/apps',
+        children: [
+          {
+            label: lbl('menu_apps', '应用管理'),
+            value: '/admin/apps'
+          },
+          {
+            label: lbl('menu_datasets', '知识库管理'),
+            value: '/admin/datasets'
+          }
+        ]
+      }
+    ],
+    [
+      {
+        icon: 'common/systemResourceLight',
+        label: lbl('menu_system_resources', '系统资源'),
+        value: '/admin/resources/model',
+        children: [
+          {
+            label: lbl('menu_models', '系统模型'),
+            value: '/admin/resources/model'
+          },
+          {
+            label: lbl('menu_tools', '系统工具'),
+            value: '/admin/resources/tool'
+          },
+          {
+            label: lbl('menu_app_templates', '应用模板'),
+            value: '/admin/resources/app_template'
+          }
+        ]
+      },
+      {
+        icon: 'core/chat/monitor',
+        label: lbl('menu_ops_dashboard', '运维管理'),
+        value: '/admin/ops/performance',
+        children: [
+          {
+            label: lbl('menu_ops_performance', '性能分析'),
+            value: '/admin/ops/performance',
+            isProOnly: true
+          },
+          {
+            label: lbl('menu_ops_agent_sandbox', 'Agent 沙盒'),
+            value: '/admin/ops/agent-sandbox'
+          }
+        ]
+      },
+      {
+        icon: 'common/subserviceLight',
+        label: lbl('menu_subservices', '子服务'),
+        value: '/admin/subservice/code-sandbox',
+        children: [
+          {
+            label: lbl('menu_subservice_code_sandbox', '代码沙盒'),
+            value: '/admin/subservice/code-sandbox'
+          },
+          {
+            label: lbl('menu_subservice_agent_sandbox', 'Agent 沙盒'),
+            value: '/admin/subservice/agent-sandbox'
+          },
+          {
+            label: lbl('menu_subservice_mcp', 'MCP SSE 服务'),
+            value: '/admin/subservice/mcp'
+          }
+        ]
+      },
+      {
+        icon: 'common/systemSettingLight',
+        label: lbl('menu_system_settings', '系统配置'),
+        value: '/admin/settings/core',
+        children: [
+          {
+            label: lbl('menu_setting_core', '核心配置'),
+            value: '/admin/settings/core'
+          },
+          {
+            label: lbl('menu_setting_site', '站点信息'),
+            value: '/admin/settings/site'
+          },
+          {
+            label: lbl('menu_setting_custom_domain', '自定义域名'),
+            value: '/admin/settings/custom-domain'
+          },
+          {
+            label: lbl('menu_setting_feature', '功能开关'),
+            value: '/admin/settings/feature'
+          },
+          {
+            label: lbl('menu_setting_auth', '账号与登录'),
+            value: '/admin/settings/auth'
+          },
+          {
+            label: lbl('menu_setting_security', '安全策略'),
+            value: '/admin/settings/security'
+          },
+          {
+            label: lbl('menu_setting_limits', '限制与并发'),
+            value: '/admin/settings/limits'
+          },
+          {
+            label: lbl('menu_setting_providers', '外部提供商'),
+            value: '/admin/settings/providers'
+          }
+        ]
+      },
+      {
+        icon: 'common/commercialLight',
+        label: lbl('menu_commercial', '商业化'),
+        value: '/admin/plans',
+        isProOnly: true,
+        children: [
+          {
+            label: lbl('menu_plans', '套餐管理'),
+            value: '/admin/plans'
+          },
+          {
+            label: lbl('menu_pays', '支付记录'),
+            value: '/admin/pays'
+          },
+          {
+            label: lbl('menu_invoice', '开票管理'),
+            value: '/admin/invoice'
+          },
+          {
+            label: lbl('menu_pay_settings', '支付配置'),
+            value: '/admin/settings/pay'
+          }
+        ]
+      },
+      {
+        icon: 'support/bill/payRecordLight',
+        label: lbl('menu_moderation', '内容审核'),
+        value: '/admin/moderation/policy',
+        isProOnly: true,
+        children: [
+          {
+            label: lbl('menu_moderation_policy', '审核策略配置'),
+            value: '/admin/moderation/policy'
+          }
+        ]
+      }
+    ],
+    [
+      {
+        icon: 'common/rocket',
+        label: lbl('menu_migration', '版本升级'),
+        value: '/admin/migration'
+      },
+      {
+        icon: 'common/audit',
+        label: lbl('menu_audit_log', '审计日志'),
+        value: '/admin/audit'
+      },
+      {
+        icon: 'common/overviewLight',
+        label: lbl('menu_overview', '系统概览'),
+        value: '/admin/license'
+      }
+    ]
   ];
 
-  return rawMenuTree
-    .map((item) => {
-      if (item.children && item.children.length > 0) {
-        const visibleChildren = item.children.filter((child) =>
-          isRouteVisible(child.value, options)
-        );
-        if (visibleChildren.length === 0) return null;
-        return {
-          ...item,
-          value: visibleChildren[0].value,
-          children: visibleChildren
-        };
-      }
-      return isRouteVisible(item.value, options) ? item : null;
-    })
-    .filter((item): item is AdminMenuItem => item !== null);
+  const visibleGroups = rawMenuGroups
+    .map((group) =>
+      group
+        .map((item) => {
+          if (item.children && item.children.length > 0) {
+            const visibleChildren = item.children.filter((child) =>
+              isRouteVisible(child.value, options)
+            );
+            if (visibleChildren.length === 0) return null;
+            return {
+              ...item,
+              value: visibleChildren[0].value,
+              children: visibleChildren
+            };
+          }
+          return isRouteVisible(item.value, options) ? item : null;
+        })
+        .filter((item): item is AdminMenuItem => item !== null)
+    )
+    .filter((group) => group.length > 0);
+
+  return visibleGroups.flatMap((group, groupIndex) => {
+    const isLastGroup = groupIndex === visibleGroups.length - 1;
+    if (isLastGroup) return group;
+    return group.map((item, itemIndex) =>
+      itemIndex === group.length - 1 ? { ...item, dividerAfter: true } : item
+    );
+  });
 };
 
 export const getCommunityAdminMenuList = (options?: { t?: MenuTranslateFn }): AdminMenuItem[] =>

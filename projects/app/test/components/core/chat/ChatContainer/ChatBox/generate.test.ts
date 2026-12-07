@@ -84,12 +84,10 @@ describe('safeAbortController', () => {
   });
 
   it('suppresses errors thrown during controller.abort()', () => {
-    const controller = {
-      signal: { aborted: false },
-      abort: () => {
-        throw new DOMException('signal is aborted without reason', 'AbortError');
-      }
-    } as unknown as AbortController;
+    const controller = new AbortController();
+    controller.abort = () => {
+      throw new DOMException('signal is aborted without reason', 'AbortError');
+    };
 
     expect(() => safeAbortController(controller, 'leave')).not.toThrow();
   });

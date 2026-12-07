@@ -16,6 +16,7 @@ import type {
 } from 'mongoose';
 import mongoose from 'mongoose';
 import { serviceEnv } from '../../env';
+import { hasLegacyMongoSource } from '../db/dialect';
 import { MongoIndexManager } from './indexManager';
 
 const logger = getLogger(LogCategories.INFRA.MONGO);
@@ -244,12 +245,13 @@ export const getMongoLogModel = <T>(name: string, schema: mongoose.Schema): Mode
   return model;
 };
 
-/** 启动时固定维护 Schema 索引；测试、构建阶段及未配置数据库时跳过。 */
+/** 启动时固定维护 Schema 索引；测试、构建阶段、未配置数据库及纯 OceanBase（无伴生历史 Mongo 数据源）时跳过。 */
 const ensureMongoIndexes = (model: Model<any>) => {
   if (
     process.env.NODE_ENV === 'test' ||
     process.env.NEXT_PHASE === 'phase-production-build' ||
-    !MONGO_URL
+    !MONGO_URL ||
+    !hasLegacyMongoSource()
   ) {
     return;
   }

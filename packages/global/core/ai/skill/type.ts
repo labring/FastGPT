@@ -79,23 +79,6 @@ export const AgentSkillDetailSchema = AgentSkillSchema.extend({
 });
 export type AgentSkillDetailType = z.infer<typeof AgentSkillDetailSchema>;
 
-export const AgentSkillsVersionImportSourceSchema = z.object({
-  originalFilename: z.string(),
-  importedAt: z.coerce.date()
-});
-
-export const AgentSkillsVersionSchema = z.object({
-  _id: z.string(),
-  skillId: z.string(),
-  tmbId: z.string(),
-  versionName: z.string().optional(),
-  storageKey: z.string(),
-  runtimeSkills: z.array(RuntimeSkillMetadataSchema),
-  importSource: AgentSkillsVersionImportSourceSchema.optional(),
-  createdAt: z.coerce.date()
-});
-export type AgentSkillsVersionSchemaType = z.infer<typeof AgentSkillsVersionSchema>;
-
 export const SkillPackageSkillSchema = z.object({
   name: z.string(),
   description: z.string(),

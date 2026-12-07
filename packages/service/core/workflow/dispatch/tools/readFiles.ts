@@ -81,7 +81,10 @@ export const dispatchReadFiles = async (props: Props): Promise<Response> => {
     const text = buildReadFilesOutputText(files);
 
     const getPreviewResponse = files
-      .map((item) => `## ${item.name}\n${sliceStrStartEnd(item.content, 1000, 1000)}`)
+      .map(
+        (item) =>
+          `## ${item.name}\n${sliceStrStartEnd({ str: item.content, start: 1000, end: 1000 })}`
+      )
       .join('\n\n');
 
     return {

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Box, Flex, Text } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { getIconByFilename } from '../utils';
 
 export type OpenedFile = {
@@ -74,65 +75,65 @@ const FileTabs = ({ openedFiles, activeFilePath, setActiveFilePath, closeFile }:
         {openedFiles.map((file) => {
           const active = activeFilePath === file.path;
           return (
-            <Flex
-              key={file.path}
-              title={file.path}
-              px={3}
-              bg={active ? 'white' : 'transparent'}
-              borderColor={'myGray.200'}
-              align="center"
-              gap="4px"
-              fontSize="12px"
-              cursor="pointer"
-              onClick={() => setActiveFilePath(file.path)}
-              maxW="160px"
-              flexShrink={0}
-              position="relative"
-              h="32px"
-              borderRadius="4px"
-              boxShadow={
-                active
-                  ? '0px 0px 1px rgba(19, 51, 107, 0.15), 0px 1px 2px rgba(19, 51, 107, 0.1)'
-                  : 'none'
-              }
-              _hover={{
-                bg: active ? 'white' : 'rgba(17, 24, 36, 0.05)'
-              }}
-              userSelect={'none'}
-            >
-              <MyIcon
-                name={file.isLoading ? 'common/loading' : getIconByFilename(file.name)}
-                fill="none"
-                w="16px"
-                h="16px"
-                color={active ? 'primary.700' : 'myGray.500'}
-              />
-
-              <Text
-                flex={1}
-                noOfLines={1}
-                fontWeight="medium"
-                color={active ? 'primary.700' : 'myGray.500'}
-              >
-                {file.name}
-              </Text>
-              <MyIcon
-                name="common/closeLight"
-                w="16px"
-                h="16px"
-                color="myGray.400"
-                p="3px"
+            <MyTooltip key={file.path} label={file.path}>
+              <Flex
+                px={3}
+                bg={active ? 'white' : 'transparent'}
+                borderColor={'myGray.200'}
+                align="center"
+                gap="4px"
+                fontSize="12px"
+                cursor="pointer"
+                onClick={() => setActiveFilePath(file.path)}
+                maxW="160px"
+                flexShrink={0}
+                position="relative"
+                h="32px"
+                borderRadius="4px"
+                boxShadow={
+                  active
+                    ? '0px 0px 1px rgba(19, 51, 107, 0.15), 0px 1px 2px rgba(19, 51, 107, 0.1)'
+                    : 'none'
+                }
                 _hover={{
-                  color: 'myGray.700',
-                  bg: 'myGray.100',
-                  borderRadius: 'sm'
+                  bg: active ? 'white' : 'rgba(17, 24, 36, 0.05)'
                 }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeFile(file.path, e);
-                }}
-              />
-            </Flex>
+                userSelect={'none'}
+              >
+                <MyIcon
+                  name={file.isLoading ? 'common/loading' : getIconByFilename(file.name)}
+                  fill="none"
+                  w="16px"
+                  h="16px"
+                  color={active ? 'primary.700' : 'myGray.500'}
+                />
+
+                <Text
+                  flex={1}
+                  noOfLines={1}
+                  fontWeight="medium"
+                  color={active ? 'primary.700' : 'myGray.500'}
+                >
+                  {file.name}
+                </Text>
+                <MyIcon
+                  name="common/closeLight"
+                  w="16px"
+                  h="16px"
+                  color="myGray.400"
+                  p="3px"
+                  _hover={{
+                    color: 'myGray.700',
+                    bg: 'myGray.100',
+                    borderRadius: 'sm'
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeFile(file.path, e);
+                  }}
+                />
+              </Flex>
+            </MyTooltip>
           );
         })}
       </Flex>

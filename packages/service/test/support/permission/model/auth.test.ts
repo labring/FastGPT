@@ -1,3 +1,5 @@
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
@@ -18,11 +20,25 @@ import {
   authModels,
   getAuthorizedModelIds
 } from '@fastgpt/service/support/permission/model/auth';
-import { clearMemberModelsCache } from '@fastgpt/service/support/permission/model/cache';
+import {
+  clearAllMemberModelsCache,
+  clearMemberModelsCache
+} from '@fastgpt/service/support/permission/model/cache';
 import { MongoOrgMemberModel } from '@fastgpt/service/support/permission/org/orgMemberSchema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
-import { MongoTmpData } from '@fastgpt/service/support/tmpData/schema';
+import {
+  clearTmpDataCollection,
+  getTmpDataCollection,
+  withTmpDataRepoOverride
+} from '@test/utils/tmpDataFixture';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const { createTmpDataContainerMock } = await import('@test/utils/tmpDataFixture');
+  return createTmpDataContainerMock(
+    await importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  );
+});
 
 beforeAll(async () => {
   const actual = await vi.importActual<typeof import('@fastgpt/service/common/mongo/sessionRun')>(
@@ -71,7 +87,7 @@ beforeEach(async () => {
     MongoAIModel.deleteMany({}),
     MongoAIModelCatalog.deleteMany({}),
     MongoResourcePermission.deleteMany({}),
-    MongoTmpData.deleteMany({}),
+    clearTmpDataCollection(),
     MongoGroupMemberModel.deleteMany({}),
     MongoMemberGroupModel.deleteMany({}),
     MongoOrgMemberModel.deleteMany({})
@@ -94,7 +110,7 @@ describe('authModels', () => {
         includeInactive: true
       })
     ).toEqual(new Set(modelIds.filter((modelId) => modelId !== foreign.modelId)));
-    expect(await MongoTmpData.countDocuments({})).toBe(0);
+    expect(await getTmpDataCollection().countDocuments({})).toBe(0);
     expect(
       await authModels({
         actor,
@@ -118,14 +134,14 @@ describe('authModels', () => {
         action: 'use'
       })
     ).toEqual([]);
-    expect(await MongoTmpData.countDocuments({})).toBe(0);
+    expect(await getTmpDataCollection().countDocuments({})).toBe(0);
   });
   it('rebuilds the full member cache even when checking one model', async () => {
     await createModel({ ...owner, modelData: draft });
     await createModel({ ...owner, modelData: { ...draft, model: 'second' } });
     const modelIds = await getModelIds();
     expect(await authModels({ actor, modelIds: [modelIds[0]], action: 'use' })).toEqual([]);
-    const cached = await MongoTmpData.findOne({ 'data.teamId': teamId }).lean();
+    const cached = await getTmpDataCollection().findOne({ 'data.teamId': teamId });
     expect(new Set((cached?.data as { modelIds: string[] }).modelIds)).toEqual(new Set(modelIds));
     expect(cached?.data).not.toHaveProperty('version');
     expect(await authModels({ actor, modelIds: [modelIds[1]], action: 'use' })).toEqual([]);
@@ -146,13 +162,13 @@ describe('authModels', () => {
 
     // 先写入管理员缓存，外链请求不能命中，也不能覆盖它。
     expect(await authModels({ actor: admin, modelIds, action: 'use' })).toEqual([]);
-    const adminCache = await MongoTmpData.findOne({ 'data.teamId': teamId }).lean();
+    const adminCache = await getTmpDataCollection().findOne({ 'data.teamId': teamId });
     expect(await authModels({ actor: outLinkActor, modelIds, action: 'use' })).toEqual(modelIds);
-    expect(await MongoTmpData.findOne({ 'data.teamId': teamId }).lean()).toEqual(adminCache);
+    expect(await getTmpDataCollection().findOne({ 'data.teamId': teamId })).toEqual(adminCache);
 
-    await MongoTmpData.deleteMany({});
+    await getTmpDataCollection().deleteMany({});
     expect(await authModels({ actor: outLinkActor, modelIds, action: 'use' })).toEqual(modelIds);
-    expect(await MongoTmpData.countDocuments({})).toBe(0);
+    expect(await getTmpDataCollection().countDocuments({})).toBe(0);
   });
   it('never grants config or grant actions to outLink identities', async () => {
     const { modelId } = await createModel({ ...owner, modelData: draft });
@@ -286,14 +302,38 @@ describe('authModels', () => {
     await createModel({ ...owner, modelData: draft });
     const modelIds = await getModelIds();
     const failure = new Error('permission storage unavailable');
-    const query = vi.spyOn(MongoTmpData, 'findOne').mockImplementationOnce(() => {
-      throw failure;
+    await withTmpDataRepoOverride({
+      method: 'findActiveByDataId',
+      override: async () => {
+        throw failure;
+      },
+      run: () => expect(authModels({ actor, modelIds, action: 'use' })).rejects.toBe(failure)
     });
-    try {
-      await expect(authModels({ actor, modelIds, action: 'use' })).rejects.toBe(failure);
-    } finally {
-      query.mockRestore();
-    }
+  });
+
+  it('supports tx and session consistency checks when clearing member model caches', async () => {
+    await createModel({ ...owner, modelData: draft });
+    const modelIds = await getModelIds();
+    await authModels({ actor, modelIds, action: 'use' });
+    expect(await getTmpDataCollection().countDocuments({})).toBe(1);
+
+    await expect(
+      runInTransaction(async (tx) => {
+        await clearMemberModelsCache({ teamId, tx });
+        throw new Error('rollback cache delete');
+      })
+    ).rejects.toThrow('rollback cache delete');
+    expect(await getTmpDataCollection().countDocuments({})).toBe(1);
+
+    await expect(
+      mongoSessionRun((session) =>
+        runInTransaction((tx) => clearMemberModelsCache({ teamId, session, tx }))
+      )
+    ).rejects.toThrow(DbConfigurationError);
+    expect(await getTmpDataCollection().countDocuments({})).toBe(1);
+
+    await runInTransaction((tx) => clearAllMemberModelsCache({ tx }));
+    expect(await getTmpDataCollection().countDocuments({})).toBe(0);
   });
 });
 
@@ -369,15 +409,15 @@ describe('getAuthorizedModelIds', () => {
     await grant(granted.modelId, tmbId);
     const handle = await getTeamModelHandle({ teamId });
     expect(await getAuthorizedModelIds({ actor, handle })).toEqual(new Set([active.modelId]));
-    const cached = await MongoTmpData.findOne({ 'data.teamId': teamId }).lean();
+    const cached = await getTmpDataCollection().findOne({ 'data.teamId': teamId });
     expect(cached?.data).toMatchObject({ modelIds: [active.modelId] });
     const expected = new Set([active.modelId, owned.modelId, granted.modelId]);
     expect(await getAuthorizedModelIds({ actor, handle, includeInactive: true })).toEqual(expected);
-    expect(await MongoTmpData.findOne({ 'data.teamId': teamId }).lean()).toEqual(cached);
+    expect(await getTmpDataCollection().findOne({ 'data.teamId': teamId })).toEqual(cached);
 
-    await MongoTmpData.deleteMany({});
+    await getTmpDataCollection().deleteMany({});
     expect(await getAuthorizedModelIds({ actor, handle, includeInactive: true })).toEqual(expected);
-    expect(await MongoTmpData.countDocuments({})).toBe(0);
+    expect(await getTmpDataCollection().countDocuments({})).toBe(0);
 
     await updateModelStatus({ modelIds: [owned.modelId], isActive: true, ...owner });
     expect(
@@ -392,13 +432,13 @@ describe('getAuthorizedModelIds', () => {
     await grant(modelId, otherTmbId);
     const handle = await getTeamModelHandle({ teamId });
     expect(await getAuthorizedModelIds({ actor: admin, handle })).toEqual(new Set());
-    const cached = await MongoTmpData.findOne({ 'data.teamId': teamId }).lean();
+    const cached = await getTmpDataCollection().findOne({ 'data.teamId': teamId });
     expect(await getAuthorizedModelIds({ actor: admin, handle, includeInactive: true })).toEqual(
       new Set([modelId])
     );
     expect(
       await getAuthorizedModelIds({ actor: outLinkActor, handle, includeInactive: true })
     ).toEqual(new Set());
-    expect(await MongoTmpData.findOne({ 'data.teamId': teamId }).lean()).toEqual(cached);
+    expect(await getTmpDataCollection().findOne({ 'data.teamId': teamId })).toEqual(cached);
   });
 });

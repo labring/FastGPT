@@ -1,4 +1,5 @@
-import { dedupeNonEmptyStrings, MongoRepositoryBase } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import { UserLookupReadSchema, type UserLookupRepository } from '../repo.type';
@@ -31,11 +32,12 @@ export class MongoUserLookupRepository
     const uniqueUsernames = dedupeNonEmptyStrings(usernames);
     if (uniqueUsernames.length === 0) return new Map();
 
-    const users = await this.model
-      .find({ username: { $in: uniqueUsernames } }, USER_LOOKUP_PROJECTION, readOpts)
-      .lean();
-
-    const parsed = this.parseList(users);
+    const parsed = await this.findManyByInChunks({
+      values: uniqueUsernames,
+      buildFilter: (usernameFilter) => ({ username: usernameFilter }),
+      projection: USER_LOOKUP_PROJECTION,
+      readOpts
+    });
     return new Map(parsed.map((user) => [user._id, user.username]));
   }
 }

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import {
   assertPgFullTextCapability,
   fillPgFullText,
-  findMissingPgVectorIds,
+  findPgVectorOwners,
   getPgFullTextMetadata,
   preparePgFullText,
   searchPgFullText
@@ -19,6 +19,19 @@ import { PgVectorCtrl } from '@fastgpt/service/common/vectorDB/pg';
 
 // 测试环境默认替换 PG 向量控制器，这里需要真实实现来检查写入的倒排向量与词数
 vi.unmock('@fastgpt/service/common/vectorDB/pg');
+const envState = vi.hoisted(() => ({ dbMaxLink: 10 }));
+vi.mock('@fastgpt/service/env', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@fastgpt/service/env')>();
+  return {
+    ...original,
+    serviceEnv: new Proxy(original.serviceEnv, {
+      get(target, prop, receiver) {
+        if (prop === 'DB_MAX_LINK') return envState.dbMaxLink;
+        return Reflect.get(target, prop, receiver);
+      }
+    })
+  };
+});
 const client = vi.hoisted(() => ({
   query: vi.fn(),
   connect: vi.fn(),
@@ -57,11 +70,16 @@ const definition =
 // 外置分析器（jieba 搜索模式 + 小写 + 停用词）对测试原文的实际输出（有效索引词数：o、reilly、中文 共 3 个）
 const rawText = "O'Reilly 中文";
 const rawTokens = "o ' reilly 中文";
+const queryResult = <T extends Record<string, unknown>>(rows: T[]) => ({
+  rows,
+  command: 'SELECT',
+  rowCount: rows.length,
+  oid: 0,
+  fields: []
+});
 
 beforeEach(() => {
-  vi.mocked(PgClient.query)
-    .mockReset()
-    .mockResolvedValue({ rows: [], rowCount: 0 } as never);
+  vi.mocked(PgClient.query).mockReset().mockResolvedValue(queryResult([]));
   client.query.mockReset().mockImplementation(async (sql: string) => {
     if (sql.includes('target_id AS "targetId"')) return { rows: [identity] };
     return { rows: [] };
@@ -85,14 +103,14 @@ describe('PG full-text contracts', () => {
   });
 
   it('validates target identity and analyzer rules', async () => {
-    vi.mocked(PgClient.query).mockResolvedValueOnce({ rows: [identity] } as never);
+    vi.mocked(PgClient.query).mockResolvedValueOnce(queryResult([identity]));
     expect(await getPgFullTextMetadata()).toEqual(identity);
     for (const stale of [
       { ...identity, targetId: 'invalid-uuid' },
       { ...identity, schemaVersion: 2 },
       { ...identity, analyzerVersion: 'future-rule' }
     ]) {
-      vi.mocked(PgClient.query).mockResolvedValueOnce({ rows: [stale] } as never);
+      vi.mocked(PgClient.query).mockResolvedValueOnce(queryResult([stale]));
       await expect(getPgFullTextMetadata()).rejects.toThrow();
     }
   });
@@ -117,14 +135,14 @@ describe('PG full-text contracts', () => {
         'CREATE INDEX fg_modeldata_fulltext ON public.modeldata USING gin (team_id, fulltext_tsv)'
     }
   ])('rejects incompatible or invalid indexes', async (row) => {
-    vi.mocked(PgClient.query).mockResolvedValueOnce({ rows: row ? [row] : [] } as never);
+    vi.mocked(PgClient.query).mockResolvedValueOnce(queryResult(row ? [row] : []));
     await expect(assertPgFullTextCapability()).rejects.toThrow('supported configuration');
   });
 
   it('accepts a valid btree_gin composite GIN index', async () => {
-    vi.mocked(PgClient.query).mockResolvedValueOnce({
-      rows: [{ extversion: '1.3', indisvalid: true, definition }]
-    } as never);
+    vi.mocked(PgClient.query).mockResolvedValueOnce(
+      queryResult([{ extversion: '1.3', indisvalid: true, definition }])
+    );
     await expect(assertPgFullTextCapability()).resolves.toBeUndefined();
   });
 
@@ -206,23 +224,70 @@ describe('PG full-text contracts', () => {
     expect(client.end).toHaveBeenCalledOnce();
   });
 
-  it('fills only NULL tsvector and length columns with bound values and validates read-only', async () => {
+  it('fills only NULL tsvector and length columns with primary-key lookups and validates read-only', async () => {
     const row = { vectorId: '123', teamId: 't', datasetId: 'd', collectionId: 'c', text: rawText };
     vi.mocked(PgClient.query)
-      .mockResolvedValueOnce({ rows: [] } as never)
-      .mockResolvedValueOnce({ rows: [{ id: '123' }] } as never);
+      .mockResolvedValueOnce(queryResult([]))
+      .mockResolvedValueOnce(queryResult([{ id: '123' }]));
     expect(await fillPgFullText([row])).toEqual(['123']);
     const [sql, values] = vi.mocked(PgClient.query).mock.calls[0];
     expect(sql).toContain(
       "SET fulltext_tsv = to_tsvector('simple', v.tokens), fulltext_len = v.len"
     );
+    expect(sql).toContain(
+      'FROM UNNEST($1::bigint[],$2::text[],$3::text[],$4::text[],$5::text[],$6::integer[])'
+    );
+    expect(sql).toContain('WHERE m.id = v.id');
+    expect(sql).toContain('AND m.team_id IS NOT DISTINCT FROM v.team_id');
     expect(sql).toContain('m.fulltext_tsv IS NULL AND m.fulltext_len IS NULL');
+    expect(sql).toContain('RETURNING m.id::text');
     expect(sql).not.toContain(rawTokens);
-    expect(values).toEqual(['123', 't', 'd', 'c', rawTokens, 3]);
+    expect(values).toEqual([['123'], ['t'], ['d'], ['c'], [rawTokens], [3]]);
+
+    // When all unique rows are updated by UPDATE RETURNING, skip redundant post-write SELECT.
+    vi.mocked(PgClient.query).mockClear();
+    vi.mocked(PgClient.query).mockResolvedValueOnce(queryResult([{ id: '123' }]));
+    expect(await fillPgFullText([row])).toEqual([]);
+    expect(PgClient.query).toHaveBeenCalledOnce();
+
+    // When only part of a chunk is updated, validate only the remaining un-updated rows,
+    // and sort unsorted inputs by ascending BigInt PK to maintain consistent lock order.
+    const row2 = { vectorId: '124', teamId: 't', datasetId: 'd', collectionId: 'c', text: rawText };
+    vi.mocked(PgClient.query).mockClear();
+    vi.mocked(PgClient.query)
+      .mockResolvedValueOnce(queryResult([{ id: '123' }]))
+      .mockResolvedValueOnce(queryResult([{ id: '124' }]));
+    expect(await fillPgFullText([row2, row])).toEqual(['124']);
+    expect(PgClient.query).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(PgClient.query).mock.calls[0][1]?.[0]).toEqual(['123', '124']);
+    expect(vi.mocked(PgClient.query).mock.calls[1][1]).toEqual([
+      ['124'],
+      ['t'],
+      ['d'],
+      ['c'],
+      [rawTokens],
+      [3]
+    ]);
+
+    // Duplicate vectorId in the same chunk must still run full SELECT verification.
+    vi.mocked(PgClient.query).mockClear();
+    vi.mocked(PgClient.query)
+      .mockResolvedValueOnce(queryResult([{ id: '123' }]))
+      .mockResolvedValueOnce(queryResult([{ id: '123' }]));
+    expect(await fillPgFullText([row, { ...row, text: '不同文本' }])).toEqual(['123']);
+    expect(PgClient.query).toHaveBeenCalledTimes(2);
+
+    // Read-only validation uses PK-only LEFT JOIN and checks ownership via IS DISTINCT FROM.
     vi.mocked(PgClient.query).mockClear();
     expect(await fillPgFullText([row], true)).toEqual([]);
     expect(PgClient.query).toHaveBeenCalledOnce();
     expect(vi.mocked(PgClient.query).mock.calls[0][0]).not.toContain('UPDATE');
+    expect(vi.mocked(PgClient.query).mock.calls[0][0]).toContain(
+      'LEFT JOIN modeldata m ON m.id = v.id'
+    );
+    expect(vi.mocked(PgClient.query).mock.calls[0][0]).toContain(
+      'm.team_id IS DISTINCT FROM v.team_id'
+    );
     expect(vi.mocked(PgClient.query).mock.calls[0][0]).toContain(
       "m.fulltext_tsv IS DISTINCT FROM to_tsvector('simple', v.tokens)"
     );
@@ -241,20 +306,30 @@ describe('PG full-text contracts', () => {
     expect(PgClient.query).not.toHaveBeenCalled();
   });
 
-  it('distinguishes physically missing IDs in bounded batches without filtering out foreign-owned rows', async () => {
+  it('loads vector ownership in bounded batches by primary key and rejects malformed IDs', async () => {
     const ids = Array.from({ length: 51 }, (_, n) => String(n + 1));
     vi.mocked(PgClient.query)
-      .mockResolvedValueOnce({ rows: [{ id: '1' }] } as never)
-      .mockResolvedValueOnce({ rows: [{ id: '51' }] } as never);
-    expect(await findMissingPgVectorIds(ids)).toEqual(ids.slice(1, 50));
+      .mockResolvedValueOnce(
+        queryResult([{ id: '1', teamId: 't1', datasetId: 'd1', collectionId: 'c1' }])
+      )
+      .mockResolvedValueOnce(
+        queryResult([{ id: '51', teamId: 't2', datasetId: 'd2', collectionId: 'c2' }])
+      );
+    const owners = await findPgVectorOwners(ids);
+    expect(owners).toEqual(
+      new Map([
+        ['1', { teamId: 't1', datasetId: 'd1', collectionId: 'c1' }],
+        ['51', { teamId: 't2', datasetId: 'd2', collectionId: 'c2' }]
+      ])
+    );
     expect(PgClient.query).toHaveBeenCalledTimes(2);
     expect(vi.mocked(PgClient.query).mock.calls[0]).toEqual([
-      'SELECT id::text FROM modeldata WHERE id = ANY($1::bigint[])',
+      'SELECT id::text, team_id AS "teamId", dataset_id AS "datasetId", collection_id AS "collectionId" FROM modeldata WHERE id = ANY($1::bigint[])',
       [ids.slice(0, 50)]
     ]);
     vi.mocked(PgClient.query).mockClear();
-    expect(await findMissingPgVectorIds([])).toEqual([]);
-    await expect(findMissingPgVectorIds(['1', 'bad'])).rejects.toThrow('bigint');
+    expect(await findPgVectorOwners([])).toEqual(new Map());
+    await expect(findPgVectorOwners(['1', 'bad'])).rejects.toThrow('bigint');
     expect(PgClient.query).not.toHaveBeenCalled();
   });
 
@@ -318,19 +393,15 @@ describe('PG full-text contracts', () => {
     vi.mocked(PgClient.query).mockImplementation(async (sql: string | { text: string }) => {
       const text = typeof sql === 'string' ? sql : sql.text;
       if (text.includes('FROM pg_stats')) {
-        return {
-          rows: [
-            { attname: 'fulltext_tsv', elems: ['数据库'], freqs: [0.5, 0.01, 0.5, 0] },
-            { attname: 'fulltext_len', hist: [40, 80, 120] }
-          ]
-        } as never;
+        return queryResult([
+          { attname: 'fulltext_tsv', elems: ['数据库'], freqs: [0.5, 0.01, 0.5, 0] },
+          { attname: 'fulltext_len', hist: [40, 80, 120] }
+        ]);
       }
-      return {
-        rows: [
-          { id: '10', collectionId: 'c1', score: 9.5 },
-          { id: '20', collectionId: 'c1', score: 8.2 }
-        ]
-      } as never;
+      return queryResult([
+        { id: '10', collectionId: 'c1', score: 9.5 },
+        { id: '20', collectionId: 'c1', score: 8.2 }
+      ]);
     });
 
     const stage1Only = await searchPgFullText(props);
@@ -357,15 +428,13 @@ describe('PG full-text contracts', () => {
       if (text.includes('FROM pg_stats')) throw new Error('pg_stats unavailable');
       searchStage += 1;
       if (searchStage === 1) {
-        return { rows: [{ id: '20', collectionId: 'c1', score: 5.0 }] } as never;
+        return queryResult([{ id: '20', collectionId: 'c1', score: 5.0 }]);
       }
-      return {
-        rows: [
-          { id: '20', collectionId: 'c1', score: 5.0 },
-          { id: '10', collectionId: 'c1', score: 5.0 },
-          { id: '30', collectionId: 'c1', score: 4.0 }
-        ]
-      } as never;
+      return queryResult([
+        { id: '20', collectionId: 'c1', score: 5.0 },
+        { id: '10', collectionId: 'c1', score: 5.0 },
+        { id: '30', collectionId: 'c1', score: 4.0 }
+      ]);
     });
 
     const merged = await searchPgFullText(props);
@@ -389,27 +458,24 @@ describe('PG full-text contracts', () => {
       limit: 2,
       forbidCollectionIdList: [] as string[]
     };
-    const mockStats = (elems: string[], freqs: number[]) => ({
-      rows: [
+    const mockStats = (elems: string[], freqs: number[]) =>
+      queryResult([
         { attname: 'fulltext_tsv', elems, freqs, hist: null, mcv: null, mcf: null },
         { attname: 'fulltext_len', elems: null, freqs: null, hist: [80, 120], mcv: null, mcf: null }
-      ]
-    });
+      ]);
 
     // 1. OOV 词 (IDF≈10.07) + 正常实词「系统」(IDF≈4.07) + 高频水词「流程」(DF=0.30, IDF≈1.20)：
     //    封顶 3.0 保留「系统」、剪掉「流程」；Stage 2 凑满 limit 后不再触发兜底查询。
     const stageSqls1: string[] = [];
     vi.mocked(PgClient.query).mockImplementation(async (sql: string | { text: string }) => {
       const text = typeof sql === 'string' ? sql : sql.text;
-      if (text.includes('FROM pg_stats')) return mockStats(['流程'], [0.3]) as never;
+      if (text.includes('FROM pg_stats')) return mockStats(['流程'], [0.3]);
       stageSqls1.push(text);
-      if (stageSqls1.length === 1) return { rows: [] } as never;
-      return {
-        rows: [
-          { id: '1', collectionId: 'c1', score: 9.0 },
-          { id: '2', collectionId: 'c1', score: 4.5 }
-        ]
-      } as never;
+      if (stageSqls1.length === 1) return queryResult([]);
+      return queryResult([
+        { id: '1', collectionId: 'c1', score: 9.0 },
+        { id: '2', collectionId: 'c1', score: 4.5 }
+      ]);
     });
     expect(await searchPgFullText(props)).toHaveLength(2);
     expect(stageSqls1).toHaveLength(2);
@@ -425,19 +491,17 @@ describe('PG full-text contracts', () => {
     const stageSqls2: string[] = [];
     vi.mocked(PgClient.query).mockImplementation(async (sql: string | { text: string }) => {
       const text = typeof sql === 'string' ? sql : sql.text;
-      if (text.includes('FROM pg_stats')) return mockStats(['系统', '流程'], [0.15, 0.4]) as never;
+      if (text.includes('FROM pg_stats')) return mockStats(['系统', '流程'], [0.15, 0.4]);
       stageSqls2.push(text);
-      if (stageSqls2.length === 1) return { rows: [] } as never; // t0 && t1 -> 0
-      if (stageSqls2.length === 2) return { rows: [] } as never; // t0 -> 0 (错别字/罕见词)
+      if (stageSqls2.length === 1) return queryResult([]); // t0 && t1 -> 0
+      if (stageSqls2.length === 2) return queryResult([]); // t0 -> 0 (错别字/罕见词)
       if (stageSqls2.length === 3) {
-        return { rows: [{ id: '5', collectionId: 'c1', score: 2.0 }] } as never; // t0 || t1 -> 1 < limit
+        return queryResult([{ id: '5', collectionId: 'c1', score: 2.0 }]); // t0 || t1 -> 1 < limit
       }
-      return {
-        rows: [
-          { id: '5', collectionId: 'c1', score: 2.0 },
-          { id: '6', collectionId: 'c1', score: 1.0 }
-        ]
-      } as never;
+      return queryResult([
+        { id: '5', collectionId: 'c1', score: 2.0 },
+        { id: '6', collectionId: 'c1', score: 1.0 }
+      ]);
     });
     const widened = await searchPgFullText(props);
     expect(widened.map((r) => r.id)).toEqual(['5', '6']);
@@ -459,22 +523,20 @@ describe('PG full-text contracts', () => {
         if (text.includes('FROM pg_stats')) {
           // 90% 行长度为 10，其余 10% 落在 [200, 1000, 1800]（分桶中点均值 1000）：
           // 正确合成 avgdl = 10 * 0.9 + 1000 * 0.1 = 109（而非只看直方图得到的 1000）。
-          return {
-            rows: [
-              {
-                attname: 'fulltext_len',
-                nullFrac: 0,
-                elems: null,
-                freqs: null,
-                hist: [200, 1000, 1800],
-                mcv: [10],
-                mcf: [0.9]
-              }
-            ]
-          } as never;
+          return queryResult([
+            {
+              attname: 'fulltext_len',
+              nullFrac: 0,
+              elems: null,
+              freqs: null,
+              hist: [200, 1000, 1800],
+              mcv: [10],
+              mcf: [0.9]
+            }
+          ]);
         }
         capturedAvgdl.push(Number(values?.[4]));
-        return { rows: [{ id: '1', collectionId: 'c1', score: 3.0 }] } as never;
+        return queryResult([{ id: '1', collectionId: 'c1', score: 3.0 }]);
       }
     );
 
@@ -488,67 +550,81 @@ describe('PG full-text contracts', () => {
     expect(capturedAvgdl[0]).toBeCloseTo(109, 5);
   });
 
-  it('stops dispatching new fill chunks after first failure and waits for in-flight workers before rejecting', async () => {
-    // 250 行按 50 行/块拆成 5 块，并发度为 4：第 1 块失败时，第 5 块（ID 201 起）不得再发起 UPDATE，
-    // 且调用方必须等待在途的第 2~4 块结束后才收到首个异常。
-    const rows = Array.from({ length: 250 }, (_, index) => ({
-      vectorId: String(index + 1),
-      teamId: 't',
-      datasetId: 'd',
-      collectionId: 'c',
-      text: 'token'
-    }));
-    const dispatchedFirstIds: string[] = [];
-    const inFlightResolvers: Array<() => void> = [];
-    let settledInFlight = 0;
+  it.each([
+    { dbMaxLink: 10, expectedWorkers: 4 },
+    { dbMaxLink: 32, expectedWorkers: 8 }
+  ])(
+    'stops dispatching new fill chunks after first failure and waits for in-flight workers before rejecting (DB_MAX_LINK=$dbMaxLink)',
+    async ({ dbMaxLink, expectedWorkers }) => {
+      // 准备比并发 worker 多 1 块的数据（每块 250 行）：第 1 块失败时，最后 1 块不得再发起 UPDATE，
+      // 且调用方必须等待在途的其余 worker 全部结束后才收到首个异常。
+      envState.dbMaxLink = dbMaxLink;
+      const chunkRows = 250;
+      const totalRows = (expectedWorkers + 1) * chunkRows;
+      const skippedChunkFirstId = String(expectedWorkers * chunkRows + 1);
+      const rows = Array.from({ length: totalRows }, (_, index) => ({
+        vectorId: String(index + 1),
+        teamId: 't',
+        datasetId: 'd',
+        collectionId: 'c',
+        text: 'token'
+      }));
+      const dispatchedFirstIds: string[] = [];
+      const inFlightResolvers: Array<() => void> = [];
+      let settledInFlight = 0;
 
-    vi.mocked(PgClient.query).mockImplementation(async (sql: string | { text: string }, values) => {
-      const text = typeof sql === 'string' ? sql : sql.text;
-      if (text.includes('UPDATE')) {
-        const firstId = String((values as unknown[])?.[0]);
-        dispatchedFirstIds.push(firstId);
-        if (firstId === '1') {
-          throw new Error('chunk 1 write failed');
+      vi.mocked(PgClient.query).mockImplementation(
+        async (sql: string | { text: string }, values) => {
+          const text = typeof sql === 'string' ? sql : sql.text;
+          if (text.includes('UPDATE')) {
+            const firstId = String((values as string[][])?.[0]?.[0]);
+            dispatchedFirstIds.push(firstId);
+            if (firstId === '1') {
+              throw new Error('chunk 1 write failed');
+            }
+            await new Promise<void>((resolve) => {
+              inFlightResolvers.push(() => {
+                settledInFlight += 1;
+                resolve();
+              });
+            });
+          }
+          return queryResult([]);
         }
-        await new Promise<void>((resolve) => {
-          inFlightResolvers.push(() => {
-            settledInFlight += 1;
-            resolve();
-          });
+      );
+
+      try {
+        const fillPromise = fillPgFullText(rows);
+        let rejectedError: unknown;
+        const observed = fillPromise.catch((error) => {
+          rejectedError = error;
         });
+
+        await vi.waitFor(() => {
+          expect(dispatchedFirstIds).toHaveLength(expectedWorkers);
+          expect(inFlightResolvers).toHaveLength(expectedWorkers - 1);
+        });
+        // 在途块尚未结束前，fillPgFullText 不得提前向调用方抛错。
+        await Promise.resolve();
+        expect(rejectedError).toBeUndefined();
+
+        inFlightResolvers.forEach((resolve) => resolve());
+        await observed;
+
+        expect(settledInFlight).toBe(expectedWorkers - 1);
+        expect(rejectedError).toBeInstanceOf(Error);
+        expect((rejectedError as Error).message).toBe('chunk 1 write failed');
+        // 多出的尾块绝不能在首错后继续派发。
+        expect(dispatchedFirstIds).not.toContain(skippedChunkFirstId);
+        expect(dispatchedFirstIds).toHaveLength(expectedWorkers);
+      } finally {
+        envState.dbMaxLink = 10;
       }
-      return { rows: [] } as never;
-    });
-
-    const fillPromise = fillPgFullText(rows);
-    let rejectedError: unknown;
-    const observed = fillPromise.catch((error) => {
-      rejectedError = error;
-    });
-
-    await vi.waitFor(() => {
-      expect(dispatchedFirstIds).toHaveLength(4);
-      expect(inFlightResolvers).toHaveLength(3);
-    });
-    // 在途块尚未结束前，fillPgFullText 不得提前向调用方抛错。
-    await Promise.resolve();
-    expect(rejectedError).toBeUndefined();
-
-    inFlightResolvers.forEach((resolve) => resolve());
-    await observed;
-
-    expect(settledInFlight).toBe(3);
-    expect(rejectedError).toBeInstanceOf(Error);
-    expect((rejectedError as Error).message).toBe('chunk 1 write failed');
-    // 第 5 块（ID 201 起）绝不能在首错后继续派发。
-    expect(dispatchedFirstIds).not.toContain('201');
-    expect(dispatchedFirstIds).toHaveLength(4);
-  });
+    }
+  );
 
   it('writes tsvector and indexed token count, not raw text, in the same insert as the vectors', async () => {
-    vi.mocked(PgClient.query).mockResolvedValueOnce({
-      rows: [{ id: '1' }, { id: '2' }]
-    } as never);
+    vi.mocked(PgClient.query).mockResolvedValueOnce(queryResult([{ id: '1' }, { id: '2' }]));
     const props = {
       teamId: 't',
       datasetId: 'd',

@@ -32,6 +32,6 @@ pnpm test packages/global/test/common/error/s3.test.ts -- -t 'raw string EntityT
 
 ## 工具命令
 
-- `pnpm lint` 通过 Turbo 执行各 workspace 已声明的 lint 脚本。
+- `pnpm lint` 通过 Turbo 执行各 workspace 已声明的 lint 脚本；`pnpm lint:diff` 对当前变更行执行根目录 ESLint 增量门禁（支持 `--base <ref>` 与 `--staged`）。
 - `pnpm initIcon` 更新图标资源，`pnpm gen:theme-typings` 生成 Chakra UI 主题类型。
 - 新增语言或翻译命名空间后，用 `pnpm generate:i18n-loaders` 更新加载器，`pnpm check:i18n-loaders` 验证生成结果。

@@ -121,7 +121,9 @@ describe('PUT /api/core/dataset/data/update', () => {
     vi.clearAllMocks();
     mockGetAuthorizedModelIds.mockResolvedValue(new Set<string>());
     mockAuthDatasetData.mockResolvedValue(buildAuthResult());
-    mockReplaceS3KeysToPreviewUrls.mockImplementation((texts: string[]) => texts);
+    mockReplaceS3KeysToPreviewUrls.mockImplementation(
+      ({ documentQuoteTexts }: { documentQuoteTexts: string[] }) => documentQuoteTexts
+    );
     mockUpdateDatasetDataByIndexes.mockResolvedValue({ tokens: 12 });
     mockUpdateDatasetDataSystemIndexes.mockResolvedValue({ tokens: 0 });
   });
@@ -185,7 +187,7 @@ describe('PUT /api/core/dataset/data/update', () => {
       a: 'new answer'
     });
     expect(mockReplaceS3KeysToPreviewUrls).toHaveBeenCalledTimes(1);
-    expect(mockReplaceS3KeysToPreviewUrls.mock.calls[0]?.[0]).toEqual([
+    expect(mockReplaceS3KeysToPreviewUrls.mock.calls[0]?.[0]?.documentQuoteTexts).toEqual([
       'new question',
       'new answer'
     ]);
@@ -244,15 +246,15 @@ describe('PUT /api/core/dataset/data/update', () => {
       }
     } as any);
 
-    expect(mockReplaceS3KeysToPreviewUrls).toHaveBeenCalledWith(
-      ['question', 'answer'],
-      { ttlMs: 60 * 60 * 1000 },
-      expect.objectContaining({
+    expect(mockReplaceS3KeysToPreviewUrls).toHaveBeenCalledWith({
+      documentQuoteTexts: ['question', 'answer'],
+      expiry: { ttlMs: 60 * 60 * 1000 },
+      options: expect.objectContaining({
         filter: expect.any(Function)
       })
-    );
+    });
 
-    const filter = mockReplaceS3KeysToPreviewUrls.mock.calls[0]?.[2]?.filter;
+    const filter = mockReplaceS3KeysToPreviewUrls.mock.calls[0]?.[0]?.options?.filter;
     expect(filter('dataset/dataset-id/image.png')).toBe(true);
     expect(filter('dataset/foreign-dataset/image.png')).toBe(false);
     expect(filter('chat/app/user/chat/image.png')).toBe(false);

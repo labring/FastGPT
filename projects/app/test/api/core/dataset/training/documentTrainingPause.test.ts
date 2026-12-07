@@ -14,7 +14,10 @@ import { TeamPointCache } from '@fastgpt/dal/redis/caches/teamPoint';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
-import { CollectionTrainingStatusEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  CollectionTrainingStatusEnum,
+  DatasetCollectionTypeEnum
+} from '@fastgpt/global/core/dataset/constants';
 import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { Types } from '@fastgpt/service/common/mongo';
 import { multer } from '@fastgpt/service/common/file/multer';
@@ -24,7 +27,10 @@ import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { appendDatasetIndexTraining } from '@fastgpt/service/core/dataset/training/orchestration';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { resumeUnpaidDatasetTraining } from '@fastgpt/service/core/dataset/training/runtime';
-import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
+import {
+  checkDatasetIndexLimit,
+  checkTeamAIPoints
+} from '@fastgpt/service/support/permission/teamLimit';
 import { MongoTeamSub } from '@fastgpt/service/support/wallet/sub/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
@@ -35,31 +41,44 @@ import { expect, it, vi } from 'vitest';
 import { openTrainingQueue } from '../../../../utils/datasetTrainingQueue';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
-vi.mock(import('@fastgpt/service/support/permission/teamLimit'), async (importOriginal) => ({
-  ...(await importOriginal()),
-  checkTeamAIPoints: vi.fn()
+const teamLimitMocks = vi.hoisted(() => ({
+  originalCheckDatasetIndexLimit: undefined as typeof checkDatasetIndexLimit | undefined
 }));
+vi.mock(import('@fastgpt/service/support/permission/teamLimit'), async (importOriginal) => {
+  const original = await importOriginal();
+  teamLimitMocks.originalCheckDatasetIndexLimit = original.checkDatasetIndexLimit;
+  return {
+    ...original,
+    checkTeamAIPoints: vi.fn(),
+    checkDatasetIndexLimit: vi.fn((params) => original.checkDatasetIndexLimit(params))
+  };
+});
 
 const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
 
 it.skipIf(!redisUrl)(
-  'expires both QA statuses after 30 unpaid days and retains indexed data',
+  'retains paused QA items and indexed data after 30 days for both paused_unpaid and paused_capacity',
   async () => {
     if (!redisUrl) throw new Error('FASTGPT_TEST_REDIS_URL must point to a dedicated test Redis');
     await closeRedisRuntime();
     configureRedisRuntime({ redisUrl });
     vi.mocked(checkTeamAIPoints).mockRejectedValue(TeamErrEnum.aiPointsNotEnough);
+    vi.mocked(checkDatasetIndexLimit).mockRejectedValue(TeamErrEnum.datasetSizeNotEnough);
 
-    const createPausedDocument = async (pausedAt: Date) => {
+    const createPausedDocument = async (
+      status: 'paused_unpaid' | 'paused_capacity',
+      pausedAt: Date
+    ) => {
       const { scope, root } = await createDatasetCollectionFixture();
+      const usageId = String(new Types.ObjectId());
       await MongoDatasetCollection.updateOne(
         { _id: scope.collectionId },
         {
           $set: {
             training: {
-              status: 'paused_unpaid',
+              status,
               pausedAt,
-              usageId: String(new Types.ObjectId()),
+              usageId,
               revision: 1
             }
           }
@@ -89,33 +108,45 @@ it.skipIf(!redisUrl)(
       await MongoDatasetData.create({ ...scope, tmbId: root.tmbId, q: 'Previously indexed' });
       return {
         scope,
+        usageId,
         detail: () => Call(detailHandler, { auth: root, query: { id: scope.collectionId } })
       };
     };
 
     try {
-      const recent = await createPausedDocument(subDays(new Date(), 29));
-      const old = await createPausedDocument(subDays(new Date(), 31));
+      const unpaid = await createPausedDocument('paused_unpaid', subDays(new Date(), 31));
+      const capacity = await createPausedDocument('paused_capacity', subDays(new Date(), 31));
       await reconcileDatasetTrainingDocuments();
 
-      expect(await recent.detail()).toMatchObject({ code: 200, data: { finalErrorAmount: 2 } });
-      expect(await old.detail()).toMatchObject({
-        code: 200,
-        data: { trainingAmount: 0, slowestTrainingStatus: CollectionTrainingStatusEnum.ready }
-      });
-      expect(
-        await datasetQaTrainingService.count({
-          teamId: String(old.scope.teamId),
-          datasetId: String(old.scope.datasetId),
-          collectionId: String(old.scope.collectionId)
-        })
-      ).toBe(0);
-      expect(await MongoDatasetData.countDocuments(old.scope)).toBe(1);
-      expect(
-        await MongoDatasetCollection.findById(old.scope.collectionId).lean()
-      ).not.toHaveProperty('training');
+      for (const [doc, status] of [
+        [unpaid, 'paused_unpaid'],
+        [capacity, 'paused_capacity']
+      ] as const) {
+        expect(await doc.detail()).toMatchObject({
+          code: 200,
+          data: {
+            finalErrorAmount: 2,
+            slowestTrainingStatus: CollectionTrainingStatusEnum.error,
+            pausedStatus: status
+          }
+        });
+        expect(
+          await datasetQaTrainingService.count({
+            teamId: String(doc.scope.teamId),
+            datasetId: String(doc.scope.datasetId),
+            collectionId: String(doc.scope.collectionId)
+          })
+        ).toBe(2);
+        expect(await MongoDatasetData.countDocuments(doc.scope)).toBe(1);
+        expect(await MongoDatasetCollection.findById(doc.scope.collectionId).lean()).toMatchObject({
+          training: { status, usageId: doc.usageId }
+        });
+      }
     } finally {
       vi.mocked(checkTeamAIPoints).mockReset();
+      vi.mocked(checkDatasetIndexLimit).mockImplementation((params) =>
+        teamLimitMocks.originalCheckDatasetIndexLimit!(params)
+      );
       await closeRedisRuntime();
     }
   }
@@ -430,6 +461,98 @@ it.skipIf(!redisUrl).each([
     } finally {
       commercial.subPlans = previousSubPlans;
       balance.mockReset();
+      await redis.close();
+    }
+  }
+);
+
+it.skipIf(!redisUrl)(
+  'retries failed items on resumed collections during dataset batch retry while keeping blocked collections paused',
+  async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    vi.mocked(checkDatasetIndexLimit).mockRejectedValue(TeamErrEnum.datasetSizeNotEnough);
+    vi.mocked(checkTeamAIPoints).mockResolvedValue({ totalPoints: 100, usedPoints: 0 });
+
+    try {
+      const { scope, root } = await createDatasetCollectionFixture();
+      const capacityUsageId = String(new Types.ObjectId());
+      const unpaidUsageId = String(new Types.ObjectId());
+      await MongoDatasetCollection.updateOne(
+        { _id: scope.collectionId },
+        {
+          $set: {
+            training: {
+              status: 'paused_capacity',
+              pausedAt: new Date(),
+              usageId: capacityUsageId,
+              revision: 1,
+              parse: { status: 'active' }
+            }
+          }
+        }
+      );
+      const unpaidCollection = await MongoDatasetCollection.create({
+        teamId: scope.teamId,
+        tmbId: root.tmbId,
+        datasetId: scope.datasetId,
+        name: 'Resumable unpaid collection',
+        type: DatasetCollectionTypeEnum.file,
+        training: {
+          status: 'paused_unpaid',
+          pausedAt: new Date(),
+          usageId: unpaidUsageId,
+          revision: 1
+        }
+      });
+      const [failedQa] = await datasetQaTrainingService.createMany({
+        items: [
+          {
+            teamId: String(scope.teamId),
+            datasetId: String(scope.datasetId),
+            collectionId: String(unpaidCollection._id),
+            tmbId: String(root.tmbId),
+            q: 'Failed QA on unpaid collection',
+            status: 'error',
+            errorMsg: 'Transient LLM error'
+          }
+        ]
+      });
+
+      expect(
+        await Call(updateTrainingHandler, {
+          auth: root,
+          body: { datasetId: scope.datasetId }
+        })
+      ).toMatchObject({ code: 200 });
+
+      // 容量仍满的集合保持 paused_capacity；积分恢复的集合转为 active 且其失败 QA 也被重置入队。
+      expect(await MongoDatasetCollection.findById(scope.collectionId).lean()).toMatchObject({
+        training: {
+          status: 'paused_capacity',
+          usageId: capacityUsageId,
+          parse: { status: 'active' }
+        }
+      });
+      expect(await MongoDatasetCollection.findById(unpaidCollection._id).lean()).toMatchObject({
+        training: { status: 'active', usageId: unpaidUsageId }
+      });
+      const retriedQa = await datasetQaTrainingService.findById({ id: String(failedQa._id) });
+      expect(retriedQa).toMatchObject({ status: 'active' });
+      expect(retriedQa?.errorMsg).toBeUndefined();
+      expect(
+        await datasetTrainingMQService
+          .getQueue()
+          .getDeduplicationJobId(String(unpaidCollection._id))
+      ).toEqual(expect.any(String));
+      expect(
+        (await datasetTrainingMQService.getQueue().getDeduplicationJobId(scope.collectionId)) ??
+          undefined
+      ).toBeUndefined();
+    } finally {
+      vi.mocked(checkTeamAIPoints).mockReset();
+      vi.mocked(checkDatasetIndexLimit).mockImplementation((params) =>
+        teamLimitMocks.originalCheckDatasetIndexLimit!(params)
+      );
       await redis.close();
     }
   }

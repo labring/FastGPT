@@ -293,6 +293,8 @@
   "yuque_dataset_config": "配置语雀知识库",
   "yuque_dataset_desc": "可通过配置语雀文档权限，使用语雀文档构建知识库，文档不会进行二次存储",
   "training.status_error": "训练异常",
+  "training.status_paused_capacity": "容量不足",
+  "training.status_paused_unpaid": "积分不足",
   "training_error_list": "异常列表",
   "training_error_empty": "暂无训练异常",
   "filtered_no_delete_permission_tip": "已过滤无删除权限的知识库",
@@ -322,8 +324,8 @@
   "sync_root_new_items_tip": "开启后，手动或定时同步时将全量同步远端知识库的全部文件与目录，并自动恢复已暂停同步的子目录；关闭后仅同步当前已导入范围",
   "sync_root_enabled_next_sync_tip": "已开启全量同步，将在下次手动或定时同步时同步全部内容",
   "sync_root_paused_tip": "已关闭全量同步，已导入的文件仍会正常更新",
-  "sync_new_children": "同步新增",
-  "sync_new_children_tip": "开启后，手动或定时同步时将自动拉取该目录下的新增文件与子目录；暂停后已导入文件仍会继续更新",
-  "sync_children_enabled_next_sync_tip": "已开启自动同步新增内容，将在下次手动或定时同步时拉取新增文件",
-  "sync_children_paused_tip": "已暂停自动同步该目录新增内容，已导入的文件仍会正常更新"
+  "sync_new_children": "目录同步",
+  "sync_new_children_tip": "开启后，手动或定时同步时将自动拉取该目录下的新增文件与子目录；关闭后不再拉取该目录新增内容，已导入的文件仍会正常更新",
+  "sync_children_enabled_next_sync_tip": "已开启目录同步，将在下次手动或定时同步时拉取该目录的新增内容",
+  "sync_children_paused_tip": "已关闭目录同步，已导入的文件仍会正常更新"
 }

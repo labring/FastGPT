@@ -1,10 +1,12 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { spawnSync } from 'child_process';
 import { describe, expect, it, vi } from 'vitest';
+import { PythonIsolatedRunner } from '../../src/isolated/python-isolated-runner';
 import {
   PYTHON_SANDBOX_GID,
+  PYTHON_SANDBOX_ROOT,
   PYTHON_SANDBOX_UID,
   shouldEnablePythonNativeIsolation
 } from '../../src/isolated/python-isolation-config';
@@ -122,5 +124,100 @@ print(json.dumps({
       socket_bound: true
     });
     expect(payload.write_error).toBeTypeOf('number');
+  });
+
+  it('生产 chroot 目录权限阻止 sandbox 用户枚举 /tmp，同时保留自身任务目录读写', () => {
+    const existedBefore = existsSync(PYTHON_SANDBOX_ROOT);
+    const hostTmpRoot = join(PYTHON_SANDBOX_ROOT, 'tmp');
+    if (existedBefore && existsSync(hostTmpRoot)) {
+      // 若运行在生产镜像中，先从可信侧验证镜像构建期预设的根与 /tmp 权限，防止被 runner 覆盖掩盖回退。
+      const imageRootStat = statSync(PYTHON_SANDBOX_ROOT);
+      const imageTmpStat = statSync(hostTmpRoot);
+      expect(imageRootStat.uid).toBe(0);
+      expect(imageRootStat.mode & 0o777).toBe(0o755);
+      expect(imageTmpStat.uid).toBe(0);
+      expect(imageTmpStat.mode & 0o777).toBe(0o711);
+    }
+
+    const runner = new PythonIsolatedRunner(1);
+    const taskTmp: { hostPath: string; sandboxPath: string } = (runner as any).createTaskTmpDir();
+    const probeScript = join(tmpdir(), `fastgpt-native-tmp0711-${Date.now()}.py`);
+
+    try {
+      if (!existedBefore) {
+        // 非镜像环境由 createTaskTmpDir 首次创建根时对齐生产 0755，不改写已有生产根目录权限。
+        chmodSync(PYTHON_SANDBOX_ROOT, 0o755);
+      }
+
+      const rootStat = statSync(PYTHON_SANDBOX_ROOT);
+      const tmpStat = statSync(hostTmpRoot);
+      const taskStat = statSync(taskTmp.hostPath);
+      expect(rootStat.uid).toBe(0);
+      expect(rootStat.mode & 0o777).toBe(0o755);
+      expect(tmpStat.uid).toBe(0);
+      expect(tmpStat.mode & 0o777).toBe(0o711);
+      expect(taskTmp.sandboxPath).toMatch(/^\/tmp\/task-[0-9a-f]{32}$/);
+      expect(taskStat.uid).toBe(PYTHON_SANDBOX_UID);
+      expect(taskStat.gid).toBe(PYTHON_SANDBOX_GID);
+      expect(taskStat.mode & 0o777).toBe(0o700);
+
+      writeFileSync(
+        probeScript,
+        `
+import ctypes
+import errno
+import json
+import os
+import sys
+
+lib = ctypes.CDLL(${JSON.stringify(nativeLibraryPath)})
+lib.FastGPTInitPythonSandbox.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+lib.FastGPTInitPythonSandbox.restype = ctypes.c_int
+ret = lib.FastGPTInitPythonSandbox(${PYTHON_SANDBOX_UID}, ${PYTHON_SANDBOX_GID}, 0, 1)
+if ret != 0:
+    print(json.dumps({"init": ret}))
+    sys.exit(1)
+
+try:
+    os.listdir('/tmp')
+    list_errno = None
+except OSError as exc:
+    list_errno = exc.errno
+
+own_file = ${JSON.stringify(`${taskTmp.sandboxPath}/ok.txt`)}
+with open(own_file, 'w', encoding='utf-8') as f:
+    f.write('task-ok')
+with open(own_file, 'r', encoding='utf-8') as f:
+    own_data = f.read()
+
+print(json.dumps({
+    "uid": os.getuid(),
+    "list_blocked": list_errno == errno.EACCES,
+    "own_data": own_data
+}), flush=True)
+`,
+        'utf8'
+      );
+
+      const result = spawnSync('python3', ['-u', probeScript], {
+        cwd: PYTHON_SANDBOX_ROOT,
+        encoding: 'utf8',
+        timeout: 5000
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      const payload = JSON.parse(result.stdout.trim());
+      expect(payload).toEqual({
+        uid: PYTHON_SANDBOX_UID,
+        list_blocked: true,
+        own_data: 'task-ok'
+      });
+    } finally {
+      rmSync(probeScript, { force: true });
+      rmSync(taskTmp.hostPath, { recursive: true, force: true });
+      if (!existedBefore) {
+        rmSync(PYTHON_SANDBOX_ROOT, { recursive: true, force: true });
+      }
+    }
   });
 });

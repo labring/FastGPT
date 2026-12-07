@@ -22,16 +22,22 @@ import { isUserConfigError, UserError, UserConfigError } from '@fastgpt/global/c
 import { ZodError } from 'zod';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
 import { getLogger, LogCategories } from '../../common/logger';
+import { Blob as NodeBlob } from 'node:buffer';
 import dns from 'dns/promises';
 import { isIP, type LookupFunction } from 'net';
-import { Agent, ProxyAgent, fetch as undiciFetch, type Dispatcher } from 'undici';
+import {
+  Agent,
+  FormData as UndiciFormData,
+  ProxyAgent,
+  fetch as undiciFetch,
+  type BodyInit as UndiciBodyInit,
+  type Dispatcher,
+  type RequestInit as UndiciRequestInit,
+  type Response as UndiciResponse
+} from 'undici';
 import { getProxyForUrl } from 'proxy-from-env';
 import { createUndiciOutboundProxyAgent } from '../../common/proxy/utils';
-import {
-  isInternalAddress,
-  isInternalResolvedIP,
-  PRIVATE_URL_TEXT
-} from '../../common/system/utils';
+import { checkUrlSafety, isInternalResolvedIP, PRIVATE_URL_TEXT } from '../../common/system/utils';
 import { decodeMcpToolSetNodesFromStorage } from './jsonSchemaStorage';
 import { McpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
 import { getAppLatestVersion, type AppPublishedWorkflow } from './version/controller';
@@ -131,7 +137,7 @@ const resolveMcpConnectAddress = async (hostname: string): Promise<ResolvedAddre
 
   if (ipFamily) {
     if (isInternalResolvedIP(normalizedHostname)) {
-      throw new Error(PRIVATE_URL_TEXT);
+      throw new UserConfigError(PRIVATE_URL_TEXT);
     }
 
     return {
@@ -160,7 +166,7 @@ const resolveMcpConnectAddress = async (hostname: string): Promise<ResolvedAddre
 
   // 不能只检查第一条记录，否则 Node 的地址选择可能落到未校验的内网地址。
   if (validatedResolved.some(({ address }) => isInternalResolvedIP(address))) {
-    throw new Error(PRIVATE_URL_TEXT);
+    throw new UserConfigError(PRIVATE_URL_TEXT);
   }
 
   const firstAddress = validatedResolved[0];
@@ -186,10 +192,12 @@ const createPinnedLookup = (resolved: ResolvedAddress): LookupFunction => {
   };
 };
 
+/**
+ * 校验 MCP 服务地址：必须是合法的 http/https URL，且不能指向内部或元数据地址。
+ * 校验失败统一抛出 UserConfigError，归类为用户配置错误。
+ */
 export const assertMCPUrlNotInternal = async (url: string) => {
-  if (await isInternalAddress(url)) {
-    return Promise.reject(PRIVATE_URL_TEXT);
-  }
+  await checkUrlSafety(url, 'MCP URL');
 };
 
 const headersInitToRecord = (headers?: HeadersInit): Record<string, string> => {
@@ -222,10 +230,15 @@ const isMcpRedirectResponse = (response: Response) => {
 };
 
 const resolveMcpRedirectUrl = (location: string, currentUrl: string) => {
-  const redirectUrl = new URL(location, currentUrl);
+  let redirectUrl: URL;
+  try {
+    redirectUrl = new URL(location, currentUrl);
+  } catch {
+    throw new UserConfigError('MCP redirect target must be a valid URL');
+  }
 
   if (redirectUrl.protocol !== 'http:' && redirectUrl.protocol !== 'https:') {
-    throw new Error('MCP redirect target only supports http/https protocol');
+    throw new UserConfigError('MCP redirect target only supports http/https protocol');
   }
 
   return redirectUrl.toString();
@@ -303,6 +316,105 @@ const getMcpRedirectRequestInit = ({
   };
 };
 
+const toUndiciHeaders = (headers?: HeadersInit): UndiciRequestInit['headers'] => {
+  if (!headers) return undefined;
+  if (Array.isArray(headers)) {
+    return headers.map(([key, value]): [string, string] => [key, value]);
+  }
+  return headersInitToRecord(headers);
+};
+
+const toUndiciBody = async (
+  body: BodyInit | null | undefined
+): Promise<UndiciBodyInit | undefined> => {
+  if (body === undefined) return undefined;
+  if (
+    body === null ||
+    typeof body === 'string' ||
+    body instanceof ArrayBuffer ||
+    body instanceof URLSearchParams
+  ) {
+    return body;
+  }
+  if (ArrayBuffer.isView(body)) {
+    return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  }
+  if (body instanceof Blob) {
+    return body.arrayBuffer();
+  }
+  if (body instanceof FormData) {
+    const formData = new UndiciFormData();
+    for (const [key, value] of body.entries()) {
+      if (typeof value === 'string') {
+        formData.append(key, value);
+      } else {
+        formData.append(
+          key,
+          new NodeBlob([await value.arrayBuffer()], { type: value.type }),
+          value.name
+        );
+      }
+    }
+    return formData;
+  }
+  if (body instanceof ReadableStream) {
+    const reader = body.getReader();
+    return (async function* () {
+      let completed = false;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            completed = true;
+            return;
+          }
+          if (value instanceof Uint8Array) {
+            yield value;
+          }
+        }
+      } finally {
+        if (!completed) {
+          await reader.cancel().catch(() => {});
+        }
+        reader.releaseLock();
+      }
+    })();
+  }
+  return undefined;
+};
+
+/**
+ * 桥接 `undici` 包与 DOM `fetch` 契约：
+ * - 运行时必须配对同一 `undici` 包的 `fetch` 与 `Agent`/`ProxyAgent`，确保 pinned lookup 与代理 dispatcher 生效；
+ * - TypeScript 侧 `undici` 声明的 `SpecIterableIterator` 缺少 `lib.dom` 新增的 `[Symbol.dispose]`，
+ *   Node 22+ 迭代器原型运行时已实现该协议，此处通过显式参数适配与重载收敛边界。
+ */
+async function callUndiciFetch(url: string | URL, init?: McpRequestInit): Promise<Response>;
+async function callUndiciFetch(
+  url: string | URL,
+  init?: McpRequestInit
+): Promise<Response | UndiciResponse> {
+  if (!init) return undiciFetch(url);
+  const body = await toUndiciBody(init.body);
+  const undiciInit: UndiciRequestInit = {
+    body,
+    cache: init.cache,
+    credentials: init.credentials,
+    dispatcher: init.dispatcher,
+    headers: toUndiciHeaders(init.headers),
+    integrity: init.integrity,
+    keepalive: init.keepalive,
+    method: init.method,
+    mode: init.mode,
+    redirect: init.redirect,
+    referrer: init.referrer,
+    referrerPolicy: init.referrerPolicy,
+    signal: init.signal,
+    ...(init.body instanceof ReadableStream ? { duplex: 'half' as const } : {})
+  };
+  return undiciFetch(url, undiciInit);
+}
+
 /**
  * 为 MCP SDK transport 注入安全 fetch。
  *
@@ -316,7 +428,7 @@ const getMcpRedirectRequestInit = ({
  */
 export const createMcpSafeFetch = ({
   maxRedirects = MCP_SAFE_FETCH_MAX_REDIRECTS,
-  fetchImpl = undiciFetch as unknown as McpFetch
+  fetchImpl = callUndiciFetch
 }: {
   maxRedirects?: number;
   fetchImpl?: McpFetch;
@@ -327,7 +439,7 @@ export const createMcpSafeFetch = ({
   const getDispatcher = async (url: string): Promise<Dispatcher> => {
     const parsedUrl = new URL(url);
     if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-      throw new Error('MCP URL only supports http/https protocol');
+      throw new UserConfigError('MCP URL only supports http/https protocol');
     }
 
     // 优先按 proxy-from-env 判断是否走环境代理（已内置 NO_PROXY / no_proxy 匹配）；命中直连返回空串。
@@ -368,15 +480,15 @@ export const createMcpSafeFetch = ({
   };
 
   const safeFetch = (async (url, init) => {
-    let currentUrl = new URL(url.toString()).toString();
+    const rawUrl = url.toString();
+    await assertMCPUrlNotInternal(rawUrl);
+    let currentUrl = new URL(rawUrl).toString();
     let currentInit: McpRequestInit = {
       ...init,
       redirect: 'manual'
     };
 
     for (let redirectCount = 0; redirectCount <= redirectLimit; redirectCount++) {
-      await assertMCPUrlNotInternal(currentUrl);
-
       const dispatcher = await getDispatcher(currentUrl);
       // dispatcher 必须覆盖调用方传入值，避免自定义 dispatcher 绕过安全 lookup。
       let response: Response;
@@ -401,7 +513,7 @@ export const createMcpSafeFetch = ({
       }
 
       if (redirectCount === redirectLimit) {
-        throw new Error(`Maximum MCP redirects exceeded: ${redirectLimit}`);
+        throw new UserConfigError(`Maximum MCP redirects exceeded: ${redirectLimit}`);
       }
 
       const redirectUrl = resolveMcpRedirectUrl(response.headers.get('location')!, currentUrl);
@@ -418,7 +530,7 @@ export const createMcpSafeFetch = ({
       await response.body?.cancel().catch(() => undefined);
     }
 
-    throw new Error(`Maximum MCP redirects exceeded: ${redirectLimit}`);
+    throw new UserConfigError(`Maximum MCP redirects exceeded: ${redirectLimit}`);
   }) as McpSafeFetch;
 
   safeFetch.close = close;
@@ -459,24 +571,59 @@ class McpHttpStatusError extends Error {
   }
 }
 
-/**
- * SSE transport 在 send() 中会把非 2xx POST 转成无状态码的普通 Error。
- * 只在 POST 边界提前转成带 code 的错误；GET 握手保留 Response，让 EventSource
- * 继续通过 SseError.code 传递状态码。
- */
-export const createMcpSseFetch = (fetchImpl: McpFetch): McpFetch => {
-  return async (url, init) => {
-    const response = await fetchImpl(url, init);
-    if (init?.method?.toUpperCase() === 'POST' && !response.ok) {
-      const responseBody = await response
-        .text()
-        .then((text) => text.slice(0, 4096))
-        .catch(() => undefined);
-      throw new McpHttpStatusError(response.status, response.statusText, responseBody);
-    }
+type McpSseFetch = McpFetch & {
+  getLastHandshakeError: () => unknown;
+};
 
-    return response;
-  };
+/**
+ * SSE transport 在 send() 中会把非 2xx POST 转成无状态码的普通 Error，
+ * 且 GET 握手经 EventSource 捕获 fetch 异常后会把错误扁平化为纯文本，丢失原始类型、code 与 cause。
+ * POST 边界提前转成带 code 的错误；GET 握手保留 Response（供 SseError.code 传递状态码），
+ * 并在 fetch 抛错时记录本次握手原始异常，供连接层还原错误分类。
+ */
+export const createMcpSseFetch = (fetchImpl: McpFetch): McpSseFetch => {
+  let lastHandshakeError: unknown;
+
+  return Object.assign(
+    async (url: string | URL, init?: McpRequestInit): Promise<Response> => {
+      const isPost = init?.method?.toUpperCase() === 'POST';
+      if (!isPost) {
+        lastHandshakeError = undefined;
+      }
+
+      try {
+        const response = await fetchImpl(url, init);
+        if (isPost && !response.ok) {
+          const responseBody = await response
+            .text()
+            .then((text) => text.slice(0, 4096))
+            .catch(() => undefined);
+          throw new McpHttpStatusError(response.status, response.statusText, responseBody);
+        }
+
+        return response;
+      } catch (error) {
+        if (!isPost) {
+          lastHandshakeError = error;
+        }
+        throw error;
+      }
+    },
+    {
+      getLastHandshakeError: () => lastHandshakeError
+    }
+  );
+};
+
+/**
+ * EventSource 捕获 GET 握手 fetch 异常时会把错误扁平化为纯文本并构造无 code/cause 的 SseError。
+ * 在收到无状态码的 SseError 时还原本次握手的原始 fetch 异常，避免丢失 UserConfigError 或底层错误码。
+ */
+const resolveSseHandshakeError = (error: unknown, handshakeError: unknown): unknown => {
+  if (error instanceof SseError && error.code === undefined && handshakeError !== undefined) {
+    return handshakeError;
+  }
+  return error;
 };
 
 /**
@@ -659,10 +806,12 @@ export class MCPClient {
   private async doConnect(): Promise<Client> {
     await assertMCPUrlNotInternal(this.url);
 
+    this.client.onerror = undefined;
     // 避免连接重复，强制关闭一次
     await this.client.close().catch(() => {});
     const safeFetch = createMcpSafeFetch();
     this.safeFetch = safeFetch;
+    let activeSseFetch: McpSseFetch | undefined;
 
     logger.debug('Start connect mcp client', { urlHost: getMcpLogHost(this.url) });
     await profileStage({ event: 'mcpClient.connect' }, async () => {
@@ -690,8 +839,9 @@ export class MCPClient {
           throw streamableError;
         }
 
+        const sseFetch = createMcpSseFetch(safeFetch);
+        activeSseFetch = sseFetch;
         try {
-          const sseFetch = createMcpSseFetch(safeFetch);
           await this.client.connect(
             new SSEClientTransport(new URL(this.url), {
               fetch: sseFetch,
@@ -701,22 +851,25 @@ export class MCPClient {
             })
           );
         } catch (sseError: any) {
+          const handshakeError = sseFetch.getLastHandshakeError();
+          await this.client.close().catch(() => {});
           await this.closeSafeFetch();
-          if (isMcpResponseFormatError(sseError)) {
-            throw toMcpProtocolUserError(sseError);
+          const resolvedSseError = resolveSseHandshakeError(sseError, handshakeError);
+          if (isMcpResponseFormatError(resolvedSseError)) {
+            throw toMcpProtocolUserError(resolvedSseError);
           }
 
           const message = `MCP connection failed. Streamable HTTP: ${getErrorMessage(
             streamableError
-          )}; SSE: ${getErrorMessage(sseError)}`;
+          )}; SSE: ${getErrorMessage(resolvedSseError)}`;
           // HTTP 探测未命中只触发协议回退，最终分类仅取决于 SSE 异常，避免探测 4xx 掩盖内部故障。
-          if (isMcpExternalFailure(sseError)) {
-            throw new UserConfigError(message, undefined, { cause: sseError });
+          if (isMcpExternalFailure(resolvedSseError)) {
+            throw new UserConfigError(message, undefined, { cause: resolvedSseError });
           }
 
-          logger.info('SSE error', sseError);
+          logger.info('SSE error', { error: resolvedSseError });
           // 保留最终异常，避免上层重新分类时把正常 HTTP 探测的文案当成失败原因。
-          throw sseError;
+          throw resolvedSseError;
         }
       }
     });
@@ -724,9 +877,13 @@ export class MCPClient {
     this.client.onerror = (error) => {
       // 忽略掉不支持 streamable 的错误
       if (error?.message?.includes('SSE stream: Not Found')) return;
+      const resolvedError = resolveSseHandshakeError(
+        error,
+        activeSseFetch?.getLastHandshakeError()
+      );
       logger.warn('MCP client connection error', {
         urlHost: getMcpLogHost(this.url),
-        error: normalizeMcpClientError(error)
+        error: normalizeMcpClientError(resolvedError)
       });
       this.connectionPromise = null;
       void this.closeSafeFetch();
@@ -804,24 +961,46 @@ export class MCPClient {
             }
           })();
 
+          const inputSchema: McpToolConfigType['inputSchema'] = (() => {
+            if (!processedSchema) {
+              return {
+                type: 'object',
+                properties: {}
+              };
+            }
+            const {
+              properties: rawProperties,
+              required: rawRequired,
+              ...restSchema
+            } = processedSchema;
+            const properties: NonNullable<McpToolConfigType['inputSchema']>['properties'] = {};
+            if (rawProperties && typeof rawProperties === 'object') {
+              for (const [key, propSchema] of Object.entries(rawProperties)) {
+                if (propSchema && typeof propSchema === 'object') {
+                  properties[key] = propSchema;
+                }
+              }
+            }
+            return {
+              type: 'object',
+              ...restSchema,
+              properties,
+              ...(Array.isArray(rawRequired)
+                ? {
+                    required: rawRequired.filter((item): item is string => typeof item === 'string')
+                  }
+                : {})
+            };
+          })();
+
           return {
             name: tool.name,
             description: tool.description || '',
-            inputSchema: processedSchema
-              ? {
-                  type: 'object',
-                  ...processedSchema,
-                  properties: processedSchema.properties || {}
-                }
-              : {
-                  type: 'object',
-                  properties: {}
-                }
+            inputSchema
           };
         })
       );
 
-      // @ts-ignore
       return tools;
     } catch (error) {
       const normalizedError = normalizeMcpClientError(error);

@@ -1,10 +1,9 @@
 import type { ClientSession } from 'mongoose';
 import type { Readable } from 'node:stream';
 import { addHours } from 'date-fns';
-import type { MongoDeleteResult } from '../../../mongo';
 import { S3PrivateBucket } from '../../buckets/private';
 import { encodeS3ObjectKey } from '../../keySanitizer';
-import { removeS3TTL } from '../../utils';
+import { removeS3TTL, type S3TtlDeleteResult } from '../../utils';
 
 const SKILL_PACKAGE_TAR_ZST_EXT = 'tar.zst';
 
@@ -115,13 +114,7 @@ export class S3SkillSource extends S3PrivateBucket {
     return { key, sizeBytes };
   }
 
-  deleteSkillPackagesByPrefix(params: { teamId: string; skillId: string }) {
-    return this.addDeleteJob({
-      prefix: getSkillPackagePrefix(params)
-    });
-  }
-
-  removePackageTTL(key: string, session?: ClientSession): Promise<MongoDeleteResult> | undefined {
+  removePackageTTL(key: string, session?: ClientSession): Promise<S3TtlDeleteResult> | undefined {
     // 使用数组键走 deleteMany，确保重试写入的多条同 key TTL 记录一并清除。
     return removeS3TTL({
       key: [key],

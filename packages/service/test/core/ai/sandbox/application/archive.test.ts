@@ -37,8 +37,8 @@ const mocks = vi.hoisted(() => ({
   getEndpoint: vi.fn(),
   uploadArchiveStream: vi.fn(),
   downloadArchiveStream: vi.fn(),
-  deleteArchiveObject: vi.fn(),
-  deleteSupersededSandboxArchives: vi.fn(),
+  removeS3TTL: vi.fn(),
+  scheduleS3Deletion: vi.fn(),
   getOpenSandboxRuntimeConfig: vi.fn()
 }));
 
@@ -107,15 +107,23 @@ vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/volume/service', () => 
 }));
 
 vi.mock('@fastgpt/service/common/s3/sources/sandbox', () => ({
+  SANDBOX_ARCHIVE_UPLOAD_TTL_HOURS: 2,
   buildSandboxArchiveObjectKey: (sandboxId: string, generation: string) =>
     `sandbox/${sandboxId}/${generation}.tar.zst`,
   getS3SandboxSource: () => ({
     uploadArchiveStream: mocks.uploadArchiveStream,
-    downloadArchiveStream: mocks.downloadArchiveStream,
-    deleteArchiveObject: mocks.deleteArchiveObject,
-    deleteSupersededSandboxArchives: mocks.deleteSupersededSandboxArchives
+    downloadArchiveStream: mocks.downloadArchiveStream
   })
 }));
+
+vi.mock('@fastgpt/service/common/s3/utils', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/s3/utils')>();
+  return {
+    ...actual,
+    removeS3TTL: mocks.removeS3TTL,
+    scheduleS3Deletion: mocks.scheduleS3Deletion
+  };
+});
 
 import {
   archiveInactiveSandboxes,
@@ -298,8 +306,8 @@ describe('sandbox archive lifecycle', () => {
     mocks.downloadArchiveStream.mockImplementation(async () =>
       Readable.from([Buffer.from('compressed-archive')])
     );
-    mocks.deleteArchiveObject.mockResolvedValue(undefined);
-    mocks.deleteSupersededSandboxArchives.mockResolvedValue(undefined);
+    mocks.removeS3TTL.mockResolvedValue({ deletedCount: 1 });
+    mocks.scheduleS3Deletion.mockResolvedValue(undefined);
     mocks.markSandboxOperationFailed.mockResolvedValue(undefined);
     mocks.advanceSandboxOperation.mockImplementation(async ({ resource, phase, set }) => ({
       ...resource,
@@ -359,7 +367,15 @@ describe('sandbox archive lifecycle', () => {
     expect(mocks.uploadArchiveStream).toHaveBeenCalledWith(
       expect.objectContaining({
         key: expect.stringMatching(/^sandbox\/sandbox-1\/[a-f0-9]+\.tar\.zst$/),
-        body: expect.any(Readable)
+        body: expect.any(Readable),
+        expiredTime: expect.any(Date)
+      })
+    );
+    expect(mocks.removeS3TTL).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bucketName: 'private',
+        key: expect.stringMatching(/^sandbox\/sandbox-1\/[a-f0-9]+\.tar\.zst$/),
+        tx: expect.anything()
       })
     );
     expect(mocks.advanceSandboxOperation).toHaveBeenCalledWith(
@@ -415,7 +431,21 @@ describe('sandbox archive lifecycle', () => {
     );
   });
 
-  it('rejects empty 200 archive streams, cleans up uploaded object, and preserves source PVC', async () => {
+  it('aborts archiveUploaded transaction and preserves container/PVC if write-ahead TTL expired before commit (deletedCount === 0)', async () => {
+    mocks.removeS3TTL.mockResolvedValueOnce({ deletedCount: 0 });
+
+    const result = await archiveSandboxResource(createResource());
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('write-ahead TTL expired before commit')
+    });
+    expect(mocks.scheduleS3Deletion).not.toHaveBeenCalled();
+    expect(mocks.deleteSessionVolume).not.toHaveBeenCalled();
+    expect(mocks.completeSandboxOperation).not.toHaveBeenCalled();
+  });
+
+  it('rejects empty 200 archive streams, relies on Write-Ahead TTL without direct S3 delete, and preserves source PVC', async () => {
     fetchSpy.mockImplementationOnce(
       async () =>
         new Response(Readable.toWeb(Readable.from([])) as BodyInit, {
@@ -427,7 +457,7 @@ describe('sandbox archive lifecycle', () => {
     const result = await archiveSandboxResource(createResource());
 
     expect(result).toMatchObject({ status: 'failed' });
-    expect(mocks.deleteArchiveObject).toHaveBeenCalledTimes(1);
+    expect(mocks.removeS3TTL).not.toHaveBeenCalled();
     expect(mocks.deleteSessionVolume).not.toHaveBeenCalled();
     expect(mocks.advanceSandboxOperation).not.toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'archiveUploaded' })
@@ -512,27 +542,29 @@ describe('sandbox archive lifecycle', () => {
     expect(mocks.withSandboxLease).toHaveBeenCalledTimes(25);
 
     getTestInstanceConfig().subservice.agentSandbox.common.archiveInactiveDays = 3;
+    getTestInstanceConfig().subservice.agentSandbox.common.lifecycleConcurrency = 25;
     mocks.findSandboxArchiveCandidates.mockResolvedValueOnce([]);
     await archiveInactiveSandboxes(new Date('2026-07-10T00:00:00.000Z'));
     expect(mocks.findSandboxArchiveCandidates).toHaveBeenLastCalledWith({
       statuses: ['stopped'],
       inactiveBefore: new Date('2026-07-07T00:00:00.000Z'),
       after: undefined,
-      limit: 20
+      limit: 25
     });
   });
 
-  it('skips overlapping archive sweep while a previous run is active and keeps concurrency bounded to 2', async () => {
-    const candidates = Array.from({ length: 4 }, (_, index) =>
+  it('skips overlapping archive sweep while a previous run is active and respects configured lifecycleConcurrency', async () => {
+    getTestInstanceConfig().subservice.agentSandbox.common.lifecycleConcurrency = 3;
+    const candidates = Array.from({ length: 5 }, (_, index) =>
       createResource('stopped', { _id: `id-${index + 1}`, sandboxId: `sandbox-${index + 1}` })
     );
     mocks.findSandboxArchiveCandidates.mockResolvedValueOnce(candidates).mockResolvedValueOnce([]);
 
     let activeCount = 0;
     let maxConcurrency = 0;
-    let notifyFirstBatchFull!: () => void;
-    const firstBatchFull = new Promise<void>((resolve) => {
-      notifyFirstBatchFull = resolve;
+    let notifyFirstBatchStarted!: () => void;
+    const firstBatchStarted = new Promise<void>((resolve) => {
+      notifyFirstBatchStarted = resolve;
     });
     let releaseFirstBatch!: () => void;
     const firstBatchGate = new Promise<void>((resolve) => {
@@ -542,26 +574,31 @@ describe('sandbox archive lifecycle', () => {
     mocks.withSandboxLease.mockImplementation(async ({ sandboxId }: { sandboxId: string }) => {
       activeCount += 1;
       maxConcurrency = Math.max(maxConcurrency, activeCount);
-      if (activeCount === 2) notifyFirstBatchFull();
-      if (sandboxId === 'sandbox-1' || sandboxId === 'sandbox-2') await firstBatchGate;
+      if (activeCount === 1) notifyFirstBatchStarted();
+      if (sandboxId === 'sandbox-1' || sandboxId === 'sandbox-2' || sandboxId === 'sandbox-3') {
+        await firstBatchGate;
+      }
       activeCount -= 1;
       return { status: 'success' };
     });
 
     const firstRun = archiveInactiveSandboxes(new Date('2026-07-10T00:00:00.000Z'));
-    await firstBatchFull;
+    try {
+      await firstBatchStarted;
+      await new Promise<void>((resolve) => setImmediate(resolve));
 
-    // 模拟上一轮跨整点未结束时下一整点触发归档：应直接跳过，不叠加并发。
-    await expect(
-      archiveInactiveSandboxes(new Date('2026-07-10T01:00:00.000Z'))
-    ).resolves.toBeUndefined();
-    expect(mocks.findSandboxArchiveCandidates).toHaveBeenCalledTimes(1);
-    expect(maxConcurrency).toBe(2);
-
-    releaseFirstBatch();
-    await firstRun;
-    expect(mocks.withSandboxLease).toHaveBeenCalledTimes(4);
-    expect(maxConcurrency).toBe(2);
+      // 模拟上一轮跨整点未结束时下一整点触发归档：应直接跳过，不叠加并发。
+      await expect(
+        archiveInactiveSandboxes(new Date('2026-07-10T01:00:00.000Z'))
+      ).resolves.toBeUndefined();
+      expect(mocks.findSandboxArchiveCandidates).toHaveBeenCalledTimes(1);
+      expect(maxConcurrency).toBe(3);
+    } finally {
+      releaseFirstBatch();
+      await firstRun;
+    }
+    expect(mocks.withSandboxLease).toHaveBeenCalledTimes(5);
+    expect(maxConcurrency).toBe(3);
 
     // 租约释放后下一整点应恢复正常扫描。
     await archiveInactiveSandboxes(new Date('2026-07-10T02:00:00.000Z'));
@@ -569,6 +606,7 @@ describe('sandbox archive lifecycle', () => {
   });
 
   it('halts sweep dispatch via assertValid before signal aborts and propagates lease failures', async () => {
+    getTestInstanceConfig().subservice.agentSandbox.common.lifecycleConcurrency = 2;
     const candidates = Array.from({ length: 4 }, (_, index) =>
       createResource('stopped', { _id: `id-${index + 1}`, sandboxId: `sandbox-${index + 1}` })
     );
@@ -873,22 +911,44 @@ describe('sandbox archive lifecycle', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('awaits superseded archive cleanup inside archiveSandboxWithinLease with lease.signal', async () => {
-    let cleanupFinished = false;
-    mocks.deleteSupersededSandboxArchives.mockImplementationOnce(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      cleanupFinished = true;
+  it('schedules delayed TTL deletion for superseded archive atomically inside archiveUploaded tx', async () => {
+    const previousArchiveKey = 'sandbox/sandbox-1/gen-prev.tar.zst';
+    const resourceWithPrev = createResource('running', {
+      storage: {
+        volumes: [
+          {
+            name: 'workspace',
+            claimName: 'fastgpt-session-sandbox-1-old',
+            mountPath: '/workspace'
+          }
+        ],
+        archive: {
+          ...defaultArchive,
+          objectKey: previousArchiveKey,
+          generation: 'gen-prev'
+        }
+      }
     });
+    mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(resourceWithPrev);
 
-    const result = await archiveSandboxResource(createResource());
+    const result = await archiveSandboxResource(resourceWithPrev);
 
     expect(result).toMatchObject({ status: 'success' });
-    expect(cleanupFinished).toBe(true);
-    expect(mocks.deleteSupersededSandboxArchives).toHaveBeenCalledWith({
-      sandboxId: 'sandbox-1',
-      keepObjectKey: defaultArchive.objectKey,
-      signal: lease.signal
-    });
+    expect(mocks.removeS3TTL).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bucketName: 'private',
+        key: expect.stringMatching(/^sandbox\/sandbox-1\/[a-f0-9]+\.tar\.zst$/),
+        tx: expect.anything()
+      })
+    );
+    expect(mocks.scheduleS3Deletion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bucketName: 'private',
+        key: previousArchiveKey,
+        delayMs: 60_000,
+        tx: expect.anything()
+      })
+    );
   });
 
   it('does not retry deterministic non-transient POST /archive/extract failure and surfaces details', async () => {
@@ -919,8 +979,9 @@ describe('sandbox archive lifecycle', () => {
     );
     mocks.completeSandboxOperation.mockResolvedValueOnce(createResource('running'));
     const retrySpy = vi
-      .spyOn(pvcResizeService, 'runWithSandboxPvcMaxCapacityRetry')
-      .mockImplementationOnce(async ({ sandbox, signal, assertValid, run }) => {
+      .spyOn(pvcResizeService, 'runWithSandboxPvcDiskFullRetry')
+      .mockImplementationOnce(async ({ sandbox, strategy, signal, assertValid, run }) => {
+        expect(strategy).toBe('max');
         try {
           return await run();
         } catch (error) {

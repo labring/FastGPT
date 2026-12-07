@@ -1,19 +1,47 @@
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import type { OpenApiRepository } from '@fastgpt/dal/db/repos/openApi/repo.type';
 import { OpenApiTagRepoToken } from '@fastgpt/dal/db/repos/openApiTag/repo';
+import type {
+  GetOpenApiTagListQueryType,
+  GetOpenApiTagListResponseType
+} from '@fastgpt/global/openapi/support/openapi/tag';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import createHandler from '@/pages/api/support/openapi/tag/create';
 import deleteHandler from '@/pages/api/support/openapi/tag/delete';
 import listHandler from '@/pages/api/support/openapi/tag/list';
 import updateHandler from '@/pages/api/support/openapi/tag/update';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
+import { createOpenApiKey, createOpenApiKeys, findOneOpenApiDoc } from '@test/utils/openApiFixture';
 import { Call } from '@test/utils/request';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const { openApiRepoOverrides } = vi.hoisted(
+  (): {
+    openApiRepoOverrides: Partial<Pick<OpenApiRepository, 'unbindTagFromPersonalKeys'>>;
+  } => ({ openApiRepoOverrides: {} })
+);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'OpenApiRepository',
+    overrides: openApiRepoOverrides
+  });
+});
 
 const openApiTagRepo = injectRepo(OpenApiTagRepoToken);
 
 describe('support/openapi/tag', () => {
+  afterEach(() => {
+    resetDalRepoOverrides(openApiRepoOverrides);
+  });
   it('does not create default system tags when listing tags', async () => {
     const user = await getRootUser();
 
@@ -206,7 +234,7 @@ describe('support/openapi/tag', () => {
         order: 1
       }
     });
-    await MongoOpenApi.create({
+    await createOpenApiKey({
       type: ApiKeyTypeEnum.personal,
       teamId: user.teamId,
       tmbId: user.tmbId,
@@ -230,7 +258,7 @@ describe('support/openapi/tag', () => {
         tmbId: user.tmbId
       })
     ).toBeNull();
-    const key = await MongoOpenApi.findOne({ name: 'system tagged' }).lean();
+    const key = await findOneOpenApiDoc({ name: 'system tagged' });
     expect(key?.tagIds || []).toHaveLength(0);
   });
 
@@ -250,7 +278,7 @@ describe('support/openapi/tag', () => {
       }
     });
 
-    await MongoOpenApi.create([
+    await createOpenApiKeys([
       {
         type: ApiKeyTypeEnum.personal,
         teamId: owner.teamId,
@@ -285,10 +313,12 @@ describe('support/openapi/tag', () => {
       })
     ).toBeNull();
 
-    const ownerKey = await MongoOpenApi.findOne({ name: 'owner tagged' }).lean();
-    const memberKey = await MongoOpenApi.findOne({ name: 'member tagged' }).lean();
+    const ownerKey = await findOneOpenApiDoc({ name: 'owner tagged' });
+    const memberKey = await findOneOpenApiDoc({ name: 'member tagged' });
     expect(ownerKey?.tagIds || []).toHaveLength(0);
-    expect((memberKey?.tagIds || []).map(String)).toEqual([memberTag.data._id]);
+    expect(Array.isArray(memberKey?.tagIds) ? memberKey.tagIds.map(String) : []).toEqual([
+      memberTag.data._id
+    ]);
   });
 
   it('returns key count when requested', async () => {
@@ -299,7 +329,7 @@ describe('support/openapi/tag', () => {
         name: '统计'
       }
     });
-    await MongoOpenApi.create({
+    await createOpenApiKey({
       type: ApiKeyTypeEnum.personal,
       teamId: user.teamId,
       tmbId: user.tmbId,
@@ -308,7 +338,11 @@ describe('support/openapi/tag', () => {
       tagIds: [tag.data._id]
     });
 
-    const list = await Call(listHandler, {
+    const list = await Call<
+      Record<string, never>,
+      GetOpenApiTagListQueryType,
+      GetOpenApiTagListResponseType
+    >(listHandler, {
       auth: user,
       query: {
         withKeyCount: true
@@ -329,7 +363,7 @@ describe('support/openapi/tag', () => {
     });
     expect(created.code).toBe(200);
 
-    await MongoOpenApi.create({
+    await createOpenApiKey({
       type: ApiKeyTypeEnum.personal,
       teamId: user.teamId,
       tmbId: user.tmbId,
@@ -338,9 +372,9 @@ describe('support/openapi/tag', () => {
       tagIds: [created.data._id]
     });
 
-    const updateManySpy = vi
-      .spyOn(MongoOpenApi, 'updateMany')
-      .mockRejectedValueOnce(new Error('unbind failed'));
+    openApiRepoOverrides.unbindTagFromPersonalKeys = async () => {
+      throw new Error('unbind failed');
+    };
     try {
       const failedDelete = await Call(deleteHandler, {
         auth: user,
@@ -350,7 +384,7 @@ describe('support/openapi/tag', () => {
       });
       expect(failedDelete.code).toBe(500);
     } finally {
-      updateManySpy.mockRestore();
+      resetDalRepoOverrides(openApiRepoOverrides);
     }
 
     // 标签删除必须已回滚，Key 的 tagIds 引用也保持不变
@@ -361,8 +395,10 @@ describe('support/openapi/tag', () => {
         tmbId: user.tmbId
       })
     ).not.toBeNull();
-    const keyAfterFailure = await MongoOpenApi.findOne({ name: 'atomic delete key' }).lean();
-    expect((keyAfterFailure?.tagIds || []).map(String)).toEqual([created.data._id]);
+    const keyAfterFailure = await findOneOpenApiDoc({ name: 'atomic delete key' });
+    expect(
+      Array.isArray(keyAfterFailure?.tagIds) ? keyAfterFailure.tagIds.map(String) : []
+    ).toEqual([created.data._id]);
 
     // 重试实际删除 API 入口可完整删除标签并解绑 Key
     const retriedDelete = await Call(deleteHandler, {
@@ -379,7 +415,7 @@ describe('support/openapi/tag', () => {
         tmbId: user.tmbId
       })
     ).toBeNull();
-    const keyAfterRetry = await MongoOpenApi.findOne({ name: 'atomic delete key' }).lean();
+    const keyAfterRetry = await findOneOpenApiDoc({ name: 'atomic delete key' });
     expect(keyAfterRetry?.tagIds).toEqual([]);
   });
 
@@ -425,7 +461,11 @@ describe('support/openapi/tag', () => {
     expect(createdA.code).toBe(200);
     expect(createdA.data.order).toBe(0);
 
-    const listA = await Call(listHandler, { auth: owner });
+    const listA = await Call<
+      Record<string, never>,
+      GetOpenApiTagListQueryType,
+      GetOpenApiTagListResponseType
+    >(listHandler, { auth: owner });
     expect(listA.code).toBe(200);
     expect(listA.data.map((item) => ({ _id: item._id, order: item.order }))).toEqual([
       { _id: createdA.data._id, order: 0 },
@@ -468,7 +508,11 @@ describe('support/openapi/tag', () => {
     expect(createdB.code).toBe(200);
     expect(createdB.data.order).toBe(90);
 
-    const listB = await Call(listHandler, { auth: member });
+    const listB = await Call<
+      Record<string, never>,
+      GetOpenApiTagListQueryType,
+      GetOpenApiTagListResponseType
+    >(listHandler, { auth: member });
     expect(listB.code).toBe(200);
     expect(listB.data.map((item) => ({ _id: item._id, order: item.order }))).toEqual([
       { _id: createdB.data._id, order: 90 },

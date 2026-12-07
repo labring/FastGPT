@@ -29,6 +29,58 @@ const estimateTickLabelWidth = (text: string): number => {
 };
 
 /**
+ * 复用 Recharts 内部 `recharts-scale` 的 `getNiceTickValues` 计算 Y 轴实际刻度，
+ * 对齐 Recharts `<YAxis />` 默认 `domain={[0, 'auto']}` 与默认 5 刻度规则。
+ */
+const getYAxisNiceTicks = ({
+  data,
+  dataKeys,
+  allowDecimals = true
+}: {
+  data: ReadonlyArray<Record<string, unknown>>;
+  dataKeys: ReadonlyArray<string>;
+  allowDecimals?: boolean;
+}): number[] => {
+  let min = Infinity;
+  let max = -Infinity;
+
+  for (const row of data) {
+    for (const key of dataKeys) {
+      const value = row[key];
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        if (value < min) min = value;
+        if (value > max) max = value;
+      }
+    }
+  }
+
+  const domain: [number, number] = min <= max ? [Math.min(0, min), max] : [0, 0];
+  return getNiceTickValues(domain, DEFAULT_Y_AXIS_TICK_COUNT, allowDecimals);
+};
+
+/**
+ * 为耗时折线图创建自适应单位的 Y 轴刻度格式化函数：
+ * 当所有非零刻度均 >= 1000ms 时统一以秒（s）展示，否则保持毫秒（ms）。
+ */
+export const createLatencyYAxisFormatter = ({
+  data,
+  dataKeys,
+  allowDecimals = true
+}: {
+  data: ReadonlyArray<Record<string, unknown>>;
+  dataKeys: ReadonlyArray<string>;
+  allowDecimals?: boolean;
+}): ((ms: number) => string) => {
+  const nonZeroTicks = getYAxisNiceTicks({ data, dataKeys, allowDecimals }).filter(
+    (tick) => tick > 0
+  );
+  const useSeconds = nonZeroTicks.length > 0 && nonZeroTicks.every((tick) => tick >= 1000);
+
+  return (ms: number) =>
+    useSeconds ? `${Number((ms / 1000).toFixed(2)).toLocaleString()}s` : `${ms.toLocaleString()}ms`;
+};
+
+/**
  * 复用 Recharts 内部 `recharts-scale` 的 `getNiceTickValues` 计算实际刻度，
  * 并按刻度格式化结果估算 Y 轴安全宽度，防止大数值或带单位标签被 SVG 左边界截断。
  *
@@ -50,22 +102,7 @@ export const computeYAxisWidth = ({
   minWidth?: number;
   tickMargin?: number;
 }): number => {
-  let min = Infinity;
-  let max = -Infinity;
-
-  for (const row of data) {
-    for (const key of dataKeys) {
-      const value = row[key];
-      if (typeof value === 'number' && Number.isFinite(value)) {
-        if (value < min) min = value;
-        if (value > max) max = value;
-      }
-    }
-  }
-
-  // 对齐 Recharts `<YAxis />` 默认 `domain={[0, 'auto']}` 与默认 5 刻度规则。
-  const domain: [number, number] = min <= max ? [Math.min(0, min), max] : [0, 0];
-  const ticks = getNiceTickValues(domain, DEFAULT_Y_AXIS_TICK_COUNT, allowDecimals);
+  const ticks = getYAxisNiceTicks({ data, dataKeys, allowDecimals });
 
   const maxLabelWidth = ticks.reduce(
     (acc, tick) => Math.max(acc, estimateTickLabelWidth(String(formatter(tick)))),

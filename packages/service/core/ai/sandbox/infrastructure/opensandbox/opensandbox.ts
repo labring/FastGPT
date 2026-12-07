@@ -209,6 +209,11 @@ export class OpenSandboxClient {
     return this.boundSandbox?.id ?? this.remoteSandboxId;
   }
 
+  /** 当前连接归属的 FastGPT 逻辑 `sandboxId`（对应远端容器 `metadata.sessionId`）。 */
+  get sandboxId(): string {
+    return this.connectionConfig.sessionId;
+  }
+
   /** 当前运行态连接绑定的 `$HOME` workspace PVC `claimName`（未配置挂载卷时返回 `undefined`）。 */
   get workspaceClaimName(): string | undefined {
     return this.createConfig?.volumes?.find(
@@ -1201,13 +1206,13 @@ export class OpenSandboxClient {
       if (currentWave.length > 0) waves.push(currentWave);
 
       for (const wave of waves) {
-        await batchRun(
-          wave,
-          async (item) => {
+        await batchRun({
+          arr: wave,
+          fn: async (item) => {
             results[item.index] = await writeSingleViaSdk(item);
           },
-          WRITE_FILES_CONCURRENCY
-        );
+          batchSize: WRITE_FILES_CONCURRENCY
+        });
       }
     };
 

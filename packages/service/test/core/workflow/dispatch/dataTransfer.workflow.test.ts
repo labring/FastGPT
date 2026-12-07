@@ -174,12 +174,14 @@ describe('workflow data transfer through real nodes', () => {
     expect(responses.find((response) => response.nodeId === 'source')?.errorCaptured).toBe(true);
     expect(warn).not.toHaveBeenCalled();
     const observationIndex = stepObservation.mock.calls.findIndex(
-      ([options]) => options.nodeType === FlowNodeTypeEnum.code
+      ([{ attributes }]) => attributes.nodeType === FlowNodeTypeEnum.code
     );
     expect(observationIndex).toBeGreaterThanOrEqual(0);
     const observed = await stepObservation.mock.results[observationIndex].value;
     expect(observed.result.responseData).toBeUndefined();
-    expect(stepObservation.mock.calls[observationIndex][2]?.getStatus?.(observed)).toBe('ok');
+    expect(stepObservation.mock.calls[observationIndex][0]?.options?.getStatus?.(observed)).toBe(
+      'ok'
+    );
   });
 
   it('preserves empty, falsy and structured outputs through multiple hops and fan-out', async () => {
@@ -782,11 +784,11 @@ describe('real code and HTTP node error routes', () => {
         });
       }
       const observationIndex = stepObservation.mock.calls.findIndex(
-        ([options]) => options.nodeType === FlowNodeTypeEnum.httpRequest468
+        ([{ attributes }]) => attributes.nodeType === FlowNodeTypeEnum.httpRequest468
       );
       expect(observationIndex).toBeGreaterThanOrEqual(0);
       const observed = await stepObservation.mock.results[observationIndex].value;
-      expect(stepObservation.mock.calls[observationIndex][2]?.getStatus?.(observed)).toBe(
+      expect(stepObservation.mock.calls[observationIndex][0]?.options?.getStatus?.(observed)).toBe(
         'user_error'
       );
       expect(result.workflowRuntimeSummary.errorCount).toBe(0);

@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemInstanceConfigRepoToken } from '@fastgpt/dal/db/repos/systemInstanceConfig/repo';
 import { LeaseCache, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
@@ -6,7 +8,7 @@ import {
   ModelStatusProbeConfigSchema,
   type ModelStatusProbeConfig
 } from '@fastgpt/global/common/system/config/modelStatus';
-import { batchRun, delay } from '@fastgpt/global/common/system/utils';
+import { batchRun, delay, toPlainRecord } from '@fastgpt/global/common/system/utils';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import {
   ModelStatusProbeStatusEnum,
@@ -26,13 +28,13 @@ import type {
 import { getLogger, LogCategories } from '../../../common/logger';
 import { isEmbeddingRequestError } from '../embedding/error';
 import { ApiRequestInputParseError } from '../../../common/zod/requestParseError';
-import { MongoSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/schema';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { systemInstanceConfig } from '../../../common/system/systemInstanceConfig/service';
 import {
   decryptDomainSecrets,
   encryptDomainSecrets
 } from '../../../common/system/systemInstanceConfig/secrets';
+import { validateSystemInstanceConfigOverrides } from '../../../common/system/systemInstanceConfig/validation';
 import { MongoUser } from '../../../support/user/schema';
 import { getUserDefaultTeam } from '../../../support/user/team/controller';
 import { getSystemModelHandle } from '../model/catalog/service';
@@ -94,17 +96,19 @@ export const getModelStatusProbeConfig = async () => {
  * 2. webhookToken 未传时保持旧值，仅在 clearWebhookToken=true 时彻底清除已保存 Token。
  */
 export const updateModelStatusProbeConfig = async (input: UpdateModelStatusProbeConfigBody) => {
+  const instanceConfigRepo = injectRepo(SystemInstanceConfigRepoToken);
   // 读取主库的原值后再应用补丁。先严格校验旧值会让管理员无法替换损坏的凭据。
-  const record = await MongoSystemInstanceConfig.findOne({ domain: 'modelStatusProbe' })
-    .read('primary')
-    .lean();
+  const record = await instanceConfigRepo.findByDomain({ domain: 'modelStatusProbe' });
   const storedOverrides = record?.overrides;
-  const current = decryptDomainSecrets('modelStatusProbe', storedOverrides ?? {});
-  const webhookUrl = input.webhookUrl === undefined ? current.webhookUrl : input.webhookUrl;
+  const decrypted = decryptDomainSecrets('modelStatusProbe', storedOverrides ?? {});
+  const current = toPlainRecord(decrypted);
+  const currentWebhookUrl = 'webhookUrl' in current ? current.webhookUrl : undefined;
+  const currentWebhookToken = 'webhookToken' in current ? current.webhookToken : undefined;
+  const webhookUrl = input.webhookUrl === undefined ? currentWebhookUrl : input.webhookUrl;
   const webhookToken = input.clearWebhookToken
     ? undefined
     : input.webhookToken === undefined
-      ? current.webhookToken
+      ? currentWebhookToken
       : input.webhookToken;
 
   // 仍对最终写入值严格校验，未提交的无效旧凭据需要明确修复或清除。
@@ -123,15 +127,17 @@ export const updateModelStatusProbeConfig = async (input: UpdateModelStatusProbe
     data: value,
     previousStored: storedOverrides
   });
-  await MongoSystemInstanceConfig.updateOne(
-    { domain: 'modelStatusProbe' },
-    {
-      $set: { overrides: encrypted },
-      $inc: { revision: 1 },
-      $setOnInsert: { schemaVersion: 1, explicitDefaultPaths: [] }
-    },
-    { upsert: true, setDefaultsOnInsert: false }
-  );
+  validateSystemInstanceConfigOverrides({
+    domain: 'modelStatusProbe',
+    overrides: encrypted
+  });
+  await instanceConfigRepo.upsertDomainOverrides({
+    data: {
+      domain: 'modelStatusProbe',
+      mode: 'replace',
+      overrides: encrypted
+    }
+  });
 
   // 写入已经成功，刷新失败不能把提交结果误报为失败；轮询会继续重试。
   await systemInstanceConfig.refresh().catch((error) => {
@@ -569,9 +575,9 @@ const executeModelStatusProbe = async ({
     teamId ? Promise.resolve(teamId) : getRootTeamId()
   ]);
   const models = modelHandle.getActiveModels();
-  const records = await batchRun(
-    models,
-    async (model) => {
+  const records = await batchRun({
+    arr: models,
+    fn: async (model) => {
       signal?.throwIfAborted();
       assertLeaseValid?.();
       const record = await probeModelStatus({ model, teamId: resolvedTeamId, signal });
@@ -579,8 +585,8 @@ const executeModelStatusProbe = async ({
       assertLeaseValid?.();
       return saveProbeRecord({ config, record });
     },
-    MODEL_STATUS_CONCURRENCY
-  );
+    batchSize: MODEL_STATUS_CONCURRENCY
+  });
 
   return {
     skipped: false,

@@ -148,13 +148,13 @@ async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse>
 
   pushUpdateDataAuditLog();
 
-  const [responseQ, responseA] = await replaceS3KeysToPreviewUrls(
-    [nextQ, nextA],
-    { ttlMs: 60 * 60 * 1000 },
-    {
+  const [responseQ, responseA] = await replaceS3KeysToPreviewUrls({
+    documentQuoteTexts: [nextQ, nextA],
+    expiry: { ttlMs: 60 * 60 * 1000 },
+    options: {
       filter: createDatasetFileS3KeyFilter(collection.datasetId)
     }
-  );
+  });
 
   return UpdateDatasetDataResponseSchema.parse({
     q: responseQ,

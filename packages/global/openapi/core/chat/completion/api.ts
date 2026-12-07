@@ -1,5 +1,5 @@
 import { ChatIdSchema } from '../../../../core/chat/schema';
-import { ChatAuthProxySchema } from '../../../../support/permission/chat';
+import { ChatAuthProxySchema, OutLinkChatAuthSchema } from '../../../../support/permission/chat';
 import { withChatApiIdentity } from '../identity';
 import { ChatPublishSourceSchema } from '../../../../core/chat/publishSource/type';
 import { OpenObjectOpenApiMeta } from '../../../../common/zod/openapi';
@@ -10,7 +10,6 @@ import { ChatCompletionMessageParamSchema } from '../../../../core/ai/llm/type';
 import { getNanoid } from '../../../../common/string/tools';
 import { AppSchemaTypeSchema } from '../../../../core/app/type';
 import { AuthUserTypeEnum } from '../../../../support/permission/constant';
-import { OutLinkChatAuthSchema } from '../../../../support/permission/chat';
 import {
   CanonicalSelectedToolsValueSchema,
   CanonicalWorkflowDataSchema
@@ -247,6 +246,12 @@ export const AuthResponseSchema = z.object({
     description: '是否返回所有数据'
   }),
   outLinkUserId: z.string().optional().meta({ description: '外部链接用户ID' }),
+  hasVerifiedMember: z.boolean().optional().meta({
+    description: '是否已校验团队成员身份（应用 Key 与匿名分享访客为 false，仅允许使用发布快照）'
+  }),
+  isAnonymousVisitor: z.boolean().optional().meta({
+    description: '是否为免登录外链匿名访客（此时 tmbId 仅用于归属与计费，不代表已校验成员身份）'
+  }),
   sourceName: z.string().optional().meta({ description: '来源名称' })
 });
 export type AuthResponseType = z.infer<typeof AuthResponseSchema>;

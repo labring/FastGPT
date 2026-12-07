@@ -10,13 +10,12 @@ import AdminCompositeSearch, {
 } from '@/components/admin/CompositeSearch';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
 import { getPlans } from '@/web/admin/wallet/plan/api';
-import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
+import { SubTypeEnum, StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import PlanAddModal from './components/PlanAddModal';
 import PlanEditModal from './components/PlanEditModal';
 import BoxPageRoot from '@/components/admin/BoxContainer/PageRoot';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { accountTitleTextStyles } from '@/pageComponents/account/styles';
-import { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
 
 export type PlanType = {
   id: string;

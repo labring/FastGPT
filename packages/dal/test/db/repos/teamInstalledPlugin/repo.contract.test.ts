@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -21,11 +19,11 @@ import {
   MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
   createContractBackends,
-  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
   isMongoIndexScanStage,
+  runPhase1AHybridVerification,
   type ContractBackendContext
-} from '@fastgpt/dal/db/testing';
+} from '@fastgpt/dal/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TeamInstalledPluginRepoToken } from '@fastgpt/dal/db/repos/teamInstalledPlugin/repo';
 import { TeamInstalledPluginDomainReadSchema } from '@fastgpt/dal/db/repos/teamInstalledPlugin/repo.type';
@@ -38,18 +36,6 @@ import {
 describe('TeamInstalledPluginRepository Phase 1A dialect, schema purity & contract guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
-  });
-
-  it('keeps repo.type.ts 100% database-driver independent', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/teamInstalledPlugin/repo.type.ts'
-    );
-    const source = fs.readFileSync(repoTypePath, 'utf8');
-
-    expect(source).not.toMatch(
-      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
-    );
   });
 
   it('validates TeamInstalledPluginDomainReadSchema date fields strictly without coercing strings or numbers', () => {
@@ -1050,35 +1036,30 @@ describe('TeamInstalledPluginRepository MongoDB indexes, query plans & OceanBase
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase transactions', async () => {
-    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
-    const harness = await createHybridOceanBaseMongoTestHarness({
+    await runPhase1AHybridVerification({
       collections: [teamInstalledPluginMongoCollection],
-      oceanBaseTransactionRunner: obTxRunner
-    });
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(TeamInstalledPluginRepoToken);
+        const teamId = createEntityId();
 
-    try {
-      const repo = injectRepo(TeamInstalledPluginRepoToken);
-      const teamId = createEntityId();
+        const committed = await runInTransaction(
+          async (mongoTx) =>
+            repo.upsertInstalled({
+              data: {
+                teamId,
+                pluginId: 'hybrid-plugin',
+                installSource: TeamPluginInstallSourceEnum.upload,
+                tmbId: 'tmb-hybrid'
+              },
+              tx: mongoTx
+            }),
+          { dialect: 'mongo' }
+        );
 
-      const committed = await runInTransaction(
-        async (mongoTx) =>
-          repo.upsertInstalled({
-            data: {
-              teamId,
-              pluginId: 'hybrid-plugin',
-              installSource: TeamPluginInstallSourceEnum.upload,
-              tmbId: 'tmb-hybrid'
-            },
-            tx: mongoTx
-          }),
-        { dialect: 'mongo' }
-      );
+        expect(getOceanBaseTxCalls()).toBe(0);
+        expect(await repo.findById({ id: committed._id, teamId })).toEqual(committed);
 
-      expect(obTxRunner).not.toHaveBeenCalled();
-      expect(await repo.findById({ id: committed._id, teamId })).toEqual(committed);
-
-      await expect(
-        runInTransaction(async (obTx) =>
+        await assertRejectsOceanBaseTx((obTx) =>
           repo.upsertInstalled({
             data: {
               teamId,
@@ -1088,15 +1069,11 @@ describe('TeamInstalledPluginRepository MongoDB indexes, query plans & OceanBase
             },
             tx: obTx
           })
-        )
-      ).rejects.toThrow(DbConfigurationError);
-
-      await expect(
-        runInTransaction(async (obTx) => repo.findById({ id: committed._id, teamId, tx: obTx }))
-      ).rejects.toThrow(/dialect mismatch/i);
-      expect(obTxRunner).toHaveBeenCalledTimes(2);
-    } finally {
-      await harness.close();
-    }
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findById({ id: committed._id, teamId, tx: obTx })
+        );
+      }
+    });
   });
 });

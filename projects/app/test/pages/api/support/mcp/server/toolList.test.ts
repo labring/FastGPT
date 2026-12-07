@@ -1,4 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import { McpKeyReadSchema, type McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
 import {
   callMcpServerTool,
   pluginNodes2InputSchema,
@@ -10,10 +14,13 @@ import {
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
+import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import type { AppSchemaType } from '@fastgpt/global/core/app/type';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
+import { createWorkflowRuntimeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 import { failChatRound, finalizeChatRound } from '@fastgpt/service/core/chat/saveChat';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
@@ -26,24 +33,44 @@ import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/
 import { assertTeamFrequencyLimit } from '@fastgpt/service/common/api/frequencyLimit';
 import { markProfileError } from '@fastgpt/service/common/profiling';
 
+const { mockMongoAppFindLean, mockMcpKeyFindByKey } = vi.hoisted(() => ({
+  mockMongoAppFindLean: vi.fn<() => Promise<AppSchemaType[]>>(),
+  mockMcpKeyFindByKey: vi.fn<McpKeyRepository['findByKey']>()
+}));
+
 vi.mock('@fastgpt/service/common/profiling', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/common/profiling')>()),
   markProfileError: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/support/mcp/schema', () => ({
-  MongoMcpKey: {
-    findOne: vi.fn().mockReturnValue({
-      lean: vi.fn()
-    })
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  return {
+    ...actual,
+    injectRepo: (token: Parameters<typeof actual.injectRepo>[0]) =>
+      token.name === 'McpKeyRepository'
+        ? { findByKey: mockMcpKeyFindByKey }
+        : actual.injectRepo(token)
+  };
+});
+
+vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
+  MongoTeam: {
+    exists: vi.fn()
+  }
+}));
+
+vi.mock('@fastgpt/service/support/user/team/teamMemberSchema', () => ({
+  MongoTeamMember: {
+    findOne: vi.fn()
   }
 }));
 
 vi.mock('@fastgpt/service/core/app/schema', () => ({
   MongoApp: {
-    find: vi.fn().mockReturnValue({
-      lean: vi.fn()
-    })
+    find: vi.fn(() => ({
+      lean: mockMongoAppFindLean
+    }))
   },
   AppCollectionName: 'apps',
   chatConfigType: {
@@ -101,6 +128,11 @@ vi.mock('@fastgpt/service/core/chat/utils/prepare', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(MongoTeam.exists).mockResolvedValue({ _id: 'team-id' } as any);
+  vi.mocked(MongoTeamMember.findOne).mockReturnValue({
+    lean: vi.fn().mockResolvedValue({ userId: 'user-id' })
+  } as any);
+  mockMongoAppFindLean.mockResolvedValue([]);
   vi.mocked(assertCancellation).mockResolvedValue(undefined);
   vi.mocked(getUserIdByTmbId).mockResolvedValue('user-id');
   vi.mocked(authAppByTmbId).mockResolvedValue({} as any);
@@ -209,18 +241,112 @@ describe('toolList', () => {
 });
 
 describe('callMcpServerTool', () => {
+  const createAppFixture = (overrides: Partial<AppSchemaType> = {}): AppSchemaType => ({
+    _id: 'app-id',
+    name: 'Plugin App',
+    avatar: '',
+    intro: '',
+    type: AppTypeEnum.workflowTool,
+    teamId: 'team-id',
+    tmbId: 'tmb-id',
+    updateTime: new Date(),
+    ...overrides
+  });
+
+  const setupPluginDispatchFixture = ({
+    appId = 'app-id',
+    teamId = 'team-id',
+    appTmbId = 'tmb-id',
+    appName = 'Plugin App',
+    errorCount = 0,
+    pluginOutput = { result: 'plugin output value' }
+  }: {
+    appId?: string;
+    teamId?: string;
+    appTmbId?: string;
+    appName?: string;
+    errorCount?: number;
+    pluginOutput?: Record<string, unknown>;
+  } = {}) => {
+    mockMongoAppFindLean.mockResolvedValue([
+      createAppFixture({
+        _id: appId,
+        name: appName,
+        type: AppTypeEnum.workflowTool,
+        teamId,
+        tmbId: appTmbId
+      })
+    ]);
+    vi.mocked(getAppLatestVersion).mockResolvedValue({
+      versionId: 'version-id',
+      nodes: [
+        {
+          nodeId: 'plugin-input-node',
+          name: 'Plugin Input',
+          flowNodeType: FlowNodeTypeEnum.pluginInput,
+          inputs: [],
+          outputs: []
+        }
+      ],
+      edges: [],
+      chatConfig: {},
+      referenceSnapshots: [],
+      resources: []
+    });
+    vi.mocked(getRunningUserInfoByTmbId).mockResolvedValue({
+      username: 'user',
+      teamName: 'team',
+      memberName: 'member',
+      contact: '',
+      teamId,
+      tmbId: appTmbId,
+      timezone: 'Asia/Shanghai',
+      externalProvider: { openaiAccount: undefined, externalWorkflowVariables: undefined }
+    });
+    vi.mocked(dispatchWorkFlow).mockResolvedValue({
+      flowUsages: [],
+      debugResponse: {
+        memoryEdges: [],
+        memoryNodes: [],
+        entryNodeIds: [],
+        nodeResponses: {}
+      },
+      toolResponse: { result: 'tool response should not be the plugin source' },
+      assistantResponses: [],
+      runTimes: 1,
+      newVariables: {},
+      durationSeconds: 1,
+      workflowRuntimeSummary: {
+        ...createWorkflowRuntimeSummary(),
+        errorCount,
+        responseIds: ['plugin-output-response-id'],
+        pluginOutput
+      }
+    });
+    vi.mocked(preChatRound).mockResolvedValue({
+      chatId: 'prepared-mcp-chat-id',
+      responseChatItemId: 'prepared-mcp-response-id',
+      shouldPersistChatRound: true,
+      shouldFinalizePreparedRound: true
+    });
+    vi.mocked(finalizeChatRound).mockResolvedValue(undefined);
+    vi.mocked(failChatRound).mockResolvedValue(undefined);
+  };
+
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   it('rejects an MCP key whose member or team is no longer valid', async () => {
-    vi.mocked(MongoMcpKey.findOne).mockReturnValue({
-      lean: () => ({
-        teamId: 'team-id',
-        tmbId: 'tmb-id',
-        apps: []
-      })
-    } as any);
+    mockMcpKeyFindByKey.mockResolvedValue({
+      _id: 'mcp-id',
+      name: 'mcp-name',
+      key: 'mcp-key',
+      teamId: 'team-id',
+      tmbId: 'tmb-id',
+      authProxy: false,
+      apps: []
+    });
     vi.mocked(assertCancellation).mockRejectedValue(
       new Error('MCP team member is no longer active')
     );
@@ -235,17 +361,19 @@ describe('callMcpServerTool', () => {
   });
 
   it('checks account usability with the resolved MCP auth context', async () => {
-    vi.mocked(MongoMcpKey.findOne).mockReturnValue({
-      lean: () => ({
-        teamId: 'team-id',
-        tmbId: 'tmb-id',
-        apps: []
-      })
-    } as any);
+    mockMcpKeyFindByKey.mockResolvedValue({
+      _id: 'mcp-id',
+      name: 'mcp-name',
+      key: 'mcp-key',
+      teamId: 'team-id',
+      tmbId: 'tmb-id',
+      authProxy: false,
+      apps: []
+    });
 
     await expect(
       callMcpServerTool({ key: 'mcp-key', toolName: 'missing-tool', inputs: {} })
-    ).rejects.toMatchObject({ message: expect.any(String) });
+    ).rejects.toBe(CommonErrEnum.missingParams);
     expect(assertCancellation).toHaveBeenCalledWith({
       teamId: 'team-id',
       userId: 'user-id'
@@ -255,9 +383,15 @@ describe('callMcpServerTool', () => {
   it.each([AccountCancellationStatus.pending, AccountCancellationStatus.finalizing])(
     'propagates %s account cancellation errors from usability checks',
     async (status) => {
-      vi.mocked(MongoMcpKey.findOne).mockReturnValue({
-        lean: () => ({ teamId: 'team-id', tmbId: 'tmb-id', apps: [] })
-      } as any);
+      mockMcpKeyFindByKey.mockResolvedValue({
+        _id: 'mcp-id',
+        name: 'mcp-name',
+        key: 'mcp-key',
+        teamId: 'team-id',
+        tmbId: 'tmb-id',
+        authProxy: false,
+        apps: []
+      });
       const error = new Error(`account cancellation ${status}`);
       vi.mocked(assertCancellation).mockRejectedValue(error);
 
@@ -267,21 +401,70 @@ describe('callMcpServerTool', () => {
     }
   );
 
-  it('skips account usability checks when an MCP key has no team binding', async () => {
-    vi.mocked(MongoMcpKey.findOne).mockReturnValue({
-      lean: () => ({ apps: [] })
-    } as any);
+  it('aborts tool call when the repository rejects a corrupted MCP key record', async () => {
+    const corruptedError = new DbRecordCorruptedError({
+      table: 'mcp_keys',
+      recordId: createEntityId(),
+      issues: [{ path: ['teamId'], message: 'Invalid input' }]
+    });
+    mockMcpKeyFindByKey.mockRejectedValue(corruptedError);
 
     await expect(
       callMcpServerTool({ key: 'mcp-key', toolName: 'missing-tool', inputs: {} })
-    ).rejects.toMatchObject({ message: expect.any(String) });
+    ).rejects.toBe(corruptedError);
     expect(assertCancellation).not.toHaveBeenCalled();
+    expect(MongoApp.find).not.toHaveBeenCalled();
+    expect(dispatchWorkFlow).not.toHaveBeenCalled();
+  });
+
+  it('dispatches a legacy v4.9.6 MCP key record whose app binding lacks description', async () => {
+    const mcpId = createEntityId();
+    const teamId = createEntityId();
+    const publisherTmbId = createEntityId();
+    const appId = createEntityId();
+    const legacyMcp = McpKeyReadSchema.parse({
+      _id: mcpId,
+      name: 'legacy-mcp',
+      key: 'legacy-mcp-key',
+      teamId,
+      tmbId: publisherTmbId,
+      apps: [
+        {
+          _id: createEntityId(),
+          appId,
+          toolName: 'legacy_plugin_tool'
+        }
+      ]
+    });
+    mockMcpKeyFindByKey.mockResolvedValue(legacyMcp);
+    setupPluginDispatchFixture({
+      appId,
+      teamId,
+      appTmbId: publisherTmbId,
+      appName: 'Legacy Plugin App',
+      pluginOutput: { ok: true }
+    });
+
+    await expect(
+      callMcpServerTool({
+        key: 'legacy-mcp-key',
+        toolName: 'legacy_plugin_tool',
+        inputs: {}
+      })
+    ).resolves.toBe(JSON.stringify({ ok: true }));
+    expect(dispatchWorkFlow).toHaveBeenCalledTimes(1);
   });
 
   it('propagates cancellation check failures unchanged', async () => {
-    vi.mocked(MongoMcpKey.findOne).mockReturnValue({
-      lean: () => ({ teamId: 'team-id', tmbId: 'tmb-id', apps: [] })
-    } as any);
+    mockMcpKeyFindByKey.mockResolvedValue({
+      _id: 'mcp-id',
+      name: 'mcp-name',
+      key: 'mcp-key',
+      teamId: 'team-id',
+      tmbId: 'tmb-id',
+      authProxy: false,
+      apps: []
+    });
     const error = new Error('auth context failed');
     vi.mocked(assertCancellation).mockRejectedValue(error);
 
@@ -291,79 +474,22 @@ describe('callMcpServerTool', () => {
   });
 
   it.each([0, 1])('returns pluginOutput with errorCount=%s', async (errorCount) => {
-    vi.mocked(MongoMcpKey.findOne).mockReturnValue({
-      lean: () => ({
-        teamId: 'team-id',
-        tmbId: 'publisher-tmb-id',
-        authProxy: false,
-        apps: [
-          {
-            appId: 'app-id',
-            toolName: 'plugin_tool',
-            description: 'plugin tool'
-          }
-        ]
-      })
-    } as any);
-    vi.mocked(MongoApp.find).mockReturnValue({
-      lean: () => [
+    mockMcpKeyFindByKey.mockResolvedValue({
+      _id: 'mcp-id',
+      name: 'mcp-name',
+      key: 'mcp-key',
+      teamId: 'team-id',
+      tmbId: 'publisher-tmb-id',
+      authProxy: false,
+      apps: [
         {
-          _id: 'app-id',
-          name: 'Plugin App',
-          type: AppTypeEnum.workflowTool,
-          teamId: 'team-id',
-          tmbId: 'tmb-id',
-          modules: []
+          appId: 'app-id',
+          toolName: 'plugin_tool',
+          description: 'plugin tool'
         }
       ]
-    } as any);
-    vi.mocked(getAppLatestVersion).mockResolvedValue({
-      versionId: 'version-id',
-      nodes: [
-        {
-          flowNodeType: FlowNodeTypeEnum.pluginInput,
-          inputs: []
-        }
-      ],
-      edges: [],
-      chatConfig: {},
-      resources: []
-    } as any);
-    vi.mocked(getRunningUserInfoByTmbId).mockResolvedValue({
-      username: 'user',
-      teamName: 'team',
-      memberName: 'member',
-      contact: '',
-      teamId: 'team-id',
-      tmbId: 'tmb-id',
-      timezone: 'Asia/Shanghai',
-      externalProvider: { openaiAccount: undefined, externalWorkflowVariables: undefined }
     });
-    vi.mocked(dispatchWorkFlow).mockResolvedValue({
-      assistantResponses: [],
-      newVariables: {},
-      toolResponse: { result: 'tool response should not be the plugin source' },
-      durationSeconds: 1,
-      workflowRuntimeSummary: {
-        errorCount,
-        responseIds: ['plugin-output-response-id'],
-        finishedNodeIds: [],
-        hasLoopRunBreak: false,
-        hasToolStop: false,
-        hasNestedEnd: false,
-        pluginOutput: {
-          result: 'plugin output value'
-        }
-      }
-    } as any);
-    vi.mocked(preChatRound).mockResolvedValue({
-      chatId: 'prepared-mcp-chat-id',
-      responseChatItemId: 'prepared-mcp-response-id',
-      shouldPersistChatRound: true,
-      shouldFinalizePreparedRound: true
-    });
-    vi.mocked(finalizeChatRound).mockResolvedValue(undefined as any);
-    vi.mocked(failChatRound).mockResolvedValue(undefined as any);
+    setupPluginDispatchFixture({ errorCount });
 
     await expect(
       callMcpServerTool({
@@ -406,31 +532,30 @@ describe('callMcpServerTool', () => {
   });
 
   it('does not dispatch when the effective member has no app read permission', async () => {
-    vi.mocked(MongoMcpKey.findOne).mockReturnValue({
-      lean: () => ({
-        teamId: 'team-id',
-        tmbId: 'publisher-tmb-id',
-        authProxy: false,
-        apps: [
-          {
-            appId: 'app-id',
-            toolName: 'private_tool',
-            description: 'private tool'
-          }
-        ]
-      })
-    } as any);
-    vi.mocked(MongoApp.find).mockReturnValue({
-      lean: () => [
+    mockMcpKeyFindByKey.mockResolvedValue({
+      _id: 'mcp-id',
+      name: 'mcp-name',
+      key: 'mcp-key',
+      teamId: 'team-id',
+      tmbId: 'publisher-tmb-id',
+      authProxy: false,
+      apps: [
         {
-          _id: 'app-id',
-          name: 'Private App',
-          type: AppTypeEnum.workflow,
-          teamId: 'team-id',
-          tmbId: 'app-owner-tmb-id'
+          appId: 'app-id',
+          toolName: 'private_tool',
+          description: 'private tool'
         }
       ]
-    } as any);
+    });
+    mockMongoAppFindLean.mockResolvedValue([
+      createAppFixture({
+        _id: 'app-id',
+        name: 'Private App',
+        type: AppTypeEnum.workflow,
+        teamId: 'team-id',
+        tmbId: 'app-owner-tmb-id'
+      })
+    ]);
     vi.mocked(authAppByTmbId).mockRejectedValue(new Error('unAuthApp'));
 
     await expect(
@@ -451,31 +576,30 @@ describe('callMcpServerTool', () => {
   });
 
   it('rejects and does not dispatch when team chat QPM rate limit is exceeded', async () => {
-    vi.mocked(MongoMcpKey.findOne).mockReturnValue({
-      lean: () => ({
-        teamId: 'team-id',
-        tmbId: 'publisher-tmb-id',
-        authProxy: false,
-        apps: [
-          {
-            appId: 'app-id',
-            toolName: 'plugin_tool',
-            description: 'plugin tool'
-          }
-        ]
-      })
-    } as any);
-    vi.mocked(MongoApp.find).mockReturnValue({
-      lean: () => [
+    mockMcpKeyFindByKey.mockResolvedValue({
+      _id: 'mcp-id',
+      name: 'mcp-name',
+      key: 'mcp-key',
+      teamId: 'team-id',
+      tmbId: 'publisher-tmb-id',
+      authProxy: false,
+      apps: [
         {
-          _id: 'app-id',
-          name: 'Plugin App',
-          type: AppTypeEnum.workflowTool,
-          teamId: 'team-id',
-          tmbId: 'tmb-id'
+          appId: 'app-id',
+          toolName: 'plugin_tool',
+          description: 'plugin tool'
         }
       ]
-    } as any);
+    });
+    mockMongoAppFindLean.mockResolvedValue([
+      createAppFixture({
+        _id: 'app-id',
+        name: 'Plugin App',
+        type: AppTypeEnum.workflowTool,
+        teamId: 'team-id',
+        tmbId: 'tmb-id'
+      })
+    ]);
     vi.mocked(assertTeamFrequencyLimit).mockRejectedValueOnce(new Error('Rate limit exceeded'));
 
     await expect(

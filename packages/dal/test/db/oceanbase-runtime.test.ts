@@ -8,7 +8,8 @@ import {
   normalizeOceanBaseTopologyUrls
 } from '@fastgpt/dal/db/oceanbase/runtime';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
-import { createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
+import { createMockOceanBaseKysely } from '@fastgpt/dal/testing';
+import { verifyOceanBaseDdlsIdempotent } from '@fastgpt/dal/testing/schemaGuard';
 
 describe('@fastgpt/dal/db/oceanbase runtime, read replica & Kysely observability', () => {
   afterEach(async () => {
@@ -319,5 +320,67 @@ describe('@fastgpt/dal/db/oceanbase runtime, read replica & Kysely observability
     expect(runtime.getState()).toBe('closed');
     expect(() => runtime.getOceanBaseExecutorResolver()).toThrow(DbConfigurationError);
     expect(() => runtime.getTransactionRunner()).toThrow(DbConfigurationError);
+  });
+
+  it('verifyOceanBaseDdlsIdempotent runs a second DDL pass in the same harness and always closes on failure', async () => {
+    const ddls = [
+      'CREATE TABLE IF NOT EXISTS `t_a` (`_id` VARCHAR(24))',
+      'CREATE TABLE IF NOT EXISTS `t_b` (`_id` VARCHAR(24))'
+    ];
+
+    // 1. required=true 且无 URI 时立即抛错
+    await expect(
+      verifyOceanBaseDdlsIdempotent({ ddls, uri: '  ', required: true })
+    ).rejects.toThrow('FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires FASTGPT_TEST_OCEANBASE_URI');
+
+    // 2. 正常双轮执行：首轮经 createHarness 建表，次轮在同库按原顺序再次执行全部 DDL 并释放 harness
+    const secondPassSql: string[] = [];
+    const closeOk = vi.fn(async () => undefined);
+    const { db: okDb } = createMockOceanBaseKysely((compiled) => {
+      secondPassSql.push(compiled.sql);
+      return { rows: [] };
+    });
+    const createHarnessOk = vi.fn(async () => ({
+      uri: 'mysql://root@127.0.0.1:2881/ob_test',
+      dbName: 'ob_test',
+      db: okDb,
+      cleanup: async () => undefined,
+      close: closeOk
+    }));
+
+    await verifyOceanBaseDdlsIdempotent({
+      ddls,
+      uri: 'mysql://root@127.0.0.1:2881/ob_test',
+      createHarness: createHarnessOk
+    });
+    expect(createHarnessOk).toHaveBeenCalledWith({
+      uri: 'mysql://root@127.0.0.1:2881/ob_test',
+      tables: [],
+      ddls
+    });
+    expect(secondPassSql).toEqual(ddls);
+    expect(closeOk).toHaveBeenCalledTimes(1);
+
+    // 3. 次轮重复执行报错（模拟遗漏 IF NOT EXISTS）时须向上抛错且仍保证 close()
+    const closeFail = vi.fn(async () => undefined);
+    const { db: failDb } = createMockOceanBaseKysely(() => {
+      throw new Error("ER_TABLE_EXISTS_ERROR: Table 't_a' already exists");
+    });
+    const createHarnessFail = vi.fn(async () => ({
+      uri: 'mysql://root@127.0.0.1:2881/ob_test',
+      dbName: 'ob_test',
+      db: failDb,
+      cleanup: async () => undefined,
+      close: closeFail
+    }));
+
+    await expect(
+      verifyOceanBaseDdlsIdempotent({
+        ddls,
+        uri: 'mysql://root@127.0.0.1:2881/ob_test',
+        createHarness: createHarnessFail
+      })
+    ).rejects.toThrow('ER_TABLE_EXISTS_ERROR');
+    expect(closeFail).toHaveBeenCalledTimes(1);
   });
 });

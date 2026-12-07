@@ -240,7 +240,7 @@ export function createToolMcpCommandSpecs(): CliCommandSpec[] {
           client: activeClient,
           input: {
             name: (metadata.name ?? '').trim(),
-            url: (resolveStringOption(options, filePayload, 'url') ?? '').trim(),
+            url: (resolveStringOption({ options, filePayload, optionKey: 'url' }) ?? '').trim(),
             intro: metadata.intro,
             avatar: metadata.avatar,
             parentId: metadata.parentId,
@@ -356,7 +356,7 @@ export function createToolMcpCommandSpecs(): CliCommandSpec[] {
           appId,
           metadata: resolveCommonAppMetadata(options, filePayload),
           config: {
-            url: resolveStringOption(options, filePayload, 'url'),
+            url: resolveStringOption({ options, filePayload, optionKey: 'url' }),
             headerSecret:
               options.headerSecret !== undefined
                 ? parseInlineJsonValue(options.headerSecret, '--header-secret')
@@ -453,9 +453,20 @@ export function createToolMcpCommandSpecs(): CliCommandSpec[] {
         return container.mcpToolService.run({
           client: activeClient,
           input: {
-            appId: resolveStringOption(options, filePayload, 'id', 'appId'),
-            url: resolveStringOption(options, filePayload, 'url'),
-            toolName: resolveStringOption(options, filePayload, 'tool', 'toolName') ?? '',
+            appId: resolveStringOption({
+              options,
+              filePayload,
+              optionKey: 'id',
+              payloadKey: 'appId'
+            }),
+            url: resolveStringOption({ options, filePayload, optionKey: 'url' }),
+            toolName:
+              resolveStringOption({
+                options,
+                filePayload,
+                optionKey: 'tool',
+                payloadKey: 'toolName'
+              }) ?? '',
             params: rawParams,
             headerSecret:
               options.headerSecret !== undefined

@@ -57,6 +57,7 @@ export const nodeInputTypeToInputType = (inputTypes: FlowNodeInputTypeEnum[] = [
   if (inputType === FlowNodeInputTypeEnum.multipleSelect) return InputTypeEnum.multipleSelect;
   if (inputType === FlowNodeInputTypeEnum.JSONEditor) return InputTypeEnum.JSONEditor;
   if (inputType === FlowNodeInputTypeEnum.selectLLMModel) return InputTypeEnum.selectLLMModel;
+  if (inputType === FlowNodeInputTypeEnum.selectDataset) return InputTypeEnum.selectDataset;
   if (inputType === FlowNodeInputTypeEnum.fileSelect) return InputTypeEnum.fileSelect;
   if (inputType === FlowNodeInputTypeEnum.timePointSelect) return InputTypeEnum.timePointSelect;
   if (inputType === FlowNodeInputTypeEnum.timeRangeSelect) return InputTypeEnum.timeRangeSelect;

@@ -297,22 +297,22 @@ describe('isValidArrayReferenceValue', () => {
 
 describe('getHandleId', () => {
   it('should return correct handle id for source type', () => {
-    const result = getHandleId('node1', 'source', 'output1');
+    const result = getHandleId({ nodeId: 'node1', type: 'source', key: 'output1' });
     expect(result).toBe('node1-source-output1');
   });
 
   it('should return correct handle id for source_catch type', () => {
-    const result = getHandleId('node2', 'source_catch', 'error');
+    const result = getHandleId({ nodeId: 'node2', type: 'source_catch', key: 'error' });
     expect(result).toBe('node2-source_catch-error');
   });
 
   it('should return correct handle id for target type', () => {
-    const result = getHandleId('node3', 'target', 'input1');
+    const result = getHandleId({ nodeId: 'node3', type: 'target', key: 'input1' });
     expect(result).toBe('node3-target-input1');
   });
 
   it('should handle empty strings', () => {
-    const result = getHandleId('', 'source', '');
+    const result = getHandleId({ nodeId: '', type: 'source', key: '' });
     expect(result).toBe('-source-');
   });
 });

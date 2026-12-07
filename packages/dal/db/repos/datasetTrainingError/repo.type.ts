@@ -5,8 +5,13 @@ import {
   DatasetCollectionTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
-import { DatasetDataIndexItemSchema } from '@fastgpt/global/core/dataset/type';
+import {
+  DatasetCollectionTrainingPausedStatusSchema,
+  DatasetDataIndexItemSchema
+} from '@fastgpt/global/core/dataset/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
+
+export const MAX_DATASET_TRAINING_ERROR_PAGE_LIMIT = 500;
 
 /** 训练异常列表的集合来源字段（DAL 专属 ReadSchema，统一使用 `EntityIdSchema` 并兼容存量 null）。 */
 export const DatasetTrainingErrorCollectionReadSchema = z.object({
@@ -25,7 +30,7 @@ export type DatasetTrainingErrorCollectionDTO = z.infer<
 
 /**
  * 训练异常工作项 DAL ReadSchema（脱离已弃用 `DatasetTrainingSchema` 的 `z.coerce.date()`，
- * 严格使用 `EntityIdSchema` + `PersistedDateSchema`，并输出结构化 `isPausedUnpaid` 标记由 Service 层映射文案）。
+ * 严格使用 `EntityIdSchema` + `PersistedDateSchema`，并输出结构化 `pausedStatus` 标记由 Service 层映射文案）。
  */
 export const DatasetTrainingErrorItemReadSchema = z.object({
   _id: EntityIdSchema,
@@ -50,8 +55,8 @@ export const DatasetTrainingErrorItemReadSchema = z.object({
   errorMsg: optionalNullToUndefined(z.string()),
   billId: optionalNullToUndefined(z.string()),
   userId: optionalNullToUndefined(EntityIdSchema),
-  /** 是否因欠费暂停而呈现阻塞状态（非显式处理失败）；由领域 Service 负责映射为国际化提示文案。 */
-  isPausedUnpaid: nullishToDefault(z.boolean(), () => false)
+  /** 若因集合处于额度暂停态而呈现阻塞状态（非显式处理失败），透出对应暂停原因；由领域 Service 负责映射国际化提示文案。 */
+  pausedStatus: optionalNullToUndefined(DatasetCollectionTrainingPausedStatusSchema)
 });
 export type DatasetTrainingErrorItemDTO = z.infer<typeof DatasetTrainingErrorItemReadSchema>;
 

@@ -123,10 +123,7 @@ describe('workflow shell handle topology', () => {
     );
 
     expect(model.showDefaultSource).toBe(false);
-    expect(model.sourceHandles.map((handle) => handle.handleId)).toEqual([
-      'node-1-source-branch-a',
-      'node-1-source-ELSE'
-    ]);
+    expect(model.sourceHandleIds).toEqual(['node-1-source-branch-a', 'node-1-source-ELSE']);
   });
 
   it('keeps a default source separate from the shell’s named sources', () => {
@@ -141,7 +138,7 @@ describe('workflow shell handle topology', () => {
     );
 
     expect(model.showDefaultSource).toBe(true);
-    expect(model.sourceHandles.map(({ handleId }) => handleId)).toEqual(['node-1-source-named']);
+    expect(model.sourceHandleIds).toEqual(['node-1-source-named']);
   });
 
   it('keeps option, source output and catch handles', () => {
@@ -165,7 +162,7 @@ describe('workflow shell handle topology', () => {
       })
     );
 
-    expect(model.sourceHandles.map((handle) => handle.handleId)).toEqual([
+    expect(model.sourceHandleIds).toEqual([
       'node-1-source-option-a',
       'node-1-source-option-b',
       'node-1-source-custom-output',
@@ -187,39 +184,14 @@ describe('workflow shell handle topology', () => {
       })
     );
 
-    expect(model.sourceHandles.map((handle) => handle.handleId)).toEqual([
-      `node-1-source-${USER_SELECT_REFERENCE_HANDLE_KEY}`
-    ]);
-  });
-
-  it('anchors every shell source handle at the card right edge', () => {
-    const model = getNodeShellHandleModel(
-      createNode({
-        flowNodeType: FlowNodeTypeEnum.ifElseNode,
-        inputs: [
-          {
-            key: NodeInputKeyEnum.ifElseList,
-            value: [{ branchId: 'branch-a' }, { branchId: 'branch-b' }]
-          }
-        ]
-      })
-    );
-
-    expect(model.sourceHandles.map((handle) => handle.translate)).toEqual([
-      [9, 0],
-      [9, 0],
-      [9, 0]
-    ]);
-    expect(model.sourceHandles.some((handle) => 'topPercent' in handle)).toBe(false);
+    expect(model.sourceHandleIds).toEqual([`node-1-source-${USER_SELECT_REFERENCE_HANDLE_KEY}`]);
   });
 
   it('measures the catch handle with ordinary source handles only when enabled', () => {
     const enabled = getNodeShellHandleModel(createNode({ catchError: true }));
     const disabled = getNodeShellHandleModel(createNode({ catchError: false }));
 
-    expect(enabled.sourceHandles.map((handle) => handle.handleId)).toEqual([
-      'node-1-source_catch-right'
-    ]);
-    expect(disabled.sourceHandles).toEqual([]);
+    expect(enabled.sourceHandleIds).toEqual(['node-1-source_catch-right']);
+    expect(disabled.sourceHandleIds).toEqual([]);
   });
 });

@@ -1,6 +1,7 @@
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
+import { z } from 'zod';
 import {
   SANDBOX_EDIT_FILE_TOOL_NAME,
   SANDBOX_FIND_TOOL_NAME,
@@ -20,6 +21,8 @@ import { RedisLeaseWaitTimeoutError } from '@fastgpt/dal/redis/caches/lease';
 import { OPEN_SANDBOX_CONTAINER_RUNTIME_DIR } from '@fastgpt/global/core/ai/sandbox/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
+import * as s3Utils from '@fastgpt/service/common/s3/utils';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import {
   prepareSandboxToolRuntime,
@@ -65,27 +68,15 @@ import { getSandboxIntegrationProvider, getSandboxIntegrationTimingBudgets } fro
 import { keepaliveSandboxSession } from '@fastgpt/service/core/ai/sandbox/interface/session';
 
 import { archiveSandboxResource } from '@fastgpt/service/core/ai/sandbox/application/archive';
-import { SANDBOX_ARCHIVE_PREFIX } from '@fastgpt/service/common/s3/sources/sandbox';
+import {
+  SANDBOX_ARCHIVE_PREFIX,
+  S3SandboxSource
+} from '@fastgpt/service/common/s3/sources/sandbox';
 const { Types } = connectionMongo;
 const integrationProvider = getSandboxIntegrationProvider();
 const timingBudgets = getSandboxIntegrationTimingBudgets();
 const originalSandboxBucket = global.sandboxBucket;
 const workspaceArchives = new Map<string, Buffer>();
-const deleteWorkspaceArchiveNow = vi.fn(
-  async ({ sandboxId, currentObjectKey }: { sandboxId: string; currentObjectKey?: string }) => {
-    if (currentObjectKey) {
-      workspaceArchives.delete(currentObjectKey);
-    }
-    for (const key of Array.from(workspaceArchives.keys())) {
-      if (
-        key.startsWith(`${SANDBOX_ARCHIVE_PREFIX}/${encodeURIComponent(sandboxId)}/`) ||
-        key.startsWith(`${SANDBOX_ARCHIVE_PREFIX}/${sandboxId}/`)
-      ) {
-        workspaceArchives.delete(key);
-      }
-    }
-  }
-);
 const downloadWorkspaceArchive = vi.fn(async ({ key }: { key: string; sandboxId: string }) => {
   const body = workspaceArchives.get(key);
   if (!body) throw new Error('Integration archive missing');
@@ -335,25 +326,10 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
   let toolFixture: SandboxFixture;
 
   beforeAll(async () => {
-    global.sandboxBucket = {
-      deleteSandboxArchives: deleteWorkspaceArchiveNow,
-      deleteArchiveObject: async ({ key }: { key: string }) => {
-        workspaceArchives.delete(key);
-      },
-      deleteSupersededSandboxArchives: async ({
-        sandboxId,
-        keepObjectKey
-      }: {
-        sandboxId: string;
-        keepObjectKey?: string;
-      }) => {
-        const prefix = `${SANDBOX_ARCHIVE_PREFIX}/${sandboxId}/`;
-        for (const key of Array.from(workspaceArchives.keys())) {
-          if (key.startsWith(prefix) && key !== keepObjectKey) {
-            workspaceArchives.delete(key);
-          }
-        }
-      },
+    const sandboxBucketStub: Pick<
+      S3SandboxSource,
+      'uploadArchiveStream' | 'downloadArchiveStream'
+    > = {
       // 对象存储使用内存替身；Mongo、Redis、Provider、PVC 和 tar.zst 均执行真实链路。
       uploadArchiveStream: async ({ key, body }: { key: string; body: Buffer | Readable }) => {
         const chunks: Buffer[] = [];
@@ -365,7 +341,11 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
         return { sizeBytes: archivedBuffer.length };
       },
       downloadArchiveStream: downloadWorkspaceArchive
-    } as unknown as typeof global.sandboxBucket;
+    };
+    global.sandboxBucket = Object.assign(
+      Object.create(S3SandboxSource.prototype),
+      sandboxBucketStub
+    );
 
     toolFixture = await createSandboxFixture(provider, 'tool-runtime', resourceLimits);
     await toolFixture.sandbox.opensandbox.close();
@@ -400,7 +380,9 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
       ]);
     }
     global.sandboxBucket = originalSandboxBucket;
-    console.info('[FastGPT Sandbox Integration Timings]', JSON.stringify(timingRecords, null, 2));
+    getLogger(LogCategories.SYSTEM).info('[FastGPT Sandbox Integration Timings]', {
+      timingRecords
+    });
   });
 
   describe.sequential('Agent tool command timings', () => {
@@ -501,10 +483,9 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
         input: { paths: ['docs/sample.txt'] },
         sandbox: toolFixture.sandbox
       });
-      const [file] = JSON.parse(assertToolSuccess(result).response) as {
-        fileUrl: string;
-        filename: string;
-      }[];
+      const [file] = z
+        .array(z.object({ fileUrl: z.string(), filename: z.string() }))
+        .parse(JSON.parse(assertToolSuccess(result).response) as unknown);
       expect(file.filename).toBe('sample.txt');
       const match = new URL(file.fileUrl).pathname.match(/\/preview\/([a-z][a-zA-Z0-9]{23})\//);
       expect(match).not.toBeNull();
@@ -1156,18 +1137,21 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
             getSandboxClient(query)
           )
         ).value;
-        deleteWorkspaceArchiveNow.mockRejectedValueOnce(
-          new Error('injected archive cleanup error')
-        );
-
-        await expect(
-          measureOperation(
-            'lifecycle.delete.expected-error',
-            timingBudgets.cleanupMs,
-            () => deleteSandboxResource({ provider, sandboxId: query.sandboxId }),
-            true
-          )
-        ).rejects.toThrow('injected archive cleanup error');
+        const scheduleSpy = vi
+          .spyOn(s3Utils, 'scheduleS3Deletion')
+          .mockRejectedValueOnce(new Error('injected archive cleanup error'));
+        try {
+          await expect(
+            measureOperation(
+              'lifecycle.delete.expected-error',
+              timingBudgets.cleanupMs,
+              () => deleteSandboxResource({ provider, sandboxId: query.sandboxId }),
+              true
+            )
+          ).rejects.toThrow('injected archive cleanup error');
+        } finally {
+          scheduleSpy.mockRestore();
+        }
         expect(
           await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean()
         ).toMatchObject({

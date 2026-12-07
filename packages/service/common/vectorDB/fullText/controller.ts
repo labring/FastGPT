@@ -6,7 +6,7 @@ import {
   assertPgFullTextCapability,
   getPgFullTextMetadata,
   fillPgFullText,
-  findMissingPgVectorIds,
+  findPgVectorOwners,
   searchPgFullText
 } from '../pg/fullText';
 import { getOceanBaseFullTextAdapter } from '../oceanbase/fullText';
@@ -15,7 +15,7 @@ import {
   assertOpenGaussFullTextCapability,
   getOpenGaussFullTextMetadata,
   fillOpenGaussFullText,
-  findMissingOpenGaussVectorIds,
+  findOpenGaussVectorOwners,
   searchOpenGaussFullText
 } from '../opengauss/fullText';
 import { mongoFullTextAdapter } from '../mongo/fullText';
@@ -40,7 +40,7 @@ export const getFullTextAdapter = (
         assertCapability: assertPgFullTextCapability,
         getMetadata: getPgFullTextMetadata,
         fill: fillPgFullText,
-        findMissingVectorIds: findMissingPgVectorIds,
+        findVectorOwners: findPgVectorOwners,
         search: searchPgFullText
       };
     if (provider === 'opengauss')
@@ -50,7 +50,7 @@ export const getFullTextAdapter = (
         assertCapability: assertOpenGaussFullTextCapability,
         getMetadata: getOpenGaussFullTextMetadata,
         fill: fillOpenGaussFullText,
-        findMissingVectorIds: findMissingOpenGaussVectorIds,
+        findVectorOwners: findOpenGaussVectorOwners,
         search: searchOpenGaussFullText
       };
     return getOceanBaseFullTextAdapter(provider);

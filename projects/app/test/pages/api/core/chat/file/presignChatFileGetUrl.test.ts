@@ -4,12 +4,16 @@ import type { ApiRequestProps } from '@fastgpt/next/type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  handler: undefined as ((req: ApiRequestProps) => Promise<string>) | undefined,
   authChatTargetCrud: vi.fn(),
   createGetChatFileURL: vi.fn()
 }));
 
 vi.mock('@/service/middleware/entry', () => ({
-  NextAPI: (handler: unknown) => handler
+  NextAPI: (handler: (req: ApiRequestProps) => Promise<string>) => {
+    mocks.handler = handler;
+    return handler;
+  }
 }));
 
 vi.mock('@fastgpt/service/core/chat/auth', () => ({
@@ -22,17 +26,18 @@ vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
   })
 }));
 
-import handler from '@/pages/api/core/chat/file/presignChatFileGetUrl';
+import '@/pages/api/core/chat/file/presignChatFileGetUrl';
 
 const appId = '507f1f77bcf86cd799439011';
 const uid = 'user-id';
 const chatId = 'chat-id';
-const presignHandler = handler as unknown as (req: ApiRequestProps) => Promise<string>;
 
-const callHandler = (body: Record<string, unknown>) =>
-  presignHandler({
+const callHandler = (body: Record<string, unknown>) => {
+  if (!mocks.handler) throw new Error('API handler not registered');
+  return mocks.handler({
     body
   } as ApiRequestProps);
+};
 
 describe('presignChatFileGetUrl', () => {
   beforeEach(() => {

@@ -13,6 +13,8 @@ import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { getUser } from '@test/datas/users';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
+import { InvokeProcessor, prepareSystemToolInvoke } from '@fastgpt/service/support/invoke/invoke';
 import { authChatCompletionHeaderRequest } from '@/service/support/permission/auth/chatCompletion';
 
 type TestUser = Awaited<ReturnType<typeof getUser>>;
@@ -321,5 +323,73 @@ describe('authChatCompletionHeaderRequest', () => {
     });
 
     expect(result.tmbId).toBe(member.tmbId);
+    expect(result.hasVerifiedMember).toBe(true);
+  });
+
+  it('propagates hasVerifiedMember=false for app API keys and true for personal API keys into tool invoke tokens', async () => {
+    const owner = await getUser('completion-header-owner-invoke-boundary');
+    const member = await getUser('completion-header-member-invoke-boundary', owner.teamId);
+    const app = await createApiApp(owner);
+    await grantAppReadPermission({
+      teamId: owner.teamId,
+      tmbId: member.tmbId,
+      appId: app._id
+    });
+
+    const appKeyAuth = await authChatCompletionHeaderRequest({
+      req: {
+        auth: createApiKeyAuth({
+          owner,
+          appId: String(app._id),
+          legacyAppId: String(app._id)
+        })
+      } as any,
+      appId: String(app._id)
+    });
+    expect(appKeyAuth.hasVerifiedMember).toBe(false);
+
+    const appKeyInvoke = prepareSystemToolInvoke({
+      appId: String(appKeyAuth.app._id),
+      chatId: 'chat-app-key',
+      uId: 'biz-user-1',
+      teamId: appKeyAuth.teamId,
+      tmbId: appKeyAuth.tmbId,
+      hasVerifiedMember: appKeyAuth.hasVerifiedMember,
+      permissions: [PluginPermissionEnum['dataset:read']],
+      rawToolInput: {}
+    });
+    const appKeySession = InvokeProcessor.getInstanceFromToken(
+      appKeyInvoke.invokeToken
+    ).getDatasetReadSession();
+    expect(appKeySession.hasVerifiedMember).toBeUndefined();
+    expect(appKeySession.isAnonymousVisitor).toBeUndefined();
+
+    const personalKeyAuth = await authChatCompletionHeaderRequest({
+      req: {
+        auth: createApiKeyAuth({
+          owner
+        })
+      } as any,
+      appId: String(app._id),
+      authProxy: {
+        tmbId: member.tmbId
+      }
+    });
+    expect(personalKeyAuth.hasVerifiedMember).toBe(true);
+
+    const personalKeyInvoke = prepareSystemToolInvoke({
+      appId: String(personalKeyAuth.app._id),
+      chatId: 'chat-personal-key',
+      uId: personalKeyAuth.tmbId,
+      teamId: personalKeyAuth.teamId,
+      tmbId: personalKeyAuth.tmbId,
+      hasVerifiedMember: personalKeyAuth.hasVerifiedMember,
+      permissions: [PluginPermissionEnum['dataset:read']],
+      rawToolInput: {}
+    });
+    const personalKeySession = InvokeProcessor.getInstanceFromToken(
+      personalKeyInvoke.invokeToken
+    ).getDatasetReadSession();
+    expect(personalKeySession.hasVerifiedMember).toBe(true);
   });
 });

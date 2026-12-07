@@ -4,7 +4,6 @@ import {
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import { ChatFileTypeEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import type { EntryPointItemType } from '@fastgpt/global/core/app/type';
 import {
   getEntryPointRuntimeVariables,
   getWorkflowFileVariableInputs,
@@ -237,6 +236,11 @@ describe('WorkflowVariableState', () => {
   });
 
   it('should ignore entry point values that are not configured by the app', () => {
+    const invokeWithRawEntryPoints = (params: {
+      entryPoints?: unknown;
+      inputVariables: Record<string, unknown>;
+    }) => Reflect.apply(getEntryPointRuntimeVariables, undefined, [params]);
+
     expect(
       getEntryPointRuntimeVariables({
         entryPoints: [{ id: 'knowledge', name: 'Knowledge Q&A' }],
@@ -249,23 +253,20 @@ describe('WorkflowVariableState', () => {
       })
     ).toEqual({});
     expect(
-      getEntryPointRuntimeVariables({
-        entryPoints: null as unknown as EntryPointItemType[],
+      invokeWithRawEntryPoints({
+        entryPoints: null,
         inputVariables: { [ENTRY_POINT_VARIABLE_KEY]: 'Knowledge Q&A' }
       })
     ).toEqual({});
     expect(
-      getEntryPointRuntimeVariables({
-        entryPoints: [
-          { id: 'knowledge', name: 'Knowledge Q&A' },
-          null
-        ] as unknown as EntryPointItemType[],
+      invokeWithRawEntryPoints({
+        entryPoints: [{ id: 'knowledge', name: 'Knowledge Q&A' }, null],
         inputVariables: { [ENTRY_POINT_VARIABLE_KEY]: 'Knowledge Q&A' }
       })
     ).toEqual({});
     expect(
-      getEntryPointRuntimeVariables({
-        entryPoints: { id: 'knowledge', name: 'Knowledge Q&A' } as unknown as EntryPointItemType[],
+      invokeWithRawEntryPoints({
+        entryPoints: { id: 'knowledge', name: 'Knowledge Q&A' },
         inputVariables: { [ENTRY_POINT_VARIABLE_KEY]: 'Knowledge Q&A' }
       })
     ).toEqual({});

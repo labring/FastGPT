@@ -34,7 +34,8 @@ type CollectionForEnable = {
   type: string;
 };
 
-const toId = (value: unknown) => (value == null ? undefined : String(value));
+const toId = (value: unknown) =>
+  value === null || value === undefined ? undefined : String(value);
 
 const isFolder = (collection: CollectionForEnable) =>
   collection.type === DatasetCollectionTypeEnum.folder;

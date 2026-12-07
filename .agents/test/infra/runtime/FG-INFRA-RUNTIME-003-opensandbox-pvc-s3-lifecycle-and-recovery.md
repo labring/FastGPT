@@ -23,8 +23,8 @@ sources:
   - packages/service/core/ai/sandbox/legacy/index.ts
   - packages/service/core/ai/sandbox/config.ts
   - packages/service/common/s3/sources/sandbox/index.ts
-  - projects/volume-manager/src/drivers/DockerVolumeDriver.ts
-  - projects/volume-manager/src/drivers/K8sVolumeDriver.ts
+  - pro/volume-manager/src/drivers/DockerVolumeDriver.ts
+  - pro/volume-manager/src/drivers/K8sVolumeDriver.ts
   - projects/app/src/pages/api/core/ai/sandbox/checkExist.ts
   - projects/app/src/pages/api/core/ai/sandbox/getTicket.ts
   - packages/service/test/integrations/sandbox/opensandbox-pvc-s3.integration.test.ts

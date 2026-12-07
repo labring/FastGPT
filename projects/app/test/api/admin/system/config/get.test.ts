@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { updateDomainConfig } from '@fastgpt/service/common/system/systemInstanceConfig/controller';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
+import { findOneSystemInstanceConfigDoc } from '@test/utils/systemInstanceConfigFixture';
 import { serviceEnv } from '@fastgpt/service/env';
-import type { GetDomainConfigResponse } from '@fastgpt/global/openapi/admin/system/instanceConfig/api';
+import {
+  GetDomainConfigResponseSchema,
+  type GetDomainConfigResponse
+} from '@fastgpt/global/openapi/admin/system/instanceConfig/api';
 
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
 vi.mock('@fastgpt/service/support/permission/user/auth', () => ({
@@ -10,6 +13,19 @@ vi.mock('@fastgpt/service/support/permission/user/auth', () => ({
 }));
 
 import handler from '@/pages/api/admin/system/config/get';
+
+const isGetDomainConfigResponse = (value: unknown): value is GetDomainConfigResponse =>
+  GetDomainConfigResponseSchema.safeParse(value).success;
+
+const getConfig = async (request: {
+  query: { domain: string };
+}): Promise<GetDomainConfigResponse> => {
+  const result: unknown = await Reflect.apply(handler, undefined, [request]);
+  if (!isGetDomainConfigResponse(result)) {
+    throw new Error('Unexpected getDomainConfig response');
+  }
+  return result;
+};
 
 describe('instance config get API', () => {
   it('omits site branding fields from community admin responses', async () => {
@@ -23,9 +39,6 @@ describe('instance config get API', () => {
       },
       actor: { actor: 'system' }
     });
-    const getConfig = handler as unknown as (request: {
-      query: { domain: string };
-    }) => Promise<GetDomainConfigResponse>;
     const result = await getConfig({ query: { domain: 'site' } });
     expect(result.effectiveConfig).toEqual({ publicUrl: 'https://fastgpt.example.com' });
     expect(result.overrides).toEqual({ publicUrl: 'https://fastgpt.example.com' });
@@ -40,16 +53,13 @@ describe('instance config get API', () => {
       },
       actor: { actor: 'admin' }
     });
-    const stored = await MongoSystemInstanceConfig.findOne({ domain: 'providers' }).lean();
+    const stored = await findOneSystemInstanceConfigDoc({ domain: 'providers' });
     const storedOverrides = stored?.overrides as
       | { documentParse?: { customPdf?: { key?: { secret: string } } } }
       | undefined;
     const cipher = storedOverrides?.documentParse?.customPdf?.key;
     expect(cipher).toEqual({ secret: expect.any(String) });
 
-    const getConfig = handler as unknown as (request: {
-      query: { domain: string };
-    }) => Promise<GetDomainConfigResponse>;
     const result = await getConfig({ query: { domain: 'providers' } });
     expect(result.revision).toBe(1);
     expect(result.overrides).toHaveProperty(
@@ -70,9 +80,6 @@ describe('instance config get API', () => {
   });
 
   it('returns runtime storageCapabilities for domain=storage based on STORAGE_VENDOR', async () => {
-    const getConfig = handler as unknown as (request: {
-      query: { domain: string };
-    }) => Promise<GetDomainConfigResponse>;
     const originalVendor = serviceEnv.STORAGE_VENDOR;
 
     try {

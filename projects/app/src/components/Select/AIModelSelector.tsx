@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import DeprecationTag from '@/components/core/ai/DeprecationTag';
 import MultimodalTag from '@/components/core/ai/MultimodelTag';
 import TestModeBetaTag from '@/components/core/ai/TestModeBetaTag';
@@ -20,7 +20,6 @@ import MultipleRowSelect from '@fastgpt/web/components/common/MySelect/MultipleR
 import type { ListItemType } from '@fastgpt/web/components/common/MySelect/type';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useTranslation } from 'next-i18next';
-import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   isModelAllowedByValues,
   resolveModelSelectorDisabled,

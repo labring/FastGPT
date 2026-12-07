@@ -9,7 +9,7 @@ import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { jsonSchema2NodeInput } from '@fastgpt/global/core/app/jsonschema';
+import { extractSystemToolResourceKeys } from '@fastgpt/global/core/app/jsonschema';
 import { AgentToolInputModeEnum, AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import {
   getAgentToolSource,
@@ -21,22 +21,18 @@ import {
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import {
-  FlowNodeInputTypeEnum,
-  FlowNodeTypeEnum
-} from '@fastgpt/global/core/workflow/node/constant';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
+import type { SelectedToolModelKeysResolver } from '@fastgpt/global/common/workflow/model/agentTool';
+import { formatModels } from '@fastgpt/global/common/workflow/model/format';
 import {
-  formatModels,
-  isWorkflowModelExpression,
-  type SelectedToolModelKeysResolver
-} from '@fastgpt/global/common/workflow/model';
-import {
-  getSelectedInputRenderType,
-  nodeInputIsReference
-} from '@fastgpt/global/common/workflow/reference';
+  extractStaticModelId,
+  isWorkflowModelExpression
+} from '@fastgpt/global/common/workflow/model/parse';
+import { normalizeDatasetIdList } from '@fastgpt/global/common/workflow/input';
+import { nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
 import type { ClientSession } from '../../../common/mongo';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getSystemModelHandle, getTeamModelHandle } from '../../ai/model/catalog/service';
@@ -68,29 +64,58 @@ type AppDraftResourceSource = Pick<
 const isPlainObjectRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const extractModelIdValue = (value: unknown): string => {
-  const modelValue =
-    typeof value === 'string'
-      ? value.trim()
-      : isPlainObjectRecord(value) && typeof value.modelId === 'string'
-        ? value.modelId.trim()
-        : '';
-  return modelValue && !isWorkflowModelExpression(modelValue) ? modelValue : '';
+const extractModelIdValue = (value: unknown): string => extractStaticModelId(value) ?? '';
+
+const hasPotentialModelValue = (
+  value: unknown,
+  candidateModelIds?: ReadonlySet<string>
+): boolean => {
+  const modelValue = extractStaticModelId(value);
+  if (!modelValue) return false;
+  // 常规发布/保存跳过裸数字配置（如 limit: 10），避免仅含数值参数的已下架普通工具触发详情查询；
+  // 批量替换等场景传入快照基线模型 ID 时，命中基线的数字配置正常放行。
+  if (typeof value === 'number') {
+    return Boolean(candidateModelIds?.has(modelValue));
+  }
+  return true;
 };
 
 /**
- * 粗筛工具配置中是否可能包含手工模型绑定（排除鉴权容器 `systemInputConfig` 及非模型值），
+ * 粗筛工具配置中是否可能包含手工模型或知识库绑定（排除鉴权容器 `systemInputConfig` 及非目标值），
  * 避免仅配置密钥或开关/数字参数的普通工具在发布或保存时触发不必要的插件详情查询。
  */
-const hasPotentialModelConfigValue = (config: Record<string, unknown>): boolean =>
+const hasPotentialModelConfigValue = (
+  config: Record<string, unknown>,
+  candidateModelIds?: ReadonlySet<string>
+): boolean =>
   Object.entries(config).some(
     ([key, value]) =>
-      key !== NodeInputKeyEnum.systemInputConfig && Boolean(extractModelIdValue(value))
+      key !== NodeInputKeyEnum.systemInputConfig && hasPotentialModelValue(value, candidateModelIds)
+  );
+
+const extractDatasetIdValues = (
+  value: unknown,
+  { allowSingleString = true }: { allowSingleString?: boolean } = {}
+): string[] => {
+  if (!allowSingleString && !Array.isArray(value) && !isPlainObjectRecord(value)) return [];
+  const ids = new Set<string>();
+  for (const rawId of normalizeDatasetIdList(value)) {
+    if (isWorkflowModelExpression(rawId)) continue;
+    ids.add(normalizeEntityId(rawId));
+  }
+  return Array.from(ids);
+};
+
+const hasPotentialDatasetConfigValue = (config: Record<string, unknown>): boolean =>
+  Object.entries(config).some(
+    ([key, value]) =>
+      key !== NodeInputKeyEnum.systemInputConfig &&
+      extractDatasetIdValues(value, { allowSingleString: false }).length > 0
   );
 
 export type ToolDetailErrorPolicy = 'ignore' | 'throw';
 
-export type UnresolvedToolModelCandidate = {
+export type UnresolvedToolResourceCandidate = {
   toolId: string;
   detailSource: string;
   version?: string;
@@ -100,14 +125,14 @@ export type UnresolvedToolModelCandidate = {
 
 export type AppResourcesExtractionResult = {
   resources: AppResourcesType;
-  unresolvedToolCandidates: UnresolvedToolModelCandidate[];
+  unresolvedToolCandidates: UnresolvedToolResourceCandidate[];
 };
 
 const getToolCandidateIdentityKey = ({
   toolId,
   detailSource,
   version
-}: Pick<UnresolvedToolModelCandidate, 'toolId' | 'detailSource' | 'version'>) =>
+}: Pick<UnresolvedToolResourceCandidate, 'toolId' | 'detailSource' | 'version'>) =>
   `${detailSource}:${toolId}:${version ?? ''}`;
 
 const getSavedInputModeMap = (inputs: unknown): Map<string, AgentToolInputModeEnum> => {
@@ -132,11 +157,13 @@ type SelectedToolCandidateIdentity = {
   version?: string;
 };
 
-type ToolModelKeysLookupResult = { status: 'resolved'; keys: string[] } | { status: 'unavailable' };
+type ToolResourceKeysLookupResult =
+  | { status: 'resolved'; keys: string[]; datasetKeys: string[] }
+  | { status: 'unavailable' };
 
-export type SystemToolModelKeyCache = Map<string, Promise<ToolModelKeysLookupResult>>;
+export type SystemToolResourceKeyCache = Map<string, Promise<ToolResourceKeysLookupResult>>;
 
-export const createSystemToolModelKeyCache = (): SystemToolModelKeyCache => new Map();
+export const createSystemToolResourceKeyCache = (): SystemToolResourceKeyCache => new Map();
 
 const extractSelectedToolIdentity = ({
   tool,
@@ -197,43 +224,45 @@ const extractSelectedToolIdentity = ({
   };
 };
 
-const extractSelectLLMModelKeysFromToolDetail = (
+const extractSelectResourceKeysFromToolDetail = (
   toolDetail: Awaited<
     ReturnType<ReturnType<typeof SystemToolRepo.getInstance>['getSystemToolDetail']>
   >
-): string[] => {
-  if (!toolDetail) return [];
+): { keys: string[]; datasetKeys: string[] } => {
+  if (!toolDetail) return { keys: [], datasetKeys: [] };
 
   const schemas = [
     toolDetail.inputSchema,
     ...(toolDetail.isToolSet ? (toolDetail.children ?? []).map((child) => child.inputSchema) : [])
   ].filter((schema): schema is NonNullable<typeof schema> => Boolean(schema));
-  if (schemas.length === 0) return [];
+  if (schemas.length === 0) return { keys: [], datasetKeys: [] };
 
   const keys = new Set<string>();
+  const datasetKeys = new Set<string>();
   for (const jsonSchema of schemas) {
-    const schemaInputs = jsonSchema2NodeInput({
-      jsonSchema,
-      schemaType: 'systemTool'
-    });
-    for (const schemaInput of schemaInputs) {
-      if (getSelectedInputRenderType(schemaInput) === FlowNodeInputTypeEnum.selectLLMModel) {
-        keys.add(schemaInput.key);
-      }
+    const resourceKeys = extractSystemToolResourceKeys(jsonSchema);
+    for (const key of resourceKeys.modelKeys) {
+      keys.add(key);
+    }
+    for (const key of resourceKeys.datasetKeys) {
+      datasetKeys.add(key);
     }
   }
-  return Array.from(keys);
+  return {
+    keys: Array.from(keys),
+    datasetKeys: Array.from(datasetKeys)
+  };
 };
 
-const lookupSystemToolSelectLLMModelKeys = ({
+const lookupSystemToolSelectResourceKeys = ({
   identity,
   cache,
   onToolDetailError = 'ignore'
 }: {
   identity: SelectedToolCandidateIdentity;
-  cache: SystemToolModelKeyCache;
+  cache: SystemToolResourceKeyCache;
   onToolDetailError?: ToolDetailErrorPolicy;
-}): Promise<ToolModelKeysLookupResult> => {
+}): Promise<ToolResourceKeysLookupResult> => {
   const cacheKey = getToolCandidateIdentityKey(identity);
   let pending = cache.get(cacheKey);
   if (!pending) {
@@ -246,15 +275,15 @@ const lookupSystemToolSelectLLMModelKeys = ({
         version: identity.version || undefined
       })
       .then(
-        (detail): ToolModelKeysLookupResult => ({
+        (detail): ToolResourceKeysLookupResult => ({
           status: 'resolved',
-          keys: extractSelectLLMModelKeysFromToolDetail(detail)
+          ...extractSelectResourceKeysFromToolDetail(detail)
         })
       );
     // 仅跨记录复用成功解析的结果；临时故障不钉死在共享缓存中，避免同一批后续记录无法恢复查验。
     pending =
       onToolDetailError === 'ignore'
-        ? request.catch((): ToolModelKeysLookupResult => {
+        ? request.catch((): ToolResourceKeysLookupResult => {
             if (cache.get(cacheKey) === pending) {
               cache.delete(cacheKey);
             }
@@ -276,21 +305,29 @@ export type SelectedToolModelKeysResolution = {
   unresolvedToolIds: string[];
 };
 
-const hasPotentialModelValueInInputs = (inputs: unknown): boolean => {
+const hasPotentialModelValueInInputs = (
+  inputs: unknown,
+  candidateModelIds?: ReadonlySet<string>
+): boolean => {
   if (!Array.isArray(inputs)) return false;
   return inputs.some((item) => {
     if (!isPlainObjectRecord(item) || typeof item.key !== 'string') return false;
     if (item.key === NodeInputKeyEnum.systemInputConfig) return false;
-    return Boolean(extractModelIdValue(item.value) || extractModelIdValue(item.defaultValue));
+    return (
+      hasPotentialModelValue(item.value, candidateModelIds) ||
+      hasPotentialModelValue(item.defaultValue, candidateModelIds)
+    );
   });
 };
 
 const collectToolIdentitiesForModelKeyResolution = ({
   nodes,
-  teamId
+  teamId,
+  candidateModelIds
 }: {
   nodes: unknown[];
   teamId?: string;
+  candidateModelIds?: ReadonlySet<string>;
 }): SelectedToolCandidateIdentity[] => {
   const identities: SelectedToolCandidateIdentity[] = [];
 
@@ -310,8 +347,9 @@ const collectToolIdentitiesForModelKeyResolution = ({
       for (const tool of input.value) {
         if (!isPlainObjectRecord(tool)) continue;
         const hasConfigCandidate =
-          isPlainObjectRecord(tool.config) && hasPotentialModelConfigValue(tool.config);
-        const hasInputCandidate = hasPotentialModelValueInInputs(tool.inputs);
+          isPlainObjectRecord(tool.config) &&
+          hasPotentialModelConfigValue(tool.config, candidateModelIds);
+        const hasInputCandidate = hasPotentialModelValueInInputs(tool.inputs, candidateModelIds);
         if (!hasConfigCandidate && !hasInputCandidate) continue;
 
         const identity = extractSelectedToolIdentity({ tool, teamId });
@@ -332,13 +370,15 @@ const collectToolIdentitiesForModelKeyResolution = ({
 export const resolveSelectedToolModelKeysResolver = async ({
   nodes,
   teamId,
-  cache = createSystemToolModelKeyCache(),
-  onToolDetailError = 'ignore'
+  cache = createSystemToolResourceKeyCache(),
+  onToolDetailError = 'ignore',
+  candidateModelIds
 }: {
   nodes?: unknown;
   teamId?: string;
-  cache?: SystemToolModelKeyCache;
+  cache?: SystemToolResourceKeyCache;
   onToolDetailError?: ToolDetailErrorPolicy;
+  candidateModelIds?: ReadonlySet<string>;
 }): Promise<SelectedToolModelKeysResolution> => {
   const emptyResolver: SelectedToolModelKeysResolver = () => [];
   if (!Array.isArray(nodes)) {
@@ -348,7 +388,11 @@ export const resolveSelectedToolModelKeysResolver = async ({
     };
   }
 
-  const identities = collectToolIdentitiesForModelKeyResolution({ nodes, teamId });
+  const identities = collectToolIdentitiesForModelKeyResolution({
+    nodes,
+    teamId,
+    candidateModelIds
+  });
   if (identities.length === 0) {
     return {
       getSelectedToolModelKeys: emptyResolver,
@@ -368,7 +412,7 @@ export const resolveSelectedToolModelKeysResolver = async ({
 
   await Promise.all(
     Array.from(uniqueIdentities.entries()).map(async ([cacheKey, identity]) => {
-      const result = await lookupSystemToolSelectLLMModelKeys({
+      const result = await lookupSystemToolSelectResourceKeys({
         identity,
         cache,
         onToolDetailError
@@ -393,14 +437,14 @@ export const resolveSelectedToolModelKeysResolver = async ({
   };
 };
 
-const collectSelectedToolModelCandidates = ({
+const collectSelectedToolResourceCandidates = ({
   nodes = [],
   teamId
 }: {
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   teamId?: string;
-}): UnresolvedToolModelCandidate[] => {
-  const candidates: UnresolvedToolModelCandidate[] = [];
+}): UnresolvedToolResourceCandidate[] => {
+  const candidates: UnresolvedToolResourceCandidate[] = [];
 
   for (const node of nodes) {
     if (!isPlainObjectRecord(node) || node.flowNodeType !== FlowNodeTypeEnum.agent) continue;
@@ -417,7 +461,12 @@ const collectSelectedToolModelCandidates = ({
 
       for (const tool of input.value) {
         if (!isPlainObjectRecord(tool) || !isPlainObjectRecord(tool.config)) continue;
-        if (!hasPotentialModelConfigValue(tool.config)) continue;
+        if (
+          !hasPotentialModelConfigValue(tool.config) &&
+          !hasPotentialDatasetConfigValue(tool.config)
+        ) {
+          continue;
+        }
 
         const identity = extractSelectedToolIdentity({ tool, teamId });
         if (!identity) continue;
@@ -460,52 +509,67 @@ const createModelIdResolver =
     );
   };
 
-const collectManualModelConfigEntries = ({
+const collectManualToolResourceConfigEntries = ({
   candidate,
   resolveModelId
 }: {
-  candidate: UnresolvedToolModelCandidate;
+  candidate: UnresolvedToolResourceCandidate;
   resolveModelId: (value: string) => string;
-}): Map<string, string> => {
+}): {
+  models: Map<string, string>;
+  datasets: Map<string, string[]>;
+} => {
   const savedModeMap = getSavedInputModeMap(candidate.inputs);
-  const entries = new Map<string, string>();
+  const models = new Map<string, string>();
+  const datasets = new Map<string, string[]>();
   for (const [key, value] of Object.entries(candidate.config)) {
     if (key === NodeInputKeyEnum.systemInputConfig) continue;
     if (savedModeMap.get(key) === AgentToolInputModeEnum.agentGenerated) continue;
     const modelValue = extractModelIdValue(value);
-    if (!modelValue) continue;
-    entries.set(key, resolveModelId(modelValue));
+    if (modelValue) {
+      models.set(key, resolveModelId(modelValue));
+    }
+    const datasetIds = extractDatasetIdValues(value);
+    if (datasetIds.length > 0) {
+      datasets.set(key, datasetIds);
+    }
   }
-  return entries;
+  return { models, datasets };
 };
 
 /**
- * 从 Agent 节点的 `selectedTools[*].config` 中提取系统/商业工具声明的 `selectLLMModel` 模型引用，
- * 并显式区分「已提取模型」与「暂无法读取详情的候选工具」。
+ * 从 Agent 节点的 `selectedTools[*].config` 中提取系统/商业工具声明的 `selectLLMModel` 与 `selectDataset` 资源引用，
+ * 并显式区分「已提取资源」与「暂无法读取详情的候选工具」。
  *
  * `migrateWorkflowToCurrent()` 会将 `selectedTools[*].inputs` 归一为 `{ key, mode }` 稀疏结构并移除
- * `renderTypeList`，因此需要通过 `SystemToolRepo` 读取工具真实 schema，识别 `selectLLMModel` 输入键
- * 并仅提取未设为 `agentGenerated` 的手工模型配置，确保：
- * 1. 发布/调试时受 `resolveAppResourcesByPermission` 权限校验约束（防止无权限编辑者夹带未授权模型）；
- * 2. 合法模型写入 `AppVersion.resources`，让已发布应用及 `model:invoke` 反向调用准确继承发布者快照授权；
+ * `renderTypeList`，因此需要通过 `SystemToolRepo` 读取工具真实 schema，识别 `selectLLMModel` / `selectDataset` 输入键
+ * 并仅提取未设为 `agentGenerated` 的手工配置，确保：
+ * 1. 发布/调试时受 `resolveAppResourcesByPermission` 权限校验约束（防止无权限编辑者夹带未授权模型或知识库）；
+ * 2. 合法资源写入 `AppVersion.resources`，让已发布应用及反向调用准确继承发布者快照授权；
  * 3. 草稿保存时若工具详情暂不可用，保留 `unresolvedToolCandidates` 供基线比对，避免覆盖丢失未改动的已授权绑定。
  *
  * 错误策略由调用方按入口语义显式选择：
  * - 创建/复制/草稿自动保存/历史基线回填使用 `'ignore'`，不因已下架普通工具或插件服务抖动阻断编辑；
  * - 正式发布（`isPublish`）与调试运行使用 `'throw'`，无法验证工具定义时阻断发布并保留原发布版本。
  */
-const inspectSelectedToolModelResources = async ({
+const inspectSelectedToolResources = async ({
   nodes = [],
   teamId,
   modelHandle,
-  onToolDetailError = 'ignore'
+  onToolDetailError = 'ignore',
+  normalizeToolModelConfig = false
 }: {
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   teamId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
+  /** 为 true 时将解析后的稳定 modelId 写回 `selectedTools[*].config`，保证工作流与快照一致。 */
+  normalizeToolModelConfig?: boolean;
 }): Promise<AppResourcesExtractionResult> => {
-  const candidates = collectSelectedToolModelCandidates({ nodes, teamId });
+  const candidates = collectSelectedToolResourceCandidates({
+    nodes,
+    teamId
+  });
 
   if (candidates.length === 0) {
     return {
@@ -514,17 +578,17 @@ const inspectSelectedToolModelResources = async ({
     };
   }
 
-  const modelKeyCache = createSystemToolModelKeyCache();
+  const resourceKeyCache = createSystemToolResourceKeyCache();
   const resolveHandle = await resolveModelHandleForToolExtraction({ teamId, modelHandle });
   const resolveModelId = createModelIdResolver(resolveHandle);
   const resources: AppResource[] = [];
-  const unresolvedToolCandidates: UnresolvedToolModelCandidate[] = [];
+  const unresolvedToolCandidates: UnresolvedToolResourceCandidate[] = [];
 
   await Promise.all(
     candidates.map(async (candidate) => {
-      const lookupResult = await lookupSystemToolSelectLLMModelKeys({
+      const lookupResult = await lookupSystemToolSelectResourceKeys({
         identity: candidate,
-        cache: modelKeyCache,
+        cache: resourceKeyCache,
         onToolDetailError
       });
       if (lookupResult.status === 'unavailable') {
@@ -544,7 +608,37 @@ const inspectSelectedToolModelResources = async ({
         const modelValue = extractModelIdValue(candidate.config[key]);
         if (!modelValue) continue;
 
-        resources.push({ type: 'model', id: resolveModelId(modelValue) });
+        const resolvedModelId = resolveModelId(modelValue);
+        if (normalizeToolModelConfig) {
+          // 在写入/调试边界将工具配置里的模型名、大小写 hex 或对象值规范为同一稳定 ID，与快照保持一致。
+          candidate.config[key] = resolvedModelId;
+          if (Array.isArray(candidate.inputs)) {
+            for (const input of candidate.inputs) {
+              if (
+                isPlainObjectRecord(input) &&
+                input.key === key &&
+                Object.hasOwn(input, 'value') &&
+                extractModelIdValue(input.value) === modelValue
+              ) {
+                input.value = resolvedModelId;
+              }
+            }
+          }
+        }
+
+        resources.push({ type: 'model', id: resolvedModelId });
+      }
+
+      for (const key of lookupResult.datasetKeys) {
+        if (savedModeMap.get(key) === AgentToolInputModeEnum.agentGenerated) {
+          continue;
+        }
+
+        // 仅提取用户在 config 中显式配置的知识库，不回退插件 Schema 静态默认值。
+        if (!Object.hasOwn(candidate.config, key)) continue;
+        for (const datasetId of extractDatasetIdValues(candidate.config[key])) {
+          resources.push({ type: 'dataset', id: datasetId });
+        }
       }
     })
   );
@@ -555,7 +649,7 @@ const inspectSelectedToolModelResources = async ({
   };
 };
 
-export const extractSelectedToolModelResources = async ({
+export const extractSelectedToolResources = async ({
   nodes = [],
   teamId,
   modelHandle,
@@ -566,7 +660,7 @@ export const extractSelectedToolModelResources = async ({
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
 }): Promise<AppResourcesType> => {
-  const { resources } = await inspectSelectedToolModelResources({
+  const { resources } = await inspectSelectedToolResources({
     nodes,
     teamId,
     modelHandle,
@@ -576,7 +670,7 @@ export const extractSelectedToolModelResources = async ({
 };
 
 /**
- * 结合同步节点资源提取与 Agent `selectedTools` 的 `selectLLMModel` 异步 schema 提取，
+ * 结合同步节点资源提取与 Agent `selectedTools` 的 `selectLLMModel` / `selectDataset` 异步 schema 提取，
  * 同时返回暂无法读取详情的候选工具列表，供草稿保存时保守继承未改动的已验证绑定。
  */
 export const inspectAppResourcesWithToolModels = async ({
@@ -584,26 +678,29 @@ export const inspectAppResourcesWithToolModels = async ({
   chatConfig,
   teamId,
   modelHandle,
-  onToolDetailError = 'ignore'
+  onToolDetailError = 'ignore',
+  normalizeToolModelConfig = false
 }: {
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   chatConfig?: AppChatConfigType;
   teamId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
+  normalizeToolModelConfig?: boolean;
 }): Promise<AppResourcesExtractionResult> => {
   const staticResources = extractAppResources({ nodes, chatConfig });
-  const { resources: selectedToolModelResources, unresolvedToolCandidates } =
-    await inspectSelectedToolModelResources({
+  const { resources: selectedToolResources, unresolvedToolCandidates } =
+    await inspectSelectedToolResources({
       nodes,
       teamId,
       modelHandle,
-      onToolDetailError
+      onToolDetailError,
+      normalizeToolModelConfig
     });
   return {
     resources:
-      selectedToolModelResources.length > 0
-        ? mergeAppResources([...staticResources, ...selectedToolModelResources])
+      selectedToolResources.length > 0
+        ? mergeAppResources([...staticResources, ...selectedToolResources])
         : staticResources,
     unresolvedToolCandidates
   };
@@ -615,38 +712,41 @@ export const extractAppResourcesWithToolModels = async ({
   chatConfig,
   teamId,
   modelHandle,
-  onToolDetailError = 'ignore'
+  onToolDetailError = 'ignore',
+  normalizeToolModelConfig = false
 }: {
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   chatConfig?: AppChatConfigType;
   teamId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
+  normalizeToolModelConfig?: boolean;
 }): Promise<AppResourcesType> => {
   const { resources } = await inspectAppResourcesWithToolModels({
     nodes,
     chatConfig,
     teamId,
     modelHandle,
-    onToolDetailError
+    onToolDetailError,
+    normalizeToolModelConfig
   });
   return resources;
 };
 
 /**
- * 在草稿保存降级场景下，仅保留可以确认与上一版草稿完全未变且已在基线中验证过的模型绑定：
+ * 在草稿保存降级场景下，仅保留可以确认与上一版草稿完全未变且已在基线中验证过的模型与知识库绑定：
  * 1. 上一版草稿中存在同一 `(toolId, detailSource, version)` 的工具；
- * 2. 同一配置键在当前节点与上一版草稿中均非 `agentGenerated`，且规范化后的模型 ID 一致；
- * 3. 该模型资源已存在于上一版草稿的已验证基线中。
+ * 2. 同一配置键在当前节点与上一版草稿中均非 `agentGenerated`，且规范化后的资源 ID 已存在于上一版草稿对应配置键中；
+ * 3. 该资源已存在于上一版草稿的已验证基线中。
  */
-const resolvePreservedUnresolvedToolModelResources = async ({
+const resolvePreservedUnresolvedToolResources = async ({
   unresolvedToolCandidates,
   draftNodes,
   baseline,
   teamId,
   modelHandle
 }: {
-  unresolvedToolCandidates: UnresolvedToolModelCandidate[];
+  unresolvedToolCandidates: UnresolvedToolResourceCandidate[];
   draftNodes: Array<StoreNodeItemType | RuntimeNodeItemType>;
   baseline: AppResourcesType;
   teamId?: string;
@@ -657,9 +757,14 @@ const resolvePreservedUnresolvedToolModelResources = async ({
   const baselineModelIds = new Set(
     baseline.filter((resource) => resource.type === 'model').map((resource) => resource.id)
   );
-  if (baselineModelIds.size === 0) return [];
+  const baselineDatasetIds = new Set(
+    baseline
+      .filter((resource) => resource.type === 'dataset')
+      .map((resource) => normalizeEntityId(resource.id.trim()))
+  );
+  if (baselineModelIds.size === 0 && baselineDatasetIds.size === 0) return [];
 
-  const draftCandidates = collectSelectedToolModelCandidates({
+  const draftCandidates = collectSelectedToolResourceCandidates({
     nodes: draftNodes,
     teamId
   });
@@ -668,14 +773,17 @@ const resolvePreservedUnresolvedToolModelResources = async ({
   const resolveHandle = await resolveModelHandleForToolExtraction({ teamId, modelHandle });
   const resolveModelId = createModelIdResolver(resolveHandle);
 
-  const draftCandidatesByIdentity = new Map<string, Map<string, string>[]>();
+  const draftCandidatesByIdentity = new Map<
+    string,
+    Array<ReturnType<typeof collectManualToolResourceConfigEntries>>
+  >();
   for (const draftCandidate of draftCandidates) {
     const identityKey = getToolCandidateIdentityKey(draftCandidate);
-    const manualEntries = collectManualModelConfigEntries({
+    const manualEntries = collectManualToolResourceConfigEntries({
       candidate: draftCandidate,
       resolveModelId
     });
-    if (manualEntries.size === 0) continue;
+    if (manualEntries.models.size === 0 && manualEntries.datasets.size === 0) continue;
 
     const group = draftCandidatesByIdentity.get(identityKey);
     if (group) {
@@ -690,14 +798,24 @@ const resolvePreservedUnresolvedToolModelResources = async ({
     const draftGroups = draftCandidatesByIdentity.get(getToolCandidateIdentityKey(candidate));
     if (!draftGroups?.length) continue;
 
-    const currentEntries = collectManualModelConfigEntries({
+    const currentEntries = collectManualToolResourceConfigEntries({
       candidate,
       resolveModelId
     });
-    for (const [key, modelId] of currentEntries) {
+    for (const [key, modelId] of currentEntries.models) {
       if (!baselineModelIds.has(modelId)) continue;
-      if (draftGroups.some((draftEntries) => draftEntries.get(key) === modelId)) {
+      if (draftGroups.some((draftEntries) => draftEntries.models.get(key) === modelId)) {
         preserved.push({ type: 'model', id: modelId });
+      }
+    }
+    for (const [key, datasetIds] of currentEntries.datasets) {
+      for (const datasetId of datasetIds) {
+        if (!baselineDatasetIds.has(datasetId)) continue;
+        if (
+          draftGroups.some((draftEntries) => draftEntries.datasets.get(key)?.includes(datasetId))
+        ) {
+          preserved.push({ type: 'dataset', id: datasetId });
+        }
       }
     }
   }
@@ -733,15 +851,15 @@ const resolveBaselineFromDraft = async ({
     chatConfig: draft.chatConfig,
     resourceRefs: draft.resourceRefs
   });
-  const selectedToolModels = await extractSelectedToolModelResources({
+  const selectedToolResources = await extractSelectedToolResources({
     nodes: decodedNodes,
     teamId,
     modelHandle,
     onToolDetailError: 'ignore'
   });
   const resources =
-    selectedToolModels.length > 0
-      ? mergeAppResources([...storedResources, ...selectedToolModels])
+    selectedToolResources.length > 0
+      ? mergeAppResources([...storedResources, ...selectedToolResources])
       : storedResources;
   if (resources.length === 0) return [];
 
@@ -813,7 +931,7 @@ export const resolveAppResourcesByPermission = async ({
   appId: string;
   extracted: AppResource[];
   /** 提取阶段暂无法读取工具详情的 Agent 工具候选，仅用于草稿降级时保留可确认未变的已验证基线绑定。 */
-  unresolvedToolCandidates?: UnresolvedToolModelCandidate[];
+  unresolvedToolCandidates?: UnresolvedToolResourceCandidate[];
   tmbId: string;
   teamId?: string;
   isRoot?: boolean;
@@ -836,10 +954,10 @@ export const resolveAppResourcesByPermission = async ({
     isRoot,
     modelHandle
   });
-  // 工具详情暂不可用时，仅保守继承与上一版草稿完全未变且已验证的模型绑定，避免降级草稿覆盖丢失基线。
-  const preservedUnresolvedModels =
+  // 工具详情暂不可用时，仅保守继承与上一版草稿完全未变且已验证的模型与知识库绑定，避免降级草稿覆盖丢失基线。
+  const preservedUnresolvedResources =
     !blockOnUnauthorized && unresolvedToolCandidates?.length && resolvedDraft
-      ? await resolvePreservedUnresolvedToolModelResources({
+      ? await resolvePreservedUnresolvedToolResources({
           unresolvedToolCandidates,
           draftNodes: decodeToolSetNodesFromStorage(resolvedDraft.nodes),
           baseline,
@@ -848,15 +966,15 @@ export const resolveAppResourcesByPermission = async ({
         })
       : [];
   const effectiveExtracted =
-    preservedUnresolvedModels.length > 0
-      ? mergeAppResources([...extracted, ...preservedUnresolvedModels])
+    preservedUnresolvedResources.length > 0
+      ? mergeAppResources([...extracted, ...preservedUnresolvedResources])
       : extracted;
   const { kept, added } = splitExtractedAppResources({ extracted: effectiveExtracted, baseline });
   // 快照只继承资源 ACL，不继承跨团队权限；旧快照也必须核对归属。
   const outOfTeam = kept.length
     ? await getAppResourcesOutsideTeam({
         resources: kept,
-        teamId: teamId ?? (await getTmbInfoByTmbId({ tmbId })).teamId,
+        teamId: teamId ?? (await getTmbInfoByTmbId({ tmbId, allowPendingLeave: true })).teamId,
         modelHandle,
         session
       })
@@ -986,7 +1104,8 @@ export const prepareAppWorkflowResources = async ({
     chatConfig,
     teamId,
     modelHandle,
-    onToolDetailError: 'throw'
+    onToolDetailError: 'throw',
+    normalizeToolModelConfig: true
   });
   return resolveAppResourcesByPermission({
     appId,

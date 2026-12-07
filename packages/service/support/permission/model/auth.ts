@@ -23,7 +23,7 @@ import { getMemberModelsCache, setMemberModelsCache } from './cache';
  * | `config` | 仅 root                                              | 归属成员且具备 `hasModelCreatePer`     |
  * | `grant`  | root / 团队管理员                                    | 仅归属成员                             |
  *
- * root 与团队管理员不能使用或管理其他成员的团队模型，这是有意设计。
+ * root 与团队管理员不能使用或管理其他成员的团队模型，这是有意设计（仅团队 owner/root 在批量模型引用替换成功后允许一并停用源模型）。
  */
 export type ModelAuthAction =
   /** 使用：在应用、知识库、辅助生成等业务中选择或调用模型。 */
@@ -57,7 +57,8 @@ export type ModelActor = MemberModelActor | OutLinkModelActor;
 const getMemberAbility = async (actor: MemberModelActor) => {
   if (actor.isRoot) return { hasManagePer: true, hasModelCreatePer: true };
   const { hasManagePer, hasModelCreatePer } =
-    actor.teamPermission ?? (await getTmbInfoByTmbId({ tmbId: actor.tmbId })).permission;
+    actor.teamPermission ??
+    (await getTmbInfoByTmbId({ tmbId: actor.tmbId, allowPendingLeave: true })).permission;
   return { hasManagePer, hasModelCreatePer };
 };
 

@@ -14,6 +14,7 @@ import { getRootUser, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppLogKeysRepoToken } from '@fastgpt/dal/db/repos/appLogKeys/repo';
+import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { AppLogKeysEnum } from '@fastgpt/global/core/app/logs/constants';
 import updateLogKeys from '@/pages/api/core/app/logs/updateLogKeys';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
@@ -23,9 +24,9 @@ import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
-import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
-import { MongoChatInputGuide } from '@fastgpt/service/core/chat/inputGuide/schema';
+import { countOpenApiDocs } from '@test/utils/openApiFixture';
+import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
 import { MongoChatFavouriteApp } from '@fastgpt/service/core/chat/favouriteApp/schema';
 import { MongoChatSetting } from '@fastgpt/service/core/chat/setting/schema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
@@ -33,7 +34,7 @@ import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant
 import { appLogKeysService } from '@fastgpt/service/core/app/logs/logKeysService';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { MongoSystemTool } from '@fastgpt/service/core/plugin/tool/systemToolSchema';
-import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from '@fastgpt/service/core/app/record/service';
 
 // Mock dependencies for queue functionality
@@ -73,7 +74,7 @@ vi.mock('@fastgpt/dal/redis/bullmq', () => {
 // Mock S3 and image removal functions
 vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
   getS3ChatSource: () => ({
-    deleteChatFilesByPrefix: vi.fn().mockResolvedValue(undefined)
+    scheduleChatFilesDeletionByPrefix: vi.fn().mockResolvedValue([])
   })
 }));
 
@@ -203,22 +204,25 @@ describe('App Delete API Integration', () => {
     expect(settingBefore?.quickAppIds).toContain(String(testApp._id));
 
     // Add to MCP key apps
-    const mcpKey = await MongoMcpKey.create({
-      name: 'Test MCP Key',
-      teamId: rootUser.teamId,
-      tmbId: rootUser.tmbId,
-      apps: [
-        {
-          appId: testApp._id,
-          appName: 'Test App',
-          toolName: 'testTool',
-          description: 'Test Tool'
-        }
-      ]
+    const mcpKeyRepo = injectRepo(McpKeyRepoToken);
+    const mcpKey = await mcpKeyRepo.create({
+      data: {
+        name: 'Test MCP Key',
+        teamId: rootUser.teamId,
+        tmbId: rootUser.tmbId,
+        apps: [
+          {
+            appId: String(testApp._id),
+            appName: 'Test App',
+            toolName: 'testTool',
+            description: 'Test Tool'
+          }
+        ]
+      }
     });
-    expect(
-      await MongoMcpKey.countDocuments({ teamId: rootUser.teamId, 'apps.appId': testApp._id })
-    ).toBe(1);
+    expect((await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps.map((a) => a.appId)).toContain(
+      String(testApp._id)
+    );
 
     // Record app usage so delete API verifies app_records cleanup end-to-end
     await appRecordService.recordUsage({
@@ -259,9 +263,9 @@ describe('App Delete API Integration', () => {
     ).toBe(0);
     const settingAfter = await MongoChatSetting.findOne({ teamId: rootUser.teamId });
     expect(settingAfter?.quickAppIds).not.toContain(String(testApp._id));
-    expect(
-      await MongoMcpKey.countDocuments({ teamId: rootUser.teamId, 'apps.appId': testApp._id })
-    ).toBe(0);
+    expect((await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps.map((a) => a.appId)).not.toContain(
+      String(testApp._id)
+    );
 
     // Verify queue job was added
     expect(mockQueue.add).toHaveBeenCalledWith(
@@ -278,7 +282,7 @@ describe('App Delete API Integration', () => {
 
     // Cleanup
     await MongoApp.deleteOne({ _id: testApp._id });
-    await MongoMcpKey.deleteOne({ _id: mcpKey._id });
+    await mcpKeyRepo.deleteById({ id: mcpKey._id });
   });
 
   it('should handle folder deletion correctly', async () => {
@@ -724,13 +728,15 @@ describe('App Delete Data Cleanup Verification', () => {
     });
 
     // 5. 创建 OpenAPI 配置
-    await MongoOpenApi.create({
-      type: ApiKeyTypeEnum.app,
-      appId: appId,
-      teamId: teamId,
-      tmbId: rootUser.tmbId,
-      apiKey: `test_api_${timestamp}`,
-      limit: 1000
+    await injectRepo(OpenApiRepoToken).create({
+      data: {
+        type: ApiKeyTypeEnum.app,
+        appId: String(appId),
+        teamId: String(teamId),
+        tmbId: String(rootUser.tmbId),
+        apiKey: `test_api_${timestamp}`,
+        limit: { maxUsagePoints: 1000 }
+      }
     });
 
     // 6. 创建应用版本
@@ -744,11 +750,9 @@ describe('App Delete Data Cleanup Verification', () => {
     });
 
     // 7. 创建聊天输入引导
-    await MongoChatInputGuide.create({
-      appId: appId,
-      text: 'Test input guide',
-      userKey: 'test_user',
-      createTime: timestamp
+    await chatInputGuideService.createMany({
+      appId: String(appId),
+      textList: ['Test input guide']
     });
 
     // 8. 创建精选应用记录
@@ -793,9 +797,9 @@ describe('App Delete Data Cleanup Verification', () => {
     expect(await MongoChatItem.countDocuments({ appId })).toBeGreaterThan(0);
     expect(await MongoChatItemResponse.countDocuments({ appId })).toBeGreaterThan(0);
     expect(await MongoOutLink.countDocuments({ appId })).toBeGreaterThan(0);
-    expect(await MongoOpenApi.countDocuments({ appId })).toBeGreaterThan(0);
+    expect(await countOpenApiDocs({ appId })).toBeGreaterThan(0);
     expect(await MongoAppVersion.countDocuments({ appId })).toBeGreaterThan(0);
-    expect(await MongoChatInputGuide.countDocuments({ appId })).toBeGreaterThan(0);
+    expect(await chatInputGuideService.countTotal({ appId: String(appId) })).toBeGreaterThan(0);
     expect(await MongoChatFavouriteApp.countDocuments({ teamId, appId })).toBeGreaterThan(0);
 
     const chatSettings = await MongoChatSetting.findOne({ teamId });
@@ -826,9 +830,9 @@ describe('App Delete Data Cleanup Verification', () => {
 
     // 验证应用配置数据被删除
     expect(await MongoOutLink.countDocuments({ appId })).toBe(0);
-    expect(await MongoOpenApi.countDocuments({ appId })).toBe(0);
+    expect(await countOpenApiDocs({ appId })).toBe(0);
     expect(await MongoAppVersion.countDocuments({ appId })).toBe(0);
-    expect(await MongoChatInputGuide.countDocuments({ appId })).toBe(0);
+    expect(await chatInputGuideService.countTotal({ appId: String(appId) })).toBe(0);
 
     // 验证用户相关数据被删除
     expect(await MongoChatFavouriteApp.countDocuments({ teamId, appId })).toBe(0);
@@ -862,9 +866,16 @@ describe('App Delete Data Cleanup Verification', () => {
       await MongoChatItem.deleteMany({ appId }, { session });
       await MongoChatItemResponse.deleteMany({ appId }, { session });
       await MongoOutLink.deleteMany({ appId }, { session });
-      await MongoOpenApi.deleteMany({ appId }, { session });
+      await injectRepo(OpenApiRepoToken).deleteAppKeysByApps({
+        teamId: String(teamId),
+        appIds: [String(appId)],
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
       await MongoAppVersion.deleteMany({ appId }, { session });
-      await MongoChatInputGuide.deleteMany({ appId }, { session });
+      await chatInputGuideService.deleteByAppId({
+        appId: String(appId),
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
       await MongoChatFavouriteApp.deleteMany({ teamId, appId }, { session });
       await MongoResourcePermission.deleteMany(
         {

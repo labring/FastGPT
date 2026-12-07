@@ -1,5 +1,4 @@
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
-import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -19,10 +18,6 @@ import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
-import {
-  MongoDatasetSynonym,
-  MongoDatasetSynonymMapping
-} from '@fastgpt/service/core/dataset/synonym/schema';
 import { MongoSandboxInstance } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
@@ -68,8 +63,12 @@ const legacyDefinition = {
 
 describe('runtime configuration scope indexes', () => {
   it('uses the domain unique index for the Pro ENV scope alongside business domains', async () => {
+    const systemInstanceConfigCollection = coreMongoCollections.find(
+      (item) => item.name === 'system_instance_configs'
+    );
+    expect(systemInstanceConfigCollection).toBeDefined();
     const model = createModel({
-      schema: MongoSystemInstanceConfig.schema,
+      schema: systemInstanceConfigCollection!.schema,
       prefix: 'InstanceScopeIndexes'
     });
     await model.createIndexes();
@@ -81,7 +80,7 @@ describe('runtime configuration scope indexes', () => {
       code: 11000
     });
     expect(await model.countDocuments()).toBe(2);
-    expect(getSchemaDeprecatedMongoIndexes(MongoSystemInstanceConfig.schema)).toEqual([]);
+    expect(getSchemaDeprecatedMongoIndexes(systemInstanceConfigCollection!.schema)).toEqual([]);
   });
   it('removes only the deprecated legacy scope index via explicit cleanup and retains migration source records', async () => {
     const model = createModel({ schema: MongoSystemConfigs.schema, prefix: 'RuntimeScopeIndexes' });
@@ -115,20 +114,27 @@ describe('runtime configuration scope indexes', () => {
 
 describe('dataset synonym index declarations', () => {
   it('declares strict version uniqueness without legacy compatibility metadata', () => {
-    const indexes = MongoDatasetSynonymMapping.schema.indexes();
+    const synonymCollection = coreMongoCollections.find((item) => item.name === 'dataset_synonyms');
+    const mappingCollection = coreMongoCollections.find(
+      (item) => item.name === 'dataset_synonym_mappings'
+    );
+    expect(synonymCollection).toBeDefined();
+    expect(mappingCollection).toBeDefined();
+
+    const indexes = mappingCollection!.indexes;
     const normalizedTermIndex = indexes.find(
-      ([key]) => 'normalizedStandardizedTerm' in key && 'fileVersion' in key
+      (idx) => 'normalizedStandardizedTerm' in idx.key && 'fileVersion' in idx.key
     );
     const logicalIdIndex = indexes.find(
-      ([key]) => 'logicalMappingId' in key && 'fileVersion' in key
+      (idx) => 'logicalMappingId' in idx.key && 'fileVersion' in idx.key
     );
 
-    expect(normalizedTermIndex?.[1]).toMatchObject({ unique: true });
-    expect(normalizedTermIndex?.[1].partialFilterExpression).toBeUndefined();
-    expect(logicalIdIndex?.[1]).toMatchObject({ unique: true });
-    expect(logicalIdIndex?.[1].partialFilterExpression).toBeUndefined();
-    expect(getSchemaDeprecatedMongoIndexes(MongoDatasetSynonym.schema)).toEqual([]);
-    expect(getSchemaDeprecatedMongoIndexes(MongoDatasetSynonymMapping.schema)).toEqual([]);
+    expect(normalizedTermIndex?.options).toMatchObject({ unique: true });
+    expect(normalizedTermIndex?.options?.partialFilterExpression).toBeUndefined();
+    expect(logicalIdIndex?.options).toMatchObject({ unique: true });
+    expect(logicalIdIndex?.options?.partialFilterExpression).toBeUndefined();
+    expect(getSchemaDeprecatedMongoIndexes(synonymCollection!.schema)).toEqual([]);
+    expect(getSchemaDeprecatedMongoIndexes(mappingCollection!.schema)).toEqual([]);
   });
 });
 

@@ -66,7 +66,7 @@ describe('formatReadableReferencedApps', () => {
           type: AppTypeEnum.workflow,
           updateTime: new Date()
         }
-      ] as never
+      ]
     });
 
     expect(result).toEqual({

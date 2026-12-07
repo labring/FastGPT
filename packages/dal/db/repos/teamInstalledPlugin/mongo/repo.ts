@@ -160,7 +160,7 @@ export class MongoTeamInstalledPluginRepository
     data: UpsertTeamInstalledPluginWriteInput;
     tx?: DbSession;
   }): Promise<TeamInstalledPluginDomainDTO> {
-    this.txOpts(tx);
+    const txOpts = this.txOpts(tx);
     const parsed = UpsertTeamInstalledPluginWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const now = parsed.now ?? new Date();
@@ -213,7 +213,7 @@ export class MongoTeamInstalledPluginRepository
       },
       insertId: id,
       projection: TEAM_INSTALLED_PLUGIN_PROJECTION,
-      tx
+      txOpts
     });
   }
 

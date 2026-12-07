@@ -65,6 +65,10 @@ const nextConfig: NextConfig = {
         headers: securityHeaders
       },
       {
+        source: '/error/link',
+        headers: noIndexHeaders
+      },
+      {
         source: '/apidoc/:path*',
         headers: noIndexHeaders
       },

@@ -99,7 +99,7 @@ export const WorkflowToolResponseBox = React.memo(function WorkflowToolResponseB
             />
 
             <Box ml={1.5} lineHeight={'1.25rem'} alignItems={'center'}>
-              {t(activeModule.moduleName as any, activeModule.moduleNameArgs)}
+              {t(activeModule.moduleName, activeModule.moduleNameArgs)}
             </Box>
           </Flex>
 

@@ -39,15 +39,18 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetSynonym } from '@fastgpt/service/core/dataset/synonym/schema';
+import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { DatasetSynonymSchemaVersion } from '@fastgpt/global/core/dataset/synonym';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
+import { authDatasetData } from '@fastgpt/service/support/permission/dataset/auth';
 import type {
   DatasetDataIndexItemType,
   DatasetDataItemType
 } from '@fastgpt/global/core/dataset/type';
 import { getRootUser } from '@test/datas/users';
+import { createNextHttpContext } from '#fastgpt/app/test/api/httpFixture';
 import { mockGetVectors, createMockVectorsResponse } from '@test/mocks/core/ai/embedding';
 import { mockVectorDelete, mockVectorInsert, resetVectorMocks } from '@test/mocks/common/vector';
 import { serviceEnv } from '@fastgpt/service/env';
@@ -1125,12 +1128,14 @@ describe('DatasetDataIndexOperation', () => {
 
     it('should preserve concurrent edits and clean the new manual index vector', async () => {
       const { root, dataset, data, dataItem } = await createData();
-      await MongoDatasetSynonym.create({
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        version: 1,
-        enabled: true,
-        schemaVersion: DatasetSynonymSchemaVersion
+      await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(root.teamId),
+          datasetId: String(dataset._id),
+          version: 1,
+          enabled: true,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
       });
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
         await MongoDatasetData.updateOne(
@@ -1162,15 +1167,25 @@ describe('DatasetDataIndexOperation', () => {
 
     it('should clean the new manual index vector when the synonym matcher changes', async () => {
       const { root, dataset, data, dataItem } = await createData();
-      const synonym = await MongoDatasetSynonym.create({
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        version: 1,
-        enabled: true,
-        schemaVersion: DatasetSynonymSchemaVersion
+      const synonym = await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(root.teamId),
+          datasetId: String(dataset._id),
+          version: 1,
+          enabled: true,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
       });
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
-        await MongoDatasetSynonym.updateOne({ _id: synonym._id }, { $set: { version: 2 } });
+        await datasetSynonymService.activateVersion({
+          data: {
+            id: synonym._id,
+            teamId: String(root.teamId),
+            datasetId: String(dataset._id),
+            expectedVersion: 1,
+            version: 2
+          }
+        });
         return createMockVectorsResponse(inputs.map((input) => input.input));
       });
 
@@ -1394,6 +1409,60 @@ describe('DatasetDataIndexOperation', () => {
 
         const updatedData = await MongoDatasetData.findById(data._id).lean();
         expect(updatedData?.indexes).toEqual([]);
+      }
+    });
+
+    it('passes string teamId from authDatasetData into vector insert and delete when synonym is disabled', async () => {
+      const previousSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
+      Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: false });
+
+      try {
+        const { root, data } = await createData();
+        const { datasetData } = await authDatasetData({
+          req: Object.assign(
+            createNextHttpContext({ url: '/api/core/dataset/data/index/create' }).req,
+            { auth: root }
+          ),
+          authToken: true,
+          dataId: String(data._id),
+          per: WritePermissionVal,
+          assertWritable: true
+        });
+        const expectedTeamId = String(root.teamId);
+
+        expect(datasetData.teamId).toBe(expectedTeamId);
+
+        mockVectorInsert.mockResolvedValueOnce({ insertIds: ['manual_created_id'] });
+        const created = await createDatasetDataIndex({
+          data: datasetData,
+          type: DatasetDataIndexTypeEnum.custom,
+          text: 'manual index from auth',
+          model: embeddingModel
+        });
+
+        expect(mockVectorInsert).toHaveBeenCalledWith(
+          expect.objectContaining({
+            teamId: expectedTeamId,
+            datasetId: String(data.datasetId),
+            collectionId: String(data.collectionId)
+          })
+        );
+
+        mockVectorInsert.mockResolvedValueOnce({ insertIds: ['manual_updated_id'] });
+        await updateDatasetDataIndex({
+          data: { ...datasetData, indexes: [created.index, ...datasetData.indexes] },
+          indexDataId: created.index.dataId,
+          type: DatasetDataIndexTypeEnum.custom,
+          text: 'manual index updated',
+          model: embeddingModel
+        });
+
+        expect(mockVectorDelete).toHaveBeenCalledWith({
+          teamId: expectedTeamId,
+          idList: ['manual_created_id']
+        });
+      } finally {
+        Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: previousSynonymEnabled });
       }
     });
   });

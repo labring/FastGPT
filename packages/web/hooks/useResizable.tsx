@@ -1,10 +1,10 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 
-interface UseResizableOptions {
+type UseResizableOptions = {
   initialWidth?: number;
   minWidth?: number;
   maxWidth?: number;
-}
+};
 
 export const useResizable = (options: UseResizableOptions = {}) => {
   const { initialWidth = 300, minWidth = 200, maxWidth = 400 } = options;

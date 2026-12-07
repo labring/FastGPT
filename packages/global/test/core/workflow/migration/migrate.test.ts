@@ -293,3 +293,125 @@ describe('Agent tool input migration', () => {
     ]);
   });
 });
+
+describe('legacy system tool canEdit migration', () => {
+  it('strips leaked canEdit from fixed-version system/commercial tool nodes while preserving personal plugin and source inputs', () => {
+    const workflow = migrateWorkflowToCurrent({
+      nodes: [
+        {
+          nodeId: 'system-workflow-tool',
+          name: 'System Workflow Tool',
+          flowNodeType: FlowNodeTypeEnum.pluginModule,
+          pluginId: 'systemTool-markdown-converter',
+          version: 'v1.0.0',
+          inputs: [
+            {
+              key: 'markdown',
+              label: 'Markdown',
+              valueType: WorkflowIOValueTypeEnum.string,
+              required: true,
+              canEdit: true,
+              renderTypeList: [FlowNodeInputTypeEnum.input, FlowNodeInputTypeEnum.reference],
+              selectedType: FlowNodeInputTypeEnum.reference,
+              value: ['start', 'userChatInput']
+            }
+          ],
+          outputs: []
+        },
+        {
+          nodeId: 'commercial-tool',
+          name: 'Commercial Tool',
+          flowNodeType: FlowNodeTypeEnum.tool,
+          pluginId: 'commercial-doc-tool',
+          version: 'v2.0.0',
+          inputs: [
+            {
+              key: 'format',
+              label: 'Format',
+              valueType: WorkflowIOValueTypeEnum.string,
+              required: true,
+              canEdit: true,
+              renderTypeList: [FlowNodeInputTypeEnum.select, FlowNodeInputTypeEnum.reference],
+              selectedType: FlowNodeInputTypeEnum.select,
+              value: 'pdf'
+            }
+          ],
+          outputs: []
+        },
+        {
+          nodeId: 'personal-dynamic-plugin',
+          name: 'Personal Dynamic Plugin',
+          flowNodeType: FlowNodeTypeEnum.pluginModule,
+          pluginId: '507f1f77bcf86cd799439011',
+          version: 'v1.0.0',
+          inputs: [
+            {
+              key: NodeInputKeyEnum.addInputParam,
+              label: 'Dynamic Inputs',
+              valueType: WorkflowIOValueTypeEnum.object,
+              renderTypeList: [FlowNodeInputTypeEnum.addInputParam],
+              canEdit: false
+            },
+            {
+              key: 'extraVar',
+              label: 'extraVar',
+              valueType: WorkflowIOValueTypeEnum.string,
+              renderTypeList: [FlowNodeInputTypeEnum.reference],
+              selectedType: FlowNodeInputTypeEnum.reference,
+              canEdit: true,
+              value: ['start', 'userChatInput']
+            }
+          ],
+          outputs: []
+        },
+        {
+          nodeId: 'source-plugin-input',
+          name: 'Plugin Start',
+          flowNodeType: FlowNodeTypeEnum.pluginInput,
+          inputs: [
+            {
+              key: 'markdown',
+              label: 'Markdown',
+              valueType: WorkflowIOValueTypeEnum.string,
+              required: true,
+              canEdit: true,
+              renderTypeList: [FlowNodeInputTypeEnum.input, FlowNodeInputTypeEnum.reference],
+              selectedType: FlowNodeInputTypeEnum.input
+            }
+          ],
+          outputs: []
+        }
+      ],
+      edges: []
+    });
+
+    const [systemNode, commercialNode, personalNode, sourcePluginInputNode] = workflow.nodes;
+
+    expect(systemNode.version).toBe('v1.0.0');
+    expect(systemNode.inputs[0]).toMatchObject({
+      key: 'markdown',
+      required: true,
+      selectedType: FlowNodeInputTypeEnum.reference,
+      value: ['start', 'userChatInput']
+    });
+    expect(systemNode.inputs[0]).not.toHaveProperty('canEdit');
+
+    expect(commercialNode.version).toBe('v2.0.0');
+    expect(commercialNode.inputs[0]).toMatchObject({
+      key: 'format',
+      required: true,
+      selectedType: FlowNodeInputTypeEnum.select,
+      value: 'pdf'
+    });
+    expect(commercialNode.inputs[0]).not.toHaveProperty('canEdit');
+
+    expect(personalNode.inputs[1]).toMatchObject({
+      key: 'extraVar',
+      canEdit: true
+    });
+    expect(sourcePluginInputNode.inputs[0]).toMatchObject({
+      key: 'markdown',
+      canEdit: true
+    });
+  });
+});

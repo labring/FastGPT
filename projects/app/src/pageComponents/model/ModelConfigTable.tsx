@@ -32,7 +32,6 @@ import {
 } from '@/web/core/ai/model/api';
 import type { ModelConfigListItem } from '@fastgpt/global/openapi/core/ai/model/api';
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
-import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import ModelScopeCell from '@/components/core/ai/ModelScopeCell';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
@@ -332,12 +331,9 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
       clearSelection();
       toast({
         status: 'success',
-        title: t(
-          data.isActive
-            ? 'config_model:model.batch_status_enabled'
-            : 'config_model:model.batch_status_disabled',
-          { count: data.modelIds.length }
-        )
+        title: data.isActive
+          ? t('config_model:model.batch_status_enabled', { count: data.modelIds.length })
+          : t('config_model:model.batch_status_disabled', { count: data.modelIds.length })
       });
       void refreshModels().catch(() => {});
     }
@@ -1057,7 +1053,7 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
       )}
       {isOpenDefaultModel && (
         <DefaultModelModal
-          models={modelItems as unknown as AIModelDataType[]}
+          models={modelItems}
           defaultModelIds={
             modelConfigData && 'defaultModelIds' in modelConfigData
               ? modelConfigData.defaultModelIds
