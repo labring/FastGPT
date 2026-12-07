@@ -4,6 +4,7 @@ import {
   LEGACY_SANDBOX_ARCHIVE_PREFIX,
   SANDBOX_ARCHIVE_PREFIX
 } from '@fastgpt/service/common/s3/sources/sandbox';
+import { parseRestorableSandboxArchive } from '@fastgpt/service/core/ai/sandbox/application/archive';
 import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/legacy/mongo/v2Collection';
 import { getSandboxInstanceCollection } from '@test/utils/sandboxInstanceFixture';
@@ -1363,5 +1364,128 @@ describe('cleanupLegacySandboxResources', () => {
     for (const call of zipProgressCalls) {
       expect(call.total).toBe(2);
     }
+  });
+
+  it('shares archive restorability predicate with restore: allows legacy archive missing archivedAt when S3 exists, and preserves legacy resources when target archive is non-restorable', async () => {
+    const activeApp = await seedApp(false);
+    vi.stubEnv('AGENT_SANDBOX_SEALOS_BASEURL', 'https://devbox.internal.example.com');
+    vi.stubEnv('AGENT_SANDBOX_SEALOS_TOKEN', 'cleanup-secret');
+
+    // 1. 仅缺 archivedAt 但对象键/格式/代次/字节数齐全且 S3 存在：可恢复，允许清理旧 ZIP
+    const noTimestampRow = await insertV3SandboxRow({
+      provider: 'opensandbox',
+      sourceId: activeApp.appId,
+      teamId: activeApp.teamId,
+      status: SandboxInstanceStatusEnum.archived,
+      storage: {
+        archive: {
+          objectKey: buildSandboxArchiveObjectKey('no-ts-sb', 'gen1'),
+          generation: 'gen1',
+          format: 'tar.zst',
+          sizeBytes: 64
+        }
+      }
+    });
+    const noTsZstKey = buildSandboxArchiveObjectKey('no-ts-sb', 'gen1');
+    const noTsZipKey = `${LEGACY_SANDBOX_ARCHIVE_PREFIX}/${noTimestampRow.sandboxId}/package.zip`;
+    s3State.objects.set(noTsZstKey, Buffer.from('valid-zst'));
+    s3State.objects.set(noTsZipKey, Buffer.from('legacy-zip'));
+
+    const stateOk = createMigrationContext();
+    await expect(cleanupLegacySandboxResources(stateOk.context)).resolves.toEqual({
+      deletedDevboxes: 0,
+      deletedVolumes: 0,
+      deletedZips: 1
+    });
+    expect(s3State.objects.has(noTsZipKey)).toBe(false);
+    expect(
+      parseRestorableSandboxArchive({
+        objectKey: noTsZstKey,
+        generation: 'gen1',
+        format: 'tar.zst',
+        sizeBytes: 64
+      })
+    ).not.toBeNull();
+
+    // 2. 目标归档不可恢复（负数 sizeBytes / 非整数 sizeBytes / 空 objectKey）：必须拒绝并保留旧 ZIP、旧 Devbox 与旧 PVC
+    const invalidSizeV2 = await insertLegacySandboxRow({
+      provider: 'opensandbox',
+      sourceId: activeApp.appId,
+      teamId: activeApp.teamId,
+      status: SandboxInstanceStatusEnum.stopped,
+      storage: {
+        mountPath: '/workspace',
+        volumes: [
+          { name: 'workspace', claimName: 'pvc-legacy-keep-invalid', mountPath: '/workspace' }
+        ]
+      }
+    });
+    const badSizeZstKey = buildSandboxArchiveObjectKey(invalidSizeV2.sandboxId, 'gen1');
+    await insertV3SandboxRow({
+      _id: invalidSizeV2._id,
+      provider: 'opensandbox',
+      sandboxId: invalidSizeV2.sandboxId,
+      sourceType: invalidSizeV2.sourceType,
+      sourceId: invalidSizeV2.sourceId,
+      userId: invalidSizeV2.userId,
+      teamId: activeApp.teamId,
+      status: SandboxInstanceStatusEnum.archived,
+      storage: {
+        archive: {
+          objectKey: badSizeZstKey,
+          generation: 'gen1',
+          format: 'tar.zst',
+          sizeBytes: -10
+        }
+      }
+    });
+    const badSizeZipKey = `${LEGACY_SANDBOX_ARCHIVE_PREFIX}/${invalidSizeV2.sandboxId}/package.zip`;
+    s3State.objects.set(badSizeZstKey, Buffer.from('corrupt-meta-zst'));
+    s3State.objects.set(badSizeZipKey, Buffer.from('must-preserve-zip'));
+
+    const floatSizeRow = await insertV3SandboxRow({
+      provider: 'opensandbox',
+      sourceId: activeApp.appId,
+      teamId: activeApp.teamId,
+      status: SandboxInstanceStatusEnum.archived,
+      storage: {
+        archive: {
+          objectKey: buildSandboxArchiveObjectKey('float-size-sb', 'gen1'),
+          generation: 'gen1',
+          format: 'tar.zst',
+          sizeBytes: 12.5
+        }
+      }
+    });
+    const floatSizeZipKey = `${LEGACY_SANDBOX_ARCHIVE_PREFIX}/${floatSizeRow.sandboxId}/package.zip`;
+    s3State.objects.set(buildSandboxArchiveObjectKey('float-size-sb', 'gen1'), Buffer.from('zst'));
+    s3State.objects.set(floatSizeZipKey, Buffer.from('must-preserve-float-zip'));
+
+    const stateBlocked = createMigrationContext();
+    await expect(cleanupLegacySandboxResources(stateBlocked.context)).rejects.toThrow(
+      'failed safety verification'
+    );
+    expect(resourceMockState.deletedVolumes).toEqual([]);
+    expect(s3State.objects.has(badSizeZipKey)).toBe(true);
+    expect(s3State.objects.has(floatSizeZipKey)).toBe(true);
+    expect(stateBlocked.failures()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          stageKey: 'cleanupDevboxes',
+          data: expect.objectContaining({ sandboxId: invalidSizeV2.sandboxId }),
+          reason: { message: expect.stringContaining('lacks validated tar.zst archive metadata') }
+        }),
+        expect.objectContaining({
+          stageKey: 'cleanupLegacyZips',
+          data: { key: badSizeZipKey, sandboxId: invalidSizeV2.sandboxId },
+          reason: { message: expect.stringContaining('lacks validated tar.zst archive metadata') }
+        }),
+        expect.objectContaining({
+          stageKey: 'cleanupLegacyZips',
+          data: { key: floatSizeZipKey, sandboxId: floatSizeRow.sandboxId },
+          reason: { message: expect.stringContaining('lacks validated tar.zst archive metadata') }
+        })
+      ])
+    );
   });
 });

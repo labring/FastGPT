@@ -16,6 +16,7 @@ import {
   LEGACY_SANDBOX_ARCHIVE_PREFIX,
   SANDBOX_ARCHIVE_PREFIX
 } from '@fastgpt/service/common/s3/sources/sandbox';
+import { parseRestorableSandboxArchive } from '@fastgpt/service/core/ai/sandbox/application/archive';
 import { withSandboxLease } from '@fastgpt/service/core/ai/sandbox/application/lease';
 import { deleteOpenSandboxContainer } from '@fastgpt/service/core/ai/sandbox/application/resource';
 import {
@@ -226,14 +227,18 @@ export const cleanupLegacySandboxResources = async (context: SystemMigrationCont
       targetRow.status === SandboxInstanceStatusEnum.archived ||
       targetRow.status === SandboxInstanceStatusEnum.restoring
     ) {
-      if (!archive || archive.format !== 'tar.zst' || typeof archive.sizeBytes !== 'number') {
+      const restorableArchive = parseRestorableSandboxArchive(archive);
+      if (!restorableArchive) {
         throw new Error('Sandbox record lacks validated tar.zst archive metadata');
       }
-      if (!archive.objectKey || !archive.objectKey.startsWith(`${SANDBOX_ARCHIVE_PREFIX}/`)) {
+      if (!restorableArchive.objectKey.startsWith(`${SANDBOX_ARCHIVE_PREFIX}/`)) {
         throw new Error(`Sandbox archive objectKey must reside under ${SANDBOX_ARCHIVE_PREFIX}/`);
       }
-      if (archive.sizeBytes > 0 && !(await s3Source.isObjectExists(archive.objectKey))) {
-        return { missingObjectKey: archive.objectKey };
+      if (
+        restorableArchive.sizeBytes > 0 &&
+        !(await s3Source.isObjectExists(restorableArchive.objectKey))
+      ) {
+        return { missingObjectKey: restorableArchive.objectKey };
       }
     }
     return {};

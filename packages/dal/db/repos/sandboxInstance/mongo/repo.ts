@@ -22,6 +22,7 @@ import type {
 } from '@fastgpt/global/core/ai/sandbox/type';
 import { SANDBOX_WORKSPACE_VOLUME_NAME } from '@fastgpt/global/core/ai/sandbox/volume';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { DbTransactionConflictError, isDbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { applyKeysetCursor, buildEqOrInFilter, hasFieldPathOverlap } from '../../../mongo/query';
@@ -31,6 +32,7 @@ import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   CreateSandboxArchivedWriteSchema,
   CreateSandboxProvisioningWriteSchema,
+  extractSandboxVolumeClaimNamesFromDoc,
   SandboxArchiveCandidateCursorSchema,
   SandboxArchiveCandidateReadSchema,
   SandboxCheckpointPatchSchema,
@@ -55,6 +57,7 @@ import {
   type SandboxOrphanReconcileSnapshotDTO,
   type SandboxResourceRef,
   type SandboxSourceIdentity,
+  type SandboxStoragePatchSchema,
   type SandboxUnsetField,
   type UpdateRunningSandboxBySandboxIdInput
 } from '../repo.type';
@@ -65,7 +68,6 @@ const stableStatuses = new Set<SandboxInstanceStatusType>(sandboxStableStatusLis
 const DEFAULT_ARCHIVE_CANDIDATE_LIMIT = 50;
 const MAX_ARCHIVE_CANDIDATE_LIMIT = 500;
 const DEFAULT_OPS_PAGE_SIZE = 20;
-const MAX_OPS_PAGE_SIZE = 100;
 const DEFAULT_TOP_TEAMS_LIMIT = 10;
 const MAX_TOP_TEAMS_LIMIT = 100;
 
@@ -204,13 +206,48 @@ const assertOperationMatchesStatus = (
   }
 };
 
-/** 校验并剥离检查点补丁中的 `undefined` 键，防止 `$set` 将未传字段覆写为 `null` 或误触发路径冲突。 */
+const stripCheckpointStorage = (
+  storage: z.output<typeof SandboxStoragePatchSchema>
+): Record<string, unknown> => ({
+  ...(storage.volumes !== undefined
+    ? {
+        volumes: storage.volumes.map((volume) => ({
+          name: volume.name,
+          ...(volume.claimName !== undefined ? { claimName: volume.claimName } : {}),
+          ...(volume.mountPath !== undefined ? { mountPath: volume.mountPath } : {}),
+          ...(volume.subPath !== undefined ? { subPath: volume.subPath } : {})
+        }))
+      }
+    : {}),
+  ...(storage.mountPath !== undefined ? { mountPath: storage.mountPath } : {}),
+  ...(storage.archive !== undefined
+    ? {
+        archive: {
+          ...(storage.archive.objectKey !== undefined
+            ? { objectKey: storage.archive.objectKey }
+            : {}),
+          ...(storage.archive.generation !== undefined
+            ? { generation: storage.archive.generation }
+            : {}),
+          ...(storage.archive.format !== undefined ? { format: storage.archive.format } : {}),
+          ...(storage.archive.sizeBytes !== undefined
+            ? { sizeBytes: storage.archive.sizeBytes }
+            : {}),
+          ...(storage.archive.archivedAt !== undefined
+            ? { archivedAt: storage.archive.archivedAt }
+            : {})
+        }
+      }
+    : {})
+});
+
+/** 校验并剥离检查点补丁中的 `undefined` 键（含 `storage` 嵌套字段），防止 `$set` 将未传字段覆写为 `null` 或误触发路径冲突。 */
 const buildCheckpointSetDoc = (patch?: SandboxCheckpointPatch): Record<string, unknown> => {
   if (patch === undefined) return {};
   const parsed = SandboxCheckpointPatchSchema.parse(patch);
   const setDoc: Record<string, unknown> = {};
   if (parsed.storage !== undefined) {
-    setDoc.storage = parsed.storage;
+    setDoc.storage = stripCheckpointStorage(parsed.storage);
   }
   if (parsed.image !== undefined) {
     setDoc.image = parsed.image;
@@ -350,29 +387,6 @@ const buildSandboxImageMatchExpr = (
         }
   )
 });
-
-const extractVolumeClaimNamesFromRawDoc = (
-  doc: unknown,
-  targetSet: ReadonlySet<string>,
-  matched: Set<string>
-): void => {
-  if (typeof doc !== 'object' || doc === null || !('storage' in doc)) return;
-  const storage = doc.storage;
-  if (typeof storage !== 'object' || storage === null || !('volumes' in storage)) return;
-  const volumes = storage.volumes;
-  if (!Array.isArray(volumes)) return;
-  for (const volume of volumes) {
-    if (
-      typeof volume === 'object' &&
-      volume !== null &&
-      'claimName' in volume &&
-      typeof volume.claimName === 'string' &&
-      targetSet.has(volume.claimName)
-    ) {
-      matched.add(volume.claimName);
-    }
-  }
-};
 
 export class MongoSandboxInstanceRepository
   extends MongoRepositoryBase<SandboxInstanceMongoDoc, typeof SandboxInstanceReadSchema>
@@ -1284,7 +1298,11 @@ export class MongoSandboxInstanceRepository
         )
         .lean();
       for (const doc of docs) {
-        extractVolumeClaimNamesFromRawDoc(doc, targetSet, matched);
+        for (const claimName of extractSandboxVolumeClaimNamesFromDoc(doc)) {
+          if (targetSet.has(claimName)) {
+            matched.add(claimName);
+          }
+        }
       }
     }
 
@@ -1424,7 +1442,17 @@ export class MongoSandboxInstanceRepository
                       $size: {
                         $filter: {
                           input: {
-                            $cond: [{ $isArray: '$storage.volumes' }, '$storage.volumes', []]
+                            $cond: [
+                              { $isArray: '$storage.volumes' },
+                              '$storage.volumes',
+                              {
+                                $cond: [
+                                  { $eq: [{ $type: '$storage.volumes' }, 'object'] },
+                                  ['$storage.volumes'],
+                                  []
+                                ]
+                              }
+                            ]
                           },
                           as: 'vol',
                           cond: {
@@ -1591,7 +1619,7 @@ export class MongoSandboxInstanceRepository
       offset,
       limit: pageSize,
       defaultLimit: DEFAULT_OPS_PAGE_SIZE,
-      maxLimit: MAX_OPS_PAGE_SIZE,
+      maxLimit: PaginationPageSizeLimit,
       allowDiskUse: true,
       readOpts
     });

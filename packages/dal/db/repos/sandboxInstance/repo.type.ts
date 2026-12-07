@@ -45,8 +45,100 @@ const optionalTolerantPersistedDate = z.preprocess((value) => {
   return undefined;
 }, PersistedDateSchema.optional());
 
+const MAX_MIXED_TRAVERSAL_DEPTH = 8;
+
 const isPlainRecord = (value: unknown): value is object =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+  typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Date);
+
+const collectRecords = (value: unknown, out: object[], depth = 0): void => {
+  if (depth > MAX_MIXED_TRAVERSAL_DEPTH) return;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectRecords(item, out, depth + 1);
+    }
+    return;
+  }
+  if (isPlainRecord(value)) {
+    out.push(value);
+  }
+};
+
+const collectNonEmptyStrings = (value: unknown, out: string[], depth = 0): void => {
+  if (depth > MAX_MIXED_TRAVERSAL_DEPTH) return;
+  if (typeof value === 'string') {
+    if (value.length > 0) out.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectNonEmptyStrings(item, out, depth + 1);
+    }
+  }
+};
+
+const normalizeOrphanVolumeRecords = (value: unknown): object[] | undefined => {
+  const records: object[] = [];
+  collectRecords(value, records);
+  if (records.length === 0) {
+    return Array.isArray(value) ? [] : undefined;
+  }
+  const normalized: object[] = [];
+  for (const record of records) {
+    if ('claimName' in record && Array.isArray(record.claimName)) {
+      const names: string[] = [];
+      collectNonEmptyStrings(record.claimName, names);
+      if (names.length > 0) {
+        for (const claimName of names) {
+          normalized.push({ claimName });
+        }
+      } else {
+        normalized.push({ claimName: undefined });
+      }
+    } else {
+      normalized.push(record);
+    }
+  }
+  return normalized;
+};
+
+const collectOrphanVolumeRecordsFromStorage = (value: unknown): object[] => {
+  const storages: object[] = [];
+  collectRecords(value, storages);
+  const volumes: object[] = [];
+  for (const storage of storages) {
+    if ('volumes' in storage) {
+      const normalized = normalizeOrphanVolumeRecords(storage.volumes);
+      if (normalized) {
+        volumes.push(...normalized);
+      }
+    }
+  }
+  return volumes;
+};
+
+/**
+ * 从原始持久化文档的 `storage.volumes.claimName` 提取全部非空字符串卷名：
+ * 与 MongoDB 点路径查询语义完全对称（兼容标准数组、单对象 `storage.volumes`、数组 `claimName` 与嵌套数组），
+ * 供 v3 仓储与 v2 只读集合的权威 PVC 引用保护共用单一事实源，防止孤儿 GC 误删仍在库的持久卷。
+ */
+export const extractSandboxVolumeClaimNamesFromDoc = (doc: unknown): string[] => {
+  if (!isPlainRecord(doc) || !('storage' in doc)) return [];
+  const storages: object[] = [];
+  collectRecords(doc.storage, storages);
+  const volumes: object[] = [];
+  for (const storage of storages) {
+    if ('volumes' in storage) {
+      collectRecords(storage.volumes, volumes);
+    }
+  }
+  const claimNames: string[] = [];
+  for (const volume of volumes) {
+    if ('claimName' in volume) {
+      collectNonEmptyStrings(volume.claimName, claimNames);
+    }
+  }
+  return claimNames;
+};
 
 const isReadableSandboxVolume = (value: unknown): value is object =>
   isPlainRecord(value) && 'name' in value && typeof value.name === 'string';
@@ -69,7 +161,7 @@ export type SandboxVolumeReadDTO = z.infer<typeof SandboxVolumeReadSchema>;
 
 /**
  * 沙盒冷归档元数据读契约（宽容历史 `Mixed` 脏字段，防止单条异常归档元数据阻断运维展示或生命周期回滚）。
- * 真正触发 `restore` 前由业务层以 `SandboxArchiveInfoWriteSchema` 做严格校验。
+ * 恢复入口与 4180 旧资源清理在应用层共用 `parseRestorableSandboxArchive` 按恢复必需字段校验。
  */
 export const SandboxArchiveInfoReadSchema = z.object({
   objectKey: optionalTolerantString,
@@ -80,7 +172,7 @@ export const SandboxArchiveInfoReadSchema = z.object({
 });
 export type SandboxArchiveInfoReadDTO = z.infer<typeof SandboxArchiveInfoReadSchema>;
 
-/** 沙盒冷归档元数据严格写契约（供归档上传、4180 迁移与恢复前入口校验统一复用）。 */
+/** 沙盒冷归档元数据严格写契约（供新增归档上传与 4180 迁移写入复用，要求完整元数据）。 */
 export const SandboxArchiveInfoWriteSchema = z.object({
   objectKey: z.string().min(1),
   generation: z.string().min(1),
@@ -90,12 +182,14 @@ export const SandboxArchiveInfoWriteSchema = z.object({
 });
 export type SandboxArchiveInfoType = z.infer<typeof SandboxArchiveInfoWriteSchema>;
 
-/** 沙盒存储元数据读契约（宽容 `Mixed` 结构内的非数组 `volumes`、空值或异类子字段，与运维聚合保持对称）。 */
+/** 沙盒存储元数据读契约（宽容 `Mixed` 结构内的单对象或数组 `volumes`、空值或异类子字段，与运维聚合保持对称）。 */
 export const SandboxStorageReadSchema = z.object({
-  volumes: z.preprocess(
-    (value) => (Array.isArray(value) ? value.filter(isReadableSandboxVolume) : undefined),
-    z.array(SandboxVolumeReadSchema).optional()
-  ),
+  volumes: z.preprocess((value) => {
+    if (Array.isArray(value)) {
+      return value.filter(isReadableSandboxVolume);
+    }
+    return isReadableSandboxVolume(value) ? [value] : undefined;
+  }, z.array(SandboxVolumeReadSchema).optional()),
   mountPath: optionalTolerantString,
   archive: z.preprocess(
     (value) => (isPlainRecord(value) ? value : undefined),
@@ -267,7 +361,7 @@ const SandboxOrphanOperationReadSchema = z.object({
 
 const SandboxOrphanStorageReadSchema = z.object({
   volumes: z.preprocess(
-    (value) => (Array.isArray(value) ? value.filter(isPlainRecord) : undefined),
+    normalizeOrphanVolumeRecords,
     z.array(SandboxOrphanVolumeReadSchema).optional()
   )
 });
@@ -275,7 +369,8 @@ const SandboxOrphanStorageReadSchema = z.object({
 /**
  * 孤儿容器与持久卷反向对账窄读模型（fail-safe）：
  * 仅投影对账所需字段（不含 `_id`），除 `sandboxId` 外所有字段均对 `null` 与异类脏值做无损宽容，
- * 确保任意持有有效 `sandboxId` 的在库记录永不因脏字段被跳过而导致误杀存活容器或活跃 PVC。
+ * 同时兼容单对象或数组形态的 `storage.volumes`（与 Mongo 点路径匹配对称），
+ * 确保任意持有有效 `sandboxId` 的在库记录永不因脏字段被跳过或丢卷引用而导致误杀存活容器或活跃 PVC。
  */
 export const SandboxOrphanReconcileSnapshotReadSchema = z.object({
   sandboxId: z.string().min(1),
@@ -285,10 +380,14 @@ export const SandboxOrphanReconcileSnapshotReadSchema = z.object({
     (value) => (isPlainRecord(value) ? value : undefined),
     SandboxOrphanOperationReadSchema.optional()
   ),
-  storage: z.preprocess(
-    (value) => (isPlainRecord(value) ? value : undefined),
-    SandboxOrphanStorageReadSchema.optional()
-  )
+  storage: z.preprocess((value) => {
+    if (isPlainRecord(value)) return value;
+    if (Array.isArray(value)) {
+      const volumes = collectOrphanVolumeRecordsFromStorage(value);
+      return volumes.length > 0 ? { volumes } : undefined;
+    }
+    return undefined;
+  }, SandboxOrphanStorageReadSchema.optional())
 });
 export type SandboxOrphanReconcileSnapshotDTO = z.infer<
   typeof SandboxOrphanReconcileSnapshotReadSchema

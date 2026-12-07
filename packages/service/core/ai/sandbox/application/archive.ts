@@ -10,12 +10,12 @@ import { randomUUID } from 'node:crypto';
 import { addHours, subDays } from 'date-fns';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
-import {
-  SandboxArchiveInfoWriteSchema,
-  type SandboxArchiveCandidateCursor,
-  type SandboxArchiveInfoType,
-  type SandboxInstanceDTO,
-  type SandboxStorageType
+import type {
+  SandboxArchiveCandidateCursor,
+  SandboxArchiveInfoReadDTO,
+  SandboxArchiveInfoType,
+  SandboxInstanceDTO,
+  SandboxStoragePatch
 } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import {
   LeaseCache,
@@ -190,6 +190,49 @@ export async function createAndUploadWorkspaceArchive(params: {
   return archiveInfo(sizeBytes);
 }
 
+export type RestorableSandboxArchiveInfo = {
+  objectKey: string;
+  format: 'tar.zst';
+  sizeBytes: number;
+  generation?: string;
+  archivedAt?: Date;
+};
+
+/**
+ * 校验已持久化归档元数据是否满足 `.tar.zst` 冷归档恢复所需字段（单一事实源，供恢复入口与 4180 旧资源清理共同复用）：
+ * - 仅要求恢复实际依赖的 `format === 'tar.zst'`、非负整数 `sizeBytes` 与非空 `objectKey`；
+ * - 兼容仅缺展示用 `archivedAt` 或日志用 `generation` 的历史存量归档，并在合法时原样保留两者以便检查点回写不丢字段；
+ * - 新增归档上传与 4180 迁移写入仍由 `SandboxArchiveInfoWriteSchema` 要求完整元数据。
+ */
+export function parseRestorableSandboxArchive(
+  archive?: SandboxArchiveInfoReadDTO | null
+): RestorableSandboxArchiveInfo | null {
+  if (!archive || archive.format !== 'tar.zst') return null;
+  if (
+    typeof archive.sizeBytes !== 'number' ||
+    !Number.isInteger(archive.sizeBytes) ||
+    archive.sizeBytes < 0
+  ) {
+    return null;
+  }
+  if (typeof archive.objectKey !== 'string' || archive.objectKey.length === 0) {
+    return null;
+  }
+  const validArchivedAt =
+    archive.archivedAt instanceof Date && !Number.isNaN(archive.archivedAt.getTime())
+      ? archive.archivedAt
+      : undefined;
+  return {
+    objectKey: archive.objectKey,
+    format: 'tar.zst',
+    sizeBytes: archive.sizeBytes,
+    ...(typeof archive.generation === 'string' && archive.generation.length > 0
+      ? { generation: archive.generation }
+      : {}),
+    ...(validArchivedAt !== undefined ? { archivedAt: validArchivedAt } : {})
+  };
+}
+
 /**
  * 把 S3 `.tar.zst` 归档流式解压到新建的空 `$HOME` PVC。
  *
@@ -199,7 +242,7 @@ export async function createAndUploadWorkspaceArchive(params: {
 async function restoreWorkspaceArchive(params: {
   sandbox: OpenSandboxClient;
   sandboxId: string;
-  archive: SandboxArchiveInfoType;
+  archive: RestorableSandboxArchiveInfo;
   assertValid: () => void;
   signal: AbortSignal;
 }) {
@@ -820,11 +863,10 @@ export async function restoreArchivedSandboxWithinLease(params: {
   createConfig?: SandboxCreateSpec;
 }) {
   const { resource, lease } = params;
-  const parsedArchive = SandboxArchiveInfoWriteSchema.safeParse(resource.storage?.archive);
-  if (!parsedArchive.success) {
+  const archive = parseRestorableSandboxArchive(resource.storage?.archive);
+  if (!archive) {
     throw new Error(`Sandbox ${resource.sandboxId} has no valid tar.zst archive metadata`);
   }
-  const archive = parsedArchive.data;
 
   const { image: runtimeImage } = getOpenSandboxRuntimeConfig({
     createConfig: params.createConfig
@@ -844,7 +886,7 @@ export async function restoreArchivedSandboxWithinLease(params: {
             run: async ({ resource: claimed }) => {
               const claimName = createSessionVolumeClaimName({ sandboxId: claimed.sandboxId });
               const volumeResult = buildVolumeConfig(claimName);
-              const nextStorage: SandboxStorageType = {
+              const nextStorage: SandboxStoragePatch = {
                 ...volumeResult.storage,
                 archive
               };

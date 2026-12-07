@@ -5,6 +5,7 @@
  * 以便降级回 4.17.x 时旧版实例库零改动直接恢复运行；仅当 `hasLegacyMongoSource()` 为真时由上层调用。
  */
 import {
+  extractSandboxVolumeClaimNamesFromDoc,
   SandboxOrphanReconcileSnapshotReadSchema,
   type SandboxOrphanReconcileSnapshotDTO
 } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
@@ -117,19 +118,9 @@ export async function queryLegacySandboxVolumeClaimNames(
       )
       .toArray();
     for (const row of rows) {
-      const storage = row.storage;
-      if (typeof storage !== 'object' || storage === null || !('volumes' in storage)) continue;
-      const volumes = (storage as { volumes?: unknown }).volumes;
-      if (!Array.isArray(volumes)) continue;
-      for (const volume of volumes) {
-        if (
-          typeof volume === 'object' &&
-          volume !== null &&
-          'claimName' in volume &&
-          typeof volume.claimName === 'string' &&
-          targetSet.has(volume.claimName)
-        ) {
-          matched.add(volume.claimName);
+      for (const claimName of extractSandboxVolumeClaimNamesFromDoc(row)) {
+        if (targetSet.has(claimName)) {
+          matched.add(claimName);
         }
       }
     }

@@ -18,6 +18,7 @@ import {
 } from '@fastgpt/global/core/ai/sandbox/constants';
 import { getSandboxImageStoredForms } from '@fastgpt/global/core/ai/sandbox/image';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { injectRepo } from '../../../../db/container';
 import { DbTransactionConflictError } from '../../../../db/errors';
 import { inspectMongoIndexes } from '../../../../db/mongo/indexSync';
@@ -638,6 +639,44 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       }
     });
 
+    // 脏记录 3（单对象 storage.volumes，无数组包裹）：与 Mongo 点路径匹配对称，v3 卷引用与对账快照均不得丢卷
+    const singleObjVol = nextIdentity('single-obj-vol');
+    const singleObjNamedVol = nextIdentity('single-obj-named-vol');
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...singleObjVol,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-sym',
+        status: SandboxInstanceStatusEnum.stopped,
+        storage: {
+          volumes: { claimName: 'claim-single-object-only' }
+        },
+        lastActiveAt: oldTime,
+        createdAt: oldTime
+      }
+    });
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...singleObjNamedVol,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-sym',
+        status: SandboxInstanceStatusEnum.stopped,
+        storage: {
+          volumes: {
+            name: 'workspace',
+            claimName: 'claim-single-object-named',
+            mountPath: '/home/sandbox'
+          }
+        },
+        lastActiveAt: oldTime,
+        createdAt: oldTime
+      }
+    });
+
     const inactive = await repo.findInactiveRunning({ inactiveBefore: now });
     expect(inactive.map((doc) => doc.sandboxId)).toEqual([runningNullOp.sandboxId]);
     expect(inactive[0]?.limit).toEqual({ cpuCount: undefined, memoryMiB: 2048 });
@@ -658,11 +697,16 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     expect(stale.map((doc) => doc.sandboxId)).toEqual([staleNullRetry.sandboxId]);
     expect(stale[0]?.operation?.retryAfter).toBeUndefined();
 
-    // 孤儿 GC 窄快照与卷引用检查必须保留脏记录，绝不误判为缺失导致误删活容器/PVC
+    // 孤儿 GC 窄快照与卷引用检查必须保留脏记录与单对象 volumes，绝不误判为缺失导致误删活容器/PVC
     const orphanSnaps = await repo.findOrphanReconcileSnapshotsBySandboxIds({
-      sandboxIds: [dirtyLive.sandboxId, dirtyNonString.sandboxId]
+      sandboxIds: [
+        dirtyLive.sandboxId,
+        dirtyNonString.sandboxId,
+        singleObjVol.sandboxId,
+        singleObjNamedVol.sandboxId
+      ]
     });
-    expect(orphanSnaps).toHaveLength(2);
+    expect(orphanSnaps).toHaveLength(4);
     const snapById = new Map(orphanSnaps.map((snap) => [snap.sandboxId, snap]));
     expect(snapById.get(dirtyLive.sandboxId)).toEqual({
       sandboxId: dirtyLive.sandboxId,
@@ -677,11 +721,53 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
       operation: { id: undefined },
       storage: { volumes: [{ claimName: undefined }, { claimName: 'claim-dirty-nonstring' }] }
     });
+    expect(snapById.get(singleObjVol.sandboxId)).toEqual({
+      sandboxId: singleObjVol.sandboxId,
+      status: SandboxInstanceStatusEnum.stopped,
+      instanceId: undefined,
+      storage: { volumes: [{ claimName: 'claim-single-object-only' }] }
+    });
+    expect(snapById.get(singleObjNamedVol.sandboxId)).toEqual({
+      sandboxId: singleObjNamedVol.sandboxId,
+      status: SandboxInstanceStatusEnum.stopped,
+      instanceId: undefined,
+      storage: { volumes: [{ claimName: 'claim-single-object-named' }] }
+    });
     expect(
       await repo.findExistingVolumeClaimNames({
-        claimNames: ['claim-dirty-live', 'claim-dirty-nonstring']
+        claimNames: [
+          'claim-dirty-live',
+          'claim-dirty-nonstring',
+          'claim-single-object-only',
+          'claim-single-object-named'
+        ]
       })
-    ).toEqual(expect.arrayContaining(['claim-dirty-live', 'claim-dirty-nonstring']));
+    ).toEqual(
+      expect.arrayContaining([
+        'claim-dirty-live',
+        'claim-dirty-nonstring',
+        'claim-single-object-only',
+        'claim-single-object-named'
+      ])
+    );
+
+    const loadedNamedSingle = await repo.findBySandboxId({
+      sandboxId: singleObjNamedVol.sandboxId
+    });
+    expect(loadedNamedSingle?.storage?.volumes).toEqual([
+      {
+        name: 'workspace',
+        claimName: 'claim-single-object-named',
+        mountPath: '/home/sandbox',
+        subPath: undefined
+      }
+    ]);
+    const singleObjStats = await repo.getOpsOverviewStats({
+      now,
+      staleErrorPolicy: TEST_STALE_POLICY,
+      maxPerTeam: null
+    });
+    expect(singleObjStats.warmVolumeCount).toBe(2); // dirtyLive + singleObjNamedVol
   });
 
   it('keeps Mixed storage read contract symmetric with ops stats/list/detail and post-write claimOperation', async () => {
@@ -1021,6 +1107,65 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     );
     expect(txStats.total).toBe(6);
     expect(txStats.teamsAtLimitCount).toBe(0);
+  });
+
+  it('supports PaginationPageSizeLimit (> 100) across consecutive findOpsInstancesPage pages without skipping rows', async () => {
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    const totalRows = 201;
+    const pageSize = 200;
+    const baseMs = now.getTime();
+    const rawRows = Array.from({ length: totalRows }, (_, i) => {
+      const identity = nextIdentity(`ops-page-${i}`);
+      const ts = new Date(baseMs - i * 1000);
+      return {
+        provider: SANDBOX_PROVIDER,
+        ...identity,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-ops-page',
+        status: SandboxInstanceStatusEnum.stopped,
+        lastActiveAt: ts,
+        createdAt: ts
+      };
+    });
+    await getMongoModel().collection.insertMany(rawRows);
+
+    const page1 = await repo.findOpsInstancesPage({
+      teamId: 'team-ops-page',
+      staleErrorPolicy: TEST_STALE_POLICY,
+      offset: 0,
+      pageSize,
+      now
+    });
+    const page2 = await repo.findOpsInstancesPage({
+      teamId: 'team-ops-page',
+      staleErrorPolicy: TEST_STALE_POLICY,
+      offset: pageSize,
+      pageSize,
+      now
+    });
+
+    expect(page1.total).toBe(totalRows);
+    expect(page1.list).toHaveLength(pageSize);
+    expect(page2.total).toBe(totalRows);
+    expect(page2.list).toHaveLength(1);
+
+    const combinedIds = [
+      ...page1.list.map((item) => item.sandboxId),
+      ...page2.list.map((item) => item.sandboxId)
+    ];
+    expect(combinedIds).toEqual(rawRows.map((row) => row.sandboxId));
+    expect(new Set(combinedIds).size).toBe(totalRows);
+
+    // 超出 PaginationPageSizeLimit 时按公共上限 500 截断，且不低于 201
+    const fullPage = await repo.findOpsInstancesPage({
+      teamId: 'team-ops-page',
+      staleErrorPolicy: TEST_STALE_POLICY,
+      offset: 0,
+      pageSize: PaginationPageSizeLimit + 50,
+      now
+    });
+    expect(fullPage.total).toBe(totalRows);
+    expect(fullPage.list).toHaveLength(totalRows);
   });
 
   it('enforces schema lifecycle pre-validate invariants on stable and transitional states', async () => {

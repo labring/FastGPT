@@ -153,6 +153,7 @@ import {
   archiveSandboxResource,
   archiveSandboxResourceWithinLease,
   dispatchSandboxArchive,
+  parseRestorableSandboxArchive,
   restoreArchivedSandboxWithinLease
 } from '@fastgpt/service/core/ai/sandbox/application/archive';
 import { invalidateIdeAgentPasswordCache } from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
@@ -907,6 +908,71 @@ describe('sandbox archive lifecycle', () => {
     expect(mocks.downloadArchiveStream).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(mocks.deleteSessionVolume).not.toHaveBeenCalled();
+  });
+
+  it('restores historical tar.zst archive missing archivedAt (and optional generation) while rejecting non-restorable archive metadata', async () => {
+    const legacyArchiveWithoutTimestamp = {
+      objectKey: 'sandbox/archive-v2/sandbox-1/gen-legacy.tar.zst',
+      generation: 'gen-legacy',
+      format: 'tar.zst' as const,
+      sizeBytes: 128
+    };
+    const resource = createResource('archived', {
+      storage: { archive: legacyArchiveWithoutTimestamp }
+    });
+    mocks.findSandboxInstanceBySandboxId.mockResolvedValue(resource);
+    mocks.completeSandboxOperation.mockResolvedValueOnce(createResource('running'));
+
+    await expect(
+      restoreArchivedSandboxWithinLease({
+        resource,
+        lease
+      })
+    ).resolves.toMatchObject({ status: 'running' });
+
+    expect(mocks.downloadArchiveStream).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: legacyArchiveWithoutTimestamp.objectKey,
+        sandboxId: 'sandbox-1'
+      })
+    );
+    expect(mocks.advanceSandboxOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        phase: 'volumeAssigned',
+        set: expect.objectContaining({
+          storage: expect.objectContaining({
+            archive: legacyArchiveWithoutTimestamp
+          })
+        })
+      })
+    );
+
+    // 缺少 objectKey、负数/非整数 sizeBytes 或非 tar.zst 均不可恢复，恢复入口直接拒绝
+    expect(
+      parseRestorableSandboxArchive({
+        objectKey: 'sandbox/archive-v2/sandbox-1/g.tar.zst',
+        format: 'tar.zst',
+        sizeBytes: 64
+      })
+    ).toEqual({
+      objectKey: 'sandbox/archive-v2/sandbox-1/g.tar.zst',
+      format: 'tar.zst',
+      sizeBytes: 64
+    });
+    for (const invalidArchive of [
+      { objectKey: '', format: 'tar.zst', sizeBytes: 128 },
+      { objectKey: 'sandbox/archive-v2/sandbox-1/g.tar.zst', format: 'tar.zst', sizeBytes: -1 },
+      { objectKey: 'sandbox/archive-v2/sandbox-1/g.tar.zst', format: 'tar.zst', sizeBytes: 12.5 },
+      { objectKey: 'sandbox/archive-v2/sandbox-1/g.tar.zst', format: 'zip', sizeBytes: 128 }
+    ]) {
+      expect(parseRestorableSandboxArchive(invalidArchive)).toBeNull();
+      await expect(
+        restoreArchivedSandboxWithinLease({
+          resource: createResource('archived', { storage: { archive: invalidArchive } }),
+          lease
+        })
+      ).rejects.toThrow('has no valid tar.zst archive metadata');
+    }
   });
 
   it('refreshes cached IDE agent password and retries once on 401 for POST /archive/extract', async () => {

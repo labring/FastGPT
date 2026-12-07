@@ -6,6 +6,7 @@ import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
+import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 
 const mocks = vi.hoisted(() => ({
   authSystemAdmin: vi.fn(),
@@ -270,5 +271,32 @@ describe('Admin Agent Sandbox Ops API routes', () => {
     ).toMatchObject({
       statusCode: 404
     });
+
+    // 分页参数透传 >100 页大小并在超过 PaginationPageSizeLimit (500) 时按公共上限归约
+    mocks.listAgentSandboxOpsInstancesData
+      .mockResolvedValueOnce({ total: 201, list: [] })
+      .mockResolvedValueOnce({ total: 201, list: [] })
+      .mockResolvedValueOnce({ total: 201, list: [] });
+    mocks.enrichSandboxOpsInstances.mockResolvedValue([]);
+
+    await Call(listHandler, { method: 'GET', query: { pageNum: 1, pageSize: 200 } });
+    await Call(listHandler, { method: 'GET', query: { pageNum: 2, pageSize: 200 } });
+    await Call(listHandler, {
+      method: 'GET',
+      query: { pageNum: 1, pageSize: PaginationPageSizeLimit + 100 }
+    });
+
+    expect(mocks.listAgentSandboxOpsInstancesData).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ offset: 0, pageSize: 200 })
+    );
+    expect(mocks.listAgentSandboxOpsInstancesData).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({ offset: 200, pageSize: 200 })
+    );
+    expect(mocks.listAgentSandboxOpsInstancesData).toHaveBeenNthCalledWith(
+      4,
+      expect.objectContaining({ offset: 0, pageSize: PaginationPageSizeLimit })
+    );
   });
 });
