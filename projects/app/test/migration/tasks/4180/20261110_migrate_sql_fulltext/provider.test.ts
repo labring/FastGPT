@@ -16,10 +16,11 @@ import { SqlFullTextDataError } from '@fastgpt/service/common/vectorDB/fullText/
 import { getFullTextProvider } from '@fastgpt/service/common/vectorDB/fullText/config';
 import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
+import { findSystemMigrationState } from '@test/utils/systemMigrationFixture';
 import { systemMigrations, type SystemMigrationContext } from '@/migration/registry';
 import { createSystemMigrationRunner } from '@/migration/runner';
-import { enqueueManualMigration, ensureMigrationStates } from '@/migration/entity';
-import { MongoSystemMigrationState } from '@/migration/mongoSchema';
 import type {
   SystemMigrationFailedRecord,
   SystemMigrationFailureInput
@@ -485,13 +486,14 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
       const migrations = systemMigrations.filter(
         (item) => item.id === '20261110_migrate_sql_fulltext'
       );
+      const stateRepo = injectRepo(SystemMigrationStateRepoToken);
       const runner = createSystemMigrationRunner({ migrations });
       try {
-        await ensureMigrationStates(migrations);
+        await stateRepo.ensureStates({ entries: migrations });
         await runner.tick();
-        expect(
-          await MongoSystemMigrationState.findById('20261110_migrate_sql_fulltext').lean()
-        ).toMatchObject({ status: 'waiting' });
+        expect(await findSystemMigrationState('20261110_migrate_sql_fulltext')).toMatchObject({
+          status: 'waiting'
+        });
         expect(driver.prepare).not.toHaveBeenCalled();
         expect(
           await getFullTextStore().search({
@@ -504,11 +506,13 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
         ).toEqual([{ dataId: String(doc._id), collectionId, score: expect.any(Number) }]);
         expect(driver.search).not.toHaveBeenCalled();
 
-        expect(await enqueueManualMigration('20261110_migrate_sql_fulltext')).toBe(true);
-        await runner.tick();
         expect(
-          await MongoSystemMigrationState.findById('20261110_migrate_sql_fulltext').lean()
-        ).toMatchObject({ status: 'succeeded' });
+          await stateRepo.enqueueManual({ migrationId: '20261110_migrate_sql_fulltext' })
+        ).toBe(true);
+        await runner.tick();
+        expect(await findSystemMigrationState('20261110_migrate_sql_fulltext')).toMatchObject({
+          status: 'succeeded'
+        });
         driver.search.mockResolvedValue([{ id: '1', collectionId, score: 3.1 }]);
         driver.compatibility = false;
         expect(getFullTextProvider()).toBe(provider);

@@ -25,7 +25,10 @@ import {
 } from '@fastgpt/service/core/ai/modelStatus/service';
 import { SecurityConfigSchema } from '@fastgpt/global/common/system/config/schemas/security';
 import { ModelStatusProbeConfigSchema } from '@fastgpt/global/common/system/config/modelStatus';
-import { MongoSystemMigrationState } from '@/migration/mongoSchema';
+import {
+  findSystemMigrationState as findState,
+  getSystemMigrationStateCollection
+} from '@test/utils/systemMigrationFixture';
 import { systemMigrations, type SystemMigrationLogger } from '@/migration/registry';
 import { createSystemMigrationRunner } from '@/migration/runner';
 import * as legacyEnv from '@/migration/tasks/4180/20261116_migrate_system_configs/env';
@@ -119,7 +122,7 @@ const createRunner = (runnerId: string) =>
 const waitForSuccess = async (runner: ReturnType<typeof createRunner>) => {
   await vi.waitFor(
     async () => {
-      const state = await MongoSystemMigrationState.findById(migration.id).lean();
+      const state = await findState(migration.id);
       if (state?.status === SystemMigrationStatusEnum.failed) {
         throw new Error(
           `Migration failed unexpectedly at ${state.lastError?.stageKey}: ${state.lastError?.message}`
@@ -269,9 +272,7 @@ describe('system configuration migration with the real runner', () => {
       });
       expect(commercial?.overrides).not.toHaveProperty('agentSandboxFreeTip');
       expect(
-        (await MongoSystemMigrationState.findById(migration.id).lean())?.progress?.find(
-          ({ key }) => key === 'backfill'
-        )
+        (await findState(migration.id))?.progress?.find(({ key }) => key === 'backfill')
       ).toMatchObject({ current: 10, total: 10 });
     } finally {
       await runner.stop();
@@ -291,7 +292,7 @@ describe('system configuration migration with the real runner', () => {
       await first.start();
       await waitForSuccess(first);
 
-      const state = await MongoSystemMigrationState.findById(migration.id).lean();
+      const state = await findState(migration.id);
       expect(state?.status).toBe(SystemMigrationStatusEnum.succeeded);
       expect(state?.progress?.map(({ key, status }) => [key, status])).toEqual(
         ['inspect', 'migrate', 'cleanup', 'backfill', 'validate'].map((key) => [
@@ -361,9 +362,7 @@ describe('system configuration migration with the real runner', () => {
       await restarted.tick();
 
       expect(readLegacyEnv).not.toHaveBeenCalled();
-      expect(
-        (await MongoSystemMigrationState.findById(migration.id).lean())?.lastStartedAt
-      ).toEqual(state?.lastStartedAt);
+      expect((await findState(migration.id))?.lastStartedAt).toEqual(state?.lastStartedAt);
       expect(await findSystemInstanceConfigDocs({}, { sort: { domain: 1 } })).toEqual(docs);
     } finally {
       first.stop();
@@ -518,7 +517,7 @@ describe('system configuration migration with the real runner', () => {
           ]);
           await vi.waitFor(
             async () => {
-              expect(await MongoSystemMigrationState.findById(migration.id).lean()).toMatchObject({
+              expect(await findState(migration.id)).toMatchObject({
                 status: SystemMigrationStatusEnum.failed,
                 lastError: { stageKey: expect.any(String) }
               });
@@ -529,7 +528,7 @@ describe('system configuration migration with the real runner', () => {
           expect(() => failedOwner.startBackgroundMigrations()).toThrow(
             'Startup migrations have not completed'
           );
-          const failedState = await MongoSystemMigrationState.findById(migration.id).lean();
+          const failedState = await findState(migration.id);
           expect(failedState?.lastError?.message).toContain('Synthetic database failure');
           return failedState;
         }
@@ -558,7 +557,7 @@ describe('system configuration migration with the real runner', () => {
       vi.stubEnv('FILE_DOMAIN', 'https://files.example.test');
       vi.stubEnv('AGENT_SANDBOX_PROXY_URL', 'wss://changed.example.test');
       // 启动失败保留 lease；停止旧 owner 后模拟租约到期，由重启节点接管原任务。
-      await MongoSystemMigrationState.updateOne(
+      await getSystemMigrationStateCollection().updateOne(
         { _id: migration.id },
         { $set: { leaseExpireAt: new Date(0) } }
       );
@@ -578,7 +577,7 @@ describe('system configuration migration with the real runner', () => {
       expect(
         (await findOneSystemInstanceConfigDoc({ domain: 'storage' }))?.overrides
       ).toMatchObject({ fileDomain: 'https://files.example.test' });
-      expect(await MongoSystemMigrationState.findById(migration.id).lean()).toMatchObject({
+      expect(await findState(migration.id)).toMatchObject({
         status: SystemMigrationStatusEnum.succeeded
       });
     } finally {

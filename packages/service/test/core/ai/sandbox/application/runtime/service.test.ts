@@ -2,11 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { createDefaultInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
-import {
-  sandboxMigrationId,
-  systemMigrationStateCollectionName,
-  SystemMigrationStatusEnum
-} from '@fastgpt/global/migration/constants';
+import { sandboxMigrationId, SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import {
   getLegacySandboxInstanceCollection,
   MongoSandboxInstance
@@ -187,9 +183,7 @@ const makeClientMock = () => ({
 });
 
 const getMigrationStateCollection = () =>
-  MongoSandboxInstance.db.collection<{ _id: string; status: string }>(
-    systemMigrationStateCollectionName
-  );
+  MongoSandboxInstance.db.collection<{ _id: string; status: string }>('system_migration_states');
 
 beforeAll(async () => {
   await MongoSandboxInstance.init();

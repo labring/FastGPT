@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
-import { getMigrationStates } from '@/migration/entity';
+import { findSystemMigrationState } from '@test/utils/systemMigrationFixture';
 import { createSystemMigrationRunner } from '@/migration/runner';
 import { retrySystemMigration, startManualSystemMigration } from '@/migration/service';
 import { systemMigrations } from '@/migration/registry';
@@ -217,7 +217,7 @@ it.skipIf(!redisUrl)(
       await startManualSystemMigration(migrationId, migrations);
       await runner.wake();
 
-      expect((await getMigrationStates([migrationId]))[0]).toMatchObject({
+      expect(await findSystemMigrationState(migrationId)).toMatchObject({
         status: 'succeeded',
         result: {
           legacyTasks: 2,

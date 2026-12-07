@@ -11,9 +11,9 @@ import {
   getSystemInstanceConfigCollection
 } from '@test/utils/systemInstanceConfigFixture';
 import {
-  MongoSystemMigrationFailedRecord,
-  MongoSystemMigrationState
-} from '@/migration/mongoSchema';
+  getSystemMigrationFailedRecordCollection,
+  getSystemMigrationStateCollection
+} from '@test/utils/systemMigrationFixture';
 import {
   systemMigrations,
   type SystemMigration,
@@ -77,8 +77,8 @@ const seedRawInstanceConfigDoc = async (doc: {
 describe('20261127_cleanup_agent_engine_config', () => {
   beforeEach(async () => {
     await clearSystemInstanceConfigCollection();
-    await MongoSystemMigrationState.deleteMany({ _id: MIGRATION_ID });
-    await MongoSystemMigrationFailedRecord.deleteMany({ migrationId: MIGRATION_ID });
+    await getSystemMigrationStateCollection().deleteMany({ _id: MIGRATION_ID });
+    await getSystemMigrationFailedRecordCollection().deleteMany({ migrationId: MIGRATION_ID });
   });
 
   afterEach(() => {

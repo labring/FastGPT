@@ -22,11 +22,7 @@ import {
   LEGACY_SANDBOX_ARCHIVE_PREFIX,
   S3SandboxSource
 } from '@fastgpt/service/common/s3/sources/sandbox';
-import {
-  sandboxMigrationId,
-  systemMigrationStateCollectionName,
-  SystemMigrationStatusEnum
-} from '@fastgpt/global/migration/constants';
+import { sandboxMigrationId, SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import { S3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { getAgentSandboxDiskBytes } from '@fastgpt/service/core/ai/sandbox/config';
 import {
@@ -608,7 +604,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     const migrationStateCollection = MongoSandboxInstance.db.collection<{
       _id: string;
       status: SystemMigrationStatusEnum;
-    }>(systemMigrationStateCollectionName);
+    }>('system_migration_states');
 
     cleanupTasks.push(
       () => cleanupAppSandbox(devboxCase.query, s3Sandbox),

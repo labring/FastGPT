@@ -31,10 +31,11 @@ import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
 import * as vectorController from '@fastgpt/service/common/vectorDB/controller';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
+import { findSystemMigrationState } from '@test/utils/systemMigrationFixture';
 import { systemMigrations } from '@/migration/registry';
 import { createSystemMigrationRunner } from '@/migration/runner';
-import { enqueueManualMigration, ensureMigrationStates } from '@/migration/entity';
-import { MongoSystemMigrationState } from '@/migration/mongoSchema';
 
 // 本用例验证显式选择原生读取后的业务行为；默认 Mongo 与手动回退由 textStore 用例覆盖。
 vi.mock('@fastgpt/service/common/vectorDB/fullText/config', () => ({
@@ -290,13 +291,12 @@ describe.skipIf(!target).each(qualityDatasets)(
         };
         const before = await snapshot();
         const migrations = systemMigrations.filter((m) => m.id === '20261110_migrate_sql_fulltext');
-        await ensureMigrationStates(migrations);
-        await enqueueManualMigration('20261110_migrate_sql_fulltext');
+        const stateRepo = injectRepo(SystemMigrationStateRepoToken);
+        await stateRepo.ensureStates({ entries: migrations });
+        await stateRepo.enqueueManual({ migrationId: '20261110_migrate_sql_fulltext' });
         const started = performance.now();
         await runner.tick();
-        const migration = await MongoSystemMigrationState.findById(
-          '20261110_migrate_sql_fulltext'
-        ).lean();
+        const migration = await findSystemMigrationState('20261110_migrate_sql_fulltext');
         expect(migration).toMatchObject({
           status: 'succeeded',
           result: {
