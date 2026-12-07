@@ -1,7 +1,8 @@
 import { NextAPI } from '@/service/middleware/entry';
-import { MongoPluginToolTag } from '@fastgpt/service/core/plugin/tool/tagSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemPluginToolTagRepoToken } from '@fastgpt/dal/db/repos/systemPluginToolTag/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { ApiRequestProps } from '@fastgpt/next/type';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
 import {
   UpdatePluginToolTagOrderBodySchema,
@@ -17,15 +18,15 @@ async function handler(req: ApiRequestProps<UpdatePluginToolTagOrderBody>): Prom
     bodySchema: UpdatePluginToolTagOrderBodySchema
   }).body;
 
-  await mongoSessionRun(async (session) => {
-    for (const tag of tags) {
-      await MongoPluginToolTag.updateOne(
-        { tagId: tag.tagId },
-        { $set: { tagOrder: tag.tagOrder } },
-        { session }
-      );
-    }
-  });
+  await runInTransaction(
+    async (tx) => {
+      await injectRepo(SystemPluginToolTagRepoToken).updateOrders({
+        data: { tags },
+        tx
+      });
+    },
+    { repos: [SystemPluginToolTagRepoToken] }
+  );
 }
 
 export default NextAPI(handler);

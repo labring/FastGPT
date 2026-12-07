@@ -34,7 +34,8 @@ import { MongoResourcePermission } from '@fastgpt/service/support/permission/sch
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { appLogKeysService } from '@fastgpt/service/core/app/logs/logKeysService';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { MongoSystemTool } from '@fastgpt/service/core/plugin/tool/systemToolSchema';
+import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from '@fastgpt/service/core/app/record/service';
 
@@ -344,12 +345,15 @@ describe('App Delete API Integration', () => {
     });
     const pluginId = `commercial-api-delete-test-${Date.now()}`;
 
-    await MongoSystemTool.create({
-      pluginId,
-      customConfig: {
-        name: 'API Delete System Workflow Tool',
-        version: 'test-version',
-        associatedPluginId: String(workflowToolApp._id)
+    const systemPluginToolRepo = injectRepo(SystemPluginToolRepoToken);
+    await systemPluginToolRepo.create({
+      data: {
+        pluginId,
+        customConfig: {
+          name: 'API Delete System Workflow Tool',
+          version: 'test-version',
+          associatedPluginId: String(workflowToolApp._id)
+        }
       }
     });
 
@@ -365,11 +369,11 @@ describe('App Delete API Integration', () => {
 
     expect(result.code).toBe(200);
 
-    const systemTool = await MongoSystemTool.findOne({ pluginId }).lean();
+    const systemTool = await systemPluginToolRepo.findByPluginId({ pluginId });
     expect(systemTool).not.toBeNull();
     expect(systemTool?.customConfig?.associatedPluginId).toBeUndefined();
 
-    await MongoSystemTool.deleteOne({ pluginId });
+    await connectionMongo.connection.db?.collection('system_plugin_tools').deleteOne({ pluginId });
     await MongoApp.deleteOne({ _id: workflowToolApp._id });
   });
 
@@ -560,12 +564,15 @@ describe('App Delete Data Cleanup Verification', () => {
       const workflowToolAppId = String(workflowToolApp._id);
       const pluginId = `commercial-delete-test-${Date.now()}`;
 
-      await MongoSystemTool.create({
-        pluginId,
-        customConfig: {
-          name: 'System Workflow Tool',
-          version: 'test-version',
-          associatedPluginId: workflowToolAppId
+      const systemPluginToolRepo = injectRepo(SystemPluginToolRepoToken);
+      await systemPluginToolRepo.create({
+        data: {
+          pluginId,
+          customConfig: {
+            name: 'System Workflow Tool',
+            version: 'test-version',
+            associatedPluginId: workflowToolAppId
+          }
         }
       });
 
@@ -576,13 +583,15 @@ describe('App Delete Data Cleanup Verification', () => {
         id: 'test-workflow-tool-cleanup-job'
       });
 
-      const systemTool = await MongoSystemTool.findOne({ pluginId }).lean();
+      const systemTool = await systemPluginToolRepo.findByPluginId({ pluginId });
       expect(systemTool).not.toBeNull();
       expect(systemTool?.customConfig?.associatedPluginId).toBeUndefined();
       expect(systemTool?.customConfig?.name).toBe('System Workflow Tool');
       expect(await MongoApp.countDocuments({ _id: workflowToolAppId })).toBe(0);
 
-      await MongoSystemTool.deleteOne({ pluginId });
+      await connectionMongo.connection.db
+        ?.collection('system_plugin_tools')
+        .deleteOne({ pluginId });
     });
 
     it('should clean up cross-team root log keys as well as app owner log keys on permanent app deletion', async () => {
@@ -902,7 +911,9 @@ describe('App Delete Data Cleanup Verification', () => {
         appId: String(appId),
         tx: bridgeClientSessionToDbSession(session, 'main')
       });
-      await MongoSystemTool.deleteMany({ 'customConfig.associatedPluginId': appId }, { session });
+      await connectionMongo.connection.db
+        ?.collection('system_plugin_tools')
+        .deleteMany({ 'customConfig.associatedPluginId': appId }, { session });
       await injectRepo(ChatSettingRepoToken).deleteByTeam({
         teamId: String(teamId),
         tx: bridgeClientSessionToDbSession(session, 'main')

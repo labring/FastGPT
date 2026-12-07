@@ -1,12 +1,17 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
+import type {
+  UpdateSystemPluginToolChildrenWriteInput,
+  UpsertSystemPluginToolWriteInput
+} from '@fastgpt/dal/db/repos/systemPluginTool/repo.type';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   disableSystemPlugin,
   restoreSystemPlugin
 } from '@fastgpt/service/thirdProvider/fastgptPlugin/lifecycle';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import { NextAPI } from '@/service/middleware/entry';
-import { MongoSystemTool } from '@fastgpt/service/core/plugin/tool/systemToolSchema';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
 import {
   UpdateSystemToolBodySchema,
@@ -29,13 +34,6 @@ export type updateToolBody = UpdateSystemToolBodyType;
 
 export type updateToolResponse = Record<string, never>;
 
-const omitUndefinedFields = <T extends Record<string, unknown>>(fields: T) =>
-  Object.fromEntries(
-    Object.entries(fields).filter(([, value]) => value !== undefined)
-  ) as Partial<T>;
-
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
 export async function handler(
   req: ApiRequestProps<updateToolBody, updateToolQuery>,
   _res: ApiResponseType<any>
@@ -48,7 +46,8 @@ export async function handler(
     bodySchema: UpdateSystemToolBodySchema
   });
 
-  const plugin = await MongoSystemTool.findOne({ pluginId });
+  const systemPluginToolRepo = injectRepo(SystemPluginToolRepoToken);
+  const plugin = await systemPluginToolRepo.findByPluginId({ pluginId });
 
   if (plugin?.customConfig?.associatedPluginId) {
     return Promise.reject('Workflow tool should be updated through app update api');
@@ -85,82 +84,73 @@ export async function handler(
     });
   })();
 
-  // 基础更新字段
-  const baseUpdateFields = omitUndefinedFields({
-    pluginId,
-    status: updateFields.status,
-    originCost: updateFields.originCost,
-    currentCost: updateFields.currentCost,
-    hasTokenFee: updateFields.hasTokenFee,
-    systemKeyCost: updateFields.systemKeyCost,
-    promoteTags: 'promoteTags' in updateFields ? (updateFields.promoteTags ?? null) : undefined,
-    hideTags: 'hideTags' in updateFields ? (updateFields.hideTags ?? null) : undefined
-  });
-  if ('secretsVal' in updateFields) {
-    Object.assign(baseUpdateFields, {
-      secretsVal: storedSecretsVal ?? null
-    });
-  }
+  const parentData: UpsertSystemPluginToolWriteInput = {
+    ...(updateFields.status !== undefined ? { status: updateFields.status } : {}),
+    ...(updateFields.originCost !== undefined ? { originCost: updateFields.originCost } : {}),
+    ...(updateFields.currentCost !== undefined ? { currentCost: updateFields.currentCost } : {}),
+    ...(updateFields.hasTokenFee !== undefined ? { hasTokenFee: updateFields.hasTokenFee } : {}),
+    ...(updateFields.systemKeyCost !== undefined
+      ? { systemKeyCost: updateFields.systemKeyCost }
+      : {}),
+    ...('promoteTags' in updateFields ? { promoteTags: updateFields.promoteTags ?? null } : {}),
+    ...('hideTags' in updateFields ? { hideTags: updateFields.hideTags ?? null } : {}),
+    ...('secretsVal' in updateFields ? { secretsVal: storedSecretsVal ?? null } : {}),
+    // 仅在请求显式提交 tags 时局部更新 customConfig.tags，未提交时完全省略以保留历史附加配置键。
+    ...(updateFields.tags !== undefined ? { customConfig: { tags: updateFields.tags } } : {})
+  };
 
-  await mongoSessionRun(async (session) => {
-    // 构建 customConfig，保留现有配置并添加/更新 tags
-    const existingCustomConfig = plugin?.customConfig || {};
-    const newCustomConfig = updateFields.tags
-      ? { ...existingCustomConfig, tags: updateFields.tags }
-      : existingCustomConfig;
-
-    await MongoSystemTool.updateOne(
-      { pluginId },
-      {
-        ...baseUpdateFields,
-        ...(Object.keys(newCustomConfig).length > 0 ? { customConfig: newCustomConfig } : {})
-      },
-      { upsert: true, session }
-    );
-
-    if ('secretsVal' in updateFields) {
-      // 工具集的系统密钥只由父工具维护，覆盖历史子工具记录，避免子工具残留旧密钥。
-      await MongoSystemTool.updateMany(
-        { pluginId: { $regex: `^${escapeRegExp(pluginId)}/` } },
-        { secretsVal: storedSecretsVal ?? null },
-        { session }
-      );
-    }
-
-    if (updateFields.status !== undefined && !updateFields.children?.length) {
-      // 软卸载和恢复只传父工具状态时，同步已有子工具，避免为读取子工具列表请求 plugin 服务。
-      await MongoSystemTool.updateMany(
-        { pluginId: { $regex: `^${escapeRegExp(pluginId)}/` } },
-        { status: updateFields.status },
-        { session }
-      );
-    }
-
-    // 如果有子工具，更新子工具
-    for await (const tool of updateFields.children || []) {
-      const childPluginId = tool.id.includes('/') ? tool.id : `${pluginId}/${tool.id}`;
-      const childUpdateFields = omitUndefinedFields({
-        pluginId: childPluginId,
-        systemKeyCost: tool.systemKeyCost,
-        currentCost: updateFields.currentCost,
-        hasTokenFee: updateFields.hasTokenFee,
-        status: updateFields.status,
-        originCost: updateFields.originCost,
-        promoteTags: updateFields.promoteTags,
-        hideTags: updateFields.hideTags
+  await runInTransaction(
+    async (tx) => {
+      await systemPluginToolRepo.upsertByPluginId({
+        pluginId,
+        data: parentData,
+        tx
       });
-      if ('secretsVal' in updateFields) {
-        Object.assign(childUpdateFields, {
-          secretsVal: storedSecretsVal
+
+      const childPrefixPatch: UpdateSystemPluginToolChildrenWriteInput = {
+        ...('secretsVal' in updateFields ? { secretsVal: storedSecretsVal ?? null } : {}),
+        ...(updateFields.status !== undefined && !updateFields.children?.length
+          ? { status: updateFields.status }
+          : {})
+      };
+      if (Object.keys(childPrefixPatch).length > 0) {
+        // 工具集的系统密钥与批量状态变更同步到已有子工具记录，避免子工具残留旧密钥或旧状态。
+        await systemPluginToolRepo.updateChildrenByParentPrefix({
+          parentPluginId: pluginId,
+          data: childPrefixPatch,
+          tx
         });
       }
 
-      await MongoSystemTool.updateOne({ pluginId: childPluginId }, childUpdateFields, {
-        upsert: true,
-        session
-      });
-    }
-  });
+      // 如果有子工具，更新子工具
+      for (const tool of updateFields.children || []) {
+        const childPluginId = tool.id.includes('/') ? tool.id : `${pluginId}/${tool.id}`;
+        const childData: UpsertSystemPluginToolWriteInput = {
+          ...(tool.systemKeyCost !== undefined ? { systemKeyCost: tool.systemKeyCost } : {}),
+          ...(updateFields.currentCost !== undefined
+            ? { currentCost: updateFields.currentCost }
+            : {}),
+          ...(updateFields.hasTokenFee !== undefined
+            ? { hasTokenFee: updateFields.hasTokenFee }
+            : {}),
+          ...(updateFields.status !== undefined ? { status: updateFields.status } : {}),
+          ...(updateFields.originCost !== undefined ? { originCost: updateFields.originCost } : {}),
+          ...(updateFields.promoteTags !== undefined
+            ? { promoteTags: updateFields.promoteTags }
+            : {}),
+          ...(updateFields.hideTags !== undefined ? { hideTags: updateFields.hideTags } : {}),
+          ...('secretsVal' in updateFields ? { secretsVal: storedSecretsVal ?? null } : {})
+        };
+
+        await systemPluginToolRepo.upsertByPluginId({
+          pluginId: childPluginId,
+          data: childData,
+          tx
+        });
+      }
+    },
+    { repos: [SystemPluginToolRepoToken] }
+  );
 
   return {};
 }

@@ -9,7 +9,8 @@ import type {
   GetAdminSystemToolsQueryType,
   GetAdminSystemToolsResponseType
 } from '@fastgpt/global/openapi/core/plugin/admin/tool/api';
-import { MongoPluginToolTag } from '@fastgpt/service/core/plugin/tool/tagSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemPluginToolTagRepoToken } from '@fastgpt/dal/db/repos/systemPluginToolTag/repo';
 import type { AdminSystemToolListItemType } from '@fastgpt/global/core/app/tool/systemTool/type/admin';
 import { AdminSystemToolListItemSchema } from '@fastgpt/global/core/app/tool/systemTool/type/admin';
 import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
@@ -44,7 +45,7 @@ export async function handler(
       includeDisabled: true,
       lang
     }),
-    MongoPluginToolTag.find({}).lean()
+    injectRepo(SystemPluginToolTagRepoToken).listAll()
   ]);
 
   const filteredTools = systemTools.filter((item) =>

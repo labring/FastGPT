@@ -1,38 +1,56 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type {
+  SystemPluginToolDTO,
+  SystemPluginToolRepository
+} from '@fastgpt/dal/db/repos/systemPluginTool/repo.type';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { SystemToolSecretMaskedValue } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
+import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { decryptSecret, encryptSecret } from '@fastgpt/service/common/secret/aes256gcm';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const mocks = vi.hoisted(() => ({
   authSystemAdmin: vi.fn(),
   disableSystemPlugin: vi.fn(),
   restoreSystemPlugin: vi.fn(),
-  findOne: vi.fn(),
-  updateOne: vi.fn(),
-  updateMany: vi.fn(),
-  mongoSessionRun: vi.fn(),
+  findByPluginId: vi.fn<SystemPluginToolRepository['findByPluginId']>(),
+  upsertByPluginId: vi.fn<SystemPluginToolRepository['upsertByPluginId']>(),
+  updateChildrenByParentPrefix: vi.fn<SystemPluginToolRepository['updateChildrenByParentPrefix']>(),
   getSystemToolDetail: vi.fn()
 }));
 
+const { systemToolOverrides } = vi.hoisted(
+  (): {
+    systemToolOverrides: Partial<
+      Pick<
+        SystemPluginToolRepository,
+        'findByPluginId' | 'upsertByPluginId' | 'updateChildrenByParentPrefix'
+      >
+    >;
+  } => ({ systemToolOverrides: {} })
+);
+
 vi.mock('@/service/middleware/entry', () => ({
-  NextAPI: (handler: any) => handler
+  NextAPI: (fn: unknown) => fn
 }));
 
 vi.mock('@fastgpt/service/support/permission/user/auth', () => ({
   authSystemAdmin: mocks.authSystemAdmin
 }));
 
-vi.mock('@fastgpt/service/core/plugin/tool/systemToolSchema', () => ({
-  MongoSystemTool: {
-    findOne: mocks.findOne,
-    updateOne: mocks.updateOne,
-    updateMany: mocks.updateMany
-  }
-}));
-
-vi.mock('@fastgpt/service/common/mongo/sessionRun', () => ({
-  mongoSessionRun: mocks.mongoSessionRun
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'SystemPluginToolRepository',
+    overrides: systemToolOverrides
+  });
+});
 
 vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
   SystemToolRepo: {
@@ -47,15 +65,47 @@ vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin/lifecycle', () => ({
   restoreSystemPlugin: mocks.restoreSystemPlugin
 }));
 
-import { handler } from '@/pages/api/core/plugin/admin/tool/update';
+import { handler, type updateToolBody } from '@/pages/api/core/plugin/admin/tool/update';
+
+const createToolDto = (
+  overrides: Partial<SystemPluginToolDTO> & Pick<SystemPluginToolDTO, 'pluginId'>
+): SystemPluginToolDTO => ({
+  _id: createEntityId(),
+  status: PluginStatusEnum.Normal,
+  originCost: 0,
+  currentCost: 0,
+  hasTokenFee: false,
+  systemKeyCost: 0,
+  ...overrides
+});
+
+const createRequest = (body: updateToolBody) =>
+  ({ body, query: {} }) as ApiRequestProps<updateToolBody, Record<string, never>>;
+
+const emptyRes = {} as ApiResponseType<unknown>;
+
+const extractEncryptedSecret = (value: unknown): string => {
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'apiKey' in value &&
+    typeof value.apiKey === 'object' &&
+    value.apiKey !== null &&
+    'secret' in value.apiKey &&
+    typeof value.apiKey.secret === 'string'
+  ) {
+    return value.apiKey.secret;
+  }
+  throw new Error('Expected encrypted apiKey secret');
+};
 
 describe('admin system tool update handler', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.authSystemAdmin.mockResolvedValue(undefined);
-    mocks.findOne.mockResolvedValue(undefined);
-    mocks.updateOne.mockResolvedValue(undefined);
-    mocks.updateMany.mockResolvedValue(undefined);
+    mocks.findByPluginId.mockResolvedValue(null);
+    mocks.upsertByPluginId.mockResolvedValue(undefined);
+    mocks.updateChildrenByParentPrefix.mockResolvedValue(0);
     mocks.getSystemToolDetail.mockResolvedValue({
       secretSchema: {
         type: 'object',
@@ -64,109 +114,159 @@ describe('admin system tool update handler', () => {
         }
       }
     });
-    mocks.mongoSessionRun.mockImplementation((fn: (session: string) => unknown) => fn('session'));
+    systemToolOverrides.findByPluginId = mocks.findByPluginId;
+    systemToolOverrides.upsertByPluginId = mocks.upsertByPluginId;
+    systemToolOverrides.updateChildrenByParentPrefix = mocks.updateChildrenByParentPrefix;
+  });
+
+  afterEach(() => {
+    resetDalRepoOverrides(systemToolOverrides);
   });
 
   it('同步父工具密钥到所有已有子工具，即使请求没有携带 children', async () => {
     await handler(
-      {
-        body: {
-          id: 'systemTool-weather',
-          secretsVal: null
-        }
-      } as any,
-      {} as any
+      createRequest({
+        id: 'systemTool-weather',
+        secretsVal: null
+      }),
+      emptyRes
     );
 
-    expect(mocks.updateMany).toHaveBeenCalledWith(
-      { pluginId: { $regex: '^systemTool-weather/' } },
-      { secretsVal: null },
-      { session: 'session' }
-    );
-    expect(mocks.updateOne).toHaveBeenCalledTimes(1);
+    expect(mocks.updateChildrenByParentPrefix).toHaveBeenCalledWith({
+      parentPluginId: 'systemTool-weather',
+      data: { secretsVal: null },
+      tx: expect.objectContaining({ dialect: 'mongo', datasource: 'main' })
+    });
+    expect(mocks.upsertByPluginId).toHaveBeenCalledTimes(1);
+    expect(mocks.upsertByPluginId).toHaveBeenCalledWith({
+      pluginId: 'systemTool-weather',
+      data: { secretsVal: null },
+      tx: expect.objectContaining({ dialect: 'mongo', datasource: 'main' })
+    });
   });
 
   it('仅更新父工具状态时同步已有子工具状态', async () => {
     await handler(
-      {
-        body: {
-          id: 'systemTool-weather',
-          status: PluginStatusEnum.Offline
-        }
-      } as any,
-      {} as any
+      createRequest({
+        id: 'systemTool-weather',
+        status: PluginStatusEnum.Offline
+      }),
+      emptyRes
     );
 
-    expect(mocks.updateMany).toHaveBeenCalledWith(
-      { pluginId: { $regex: '^systemTool-weather/' } },
-      { status: PluginStatusEnum.Offline },
-      { session: 'session' }
-    );
+    expect(mocks.updateChildrenByParentPrefix).toHaveBeenCalledWith({
+      parentPluginId: 'systemTool-weather',
+      data: { status: PluginStatusEnum.Offline },
+      tx: expect.objectContaining({ dialect: 'mongo', datasource: 'main' })
+    });
   });
 
   it('does not commit local uninstall when the plugin server fails', async () => {
     mocks.disableSystemPlugin.mockRejectedValueOnce(new Error('remote failed'));
     await expect(
       handler(
-        { body: { id: 'systemTool-weather', status: PluginStatusEnum.Offline } } as any,
-        {} as any
+        createRequest({ id: 'systemTool-weather', status: PluginStatusEnum.Offline }),
+        emptyRes
       )
     ).rejects.toThrow('remote failed');
-    expect(mocks.updateOne).not.toHaveBeenCalled();
-    expect(mocks.updateMany).not.toHaveBeenCalled();
+    expect(mocks.upsertByPluginId).not.toHaveBeenCalled();
+    expect(mocks.updateChildrenByParentPrefix).not.toHaveBeenCalled();
   });
 
   it('activates retained remote files before restoring local configuration', async () => {
-    mocks.findOne.mockResolvedValueOnce({ status: PluginStatusEnum.Offline });
+    mocks.findByPluginId.mockResolvedValueOnce(
+      createToolDto({
+        pluginId: 'systemTool-weather',
+        status: PluginStatusEnum.Offline
+      })
+    );
     await handler(
-      { body: { id: 'systemTool-weather', status: PluginStatusEnum.Normal } } as any,
-      {} as any
+      createRequest({ id: 'systemTool-weather', status: PluginStatusEnum.Normal }),
+      emptyRes
     );
     expect(mocks.restoreSystemPlugin).toHaveBeenCalledWith('weather');
     expect(mocks.restoreSystemPlugin.mock.invocationCallOrder[0]).toBeLessThan(
-      mocks.updateOne.mock.invocationCallOrder[0]
+      mocks.upsertByPluginId.mock.invocationCallOrder[0]
     );
   });
 
   it('does not invoke remote lifecycle when updating status of a child tool', async () => {
     await handler(
-      { body: { id: 'systemTool-weather/forecast', status: PluginStatusEnum.Offline } } as any,
-      {} as any
+      createRequest({ id: 'systemTool-weather/forecast', status: PluginStatusEnum.Offline }),
+      emptyRes
     );
     expect(mocks.disableSystemPlugin).not.toHaveBeenCalled();
     expect(mocks.restoreSystemPlugin).not.toHaveBeenCalled();
-    expect(mocks.updateOne).toHaveBeenCalledWith(
-      { pluginId: 'systemTool-weather/forecast' },
-      expect.objectContaining({ status: PluginStatusEnum.Offline }),
-      expect.anything()
-    );
+    expect(mocks.upsertByPluginId).toHaveBeenCalledWith({
+      pluginId: 'systemTool-weather/forecast',
+      data: expect.objectContaining({ status: PluginStatusEnum.Offline }),
+      tx: expect.objectContaining({ dialect: 'mongo', datasource: 'main' })
+    });
   });
 
-  it('保存系统工具配置', async () => {
-    mocks.findOne.mockResolvedValue({
-      pluginId: 'systemTool-weather',
-      customConfig: {
-        name: 'Weather',
-        intro: 'Weather intro',
-        version: '1.0.0'
-      }
-    });
-
-    await handler(
-      {
-        body: {
-          id: 'systemTool-weather',
-          tags: ['weather']
+  it('仅提交 tags 时局部更新 customConfig.tags，不重写其余配置字段', async () => {
+    mocks.findByPluginId.mockResolvedValue(
+      createToolDto({
+        pluginId: 'systemTool-weather',
+        customConfig: {
+          name: 'Weather',
+          intro: 'Weather intro',
+          version: '1.0.0'
         }
-      } as any,
-      {} as any
+      })
     );
 
-    expect(mocks.updateOne.mock.calls[0][1].customConfig).toEqual({
-      name: 'Weather',
-      intro: 'Weather intro',
-      version: '1.0.0',
-      tags: ['weather']
+    await handler(
+      createRequest({
+        id: 'systemTool-weather',
+        tags: ['weather']
+      }),
+      emptyRes
+    );
+
+    expect(mocks.upsertByPluginId.mock.calls[0]?.[0].data).toEqual({
+      customConfig: {
+        tags: ['weather']
+      }
+    });
+  });
+
+  it('仅更新价格且未提交 tags 时完全省略 customConfig 写入以保留历史配置键', async () => {
+    mocks.findByPluginId.mockResolvedValue(
+      createToolDto({
+        pluginId: 'systemTool-weather',
+        customConfig: {
+          tags: ['weather']
+        }
+      })
+    );
+
+    await handler(
+      createRequest({
+        id: 'systemTool-weather',
+        currentCost: 5
+      }),
+      emptyRes
+    );
+
+    const payload = mocks.upsertByPluginId.mock.calls[0]?.[0].data;
+    expect(payload).toEqual({ currentCost: 5 });
+    expect(payload).not.toHaveProperty('customConfig');
+  });
+
+  it('显式提交空 tags 数组时局部清空 customConfig.tags', async () => {
+    await handler(
+      createRequest({
+        id: 'systemTool-weather',
+        tags: []
+      }),
+      emptyRes
+    );
+
+    expect(mocks.upsertByPluginId.mock.calls[0]?.[0].data).toEqual({
+      customConfig: {
+        tags: []
+      }
     });
   });
 
@@ -174,52 +274,50 @@ describe('admin system tool update handler', () => {
     const secretsVal = { apiKey: 'plain-value' };
 
     await handler(
-      {
-        body: {
-          id: 'systemTool-weather',
-          secretsVal,
-          children: [{ id: 'forecast', systemKeyCost: 2 }]
-        }
-      } as any,
-      {} as any
+      createRequest({
+        id: 'systemTool-weather',
+        secretsVal,
+        children: [{ id: 'forecast', systemKeyCost: 2 }]
+      }),
+      emptyRes
     );
 
-    const storedSecretsVal = mocks.updateOne.mock.calls[0][1].secretsVal;
-    expect(decryptSecret(storedSecretsVal.apiKey.secret)).toBe('plain-value');
+    const storedSecretsVal = mocks.upsertByPluginId.mock.calls[0]?.[0].data.secretsVal;
+    expect(decryptSecret(extractEncryptedSecret(storedSecretsVal))).toBe('plain-value');
 
-    expect(mocks.updateMany).toHaveBeenCalledWith(
-      { pluginId: { $regex: '^systemTool-weather/' } },
-      { secretsVal: storedSecretsVal },
-      { session: 'session' }
-    );
-    expect(mocks.updateOne).toHaveBeenLastCalledWith(
-      { pluginId: 'systemTool-weather/forecast' },
-      expect.objectContaining({
-        pluginId: 'systemTool-weather/forecast',
+    expect(mocks.updateChildrenByParentPrefix).toHaveBeenCalledWith({
+      parentPluginId: 'systemTool-weather',
+      data: { secretsVal: storedSecretsVal },
+      tx: expect.objectContaining({ dialect: 'mongo', datasource: 'main' })
+    });
+    expect(mocks.upsertByPluginId).toHaveBeenLastCalledWith({
+      pluginId: 'systemTool-weather/forecast',
+      data: expect.objectContaining({
+        systemKeyCost: 2,
         secretsVal: storedSecretsVal
       }),
-      { upsert: true, session: 'session' }
-    );
+      tx: expect.objectContaining({ dialect: 'mongo', datasource: 'main' })
+    });
   });
 
   it('保留管理员详情返回的 masked 系统密钥', async () => {
-    mocks.findOne.mockResolvedValue({
-      pluginId: 'systemTool-weather',
-      secretsVal: { apiKey: { secret: encryptSecret('configured-value') } },
-      customConfig: {}
-    });
-
-    await handler(
-      {
-        body: {
-          id: 'systemTool-weather',
-          secretsVal: { apiKey: SystemToolSecretMaskedValue }
-        }
-      } as any,
-      {} as any
+    mocks.findByPluginId.mockResolvedValue(
+      createToolDto({
+        pluginId: 'systemTool-weather',
+        secretsVal: { apiKey: { secret: encryptSecret('configured-value') } },
+        customConfig: {}
+      })
     );
 
-    const storedSecretsVal = mocks.updateOne.mock.calls[0][1].secretsVal;
-    expect(decryptSecret(storedSecretsVal.apiKey.secret)).toBe('configured-value');
+    await handler(
+      createRequest({
+        id: 'systemTool-weather',
+        secretsVal: { apiKey: SystemToolSecretMaskedValue }
+      }),
+      emptyRes
+    );
+
+    const storedSecretsVal = mocks.upsertByPluginId.mock.calls[0]?.[0].data.secretsVal;
+    expect(decryptSecret(extractEncryptedSecret(storedSecretsVal))).toBe('configured-value');
   });
 });
