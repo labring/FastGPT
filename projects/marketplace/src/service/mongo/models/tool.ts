@@ -7,20 +7,16 @@ import {
   MarketplacePkgSourceSchema
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { I18nStringSchema } from '@fastgpt/global/common/i18n/type';
+import { MarketplaceRevisionCleanupZodSchema } from './revisionCleanup';
 
-const optionalNonEmptyString = z
-  .string()
-  .nullish()
-  .transform((value) => (value ? value : undefined));
-
-export const MarketplacePendingCleanupRevisionZodSchema = z.object({
-  pluginId: z.string(),
-  version: z.string(),
-  etag: z.string(),
-  source: MarketplacePkgSourceSchema.nullish().transform((value) => value ?? undefined),
-  filename: optionalNonEmptyString,
-  publishId: optionalNonEmptyString,
-  deleteAfter: z.coerce.date()
+export const MarketplacePendingCleanupRevisionZodSchema = MarketplaceRevisionCleanupZodSchema.pick({
+  pluginId: true,
+  version: true,
+  etag: true,
+  source: true,
+  filename: true,
+  publishId: true,
+  deleteAfter: true
 });
 
 export type MarketplacePendingCleanupRevisionType = z.infer<
