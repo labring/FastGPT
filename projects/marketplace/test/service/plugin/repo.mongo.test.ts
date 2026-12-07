@@ -216,20 +216,34 @@ const waitForCondition = async (
   throw new Error(`Condition not met within ${timeoutMs}ms`);
 };
 
-const getIsolatedMongoUri = (sharedUri: string) => {
-  const url = new URL(sharedUri);
-  url.pathname = `/fastgpt_test_marketplace_repo_${randomUUID().replaceAll('-', '').slice(0, 8)}`;
-  return url.toString();
+type ToolCollectionUpdateOneTarget = Pick<
+  typeof import('../../../src/service/mongo/models/tool').MongoMarketplaceTool.collection,
+  'updateOne'
+>;
+
+/**
+ * 注入一次性“服务端真实写库成功后客户端丢失应答”故障：
+ * 在原生返回 Promise 的 collection.updateOne 边界完成真实写入后抛出指定错误。
+ */
+const failNextUpdateAfterServerCommit = (
+  collection: ToolCollectionUpdateOneTarget,
+  errorMessage: string
+) => {
+  const realUpdateOne = collection.updateOne.bind(collection);
+  return vi.spyOn(collection, 'updateOne').mockImplementationOnce(async (...args) => {
+    await realUpdateOne(...args);
+    throw new Error(errorMessage);
+  });
 };
 
 describe('PluginRepo (real MongoDB pipelines, locking & deferred revision cleanup)', () => {
   let replset: MongoMemoryReplSet | undefined;
 
   beforeAll(async () => {
-    const sharedUri = process.env.FASTGPT_TEST_MONGODB_URI;
+    const sharedUri = process.env.FASTGPT_TEST_MONGODB_URI?.trim();
     let mongoUri: string;
     if (sharedUri) {
-      mongoUri = getIsolatedMongoUri(sharedUri);
+      mongoUri = sharedUri;
     } else {
       replset = await MongoMemoryReplSet.create({
         replSet: {
@@ -240,8 +254,11 @@ describe('PluginRepo (real MongoDB pipelines, locking & deferred revision cleanu
       mongoUri = replset.getUri();
     }
 
-    const { connectionMongo, connectMongo } = await import('../../../src/service/mongo');
-    await connectMongo(connectionMongo, mongoUri);
+    const { connectionMongo } = await import('../../../src/service/mongo');
+    const dbName = `fastgpt_test_marketplace_repo_${randomUUID().replaceAll('-', '').slice(0, 8)}`;
+    connectionMongo.set('strictQuery', 'throw');
+    connectionMongo.set('autoIndex', false);
+    await connectionMongo.connect(mongoUri, { dbName });
 
     const { MongoMarketplaceTool } = await import('../../../src/service/mongo/models/tool');
     const { MongoMarketplaceVersionLock } =
@@ -928,11 +945,10 @@ describe('PluginRepo (real MongoDB pipelines, locking & deferred revision cleanu
     const pkgKey = 'pkgs/official/pub-indeterminate/tool-a@1.0.0@etag-2.pkg';
     const assetKey = 'official/plugin/revisions/pub-indeterminate/tool-a/1.0.0/etag-2/README.md';
 
-    const realUpdateOne = MongoMarketplaceTool.updateOne.bind(MongoMarketplaceTool);
-    vi.spyOn(MongoMarketplaceTool, 'updateOne').mockImplementationOnce((async (...args: any[]) => {
-      await (realUpdateOne as (...params: any[]) => Promise<unknown>)(...args);
-      throw new Error('MongoNetworkError: connection closed before response');
-    }) as any);
+    failNextUpdateAfterServerCommit(
+      MongoMarketplaceTool.collection,
+      'MongoNetworkError: connection closed before response'
+    );
 
     const { PluginRepo } = await import('../../../src/service/plugin/repo');
     await expect(
@@ -1412,11 +1428,10 @@ describe('PluginRepo (real MongoDB pipelines, locking & deferred revision cleanu
     s3Objects.set(revAAssetKey, 'revA-readme');
 
     // 模拟 A -> B 的真实 MongoDB updateOne 在服务端原子提交，但客户端断连丢应答。
-    const realUpdateOne = MongoMarketplaceTool.updateOne.bind(MongoMarketplaceTool);
-    vi.spyOn(MongoMarketplaceTool, 'updateOne').mockImplementationOnce((async (...args: any[]) => {
-      await (realUpdateOne as (...params: any[]) => Promise<unknown>)(...args);
-      throw new Error('MongoNetworkError: connection reset after server commit');
-    }) as any);
+    failNextUpdateAfterServerCommit(
+      MongoMarketplaceTool.collection,
+      'MongoNetworkError: connection reset after server commit'
+    );
 
     vi.resetModules();
     const { PluginRepo: PluginRepoProcessA } = await import('../../../src/service/plugin/repo');
@@ -1535,11 +1550,10 @@ describe('PluginRepo (real MongoDB pipelines, locking & deferred revision cleanu
     s3Objects.set(revAPkgKey, 'revA-pkg');
     s3Objects.set(revAAssetKey, 'revA-readme');
 
-    const realUpdateOne = MongoMarketplaceTool.updateOne.bind(MongoMarketplaceTool);
-    vi.spyOn(MongoMarketplaceTool, 'updateOne').mockImplementationOnce((async (...args: any[]) => {
-      await (realUpdateOne as (...params: any[]) => Promise<unknown>)(...args);
-      throw new Error('MongoNetworkError: socket closed after server commit');
-    }) as any);
+    failNextUpdateAfterServerCommit(
+      MongoMarketplaceTool.collection,
+      'MongoNetworkError: socket closed after server commit'
+    );
 
     vi.resetModules();
     const { PluginRepo: PluginRepoProcessA } = await import('../../../src/service/plugin/repo');
@@ -1632,11 +1646,10 @@ describe('PluginRepo (real MongoDB pipelines, locking & deferred revision cleanu
     s3Objects.set(revAPkgKey, 'revA-pkg');
     s3Objects.set(revAAssetKey, 'revA-readme');
 
-    const realUpdateOne = MongoMarketplaceTool.updateOne.bind(MongoMarketplaceTool);
-    vi.spyOn(MongoMarketplaceTool, 'updateOne').mockImplementationOnce((async (...args: any[]) => {
-      await (realUpdateOne as (...params: any[]) => Promise<unknown>)(...args);
-      throw new Error('MongoNetworkError: response lost');
-    }) as any);
+    failNextUpdateAfterServerCommit(
+      MongoMarketplaceTool.collection,
+      'MongoNetworkError: response lost'
+    );
 
     const { PluginRepo } = await import('../../../src/service/plugin/repo');
     const repo = new PluginRepo();
