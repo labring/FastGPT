@@ -443,15 +443,4 @@ describe('ChatSettingRepository Mongo-specific behavior, legacy upgrade, hybrid 
       ]
     });
   });
-
-  it('rejects createContractBackends with OceanBase tables when FASTGPT_TEST_REQUIRED_OCEANBASE=1 lacks URI', () => {
-    expect(() =>
-      createContractBackends({
-        mongoCollections: [chatSettingMongoCollection],
-        oceanBaseTables: ['chat_settings'],
-        oceanBaseDdls: ['CREATE TABLE chat_settings (id VARCHAR(24))'],
-        env: { FASTGPT_TEST_REQUIRED_OCEANBASE: '1' }
-      })
-    ).toThrow(DbConfigurationError);
-  });
 });

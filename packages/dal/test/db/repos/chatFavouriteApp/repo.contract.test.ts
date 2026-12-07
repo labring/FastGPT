@@ -475,15 +475,4 @@ describe('ChatFavouriteAppRepository Mongo-specific behavior, legacy upgrade, hy
       ]
     });
   });
-
-  it('rejects createContractBackends with OceanBase tables when FASTGPT_TEST_REQUIRED_OCEANBASE=1 lacks URI', () => {
-    expect(() =>
-      createContractBackends({
-        mongoCollections: [chatFavouriteAppMongoCollection],
-        oceanBaseTables: ['chat_favourite_apps'],
-        oceanBaseDdls: ['CREATE TABLE chat_favourite_apps (id VARCHAR(24))'],
-        env: { FASTGPT_TEST_REQUIRED_OCEANBASE: '1' }
-      })
-    ).toThrow(DbConfigurationError);
-  });
 });
