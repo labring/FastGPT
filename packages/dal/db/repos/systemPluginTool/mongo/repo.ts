@@ -1,4 +1,5 @@
-import type { FilterQuery, UpdateQuery } from 'mongoose';
+import z from 'zod';
+import type { FilterQuery, UpdateQuery, UpdateWithAggregationPipeline } from 'mongoose';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import { MongoRepositoryBase } from '../../../mongo/base';
@@ -41,6 +42,12 @@ const SYSTEM_PLUGIN_TOOL_PROJECTION = {
 
 const SYSTEM_PLUGIN_TOOL_LIST_BATCH_SIZE = 500;
 const RESTORE_OFFLINE_PREFIX_CHUNK_SIZE = 100;
+// 与 repo.type.ts 中 LEGACY_DECIMAL_NUMBER_RE 保持单一语义对齐，供服务端历史数值字符串查询/聚合复用。
+const LEGACY_DECIMAL_NUMBER_PATTERN = '^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?$';
+
+const MinPluginOrderBucketSchema = z.object({
+  minOrder: z.number().finite()
+});
 
 const stripUndefinedCustomConfig = (
   customConfig: SystemPluginToolCustomConfigDTO
@@ -59,7 +66,7 @@ const stripUndefinedCustomConfig = (
   return result;
 };
 
-type SystemPluginToolUpdateSetDoc = {
+type SystemPluginToolScalarSetDoc = {
   status?: number;
   originCost?: number;
   currentCost?: number;
@@ -69,13 +76,15 @@ type SystemPluginToolUpdateSetDoc = {
   promoteTags?: string[] | null;
   hideTags?: string[] | null;
   secretsVal?: Record<string, unknown> | null;
-  customConfig?: Record<string, unknown>;
 };
 
-const buildPatchSetDoc = (
+const buildPatchParts = (
   parsed: ReturnType<typeof UpsertSystemPluginToolWriteSchema.parse>
-): SystemPluginToolUpdateSetDoc => {
-  const setDoc: SystemPluginToolUpdateSetDoc = {};
+): {
+  setDoc: SystemPluginToolScalarSetDoc;
+  customConfigPatch?: Record<string, unknown>;
+} => {
+  const setDoc: SystemPluginToolScalarSetDoc = {};
   if (parsed.status !== undefined) {
     setDoc.status = encodeSystemPluginToolStatus(parsed.status);
   }
@@ -103,10 +112,14 @@ const buildPatchSetDoc = (
   if (parsed.secretsVal !== undefined) {
     setDoc.secretsVal = parsed.secretsVal;
   }
-  if (parsed.customConfig !== undefined) {
-    setDoc.customConfig = stripUndefinedCustomConfig(parsed.customConfig);
-  }
-  return setDoc;
+  const strippedCustomConfig =
+    parsed.customConfig !== undefined ? stripUndefinedCustomConfig(parsed.customConfig) : undefined;
+  return {
+    setDoc,
+    ...(strippedCustomConfig && Object.keys(strippedCustomConfig).length > 0
+      ? { customConfigPatch: strippedCustomConfig }
+      : {})
+  };
 };
 
 const buildDefaultSetOnInsertDoc = (
@@ -129,6 +142,53 @@ const buildDefaultSetOnInsertDoc = (
     defaults.systemKeyCost = 0;
   }
   return defaults;
+};
+
+/**
+ * 构造 `customConfig` 原子局部合并更新管道：
+ * - 已有文档 `customConfig` 为对象时用 `$mergeObjects` 仅覆盖本次提交子键，完整保留历史附加键（如 `toolDescription`）；
+ * - 历史 `customConfig` 缺失、`null` 或非对象脏值时安全初始化为新子对象，避免点路径 `$set` 触发 MongoDB 28（PathNotViable）；
+ * - 所有外部字段值一律以 `$literal` 包裹，防止 `$` 前缀被误解析为聚合表达式路径；
+ * - upsert 新建路径通过 `$_id` 缺失判定仅在插入时补全默认字段，绝不篡改已有文档。
+ */
+const buildMergedCustomConfigUpdatePipeline = ({
+  setDoc,
+  customConfigPatch,
+  includeInsertDefaults
+}: {
+  setDoc: SystemPluginToolScalarSetDoc;
+  customConfigPatch: Record<string, unknown>;
+  includeInsertDefaults: boolean;
+}): UpdateWithAggregationPipeline => {
+  const setStage: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(setDoc)) {
+    setStage[key] = { $literal: value };
+  }
+
+  setStage.customConfig = {
+    $cond: {
+      if: { $eq: [{ $type: '$customConfig' }, 'object'] },
+      then: {
+        $mergeObjects: ['$customConfig', { $literal: customConfigPatch }]
+      },
+      else: { $literal: customConfigPatch }
+    }
+  };
+
+  if (includeInsertDefaults) {
+    const defaults = buildDefaultSetOnInsertDoc(new Set(Object.keys(setDoc)));
+    for (const [key, defaultValue] of Object.entries(defaults)) {
+      setStage[key] = {
+        $cond: {
+          if: { $eq: [{ $type: '$_id' }, 'missing'] },
+          then: defaultValue,
+          else: `$${key}`
+        }
+      };
+    }
+  }
+
+  return [{ $set: setStage }];
 };
 
 /** SystemPluginTool 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
@@ -191,41 +251,91 @@ export class MongoSystemPluginToolRepository
 
   async findMinPluginOrder({ tx, useReadReplica }: DbReadOptions = {}): Promise<number | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const finiteOrderCondition: FilterQuery<SystemPluginToolMongoDoc> = {
-      pluginOrder: {
-        $type: 'number',
-        $gt: Number.NEGATIVE_INFINITY,
-        $lt: Number.POSITIVE_INFINITY
+    // 与 ReadSchema 中 pluginOrder 兼容历史十进制字符串数字与缺失/null 归约 0 对称，
+    // 用单次服务端聚合计算最小有效排序值，避免历史字符串排序值被误归约为 0。
+    const effectiveOrderExpr = {
+      $switch: {
+        branches: [
+          {
+            case: {
+              $and: [
+                { $isNumber: '$pluginOrder' },
+                { $gt: ['$pluginOrder', Number.NEGATIVE_INFINITY] },
+                { $lt: ['$pluginOrder', Number.POSITIVE_INFINITY] }
+              ]
+            },
+            then: '$pluginOrder'
+          },
+          {
+            case: { $eq: [{ $type: '$pluginOrder' }, 'string'] },
+            then: {
+              $let: {
+                vars: {
+                  trimmed: { $trim: { input: '$pluginOrder' } }
+                },
+                in: {
+                  $cond: {
+                    if: {
+                      $regexMatch: {
+                        input: '$$trimmed',
+                        regex: LEGACY_DECIMAL_NUMBER_PATTERN
+                      }
+                    },
+                    then: {
+                      $let: {
+                        vars: {
+                          converted: {
+                            $convert: {
+                              input: '$$trimmed',
+                              to: 'double',
+                              onError: null,
+                              onNull: null
+                            }
+                          }
+                        },
+                        in: {
+                          $cond: {
+                            if: {
+                              $and: [
+                                { $ne: ['$$converted', null] },
+                                { $gt: ['$$converted', Number.NEGATIVE_INFINITY] },
+                                { $lt: ['$$converted', Number.POSITIVE_INFINITY] }
+                              ]
+                            },
+                            then: '$$converted',
+                            else: 0
+                          }
+                        }
+                      }
+                    },
+                    else: 0
+                  }
+                }
+              }
+            }
+          }
+        ],
+        default: 0
       }
     };
 
-    const [minNumericDoc, nonNumericDoc] = await this.runMongoReadPair({
-      readOpts,
-      runFirst: () =>
-        this.model
-          .findOne(
-            finiteOrderCondition,
-            { _id: 1, pluginOrder: 1 },
-            { ...readOpts, sort: { pluginOrder: 1 } }
-          )
-          .lean(),
-      runSecond: () =>
-        this.model.findOne({ $nor: [finiteOrderCondition] }, { _id: 1 }, readOpts).lean()
-    });
+    const rows = await this.model.aggregate(
+      [
+        {
+          $group: {
+            _id: null,
+            minOrder: { $min: effectiveOrderExpr }
+          }
+        }
+      ],
+      readOpts
+    );
 
-    const minNumeric =
-      typeof minNumericDoc?.pluginOrder === 'number' && Number.isFinite(minNumericDoc.pluginOrder)
-        ? minNumericDoc.pluginOrder
-        : null;
-    const hasMissingOrder = nonNumericDoc !== null;
-
-    if (minNumeric === null && !hasMissingOrder) {
+    const first = rows[0];
+    if (!first) {
       return null;
     }
-    if (minNumeric === null) {
-      return 0;
-    }
-    return hasMissingOrder ? Math.min(minNumeric, 0) : minNumeric;
+    return MinPluginOrderBucketSchema.parse(first).minOrder;
   }
 
   async create({
@@ -268,13 +378,25 @@ export class MongoSystemPluginToolRepository
       return { matchedCount: 0, modifiedCount: 0 };
     }
 
-    const setDoc = buildPatchSetDoc(parsed);
-    if (Object.keys(setDoc).length === 0) {
+    const { setDoc, customConfigPatch } = buildPatchParts(parsed);
+    if (Object.keys(setDoc).length === 0 && customConfigPatch === undefined) {
       const existing = await this.model.findOne({ pluginId }, { _id: 1 }, txOpts).lean();
       return { matchedCount: existing !== null ? 1 : 0, modifiedCount: 0 };
     }
 
-    const res = await this.model.updateOne({ pluginId }, { $set: setDoc }, txOpts);
+    const res =
+      customConfigPatch !== undefined
+        ? await this.model.updateOne(
+            { pluginId },
+            buildMergedCustomConfigUpdatePipeline({
+              setDoc,
+              customConfigPatch,
+              includeInsertDefaults: false
+            }),
+            txOpts
+          )
+        : await this.model.updateOne({ pluginId }, { $set: setDoc }, txOpts);
+
     return {
       matchedCount: res.matchedCount ?? 0,
       modifiedCount: res.modifiedCount ?? 0
@@ -295,7 +417,22 @@ export class MongoSystemPluginToolRepository
       return;
     }
 
-    const setDoc = buildPatchSetDoc(parsed);
+    const { setDoc, customConfigPatch } = buildPatchParts(parsed);
+    if (customConfigPatch !== undefined) {
+      await this.withUniqueConflict(() =>
+        this.model.updateOne(
+          { pluginId },
+          buildMergedCustomConfigUpdatePipeline({
+            setDoc,
+            customConfigPatch,
+            includeInsertDefaults: true
+          }),
+          { ...txOpts, upsert: true }
+        )
+      );
+      return;
+    }
+
     const setKeys = new Set(Object.keys(setDoc));
     const setOnInsertDoc = buildDefaultSetOnInsertDoc(setKeys);
 
@@ -429,16 +566,64 @@ export class MongoSystemPluginToolRepository
     const offlineCode = encodeSystemPluginToolStatus(PluginStatusEnum.Offline);
     const normalCode = encodeSystemPluginToolStatus(PluginStatusEnum.Normal);
 
+    // 与 decodeSystemPluginToolStatus 严格对称：除规范数字 3 外，同时匹配历史十进制字符串状态码（如 "3"、" 3 "）；
+    // 必须把 $type === 'string' 放在 $expr 的 $cond 短路内，避免查询规划器重排导致 $trim 收到非字符串 BSON 值报错。
+    const offlineStatusFilter: FilterQuery<SystemPluginToolMongoDoc> = {
+      $or: [
+        { status: offlineCode },
+        {
+          $expr: {
+            $cond: {
+              if: { $eq: [{ $type: '$status' }, 'string'] },
+              then: {
+                $let: {
+                  vars: { trimmed: { $trim: { input: '$status' } } },
+                  in: {
+                    $and: [
+                      {
+                        $regexMatch: {
+                          input: '$$trimmed',
+                          regex: LEGACY_DECIMAL_NUMBER_PATTERN
+                        }
+                      },
+                      {
+                        $eq: [
+                          {
+                            $convert: {
+                              input: '$$trimmed',
+                              to: 'double',
+                              onError: null,
+                              onNull: null
+                            }
+                          },
+                          offlineCode
+                        ]
+                      }
+                    ]
+                  }
+                }
+              },
+              else: false
+            }
+          }
+        }
+      ]
+    };
+
     let modified = 0;
     for (const chunk of this.chunkBatch(uniquePrefixes, RESTORE_OFFLINE_PREFIX_CHUNK_SIZE)) {
       const res = await this.model.updateMany(
         {
-          status: offlineCode,
-          $or: [
-            { pluginId: buildEqOrInFilter(chunk) },
-            ...chunk.map((prefix) => ({
-              pluginId: { $regex: `^${replaceRegChars(prefix)}/` }
-            }))
+          $and: [
+            {
+              $or: [
+                { pluginId: buildEqOrInFilter(chunk) },
+                ...chunk.map((prefix) => ({
+                  pluginId: { $regex: `^${replaceRegChars(prefix)}/` }
+                }))
+              ]
+            },
+            offlineStatusFilter
           ]
         },
         {

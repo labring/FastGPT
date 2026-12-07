@@ -1,23 +1,57 @@
 import z from 'zod';
 import { I18nUnionStringSchema } from '@fastgpt/global/common/i18n/type';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
-import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { PluginToolTagSchema } from '@fastgpt/global/core/plugin/type';
 import { nullishToDefault } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
-const PersistedTagI18nNameReadSchema = z.object({
-  en: nullishToDefault(z.string(), ''),
-  'zh-CN': nullishToDefault(z.string(), ''),
-  'zh-Hant': optionalNullToUndefined(z.string()),
-  'ko-KR': optionalNullToUndefined(z.string()),
-  'tr-TR': optionalNullToUndefined(z.string())
-});
+/**
+ * 读边界归一化历史 `tagName`：
+ * - 字符串原样保留，`null`/`undefined` 归约为 `''`；
+ * - 多语言对象严格区分键缺失/`null` 与显式空串 `''`：
+ *   - `zh-CN` 缺失或非字符串时按旧 `parseI18nString` 回退语义以 `en` 补齐，避免补空串阻断回退；
+ *   - 可选语言键（`zh-Hant` / `ko-KR` / `tr-TR`）仅在值为字符串时挂载，绝不写入 `undefined` 自有属性阻断 `lang in str` 回退。
+ */
+const normalizePersistedTagName = (raw: unknown): unknown => {
+  if (typeof raw === 'string') {
+    return raw;
+  }
+  if (raw === null || raw === undefined) {
+    return '';
+  }
+  if (!isPlainRecord(raw)) {
+    return raw;
+  }
 
-export const SystemPluginToolTagNameReadSchema = z.union([
-  z.string(),
-  PersistedTagI18nNameReadSchema
-]);
+  const en = typeof raw.en === 'string' ? raw.en : '';
+  const zhCN = typeof raw['zh-CN'] === 'string' ? raw['zh-CN'] : en;
+  const normalized: {
+    en: string;
+    'zh-CN': string;
+    'zh-Hant'?: string;
+    'ko-KR'?: string;
+    'tr-TR'?: string;
+  } = {
+    en,
+    'zh-CN': zhCN
+  };
+  if (typeof raw['zh-Hant'] === 'string') {
+    normalized['zh-Hant'] = raw['zh-Hant'];
+  }
+  if (typeof raw['ko-KR'] === 'string') {
+    normalized['ko-KR'] = raw['ko-KR'];
+  }
+  if (typeof raw['tr-TR'] === 'string') {
+    normalized['tr-TR'] = raw['tr-TR'];
+  }
+  return normalized;
+};
+
+export const SystemPluginToolTagNameReadSchema = z.preprocess(
+  normalizePersistedTagName,
+  I18nUnionStringSchema
+);
 
 /**
  * SystemPluginToolTag 领域读模型契约：
@@ -28,7 +62,7 @@ export const SystemPluginToolTagNameReadSchema = z.union([
 export const SystemPluginToolTagReadSchema = z.object({
   _id: EntityIdSchema,
   tagId: z.string().min(1),
-  tagName: nullishToDefault(SystemPluginToolTagNameReadSchema, ''),
+  tagName: SystemPluginToolTagNameReadSchema,
   tagOrder: nullishToDefault(z.number().finite(), 0),
   isSystem: nullishToDefault(z.boolean(), false)
 });

@@ -38,14 +38,49 @@ export const encodeSystemPluginToolStatus = (
   status: PluginStatusType
 ): SystemPluginToolStatusCode => SYSTEM_PLUGIN_TOOL_STATUS_CODE[status];
 
+// 与旧 Mongoose Number cast 及 MongoDB `$convert(double)` 对齐的十进制有限数值字符串格式，
+// 显式拒绝空串、非十进制字面量（如 `0x10`）与非有限字面量（`NaN`/`Infinity`）。
+const LEGACY_DECIMAL_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+/**
+ * 读边界兼容历史 BSON 数值表示（仅限读取归一化，写入契约维持严格数字类型）：
+ * - 有限 `number` 直接保留；
+ * - 常规十进制数值字符串（允许首尾空白，如 `"3"`、`"3.5"`、`"-5"`）按旧 Mongoose Number cast 语义解析为有限数；
+ * - 空串、非十进制、非有限数及非数值脏值统一返回 `undefined`。
+ */
+const parseLegacyPersistedFiniteNumber = (raw: unknown): number | undefined => {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : undefined;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!LEGACY_DECIMAL_NUMBER_RE.test(trimmed)) {
+      return undefined;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+};
+
+const normalizePersistedCost = (raw: unknown): number => parseLegacyPersistedFiniteNumber(raw) ?? 0;
+
+/**
+ * 读边界兼容旧 Mongoose `Schema.Types.Boolean` 明确识别的真值集合（`true`/`'true'`/`1`/`'1'`/`'yes'`），
+ * 其余（含 `false`/`'false'`/`0`/`'0'`/`'no'` 及缺失/`null`/无法识别的脏值）归约为 `false`。
+ */
+const normalizePersistedBoolean = (raw: unknown): boolean =>
+  raw === true || raw === 'true' || raw === 1 || raw === '1' || raw === 'yes';
+
 /**
  * 将持久化 TINYINT 状态码解码为业务态 `PluginStatusType`。
- * 与旧 Mongoose getter 语义及服务端 `{ status: 3 }` 查询严格对称：仅标准数字编码 1/2/3/4 映射对应枚举，
- * 缺失/`null`/未知值统一归约为 `'Normal'`。
+ * 兼容旧 Mongoose Number cast + getter 语义（支持数字及十进制数值字符串 `1/2/3/4`，如 `"3"`），
+ * 与服务端 `restoreOfflineByPluginPrefixes` 恢复查询严格对称；缺失/`null`/未知值统一归约为 `'Normal'`。
  */
 export const decodeSystemPluginToolStatus = (raw: unknown): PluginStatusType => {
-  if (typeof raw === 'number') {
-    return STATUS_CODE_TO_ENUM[raw] ?? PluginStatusEnum.Normal;
+  const code = parseLegacyPersistedFiniteNumber(raw);
+  if (code !== undefined) {
+    return STATUS_CODE_TO_ENUM[code] ?? PluginStatusEnum.Normal;
   }
   return PluginStatusEnum.Normal;
 };
@@ -122,11 +157,11 @@ export const SystemPluginToolReadSchema = z.object({
   _id: EntityIdSchema,
   pluginId: z.string().min(1),
   status: z.preprocess(decodeSystemPluginToolStatus, PluginStatusSchema),
-  originCost: z.number().finite().catch(0),
-  currentCost: z.number().finite().catch(0),
-  hasTokenFee: z.boolean().catch(false),
-  systemKeyCost: z.number().finite().catch(0),
-  pluginOrder: z.number().finite().optional().catch(undefined),
+  originCost: z.preprocess(normalizePersistedCost, z.number().finite()),
+  currentCost: z.preprocess(normalizePersistedCost, z.number().finite()),
+  hasTokenFee: z.preprocess(normalizePersistedBoolean, z.boolean()),
+  systemKeyCost: z.preprocess(normalizePersistedCost, z.number().finite()),
+  pluginOrder: z.preprocess(parseLegacyPersistedFiniteNumber, z.number().finite().optional()),
   promoteTags: z.preprocess(normalizePersistedUserTags, z.array(UserTagsSchema).optional()),
   hideTags: z.preprocess(normalizePersistedUserTags, z.array(UserTagsSchema).optional()),
   secretsVal: z.preprocess(
@@ -174,7 +209,9 @@ export type CreateSystemPluginToolWriteInput = z.input<typeof CreateSystemPlugin
 /**
  * 局部更新或 upsert 系统工具配置写契约：
  * - `undefined` 表示本字段不修改；
- * - `promoteTags` / `hideTags` / `secretsVal` 传入 `null` 表示显式清空（其中 `secretsVal: null` 显式禁用系统密钥）。
+ * - `promoteTags` / `hideTags` / `secretsVal` 传入 `null` 表示显式清空（其中 `secretsVal: null` 显式禁用系统密钥）；
+ * - `customConfig` 为局部合并语义：仅更新本次显式传入的非 `undefined` 子字段，保留既有文档中未编辑的原始配置键，
+ *   并在历史 `customConfig` 缺失、`null` 或非对象时安全初始化。不修改任何配置子字段时应直接省略 `customConfig`。
  */
 export const UpsertSystemPluginToolWriteSchema = z.object({
   status: PluginStatusSchema.optional(),

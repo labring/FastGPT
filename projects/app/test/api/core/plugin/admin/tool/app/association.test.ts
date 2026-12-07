@@ -135,6 +135,9 @@ describe('system tool workflow association validation', () => {
 
     expect(mocks.validateSystemToolWorkflowAssociation).not.toHaveBeenCalled();
     expect(mocks.updateByPluginId).toHaveBeenCalledTimes(1);
+    expect(mocks.updateByPluginId.mock.calls[0]?.[0].data).toEqual({
+      status: PluginStatusEnum.Normal
+    });
   });
 
   it('validates a new association during update', async () => {

@@ -84,12 +84,6 @@ export async function handler(
     });
   })();
 
-  // 构建 customConfig，保留现有配置并添加/更新 tags
-  const existingCustomConfig = plugin?.customConfig ?? {};
-  const newCustomConfig = updateFields.tags
-    ? { ...existingCustomConfig, tags: updateFields.tags }
-    : existingCustomConfig;
-
   const parentData: UpsertSystemPluginToolWriteInput = {
     ...(updateFields.status !== undefined ? { status: updateFields.status } : {}),
     ...(updateFields.originCost !== undefined ? { originCost: updateFields.originCost } : {}),
@@ -101,7 +95,8 @@ export async function handler(
     ...('promoteTags' in updateFields ? { promoteTags: updateFields.promoteTags ?? null } : {}),
     ...('hideTags' in updateFields ? { hideTags: updateFields.hideTags ?? null } : {}),
     ...('secretsVal' in updateFields ? { secretsVal: storedSecretsVal ?? null } : {}),
-    ...(Object.keys(newCustomConfig).length > 0 ? { customConfig: newCustomConfig } : {})
+    // 仅在请求显式提交 tags 时局部更新 customConfig.tags，未提交时完全省略以保留历史附加配置键。
+    ...(updateFields.tags !== undefined ? { customConfig: { tags: updateFields.tags } } : {})
   };
 
   await runInTransaction(

@@ -204,7 +204,7 @@ describe('admin system tool update handler', () => {
     });
   });
 
-  it('保存系统工具配置', async () => {
+  it('仅提交 tags 时局部更新 customConfig.tags，不重写其余配置字段', async () => {
     mocks.findByPluginId.mockResolvedValue(
       createToolDto({
         pluginId: 'systemTool-weather',
@@ -224,11 +224,49 @@ describe('admin system tool update handler', () => {
       emptyRes
     );
 
-    expect(mocks.upsertByPluginId.mock.calls[0]?.[0].data.customConfig).toEqual({
-      name: 'Weather',
-      intro: 'Weather intro',
-      version: '1.0.0',
-      tags: ['weather']
+    expect(mocks.upsertByPluginId.mock.calls[0]?.[0].data).toEqual({
+      customConfig: {
+        tags: ['weather']
+      }
+    });
+  });
+
+  it('仅更新价格且未提交 tags 时完全省略 customConfig 写入以保留历史配置键', async () => {
+    mocks.findByPluginId.mockResolvedValue(
+      createToolDto({
+        pluginId: 'systemTool-weather',
+        customConfig: {
+          tags: ['weather']
+        }
+      })
+    );
+
+    await handler(
+      createRequest({
+        id: 'systemTool-weather',
+        currentCost: 5
+      }),
+      emptyRes
+    );
+
+    const payload = mocks.upsertByPluginId.mock.calls[0]?.[0].data;
+    expect(payload).toEqual({ currentCost: 5 });
+    expect(payload).not.toHaveProperty('customConfig');
+  });
+
+  it('显式提交空 tags 数组时局部清空 customConfig.tags', async () => {
+    await handler(
+      createRequest({
+        id: 'systemTool-weather',
+        tags: []
+      }),
+      emptyRes
+    );
+
+    expect(mocks.upsertByPluginId.mock.calls[0]?.[0].data).toEqual({
+      customConfig: {
+        tags: []
+      }
     });
   });
 

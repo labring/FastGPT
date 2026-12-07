@@ -36,22 +36,33 @@ export async function handler(
     return Promise.reject('Workflow tool not found');
   }
 
-  const nextCustomConfig = {
-    name: updateFields.name ?? plugin.customConfig.name,
-    avatar: updateFields.avatar ?? plugin.customConfig.avatar,
-    intro: updateFields.intro ?? plugin.customConfig.intro,
-    tags: updateFields.tags ?? plugin.customConfig.tags,
-    associatedPluginId: updateFields.associatedPluginId ?? plugin.customConfig.associatedPluginId,
-    userGuide: updateFields.userGuide ?? plugin.customConfig.userGuide,
-    author: updateFields.author ?? plugin.customConfig.author
-  };
-  if (nextCustomConfig.associatedPluginId !== plugin.customConfig.associatedPluginId) {
-    await validateSystemToolWorkflowAssociation(nextCustomConfig.associatedPluginId);
+  const nextName = updateFields.name ?? plugin.customConfig.name;
+  const nextAvatar = updateFields.avatar ?? plugin.customConfig.avatar;
+  const nextIntro = updateFields.intro ?? plugin.customConfig.intro;
+  const nextAssociatedPluginId =
+    updateFields.associatedPluginId ?? plugin.customConfig.associatedPluginId;
+  if (nextAssociatedPluginId !== plugin.customConfig.associatedPluginId) {
+    await validateSystemToolWorkflowAssociation(nextAssociatedPluginId);
   }
   const isUpdateVersion =
-    plugin.customConfig.name !== nextCustomConfig.name ||
-    plugin.customConfig.avatar !== nextCustomConfig.avatar ||
-    plugin.customConfig.intro !== nextCustomConfig.intro;
+    plugin.customConfig.name !== nextName ||
+    plugin.customConfig.avatar !== nextAvatar ||
+    plugin.customConfig.intro !== nextIntro;
+
+  const customConfigPatch = {
+    ...(updateFields.name !== undefined ? { name: updateFields.name } : {}),
+    ...(updateFields.avatar !== undefined ? { avatar: updateFields.avatar } : {}),
+    ...(updateFields.intro !== undefined ? { intro: updateFields.intro } : {}),
+    ...(isUpdateVersion || !plugin.customConfig.version ? { version: getNanoid() } : {}),
+    ...(updateFields.tags !== undefined ? { tags: updateFields.tags } : {}),
+    ...(updateFields.associatedPluginId !== undefined
+      ? { associatedPluginId: updateFields.associatedPluginId }
+      : {}),
+    ...(updateFields.userGuide !== undefined && updateFields.userGuide !== null
+      ? { userGuide: updateFields.userGuide }
+      : {}),
+    ...(updateFields.author !== undefined ? { author: updateFields.author } : {})
+  };
 
   await systemPluginToolRepo.updateByPluginId({
     pluginId,
@@ -66,18 +77,7 @@ export async function handler(
       ...('promoteTags' in updateFields ? { promoteTags: updateFields.promoteTags ?? null } : {}),
       ...('hideTags' in updateFields ? { hideTags: updateFields.hideTags ?? null } : {}),
       ...('secretsVal' in updateFields ? { secretsVal: updateFields.secretsVal ?? null } : {}),
-      customConfig: {
-        ...(nextCustomConfig.name !== undefined ? { name: nextCustomConfig.name } : {}),
-        ...(nextCustomConfig.avatar !== undefined ? { avatar: nextCustomConfig.avatar } : {}),
-        ...(nextCustomConfig.intro !== undefined ? { intro: nextCustomConfig.intro } : {}),
-        version: isUpdateVersion ? getNanoid() : (plugin.customConfig.version ?? getNanoid()),
-        ...(nextCustomConfig.tags !== undefined ? { tags: nextCustomConfig.tags } : {}),
-        associatedPluginId: nextCustomConfig.associatedPluginId,
-        ...(nextCustomConfig.userGuide !== undefined
-          ? { userGuide: nextCustomConfig.userGuide }
-          : {}),
-        ...(nextCustomConfig.author !== undefined ? { author: nextCustomConfig.author } : {})
-      }
+      ...(Object.keys(customConfigPatch).length > 0 ? { customConfig: customConfigPatch } : {})
     }
   });
 

@@ -202,6 +202,57 @@ describe.each(createContractBackends({ mongoCollections: [systemPluginToolTagMon
       expect(await repo.findMinTagOrder()).toBe(-4);
     });
 
+    it('preserves English fallback when zh-CN is missing while honoring explicit empty translations and omitting null optional locales', async () => {
+      await ctx.insertRawRow({
+        table: SystemPluginToolTagCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          tagId: 'en-only',
+          tagName: { en: 'Search' },
+          tagOrder: 1,
+          isSystem: true
+        }
+      });
+      await ctx.insertRawRow({
+        table: SystemPluginToolTagCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          tagId: 'explicit-empty-zh',
+          tagName: { en: 'Search', 'zh-CN': '' },
+          tagOrder: 2,
+          isSystem: true
+        }
+      });
+      await ctx.insertRawRow({
+        table: SystemPluginToolTagCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          tagId: 'null-optional-locales',
+          tagName: { en: 'Tools', 'zh-CN': '工具', 'ko-KR': null, 'tr-TR': null },
+          tagOrder: 3,
+          isSystem: true
+        }
+      });
+
+      const list = await repo.listAll();
+      const byId = new Map(list.map((item) => [item.tagId, item]));
+
+      const enOnly = byId.get('en-only');
+      expect(enOnly?.tagName).toEqual({ en: 'Search', 'zh-CN': 'Search' });
+
+      const explicitEmpty = byId.get('explicit-empty-zh');
+      expect(explicitEmpty?.tagName).toEqual({ en: 'Search', 'zh-CN': '' });
+
+      const nullOptionals = byId.get('null-optional-locales');
+      expect(nullOptionals?.tagName).toEqual({ en: 'Tools', 'zh-CN': '工具' });
+      expect(typeof nullOptionals?.tagName === 'object' && 'ko-KR' in nullOptionals.tagName).toBe(
+        false
+      );
+      expect(typeof nullOptionals?.tagName === 'object' && 'tr-TR' in nullOptionals.tagName).toBe(
+        false
+      );
+    });
+
     it('handles chunk boundaries (> 500) for upsertMany, updateOrders, and listAll without truncation', async () => {
       const count = DEFAULT_MONGO_INSERT_CHUNK_SIZE + 5;
       const bulkTags = Array.from({ length: count }, (_, idx) => ({

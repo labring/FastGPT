@@ -1,6 +1,9 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
-import type { SystemPluginToolTagRepository } from '@fastgpt/dal/db/repos/systemPluginToolTag/repo.type';
+import {
+  SystemPluginToolTagReadSchema,
+  type SystemPluginToolTagRepository
+} from '@fastgpt/dal/db/repos/systemPluginToolTag/repo.type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { SystemToolSystemSecretStatusEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
@@ -172,5 +175,64 @@ describe('admin system tool list handler', () => {
     expect(result[0]).toMatchObject({
       systemSecretStatus: SystemToolSystemSecretStatusEnum.configured
     });
+  });
+
+  it('falls back to English tag display in zh-CN when persisted historical tag omits zh-CN, honors explicit empty zh-CN, and falls back when optional locale is null', async () => {
+    const enOnlyTag = SystemPluginToolTagReadSchema.parse({
+      _id: createEntityId(),
+      tagId: 'en-only-search',
+      tagName: { en: 'Search' },
+      tagOrder: 0,
+      isSystem: true
+    });
+    const explicitEmptyZhTag = SystemPluginToolTagReadSchema.parse({
+      _id: createEntityId(),
+      tagId: 'explicit-empty-zh',
+      tagName: { en: 'Search', 'zh-CN': '' },
+      tagOrder: 1,
+      isSystem: true
+    });
+    const nullKoTag = SystemPluginToolTagReadSchema.parse({
+      _id: createEntityId(),
+      tagId: 'null-ko-locale',
+      tagName: { en: 'Tools', 'zh-CN': '工具', 'ko-KR': null },
+      tagOrder: 2,
+      isSystem: true
+    });
+    const toolItem = {
+      id: 'systemTool-web-search',
+      version: '1.2.3',
+      etag: 'etag-1',
+      status: 'Normal',
+      source: 'system',
+      isToolSet: false,
+      avatar: 'search.svg',
+      name: '联网搜索',
+      intro: '搜索网页内容',
+      author: 'FastGPT',
+      tags: ['en-only-search', 'explicit-empty-zh', 'null-ko-locale'],
+      currentCost: 0,
+      systemKeyCost: 0,
+      hasTokenFee: false,
+      hasSystemSecret: false,
+      systemSecretStatus: SystemToolSystemSecretStatusEnum.none
+    };
+
+    mocks.listAllTags.mockResolvedValueOnce([enOnlyTag, explicitEmptyZhTag, nullKoTag]);
+    mocks.getSystemToolList.mockResolvedValueOnce([toolItem]);
+    const zhCnResult = await handler(
+      { query: {} } as ApiRequestProps<Record<string, never>, Record<string, never>>,
+      {} as ApiResponseType<any>
+    );
+    expect(zhCnResult[0]?.tags).toEqual(['Search', '', '工具']);
+
+    mocks.getLocale.mockReturnValueOnce('ko-KR');
+    mocks.listAllTags.mockResolvedValueOnce([enOnlyTag, explicitEmptyZhTag, nullKoTag]);
+    mocks.getSystemToolList.mockResolvedValueOnce([toolItem]);
+    const koResult = await handler(
+      { query: {} } as ApiRequestProps<Record<string, never>, Record<string, never>>,
+      {} as ApiResponseType<any>
+    );
+    expect(koResult[0]?.tags).toEqual(['Search', 'Search', 'Tools']);
   });
 });
