@@ -150,14 +150,53 @@ const SandboxOpsTeamFacetRowSchema = z.object({
 const getWorkspaceClaimName = (storage?: SandboxResourceRef['storage']): string | undefined =>
   storage?.volumes?.find((volume) => volume.name === SANDBOX_WORKSPACE_VOLUME_NAME)?.claimName;
 
+/**
+ * 将 `storage.volumes` 在 Mongo 聚合表达式中统一归一化为数组（兼容标准数组与历史单对象形态），
+ * 与 `SandboxStorageReadSchema` 保持单一事实源，供运行态代次 CAS 与运维 `warmVolumeCount` 共用。
+ */
+const buildNormalizedStorageVolumesExpr = (): Record<string, unknown> => ({
+  $cond: [
+    { $ne: [{ $type: '$storage' }, 'object'] },
+    [],
+    {
+      $cond: [
+        { $isArray: '$storage.volumes' },
+        '$storage.volumes',
+        {
+          $cond: [{ $eq: [{ $type: '$storage.volumes' }, 'object'] }, ['$storage.volumes'], []]
+        }
+      ]
+    }
+  ]
+});
+
+/**
+ * 构造运行态 workspace PVC 代次 CAS 过滤条件：
+ * 与 `SandboxStorageReadSchema` 对称，同时兼容标准数组与历史单对象 `storage.volumes`，
+ * 并严格要求 `name` 与 `claimName` 位于同一卷对象（不放宽跨元素匹配或旧代次并发保护）。
+ */
 const buildWorkspaceClaimFilter = (claimName?: string): Record<string, unknown> =>
   claimName
     ? {
-        'storage.volumes': {
-          $elemMatch: {
-            name: SANDBOX_WORKSPACE_VOLUME_NAME,
-            claimName
-          }
+        $expr: {
+          $gt: [
+            {
+              $size: {
+                $filter: {
+                  input: buildNormalizedStorageVolumesExpr(),
+                  as: 'vol',
+                  cond: {
+                    $and: [
+                      { $eq: [{ $type: '$$vol' }, 'object'] },
+                      { $eq: ['$$vol.name', SANDBOX_WORKSPACE_VOLUME_NAME] },
+                      { $eq: ['$$vol.claimName', { $literal: claimName }] }
+                    ]
+                  }
+                }
+              }
+            },
+            0
+          ]
         }
       }
     : {};
@@ -1441,22 +1480,11 @@ export class MongoSandboxInstanceRepository
                     {
                       $size: {
                         $filter: {
-                          input: {
-                            $cond: [
-                              { $isArray: '$storage.volumes' },
-                              '$storage.volumes',
-                              {
-                                $cond: [
-                                  { $eq: [{ $type: '$storage.volumes' }, 'object'] },
-                                  ['$storage.volumes'],
-                                  []
-                                ]
-                              }
-                            ]
-                          },
+                          input: buildNormalizedStorageVolumesExpr(),
                           as: 'vol',
                           cond: {
                             $and: [
+                              { $eq: [{ $type: '$$vol' }, 'object'] },
                               { $eq: ['$$vol.name', SANDBOX_WORKSPACE_VOLUME_NAME] },
                               { $eq: [{ $type: '$$vol.claimName' }, 'string'] },
                               { $ne: ['$$vol.claimName', ''] }

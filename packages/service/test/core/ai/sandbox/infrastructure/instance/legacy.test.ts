@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
@@ -6,7 +8,10 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { sandboxMigrationId, SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import * as dialectModule from '@fastgpt/service/common/db/dialect';
 import * as leaseModule from '@fastgpt/service/core/ai/sandbox/application/lease';
-import { reconcileOrphanSandboxVolumes } from '@fastgpt/service/core/ai/sandbox/application/resource';
+import {
+  reconcileOrphanSandboxVolumes,
+  stopSandboxResourceWithinLease
+} from '@fastgpt/service/core/ai/sandbox/application/resource';
 import * as sandboxConfigModule from '@fastgpt/service/core/ai/sandbox/config';
 import * as legacyModule from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/legacy';
 import {
@@ -15,6 +20,7 @@ import {
   findLegacySandboxInstancesBySandboxIds,
   hasPendingLegacySandboxInstance
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/legacy';
+import * as opensandboxModule from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
 import * as volumeConfigModule from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/config';
 import * as volumeServiceModule from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
 import {
@@ -378,5 +384,126 @@ describe('sandbox v2 legacy bridge and dialect gating', () => {
     expect(deleteVolumeSpy).not.toHaveBeenCalled();
     expect(redisStore.has(v3Marker)).toBe(false);
     expect(redisStore.has(v2Marker)).toBe(false);
+  });
+
+  it('touches and stops running v3 instances with single-object storage.volumes identically to array volumes while rejecting stale generations', async () => {
+    const repo = injectRepo(SandboxInstanceRepoToken);
+    const singleIdentity = createAppIdentity();
+    const arrayIdentity = createAppIdentity();
+    const singleClaim = `fastgpt-session-${singleIdentity.sandboxId}-gen2`;
+    const arrayClaim = `fastgpt-session-${arrayIdentity.sandboxId}-gen2`;
+
+    await getSandboxInstanceCollection().insertMany([
+      {
+        provider: 'opensandbox',
+        sourceType: ChatSourceTypeEnum.app,
+        ...singleIdentity,
+        teamId: 'team-stop-cas',
+        status: SandboxInstanceStatusEnum.running,
+        instanceId: 'remote-single-stop',
+        storage: {
+          volumes: {
+            name: 'workspace',
+            claimName: singleClaim,
+            mountPath: '/home/sandbox'
+          }
+        },
+        lastActiveAt: oldDate,
+        createdAt: oldDate
+      },
+      {
+        provider: 'opensandbox',
+        sourceType: ChatSourceTypeEnum.app,
+        ...arrayIdentity,
+        teamId: 'team-stop-cas',
+        status: SandboxInstanceStatusEnum.running,
+        instanceId: 'remote-array-stop',
+        storage: {
+          volumes: [
+            {
+              name: 'workspace',
+              claimName: arrayClaim,
+              mountPath: '/home/sandbox'
+            }
+          ]
+        },
+        lastActiveAt: oldDate,
+        createdAt: oldDate
+      }
+    ]);
+
+    const stopCalls: string[] = [];
+    vi.spyOn(opensandboxModule, 'createOpenSandboxResourceClient').mockImplementation(
+      ({ sandboxId, instanceId }) => {
+        const client = new opensandboxModule.OpenSandboxClient({
+          baseUrl: 'http://opensandbox.test',
+          sessionId: sandboxId,
+          remoteSandboxId: instanceId
+        });
+        vi.spyOn(client, 'stop').mockImplementation(async () => {
+          stopCalls.push(sandboxId);
+        });
+        return client;
+      }
+    );
+    vi.spyOn(opensandboxModule, 'disconnectSandbox').mockResolvedValue(undefined);
+
+    const lease = {
+      signal: new AbortController().signal,
+      assertValid: () => undefined
+    };
+
+    // 1. 单对象与数组运行态实例的 touchRunning 均对旧代次拒绝、当前代次成功
+    for (const { identity, claimName } of [
+      { identity: singleIdentity, claimName: singleClaim },
+      { identity: arrayIdentity, claimName: arrayClaim }
+    ]) {
+      await expect(
+        repo.touchRunning({
+          ...identity,
+          sourceType: ChatSourceTypeEnum.app,
+          expectedWorkspaceClaimName: `${claimName}-stale`
+        })
+      ).resolves.toBeNull();
+
+      const touched = await repo.touchRunning({
+        ...identity,
+        sourceType: ChatSourceTypeEnum.app,
+        expectedWorkspaceClaimName: claimName
+      });
+      expect(touched?.status).toBe(SandboxInstanceStatusEnum.running);
+      expect(touched!.lastActiveAt.getTime()).toBeGreaterThan(oldDate.getTime());
+
+      // 2. 过期 PVC 代次快照调用锁内停止必须返回 null、0 次远端 stop 且保持 running
+      const staleStopped = await stopSandboxResourceWithinLease({
+        current: {
+          ...touched!,
+          storage: {
+            volumes: [
+              {
+                name: 'workspace',
+                claimName: `${claimName}-stale`,
+                mountPath: '/home/sandbox'
+              }
+            ]
+          }
+        },
+        lease
+      });
+      expect(staleStopped).toBeNull();
+      expect(stopCalls).not.toContain(identity.sandboxId);
+      expect((await repo.findBySandboxId({ sandboxId: identity.sandboxId }))?.status).toBe(
+        SandboxInstanceStatusEnum.running
+      );
+
+      // 3. 当前代次快照调用锁内停止必须触发远端 stop 并收敛到 stopped 且清除 instanceId
+      const stopped = await stopSandboxResourceWithinLease({
+        current: touched!,
+        lease
+      });
+      expect(stopped?.status).toBe(SandboxInstanceStatusEnum.stopped);
+      expect(stopped?.instanceId).toBeUndefined();
+      expect(stopCalls.filter((id) => id === identity.sandboxId)).toHaveLength(1);
+    }
   });
 });

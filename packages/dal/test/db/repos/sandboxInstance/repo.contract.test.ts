@@ -770,6 +770,190 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     expect(singleObjStats.warmVolumeCount).toBe(2); // dirtyLive + singleObjNamedVol
   });
 
+  it('enforces workspace claimName CAS symmetrically for single-object and array storage.volumes without relaxing same-element protection', async () => {
+    const oldTime = new Date('2026-01-01T00:00:00.000Z');
+    const singleRun = nextIdentity('single-cas');
+    const singleOtherName = nextIdentity('single-other-name');
+    const multiArrayRun = nextIdentity('array-cas');
+
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...singleRun,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-cas',
+        status: SandboxInstanceStatusEnum.running,
+        instanceId: 'remote-single-1',
+        storage: {
+          volumes: {
+            name: 'workspace',
+            claimName: 'claim-single-gen-2',
+            mountPath: '/home/sandbox'
+          }
+        },
+        lastActiveAt: oldTime,
+        createdAt: oldTime
+      }
+    });
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...singleOtherName,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-cas',
+        status: SandboxInstanceStatusEnum.running,
+        instanceId: 'remote-single-other',
+        storage: {
+          volumes: {
+            name: 'cache',
+            claimName: 'claim-single-gen-2',
+            mountPath: '/cache'
+          }
+        },
+        lastActiveAt: oldTime,
+        createdAt: oldTime
+      }
+    });
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...multiArrayRun,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-cas',
+        status: SandboxInstanceStatusEnum.running,
+        instanceId: 'remote-array-1',
+        storage: {
+          volumes: [
+            { name: 'workspace', claimName: 'claim-array-gen-2', mountPath: '/home/sandbox' },
+            { name: 'cache', claimName: 'claim-array-gen-1', mountPath: '/cache' }
+          ]
+        },
+        lastActiveAt: oldTime,
+        createdAt: oldTime
+      }
+    });
+
+    // 1. 单对象运行态实例：旧代次与 `$$` 聚合变量路径字符串必须被拒绝，当前代次允许 touchRunning 与锁内抢占 stop
+    await expect(
+      repo.touchRunning({
+        ...singleRun,
+        sourceType: ChatSourceTypeEnum.app,
+        expectedWorkspaceClaimName: 'claim-single-gen-1'
+      })
+    ).resolves.toBeNull();
+    await expect(
+      repo.touchRunning({
+        ...singleRun,
+        sourceType: ChatSourceTypeEnum.app,
+        expectedWorkspaceClaimName: '$$vol.claimName'
+      })
+    ).resolves.toBeNull();
+
+    const touchedSingle = await repo.touchRunning({
+      ...singleRun,
+      sourceType: ChatSourceTypeEnum.app,
+      expectedWorkspaceClaimName: 'claim-single-gen-2'
+    });
+    expect(touchedSingle).not.toBeNull();
+    expect(touchedSingle!.lastActiveAt.getTime()).toBeGreaterThan(oldTime.getTime());
+    expect(touchedSingle!.storage?.volumes).toEqual([
+      {
+        name: 'workspace',
+        claimName: 'claim-single-gen-2',
+        mountPath: '/home/sandbox',
+        subPath: undefined
+      }
+    ]);
+
+    // 旧代次快照抢占 stop 必须被拒绝
+    await expect(
+      repo.claimOperation({
+        resource: {
+          ...touchedSingle!,
+          storage: {
+            volumes: [{ name: 'workspace', claimName: 'claim-single-gen-1' }]
+          }
+        },
+        status: SandboxInstanceStatusEnum.stopping,
+        type: SandboxOperationTypeEnum.stop,
+        matchInstanceIdentity: true
+      })
+    ).resolves.toBeNull();
+
+    // 匹配代次的单对象快照抢占 stop 成功
+    const claimedSingle = await repo.claimOperation({
+      resource: touchedSingle!,
+      status: SandboxInstanceStatusEnum.stopping,
+      type: SandboxOperationTypeEnum.stop,
+      matchInstanceIdentity: true
+    });
+    expect(claimedSingle?.status).toBe(SandboxInstanceStatusEnum.stopping);
+    expect(claimedSingle?.operation?.type).toBe(SandboxOperationTypeEnum.stop);
+
+    // 2. 单对象非 workspace 卷绝不因 claimName 相同而误匹配
+    const loadedOtherSingle = await repo.findBySandboxId({ sandboxId: singleOtherName.sandboxId });
+    await expect(
+      repo.touchRunning({
+        ...singleOtherName,
+        sourceType: ChatSourceTypeEnum.app,
+        expectedWorkspaceClaimName: 'claim-single-gen-2'
+      })
+    ).resolves.toBeNull();
+    await expect(
+      repo.claimOperation({
+        resource: {
+          ...loadedOtherSingle!,
+          storage: {
+            volumes: [{ name: 'workspace', claimName: 'claim-single-gen-2' }]
+          }
+        },
+        status: SandboxInstanceStatusEnum.stopping,
+        type: SandboxOperationTypeEnum.stop,
+        matchInstanceIdentity: true
+      })
+    ).resolves.toBeNull();
+
+    // 3. 多卷数组必须约束 name='workspace' 与 claimName 落在同一元素（禁止跨元素匹配 cache 的旧 claimName）
+    const loadedMultiArray = await repo.findBySandboxId({ sandboxId: multiArrayRun.sandboxId });
+    await expect(
+      repo.touchRunning({
+        ...multiArrayRun,
+        sourceType: ChatSourceTypeEnum.app,
+        expectedWorkspaceClaimName: 'claim-array-gen-1'
+      })
+    ).resolves.toBeNull();
+    await expect(
+      repo.claimOperation({
+        resource: {
+          ...loadedMultiArray!,
+          storage: {
+            volumes: [{ name: 'workspace', claimName: 'claim-array-gen-1' }]
+          }
+        },
+        status: SandboxInstanceStatusEnum.stopping,
+        type: SandboxOperationTypeEnum.stop,
+        matchInstanceIdentity: true
+      })
+    ).resolves.toBeNull();
+
+    const touchedMultiArray = await repo.touchRunning({
+      ...multiArrayRun,
+      sourceType: ChatSourceTypeEnum.app,
+      expectedWorkspaceClaimName: 'claim-array-gen-2'
+    });
+    expect(touchedMultiArray).not.toBeNull();
+    const claimedMultiArray = await repo.claimOperation({
+      resource: touchedMultiArray!,
+      status: SandboxInstanceStatusEnum.stopping,
+      type: SandboxOperationTypeEnum.stop,
+      matchInstanceIdentity: true
+    });
+    expect(claimedMultiArray?.status).toBe(SandboxInstanceStatusEnum.stopping);
+  });
+
   it('keeps Mixed storage read contract symmetric with ops stats/list/detail and post-write claimOperation', async () => {
     const now = new Date('2026-06-01T00:00:00.000Z');
     const corruptedStorage = nextIdentity('mixed-corrupted');
@@ -1312,6 +1496,37 @@ describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) 
     expect(opsPage.explain.hasCollscan).toBe(false);
     expect(opsPage.explain.usesIndex('fg_sandbox_inst_last_active')).toBe(true);
     expect(opsPage.explain.hasSort).toBe(false);
+
+    const touchExplain = await captureAndExplainMongoQuery({
+      model,
+      method: 'findOneAndUpdate',
+      run: () =>
+        repo.touchRunning({
+          sandboxId: sample.sandboxId,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: sample.sourceId,
+          userId: sample.userId,
+          expectedWorkspaceClaimName: 'claim-explain-1'
+        })
+    });
+    expect(touchExplain.explain.hasCollscan).toBe(false);
+    expect(
+      touchExplain.explain.usesIndex('provider_1_sandboxId_1') ||
+        touchExplain.explain.usesIndex('sourceType_1_sourceId_1_userId_1')
+    ).toBe(true);
+
+    const claimStopExplain = await captureAndExplainMongoQuery({
+      model,
+      method: 'findOneAndUpdate',
+      run: () =>
+        repo.claimOperation({
+          resource: sample,
+          status: SandboxInstanceStatusEnum.stopping,
+          type: SandboxOperationTypeEnum.stop,
+          matchInstanceIdentity: true
+        })
+    });
+    expect(claimStopExplain.explain.hasCollscan).toBe(false);
 
     // 验证 teamId 活跃计数与团队聚合均走 { teamId: 1, status: 1 } 索引
     const teamAggExplain = inspectMongoExplainResult(
