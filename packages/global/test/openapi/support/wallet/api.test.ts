@@ -215,6 +215,7 @@ describe('wallet OpenAPI contracts', () => {
       false
     );
     expect(CreateCouponBodySchema.safeParse(buildBody('not-an-object')).success).toBe(false);
+    expect(CreateCouponBodySchema.safeParse(buildBody('')).success).toBe(false);
   });
 
   it('preserves paid amount across the database and admin response contracts', () => {

@@ -9,8 +9,8 @@ import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 /**
- * 团队兑换码单条套餐权益读契约（宽容兼容历史库中含小数积分或部分自定义配置的旧券，
- * 兑换入口在业务边界再按 `SubscriptionGrantPointsSchema` 等规则严格拦截）。
+ * 团队兑换码单条套餐权益读契约（宽容兼容历史库中含小数积分、以及非对象 `customConfig` 等旧券值，
+ * 例如 v4.18.0 允许额外积分券原样落库 `customConfig: ''`；兑换与展示入口按权益类型按需校验和消费）。
  */
 export const TeamSubCouponSubReadSchema = z.object({
   type: z.enum(SubTypeEnum),
@@ -18,7 +18,7 @@ export const TeamSubCouponSubReadSchema = z.object({
   level: optionalNullToUndefined(z.enum(StandardSubLevelEnum)),
   extraDatasetSize: optionalNullToUndefined(z.number()),
   totalPoints: optionalNullToUndefined(z.number()),
-  customConfig: optionalNullToUndefined(z.record(z.string(), z.unknown()))
+  customConfig: optionalNullToUndefined(z.unknown())
 });
 export type TeamSubCouponSubDTO = z.infer<typeof TeamSubCouponSubReadSchema>;
 

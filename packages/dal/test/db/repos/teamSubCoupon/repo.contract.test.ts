@@ -186,6 +186,25 @@ describe.each(createContractBackends({ mongoCollections: [teamSubCouponMongoColl
         repo.createMany({
           items: [
             {
+              key: 'coupon-string-custom-config',
+              type: CouponTypeEnum.activity,
+              subscriptions: [
+                {
+                  type: SubTypeEnum.standard,
+                  durationDay: 30,
+                  level: StandardSubLevelEnum.custom,
+                  // @ts-expect-error 新标准券签发仍严格拒绝字符串 customConfig
+                  customConfig: ''
+                }
+              ]
+            }
+          ]
+        })
+      ).rejects.toThrow();
+      await expect(
+        repo.createMany({
+          items: [
+            {
               key: 'coupon-missing-level',
               type: CouponTypeEnum.activity,
               subscriptions: [
@@ -199,6 +218,7 @@ describe.each(createContractBackends({ mongoCollections: [teamSubCouponMongoColl
         })
       ).rejects.toThrow();
       expect(await repo.findByKey({ key: 'coupon-invalid-custom-config' })).toBeNull();
+      expect(await repo.findByKey({ key: 'coupon-string-custom-config' })).toBeNull();
       expect(await repo.findByKey({ key: 'coupon-missing-level' })).toBeNull();
       await repo.disableByKeys({ keys: ['coupon-custom-normalized', 'coupon-custom-all-null'] });
 
@@ -320,7 +340,27 @@ describe.each(createContractBackends({ mongoCollections: [teamSubCouponMongoColl
         }
       });
 
-      // 2. 历史文档：缺少 expiredAt（永不过期语义）且 redeemedAt: null
+      // 2. 历史文档：v4.18.0 额外积分券携带无关的非对象 customConfig: ''（列表必须可见且可按 key 读取与核销）
+      await ctx.insertRawRow({
+        table: TeamSubCouponCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          key: 'legacy-extra-points-empty-custom-config',
+          type: CouponTypeEnum.activity,
+          subscriptions: [
+            {
+              type: SubTypeEnum.extraPoints,
+              durationDay: 30,
+              totalPoints: 500,
+              customConfig: ''
+            }
+          ],
+          createdAt: now,
+          expiredAt: future
+        }
+      });
+
+      // 3. 历史文档：缺少 expiredAt（永不过期语义）且 redeemedAt: null
       await ctx.insertRawRow({
         table: TeamSubCouponCollectionName,
         row: {
@@ -332,7 +372,7 @@ describe.each(createContractBackends({ mongoCollections: [teamSubCouponMongoColl
         }
       });
 
-      // 3. 损坏文档：expiredAt 为字符串（非 BSON Date）
+      // 4. 损坏文档：expiredAt 为字符串（非 BSON Date）
       await ctx.insertRawRow({
         table: TeamSubCouponCollectionName,
         row: {
@@ -354,12 +394,34 @@ describe.each(createContractBackends({ mongoCollections: [teamSubCouponMongoColl
       expect(legacyDoc?.redeemedAt).toBeUndefined();
       expect(legacyDoc?.redeemedTeamId).toBeUndefined();
 
-      // listActive 必须覆盖 redeemedAt: null，同时过滤损坏字符串 expiredAt
+      const legacyEmptyConfigDoc = await repo.findByKey({
+        key: 'legacy-extra-points-empty-custom-config'
+      });
+      expect(legacyEmptyConfigDoc).toMatchObject({
+        key: 'legacy-extra-points-empty-custom-config',
+        subscriptions: [
+          {
+            type: SubTypeEnum.extraPoints,
+            durationDay: 30,
+            totalPoints: 500,
+            customConfig: ''
+          }
+        ]
+      });
+
+      // listActive 必须覆盖 redeemedAt: null 与带非对象 customConfig 的历史券，同时过滤损坏字符串 expiredAt
       const activeKeys = (await repo.listActive()).map((item) => item.key);
       expect(activeKeys).toContain('legacy-null-redeemed');
+      expect(activeKeys).toContain('legacy-extra-points-empty-custom-config');
       expect(activeKeys).not.toContain('corrupted-date-coupon');
 
-      // CAS 核销在 redeemedAt: null + 无 expiredAt 时可正常抢占，遇字符串 expiredAt fail-closed 返回 false
+      // CAS 核销在 redeemedAt: null + 无 expiredAt 或带旧 customConfig 时均可正常抢占，遇字符串 expiredAt fail-closed 返回 false
+      expect(
+        await repo.markRedeemedByKey({
+          key: 'legacy-extra-points-empty-custom-config',
+          teamId
+        })
+      ).toBe(true);
       expect(await repo.markRedeemedByKey({ key: 'legacy-no-expiry', teamId })).toBe(true);
       expect(await repo.markRedeemedByKey({ key: 'corrupted-date-coupon', teamId })).toBe(false);
 
