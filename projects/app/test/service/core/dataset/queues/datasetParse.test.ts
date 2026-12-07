@@ -91,7 +91,6 @@ describe('prepareDatasetCollectionParse model validation', () => {
     vi.clearAllMocks();
     mocks.read.mockResolvedValue({ rawText: 'Original source text.' });
     mocks.paragraph.mockReset();
-    global.prepareDatasetCollectionParseLen = 0;
     setTestLicenseActive(true);
   });
 
@@ -185,7 +184,6 @@ describe('prepareDatasetCollectionParse CSV structured collections', () => {
     vi.clearAllMocks();
     mocks.read.mockResolvedValue({ rawText: templateCsv });
     mocks.paragraph.mockReset();
-    global.prepareDatasetCollectionParseLen = 0;
     setTestLicenseActive(true);
   });
 
@@ -228,7 +226,6 @@ describe('prepareDatasetCollectionParse API file cache', () => {
     vi.clearAllMocks();
     mocks.read.mockResolvedValue({ rawText: 'Original source text.' });
     mocks.paragraph.mockReset();
-    global.prepareDatasetCollectionParseLen = 0;
     setTestLicenseActive(true);
   });
 

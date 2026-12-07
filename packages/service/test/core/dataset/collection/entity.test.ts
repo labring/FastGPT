@@ -7,6 +7,13 @@ import {
   updateApiFileCollectionSyncMetadata
 } from '@fastgpt/service/core/dataset/collection/entity';
 import { API_FILE_UPDATE_TIME_METADATA_KEY } from '@fastgpt/service/core/dataset/apiDataset/utils';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
+
+// 全局 mock 会用 fn(null) 跳过真实事务；本文件需要验证事务回滚，必须使用真实实现。
+vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 
 const teamId = new Types.ObjectId('65f000000000000000000101');
 const otherTeamId = new Types.ObjectId('65f000000000000000000102');
@@ -162,6 +169,31 @@ describe('updateApiFileCollectionSyncMetadata', () => {
     });
     const untouched = await MongoDatasetCollection.findById(otherCollectionId).lean();
     expect(untouched?.name).toBe('other team');
+  });
+
+  it('writes inside the caller transaction and rolls back with it', async () => {
+    const { insertedIds } = await MongoDatasetCollection.collection.insertMany([
+      collection({ type: DatasetCollectionTypeEnum.apiFile, name: 'old name' })
+    ]);
+    const collectionId = Object.values(insertedIds)[0];
+
+    await expect(
+      mongoSessionRun(async (session) => {
+        await updateApiFileCollectionSyncMetadata({
+          collectionId: String(collectionId),
+          teamId: String(teamId),
+          datasetId: String(datasetId),
+          name: 'tx name',
+          updateTimeMs: 1732590324759,
+          tx: bridgeClientSessionToDbSession(session)
+        });
+        throw new Error('rollback');
+      })
+    ).rejects.toThrow('rollback');
+
+    const row = await MongoDatasetCollection.findById(collectionId).lean();
+    expect(row?.name).toBe('old name');
+    expect(row?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBeUndefined();
   });
 
   it('skips the update when there is nothing to write', async () => {

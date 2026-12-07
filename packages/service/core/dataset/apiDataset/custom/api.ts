@@ -3,6 +3,7 @@ import type {
   APIFileReadResponseType,
   ApiDatasetDetailResponse,
   ApiDatasetResult,
+  APIFileItemType,
   APIFileServerType
 } from '@fastgpt/global/core/dataset/apiDataset/type';
 import {
@@ -28,14 +29,15 @@ type ResponseDataType = {
   data: any;
 };
 
-type APIFileListResponse = {
+/** 元素守卫已校验的形状；时间字段未经校验，统一在归一化阶段收窄。 */
+type ApiFileRawItem = {
   id: string;
   parentId: ParentIdType;
   name: string;
   type: 'file' | 'folder';
-  updateTime: Date;
-  createTime: Date;
   hasChild?: boolean;
+  updateTime?: unknown;
+  createTime?: unknown;
 };
 
 /** 自定义接口文件列表分页大小；服务端未实现分页时一次返回完整数组，等价于旧协议。 */
@@ -43,22 +45,23 @@ const API_FILE_LIST_PAGE_SIZE = 1000;
 /** 分页页数上限，防止服务端 total 或分页实现异常导致无限请求。 */
 const API_FILE_LIST_MAX_PAGES = 1000;
 
+/** 只保证外壳是对象且 list 是数组；元素是否合法由 isApiFileItem 逐项判定。 */
 type APIFileListPage = {
-  list: APIFileListResponse[];
+  list: unknown[];
   total?: unknown;
 };
 
-const isApiFileListPage = (data: unknown): data is APIFileListPage =>
-  typeof data === 'object' &&
-  data !== null &&
-  !Array.isArray(data) &&
-  Array.isArray((data as APIFileListPage).list);
+const isApiFileListPage = (data: unknown): data is APIFileListPage => {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return false;
+  return 'list' in data && Array.isArray(data.list);
+};
 
 /**
  * 文件条目类型守卫：分页与最终归一化共用，未知 type 直接拒绝。
  * 非 file/folder 的节点没有本地记录，其子树会因父记录不存在被整棵跳过，不能放行进建树。
+ * 时间字段不在守卫内校验：缺时间/非法时间由归一化阶段按「无时间」处理。
  */
-const isApiFileItem = (value: unknown): value is APIFileListResponse => {
+const isApiFileItem = (value: unknown): value is ApiFileRawItem => {
   if (typeof value !== 'object' || value === null) return false;
   const item = value as Record<string, unknown>;
   return (
@@ -84,7 +87,10 @@ const readPageTotal = (total: unknown): number | undefined | 'invalid' => {
 
 /** 严格校验入参白名单的老服务端会用 400/422 拒绝未知分页字段。 */
 const isPaginationParamRejected = (error: unknown) => {
-  const status = (error as { response?: { status?: number } } | undefined)?.response?.status;
+  if (typeof error !== 'object' || error === null) return false;
+  const response = (error as { response?: unknown }).response;
+  if (typeof response !== 'object' || response === null) return false;
+  const status = (response as { status?: unknown }).status;
   return status === 400 || status === 422;
 };
 
@@ -194,7 +200,7 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
     parentId?: ParentIdType;
   }) => {
     const requestPage = (pageNum?: number) =>
-      request<APIFileListResponse[] | APIFileListPage>(
+      request<unknown>(
         `/v1/file/list`,
         {
           searchKey,
@@ -212,7 +218,7 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
      * total 以首页声明为准：后续页必须返回相同 total，缺失或变化都视为协议中途变化。
      */
     const collectPagedFiles = async (firstPage: APIFileListPage) => {
-      const files: APIFileListResponse[] = [];
+      const files: ApiFileRawItem[] = [];
       const seenIds = new Set<string>();
       let page = firstPage;
       // 分页对象必须声明有效 total：缺失时无法判断列表是否完整，
@@ -266,7 +272,7 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       }
     };
 
-    let firstPage: APIFileListResponse[] | APIFileListPage;
+    let firstPage: unknown;
     try {
       firstPage = await requestPage(1);
     } catch (error) {
@@ -275,27 +281,27 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       firstPage = await requestPage();
     }
 
-    let files: APIFileListResponse[];
+    let rawFiles: unknown[];
     if (Array.isArray(firstPage)) {
-      // 老服务端忽略未知字段仍返回完整数组：语义与旧协议一致
-      files = firstPage;
+      // 老服务端忽略未知字段仍返回完整数组：语义与旧协议一致，元素在下方统一收窄
+      rawFiles = firstPage;
     } else if (isApiFileListPage(firstPage)) {
-      files = await collectPagedFiles(firstPage);
+      rawFiles = await collectPagedFiles(firstPage);
     } else {
       return Promise.reject('Invalid file list format');
     }
 
-    // 与分页循环共用的元素守卫：层级语义依赖 type/hasChild，错误类型会让下游误判节点与后代
-    if (!files.every(isApiFileItem)) {
-      return Promise.reject('Invalid file data format');
-    }
-
-    const formattedFiles = files.map((file) => {
+    // 数组与分页共用同一次归一化：先用元素守卫收窄，再剔除非法时间，避免守卫声称未校验的字段
+    const formattedFiles: APIFileItemType[] = [];
+    for (const file of rawFiles) {
+      if (!isApiFileItem(file)) {
+        return Promise.reject('Invalid file data format');
+      }
       // 非法时间直接剔除（含 null/'' 这类仅在展开时才露出的已剔除字段），由下游按「无时间」走全量 MD5
       const { hasChild, updateTime, createTime, ...rest } = file;
       const validUpdateTime = toValidApiFileDate(updateTime);
       const validCreateTime = toValidApiFileDate(createTime);
-      return {
+      formattedFiles.push({
         ...rest,
         rawId: file.id,
         // 自定义接口特殊：folder 可以没有子级、file 也可以挂子级（语雀一类），
@@ -304,8 +310,8 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
         // 不能写成 updateTime: undefined：键存在会让 APIFileItemSchema 的可选字段被当作「有值」再校验
         ...(validUpdateTime ? { updateTime: validUpdateTime } : {}),
         ...(validCreateTime ? { createTime: validCreateTime } : {})
-      };
-    });
+      });
+    }
 
     return formattedFiles;
   };

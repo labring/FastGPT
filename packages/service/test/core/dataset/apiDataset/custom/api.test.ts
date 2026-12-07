@@ -257,13 +257,17 @@ describe('listFiles pagination', () => {
   it.each([
     [{ id: 'a', name: 'A', type: 'link' }],
     [{ id: 'a', name: 'A', type: 'file', parentId: 1 }],
-    [{ id: 'a', name: 'A', type: 'file', hasChild: 'yes' }]
+    [{ id: 'a', name: 'A', type: 'file', hasChild: 'yes' }],
+    [null],
+    [42],
+    ['not-an-object']
   ])('分页元素类型非法 %# 在分页边界拒绝', async (bad) => {
     mocks.request.mockResolvedValueOnce(ok({ list: [bad], total: 1 }));
     await expect(provider().listFiles({})).rejects.toBe('Invalid file data format');
   });
 
   it.each([
+    ['缺失', undefined],
     ['负数', -1],
     ['小数', 1.5],
     ['字符串', '3'],
@@ -326,9 +330,9 @@ describe('listFiles pagination', () => {
     expect(mocks.request).toHaveBeenCalledTimes(1000);
   });
 
-  it('首页被 400 拒绝时回退一次无分页请求', async () => {
+  it.each([400, 422])('首页被 %s 拒绝时回退一次无分页请求', async (status) => {
     mocks.request
-      .mockRejectedValueOnce({ response: { status: 400 } })
+      .mockRejectedValueOnce({ response: { status } })
       .mockResolvedValueOnce(ok([item('a0')]));
     await expect(provider().listFiles({})).resolves.toHaveLength(1);
     expect(mocks.request.mock.calls[0][0].data).toEqual({ pageNum: 1, pageSize: 1000 });
@@ -340,6 +344,21 @@ describe('listFiles pagination', () => {
     await expect(provider().listFiles({})).rejects.toEqual({ response: { status } });
     expect(mocks.request).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['failed', 42, null, { code: 'ECONNRESET' }, { response: 'not-object' }])(
+    '非 400/422 的错误 %# 不误判为分页入参被拒',
+    async (error) => {
+      mocks.request.mockRejectedValueOnce(error);
+      const expected =
+        error === null
+          ? { message: '未知错误' }
+          : typeof error === 'string'
+            ? { message: error }
+            : error;
+      await expect(provider().listFiles({})).rejects.toEqual(expected);
+      expect(mocks.request).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('非数组且非分页对象的响应报格式错误', async () => {
     mocks.request.mockResolvedValueOnce(ok({ total: 1 }));

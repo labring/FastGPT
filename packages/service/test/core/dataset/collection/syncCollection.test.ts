@@ -5,6 +5,7 @@ import {
   DatasetTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { hashStr } from '@fastgpt/global/common/string/tools';
+import { LOGO_ICON } from '@fastgpt/global/common/system/constants';
 import type { CollectionWithDatasetType } from '@fastgpt/global/core/dataset/type';
 import { Types } from '@fastgpt/service/common/mongo';
 import { syncCollection } from '@fastgpt/service/core/dataset/collection/utils';
@@ -76,6 +77,7 @@ const collectionFilter = {
 const baseDataset: CollectionWithDatasetType['dataset'] = {
   _id: ids.dataset,
   parentId: null,
+  avatar: LOGO_ICON,
   teamId: ids.team,
   tmbId: ids.member,
   createTime: new Date(0),
@@ -132,9 +134,13 @@ describe('syncCollection updateTime 预筛', () => {
       DatasetCollectionSyncResultEnum.sameRaw
     );
     expect(mocks.read).toHaveBeenCalledTimes(1);
-    expect(mocks.updateOne).toHaveBeenCalledWith(collectionFilter, {
-      $set: { 'metadata.apiFileUpdateTime': remoteMs }
-    });
+    expect(mocks.updateOne).toHaveBeenCalledWith(
+      collectionFilter,
+      {
+        $set: { 'metadata.apiFileUpdateTime': remoteMs }
+      },
+      undefined
+    );
   });
 
   it('远端时间与已存值不同时重新校验并回填新时间', async () => {
@@ -144,9 +150,13 @@ describe('syncCollection updateTime 预筛', () => {
       DatasetCollectionSyncResultEnum.sameRaw
     );
     expect(mocks.read).toHaveBeenCalledTimes(1);
-    expect(mocks.updateOne).toHaveBeenCalledWith(collectionFilter, {
-      $set: { 'metadata.apiFileUpdateTime': remoteMs }
-    });
+    expect(mocks.updateOne).toHaveBeenCalledWith(
+      collectionFilter,
+      {
+        $set: { 'metadata.apiFileUpdateTime': remoteMs }
+      },
+      undefined
+    );
   });
 
   it('hashRawText 缺失时即使远端时间一致也不跳过', async () => {
@@ -267,9 +277,13 @@ describe('syncCollection updateTime 预筛', () => {
     );
     expect(mocks.createAndInsert).not.toHaveBeenCalled();
     expect(mocks.updateOne).toHaveBeenCalledTimes(1);
-    expect(mocks.updateOne).toHaveBeenCalledWith(collectionFilter, {
-      $set: { name: 'New title', 'metadata.apiFileUpdateTime': remoteMs }
-    });
+    expect(mocks.updateOne).toHaveBeenCalledWith(
+      collectionFilter,
+      {
+        $set: { name: 'New title', 'metadata.apiFileUpdateTime': remoteMs }
+      },
+      undefined
+    );
   });
 
   it('无本地 hash 时仅名称变化只写名称，不推进时间', async () => {
@@ -284,8 +298,12 @@ describe('syncCollection updateTime 预筛', () => {
       DatasetCollectionSyncResultEnum.success
     );
     expect(mocks.updateOne).toHaveBeenCalledTimes(1);
-    expect(mocks.updateOne).toHaveBeenCalledWith(collectionFilter, {
-      $set: { name: 'New title' }
-    });
+    expect(mocks.updateOne).toHaveBeenCalledWith(
+      collectionFilter,
+      {
+        $set: { name: 'New title' }
+      },
+      undefined
+    );
   });
 });

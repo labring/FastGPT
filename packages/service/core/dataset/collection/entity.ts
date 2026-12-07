@@ -124,13 +124,16 @@ export const updateApiFileCollectionSyncMetadata = async ({
   teamId,
   datasetId,
   name,
-  updateTimeMs
+  updateTimeMs,
+  tx
 }: {
   collectionId: string;
   teamId: string;
   datasetId: string;
   name?: string;
   updateTimeMs?: number;
+  /** 调用方事务：需要和名称/时间同批提交时传入；独立写调用可省略。 */
+  tx?: DbSession;
 }) => {
   const $set: Record<string, unknown> = {};
   if (name !== undefined) $set.name = name;
@@ -139,12 +142,14 @@ export const updateApiFileCollectionSyncMetadata = async ({
   }
   if (Object.keys($set).length === 0) return;
 
+  const session = bridgeDbSessionToClientSession(tx);
   await MongoDatasetCollection.updateOne(
     {
       _id: new Types.ObjectId(collectionId),
       teamId: new Types.ObjectId(teamId),
       datasetId: new Types.ObjectId(datasetId)
     },
-    { $set }
+    { $set },
+    session ? { session } : undefined
   );
 };

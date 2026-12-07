@@ -397,12 +397,17 @@ describe('createApiDatasetCollection', () => {
       apiFileUpdateTime: serverUpdateTime.getTime()
     });
 
-    mockCreateApiFileCollectionsBatch.mockClear();
-    await call({
-      apiFiles: [apiFile('doc', 'file')],
-      dataset: createDataset({ yuqueServer: { userId: 'u', token: 't', basePath: '1' } })
-    });
-    expect(createdBatchFiles()[0].metadata).toEqual({ relatedImgId: 'doc' });
+    // 只有自定义 API 消费根列表时间；其它 provider 不再为根种子枚举根目录分页
+    for (const apiDatasetServer of [
+      { yuqueServer: { userId: 'u', token: 't', basePath: '1' } },
+      { feishuServer: { appId: 'app', appSecret: 'secret', folderToken: 'token' } }
+    ]) {
+      mockCreateApiFileCollectionsBatch.mockClear();
+      mockListFiles.mockClear();
+      await call({ apiFiles: [apiFile('doc', 'file')], dataset: createDataset(apiDatasetServer) });
+      expect(createdBatchFiles()[0].metadata).toEqual({ relatedImgId: 'doc' });
+      expect(mockListFiles).not.toHaveBeenCalled();
+    }
   });
 
   it('根列表未命中或请求失败时剥离客户端时间，仍按客户端 id/name/type 建种子', async () => {

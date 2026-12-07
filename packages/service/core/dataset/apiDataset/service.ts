@@ -33,6 +33,7 @@ import {
 import {
   API_FILE_UPDATE_TIME_METADATA_KEY,
   buildApiFileParentUpdates,
+  canSyncApiFileByUpdateTime,
   LEGACY_SYSTEM_ROOT_API_FILE_ID,
   resolveApiDatasetProvider,
   resolveApiFileRecordParent,
@@ -442,14 +443,17 @@ export const createApiDatasetCollection = async ({
     const autoAncestorSeeds = new Map<string, ApiFileTreeSeed>();
     const explicitTreeSeeds: ApiFileTreeSeed[] = [];
     // 无祖先路径的根级种子：客户端时间不可信，必须以服务端根列表条目为准（含时间）。
+    // 只有启用更新时间预筛的 provider（自定义 API）消费这个时间；其它 provider 不枚举根目录分页。
     // 根列表不可用或未命中时保留客户端 id/name/type，但剥离时间，避免把未确认版本当成已确认。
     let rootItemMapPromise: Promise<Map<string, APIFileItemType>> | undefined;
     const resolveRootSeed = async (item: APIFileItemType): Promise<APIFileItemType> => {
-      rootItemMapPromise ??= cachedListFiles(startId)
-        .then((items) => new Map(items.map((rootItem) => [rootItem.id, rootItem])))
-        .catch(() => new Map<string, APIFileItemType>());
-      const rootItem = (await rootItemMapPromise).get(item.id);
-      if (rootItem) return rootItem;
+      if (canSyncApiFileByUpdateTime(dataset.apiDatasetServer)) {
+        rootItemMapPromise ??= cachedListFiles(startId)
+          .then((items) => new Map(items.map((rootItem) => [rootItem.id, rootItem])))
+          .catch(() => new Map<string, APIFileItemType>());
+        const rootItem = (await rootItemMapPromise).get(item.id);
+        if (rootItem) return rootItem;
+      }
       const seed = { ...item };
       delete seed.updateTime;
       delete seed.createTime;

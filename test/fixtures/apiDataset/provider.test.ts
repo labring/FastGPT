@@ -26,6 +26,15 @@ const custom = () =>
     nodes: generateRemoteTree({ folderCounts: [], filesPerLeaf: 1 })
   });
 
+/** 依次剥掉 Axios 响应信封与业务信封；元素形状由各用例继续收窄。 */
+const payload = (value: unknown) => {
+  const unwrap = (input: unknown) => {
+    if (typeof input !== 'object' || input === null) throw new Error('Expected response envelope');
+    return (input as { data?: unknown }).data;
+  };
+  return unwrap(unwrap(value));
+};
+
 describe('createProviderFixture', () => {
   it.each(providerNames)('%s 的配置和根请求跟随调用方指定的远端根', async (provider) => {
     const fixture = createProviderFixture({
@@ -166,13 +175,23 @@ describe('createProviderFixture', () => {
           data: JSON.stringify({ parentId: fixture.id('root'), ...data })
         })
       );
-    const first = (await list({ pageNum: 1, pageSize: 1000 })).data.data;
-    const third = (await list({ pageNum: 3, pageSize: 1000 })).data.data;
+    const asPage = (value: unknown) => {
+      if (
+        typeof value !== 'object' ||
+        value === null ||
+        !Array.isArray((value as { list?: unknown }).list)
+      ) {
+        throw new Error('Expected paginated file list');
+      }
+      return value as { total?: unknown; list: unknown[] };
+    };
+    const first = asPage(payload(await list({ pageNum: 1, pageSize: 1000 })));
+    const third = asPage(payload(await list({ pageNum: 3, pageSize: 1000 })));
     expect(first).toMatchObject({ total: 5 });
     expect(first.list).toHaveLength(2);
     expect(third.list).toHaveLength(1);
     expect(fixture.calls.map(({ page }) => page)).toEqual(['1', '3']);
-    const legacy = (await list({})).data.data;
+    const legacy = payload(await list({}));
     expect(Array.isArray(legacy)).toBe(true);
     expect(legacy).toHaveLength(5);
   });
@@ -200,11 +219,21 @@ describe('createProviderFixture', () => {
       const reply = await fixture.respond(
         request({ url: '/v1/file/list', data: { parentId: fixture.id('root') } })
       );
+      const rows = payload(reply);
+      if (!Array.isArray(rows)) throw new Error('Expected file array');
       return new Map(
-        (reply.data.data as { id: string; updateTime: string }[]).map((item) => [
-          item.id,
-          new Date(item.updateTime).getTime()
-        ])
+        rows.map((item: unknown) => {
+          if (typeof item !== 'object' || item === null) throw new Error('Unexpected file item');
+          const { id, updateTime } = item as { id?: unknown; updateTime?: unknown };
+          if (typeof id !== 'string') throw new Error('Unexpected file item');
+          const timestamp =
+            updateTime instanceof Date
+              ? updateTime.getTime()
+              : typeof updateTime === 'string'
+                ? new Date(updateTime).getTime()
+                : NaN;
+          return [id, timestamp] as const;
+        })
       );
     };
     const before = await list();
