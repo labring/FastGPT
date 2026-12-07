@@ -3,19 +3,20 @@ import { buffer } from 'node:stream/consumers';
 import { setTimeout } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import XLSX from 'xlsx';
+import JSZip from 'jszip';
 import { writeXlsx, type Worksheet } from '@fastgpt/global/common/file/xlsx/write-xlsx';
 import { encodeWorksheetRow } from '@fastgpt/global/common/file/xlsx/workbook';
 
 const discard = () => new Writable({ write: (_chunk, _encoding, done) => done() });
 
 describe('writeXlsx', () => {
-  it('保留工作表顺序、空表和原始文本', async () => {
+  it('保留工作表顺序和空表，并统一单元格换行', async () => {
     const values = [
       '0035',
       '  🙂𠮷 & <>  ',
       '=2+3',
       '_x0041__x0042_',
-      'a\u0001b\r\n\t',
+      'a\u0001b\r\n\tc\rd',
       '中'.repeat(32_768),
       'line\n'.repeat(254) + 'end'
     ];
@@ -31,14 +32,17 @@ describe('writeXlsx', () => {
     ];
     const destination = new PassThrough();
     const [, bytes] = await Promise.all([writeXlsx({ sheets, destination }), buffer(destination)]);
-    const workbook = XLSX.read(bytes, { type: 'buffer', cellHTML: false });
+    const archive = await JSZip.loadAsync(bytes);
+    const worksheetXml = await archive.file('xl/worksheets/sheet1.xml')?.async('string');
+    expect(worksheetXml?.match(/a_x0001_b[^<]*/)?.[0]).toBe('a_x0001_b\n\tc_x000D_d');
 
+    const workbook = XLSX.read(bytes, { type: 'buffer', cellHTML: false });
     expect(workbook.SheetNames).toEqual(sheets.map(({ name }) => name));
     expect(workbook.Sheets['详情 & "引用"'].A1.v).toBe('明细');
     expect(workbook.Sheets['空表']['!ref']).toBeUndefined();
     for (const [index, value] of values.entries()) {
       const cell = workbook.Sheets['审计'][XLSX.utils.encode_cell({ r: 0, c: index })];
-      expect(cell).toMatchObject({ t: 's', v: value });
+      expect(cell).toMatchObject({ t: 's', v: value.replaceAll('\r\n', '\n') });
       expect(cell.f).toBeUndefined();
     }
   });

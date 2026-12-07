@@ -6,7 +6,7 @@ import {
   worksheetStart
 } from '@fastgpt/global/common/file/xlsx/workbook';
 
-/** 在浏览器将已有表格写成单工作表 XLSX，保留单元格原始文本。 */
+/** 在浏览器将已有表格写成单工作表 XLSX。 */
 export async function downloadXlsx(filename: string, rows: readonly (readonly string[])[]) {
   const { default: JSZip } = await import('jszip');
   const name = 'Sheet1';

@@ -81,7 +81,7 @@
     "turndown": "^7.1.2",
     "undici": "catalog:",
     "winston": "^3.17.0",
-    "xlsx": "0.18.5",
+    "xlsx": "catalog:",
     "yauzl": "^3.4.0",
     "zod": "catalog:"
   },

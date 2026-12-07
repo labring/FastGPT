@@ -129,9 +129,11 @@ export function encodeWorksheetRow(
     if (typeof value !== 'string' || unpairedSurrogate.test(value)) {
       throw new Error(`${sheet}!${address} 需要有效的 Unicode 文本`);
     }
-    // Excel 客户端有单格 32,767 字符和 253 个换行的限制，OOXML 可承载更长文本，原文完整写入。
+    // 单元格换行与 SheetJS 回读一致，CRLF 统一写为 LF。
+    const text = value.replaceAll('\r\n', '\n');
+    // Excel 客户端有单格 32,767 字符和 253 个换行的限制，OOXML 仍可完整写入长文本。
     cells.push(
-      `<c r="${address}" t="inlineStr"><is><t xml:space="preserve">${encodeText(value)}</t></is></c>`
+      `<c r="${address}" t="inlineStr"><is><t xml:space="preserve">${encodeText(text)}</t></is></c>`
     );
   }
   return `<row r="${rowNumber}">${cells.join('')}</row>`;
