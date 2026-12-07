@@ -785,13 +785,21 @@ describe('request utils', () => {
         message: 'context changed'
       });
 
-      const error = await POST('/core/app/create', { name: 'stale-team-app' }).catch((e) => e);
+      const error = await POST({
+        url: '/core/app/create',
+        data: { name: 'stale-team-app' }
+      }).catch((e) => e);
 
       expect(error).toBeInstanceOf(ToastHandledError);
       expect(requestSpy).toHaveBeenCalledTimes(1);
-      expect(requestSpy.mock.calls[0]?.[0]?.headers?.[SESSION_CONTEXT_HEADER_NAME]).toBe(
-        'user:tab-a:1'
-      );
+      expect(requestSpy.mock.calls[0]?.[0]).toMatchObject({
+        url: '/core/app/create',
+        method: 'POST',
+        data: { name: 'stale-team-app' },
+        headers: expect.objectContaining({
+          [SESSION_CONTEXT_HEADER_NAME]: 'user:tab-a:1'
+        })
+      });
       expect(mockLocation.reload).toHaveBeenCalledTimes(1);
       requestSpy.mockRestore();
       browserSession.stop();

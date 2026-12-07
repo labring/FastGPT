@@ -1,13 +1,75 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { serviceEnv } from '@fastgpt/service/env';
+
+const envMock = vi.hoisted(() => ({
+  NEXT_PUBLIC_BASE_URL: ''
+}));
+
+vi.mock('@fastgpt/service/env', () => ({
+  serviceEnv: envMock
+}));
+
 import handler from '@/pages/api/support/user/account/[...deprecated]';
 import {
   resolveDeprecatedProAccountRoute,
   sendDeprecatedAccountRouteResponse
 } from '@/service/support/user/account/deprecatedSessionRoutes';
+
+const createMockResponse = (req: IncomingMessage) => {
+  let statusCode = 200;
+  let payload: unknown;
+  const responseHeaders = new Map<string, string | number | readonly string[]>();
+  const base = new ServerResponse(req);
+  const originalSetHeader = base.setHeader.bind(base);
+  const res: NextApiResponse = Object.assign(base, {
+    setHeader(name: string, value: string | number | readonly string[]) {
+      responseHeaders.set(name.toLowerCase(), value);
+      originalSetHeader(name, value);
+      return res;
+    },
+    getHeader(name: string) {
+      return responseHeaders.get(name.toLowerCase());
+    },
+    status(code: number) {
+      statusCode = code;
+      res.statusCode = code;
+      return res;
+    },
+    json(body: unknown) {
+      payload = body;
+      res.end(JSON.stringify(body));
+      return res;
+    },
+    send(body: unknown) {
+      payload = body;
+      res.end(typeof body === 'string' ? body : JSON.stringify(body));
+      return res;
+    },
+    redirect() {
+      return res;
+    },
+    setDraftMode() {
+      return res;
+    },
+    setPreviewData() {
+      return res;
+    },
+    clearPreviewData() {
+      return res;
+    },
+    async revalidate() {
+      return;
+    }
+  });
+  return {
+    res,
+    getStatusCode: () => statusCode,
+    getPayload: () => payload,
+    headers: responseHeaders
+  };
+};
 
 const invoke = async ({
   deprecated,
@@ -19,45 +81,27 @@ const invoke = async ({
   headers?: Record<string, string>;
 }) => {
   const socket = new Socket();
-  const req = new IncomingMessage(socket) as NextApiRequest;
-  req.method = method;
-  req.url = `/api/support/user/account/${Array.isArray(deprecated) ? deprecated.join('/') : (deprecated ?? '')}`;
-  req.headers = headers;
-  req.query = deprecated === undefined ? {} : { deprecated };
-  req.body = {};
+  const baseReq = new IncomingMessage(socket);
+  baseReq.method = method;
+  baseReq.url = `/api/support/user/account/${Array.isArray(deprecated) ? deprecated.join('/') : (deprecated ?? '')}`;
+  baseReq.headers = headers;
+  const req: NextApiRequest = Object.assign(baseReq, {
+    query: deprecated === undefined ? {} : { deprecated },
+    cookies: {},
+    body: {},
+    env: {}
+  });
 
-  let statusCode = 200;
-  let payload: unknown;
-  const responseHeaders = new Map<string, string | number | readonly string[]>();
-  const res = new ServerResponse(req) as NextApiResponse;
-  res.setHeader = ((name: string, value: string | number | readonly string[]) => {
-    responseHeaders.set(name.toLowerCase(), value);
-    return res;
-  }) as typeof res.setHeader;
-  res.getHeader = ((name: string) =>
-    responseHeaders.get(name.toLowerCase())) as typeof res.getHeader;
-  res.status = ((code: number) => {
-    statusCode = code;
-    res.statusCode = code;
-    return res;
-  }) as typeof res.status;
-  res.json = ((body: unknown) => {
-    payload = body;
-    res.end(JSON.stringify(body));
-    return res;
-  }) as typeof res.json;
-
+  const { res, getStatusCode, getPayload, headers: responseHeaders } = createMockResponse(baseReq);
   await handler(req, res);
   socket.destroy();
 
-  return { statusCode, payload, headers: responseHeaders };
+  return { statusCode: getStatusCode(), payload: getPayload(), headers: responseHeaders };
 };
 
 describe('deprecated account routes 410 guidance', () => {
-  const originalBaseUrl = serviceEnv.NEXT_PUBLIC_BASE_URL;
-
   afterEach(() => {
-    serviceEnv.NEXT_PUBLIC_BASE_URL = originalBaseUrl;
+    envMock.NEXT_PUBLIC_BASE_URL = '';
   });
 
   it.each([
@@ -77,7 +121,7 @@ describe('deprecated account routes 410 guidance', () => {
       '/api/support/user/account/session/login/verification/verify'
     ]
   ])('returns 410 Gone with upgrade guidance for %j', async (deprecated, replacement) => {
-    serviceEnv.NEXT_PUBLIC_BASE_URL = '';
+    envMock.NEXT_PUBLIC_BASE_URL = '';
     const { statusCode, payload, headers } = await invoke({
       deprecated,
       method: deprecated[0] === 'preLogin' || deprecated[0] === 'loginout' ? 'GET' : 'POST',
@@ -114,7 +158,7 @@ describe('deprecated account routes 410 guidance', () => {
   ])(
     'prefixes 410 replacement paths with NEXT_PUBLIC_BASE_URL=%s for both App and Pro routes',
     async (baseUrl, expectedAppReplacement, expectedProReplacement) => {
-      serviceEnv.NEXT_PUBLIC_BASE_URL = baseUrl;
+      envMock.NEXT_PUBLIC_BASE_URL = baseUrl;
 
       const appRes = await invoke({ deprecated: ['loginByPassword'], method: 'POST' });
       expect(appRes.statusCode).toBe(410);
@@ -126,19 +170,8 @@ describe('deprecated account routes 410 guidance', () => {
       expect((appRes.payload as { message: string }).message).toContain(expectedAppReplacement);
 
       const socket = new Socket();
-      const req = new IncomingMessage(socket) as NextApiRequest;
-      let proPayload: unknown;
-      let proStatus = 200;
-      const res = new ServerResponse(req) as NextApiResponse;
-      res.status = ((code: number) => {
-        proStatus = code;
-        return res;
-      }) as typeof res.status;
-      res.json = ((body: unknown) => {
-        proPayload = body;
-        res.end();
-        return res;
-      }) as typeof res.json;
+      const baseReq = new IncomingMessage(socket);
+      const { res, getStatusCode, getPayload } = createMockResponse(baseReq);
       const proReplacement = resolveDeprecatedProAccountRoute([
         'support',
         'user',
@@ -149,13 +182,13 @@ describe('deprecated account routes 410 guidance', () => {
       sendDeprecatedAccountRouteResponse({ res, replacement: proReplacement });
       socket.destroy();
 
-      expect(proStatus).toBe(410);
-      expect(proPayload).toMatchObject({
+      expect(getStatusCode()).toBe(410);
+      expect(getPayload()).toMatchObject({
         code: 410,
         statusText: 'api_deprecated',
         data: { replacement: expectedProReplacement }
       });
-      expect((proPayload as { message: string }).message).toContain(expectedProReplacement);
+      expect((getPayload() as { message: string }).message).toContain(expectedProReplacement);
     }
   );
 
