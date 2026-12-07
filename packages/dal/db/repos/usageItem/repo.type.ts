@@ -126,6 +126,13 @@ export const UsageItemTrainingKeyReadSchema = UsageItemDomainBaseReadSchema.pick
 );
 export type UsageItemTrainingKeyDTO = z.infer<typeof UsageItemTrainingKeyReadSchema>;
 
+/**
+ * 写入端模型键规范化（与 OptionalUsageModelIdReadSchema 保持单一等价语义）：
+ * 合法 24-hex 实体 ID 统一落盘为小写；非 ObjectId 历史模型名称原样保留。
+ */
+const UsageModelIdWriteSchema = z.string().transform(normalizeEntityId);
+const NonEmptyUsageModelIdWriteSchema = z.string().min(1).transform(normalizeEntityId);
+
 export const CreateUsageItemWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
   teamId: EntityIdStringSchema,
@@ -143,7 +150,7 @@ export const CreateUsageItemWriteSchema = z.object({
   duration: z.number().finite().optional(),
   pages: z.number().finite().optional(),
   count: z.number().finite().optional(),
-  modelId: z.string().optional(),
+  modelId: UsageModelIdWriteSchema.optional(),
   model: z.string().optional()
 });
 export type CreateUsageItemWriteInput = z.input<typeof CreateUsageItemWriteSchema>;
@@ -152,7 +159,7 @@ export const IncrementUsageItemWriteSchema = z.object({
   teamId: EntityIdStringSchema,
   usageId: EntityIdStringSchema,
   itemType: UsageItemTypeSchema,
-  modelId: z.string().min(1).optional(),
+  modelId: NonEmptyUsageModelIdWriteSchema.optional(),
   /** 指定非空名称时启用 upsert（用于按实际执行模型按需补建训练明细）。 */
   upsertName: z.string().min(1).optional(),
   amountDelta: z.number().finite(),

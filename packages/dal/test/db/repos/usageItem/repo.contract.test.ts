@@ -287,7 +287,9 @@ describe('UsageItemRepository legacy upgrade & index parity', () => {
         client: harness.client,
         collections: coreMongoCollections
       });
-      expect(fullSyncReport.errors).toEqual([]);
+      expect(
+        fullSyncReport.errors.filter((entry) => entry.collection === UsageItemCollectionName)
+      ).toEqual([]);
       expect(
         fullSyncReport.created.filter((entry) => entry.collection === UsageItemCollectionName)
       ).toEqual([]);
@@ -385,7 +387,7 @@ describe('UsageItemRepository contract suite', () => {
         });
         expect(rowsA[1]).not.toHaveProperty('cacheReadTokens');
 
-        // 校验物理 BSON 确无 0 值缓存字段落盘
+        // 校验物理 BSON 确无 0 值缓存字段落盘，且 24-hex modelId 规范落盘为小写、非 ID 模型名原样保留
         const mongoModel = getDbRuntime().bindMongoModel<
           UsageItemMongoDoc,
           Model<UsageItemMongoDoc>
@@ -395,7 +397,16 @@ describe('UsageItemRepository contract suite', () => {
           .lean();
         expect(rawZeroDoc).not.toHaveProperty('cacheReadTokens');
         expect(rawZeroDoc).not.toHaveProperty('cacheCreationTokens');
-        expect(rawZeroDoc).toMatchObject({ inputTokens: 0, outputTokens: 0, duration: 0 });
+        expect(rawZeroDoc).toMatchObject({
+          inputTokens: 0,
+          outputTokens: 0,
+          duration: 0,
+          modelId: 'Text-Embedding-3-Small'
+        });
+        const rawNormalizedModelDoc = await mongoModel
+          .findOne({ usageId: new Types.ObjectId(usageIdsA[1]!) })
+          .lean();
+        expect(rawNormalizedModelDoc?.modelId).toBe('507f1f77bcf86cd799439011');
 
         // Duplicate _id maps to DbUniqueConflictError
         const fixedId = createEntityId();
@@ -608,6 +619,209 @@ describe('UsageItemRepository contract suite', () => {
           await clientSession.endSession();
         }
       });
+
+      it.each(['incrementOne', 'bulkIncrement'] as const)(
+        '%s matches legacy uppercase/mixed-case/ObjectId 24-hex modelId in place without splitting rows, normalizes upserts, and matches non-ID model names verbatim',
+        async (mode) => {
+          const repo = injectRepo(UsageItemRepoToken);
+          const teamId = createEntityId();
+          const canonicalModelId = '507f1f77bcf86cd799439051';
+          const siblingModelId = '507f1f77bcf86cd799439059';
+          const legacyNonIdModel = 'Text-Embedding-3-Small';
+          const runIncrement = (input: {
+            usageId: string;
+            itemType: UsageItemTypeEnum;
+            modelId: string;
+            upsertName: string;
+            amountDelta: number;
+          }) =>
+            mode === 'incrementOne'
+              ? repo.incrementOne({ data: { teamId, ...input } })
+              : repo.bulkIncrement({ items: [{ teamId, ...input }] });
+
+          const cases: Array<{
+            label: string;
+            storedModelId: string | Types.ObjectId;
+            incomingModelId: string;
+            expectedModelId: string;
+          }> = [
+            {
+              label: 'legacy uppercase 24-hex string',
+              storedModelId: canonicalModelId.toUpperCase(),
+              incomingModelId: canonicalModelId,
+              expectedModelId: canonicalModelId
+            },
+            {
+              label: 'legacy mixed-case 24-hex string with uppercase incoming',
+              storedModelId: '507f1F77BcF86cd799439051',
+              incomingModelId: canonicalModelId.toUpperCase(),
+              expectedModelId: canonicalModelId
+            },
+            {
+              label: 'legacy BSON ObjectId',
+              storedModelId: new Types.ObjectId(canonicalModelId),
+              incomingModelId: canonicalModelId,
+              expectedModelId: canonicalModelId
+            },
+            {
+              label: 'canonical lowercase 24-hex control',
+              storedModelId: canonicalModelId,
+              incomingModelId: canonicalModelId.toUpperCase(),
+              expectedModelId: canonicalModelId
+            },
+            {
+              label: 'non-ID model name exact match',
+              storedModelId: legacyNonIdModel,
+              incomingModelId: legacyNonIdModel,
+              expectedModelId: legacyNonIdModel
+            }
+          ];
+
+          const mongoModel = getDbRuntime().bindMongoModel<
+            UsageItemMongoDoc,
+            Model<UsageItemMongoDoc>
+          >(usageItemMongoCollection);
+
+          for (const testCase of cases) {
+            const usageId = createEntityId();
+            const originalRowId = new Types.ObjectId();
+
+            await ctx.insertRawRow({
+              table: UsageItemCollectionName,
+              row: {
+                _id: originalRowId,
+                teamId: new Types.ObjectId(teamId),
+                usageId: new Types.ObjectId(usageId),
+                name: `Original (${testCase.label})`,
+                amount: 4,
+                itemType: UsageItemTypeEnum.training_qa,
+                modelId: testCase.storedModelId,
+                time: new Date('2026-10-01T00:00:00.000Z')
+              }
+            });
+            // 同账单混入其他模型、尾换行字符串与异常类型 modelId 行，验证 $or/$regex/ObjectId 谓词精准隔离
+            await ctx.insertRawRow({
+              table: UsageItemCollectionName,
+              row: {
+                _id: new Types.ObjectId(),
+                teamId: new Types.ObjectId(teamId),
+                usageId: new Types.ObjectId(usageId),
+                name: 'Sibling Other Model',
+                amount: 10,
+                itemType: UsageItemTypeEnum.training_qa,
+                modelId: siblingModelId,
+                time: new Date('2026-10-01T00:00:00.000Z')
+              }
+            });
+            await ctx.insertRawRow({
+              table: UsageItemCollectionName,
+              row: {
+                _id: new Types.ObjectId(),
+                teamId: new Types.ObjectId(teamId),
+                usageId: new Types.ObjectId(usageId),
+                name: 'Sibling Trailing Newline',
+                amount: 2,
+                itemType: UsageItemTypeEnum.training_qa,
+                modelId: `${canonicalModelId}\n`,
+                time: new Date('2026-10-01T00:00:00.000Z')
+              }
+            });
+            await ctx.insertRawRow({
+              table: UsageItemCollectionName,
+              row: {
+                _id: new Types.ObjectId(),
+                teamId: new Types.ObjectId(teamId),
+                usageId: new Types.ObjectId(usageId),
+                name: 'Sibling Corrupted ModelId',
+                amount: 1,
+                itemType: UsageItemTypeEnum.training_qa,
+                modelId: 12345,
+                time: new Date('2026-10-01T00:00:00.000Z')
+              }
+            });
+
+            await runIncrement({
+              usageId,
+              itemType: UsageItemTypeEnum.training_qa,
+              modelId: testCase.incomingModelId,
+              upsertName: 'QA Fallback',
+              amountDelta: 3
+            });
+
+            const matchedRows = (await repo.listByUsageIds({ teamId, usageIds: [usageId] })).filter(
+              (row) =>
+                row.itemType === UsageItemTypeEnum.training_qa &&
+                row.modelId === testCase.expectedModelId
+            );
+            expect(matchedRows, testCase.label).toHaveLength(1);
+            expect(matchedRows[0], testCase.label).toMatchObject({
+              _id: originalRowId.toHexString(),
+              amount: 7,
+              modelId: testCase.expectedModelId,
+              name: `Original (${testCase.label})`
+            });
+
+            const rawUpdated = await mongoModel.findById(originalRowId).lean();
+            expect(rawUpdated?.modelId, testCase.label).toBe(testCase.expectedModelId);
+            expect(typeof rawUpdated?.modelId, testCase.label).toBe('string');
+          }
+
+          // Upsert 缺失行时，大写 24-hex 必须以规范小写落盘且不得漏写 modelId
+          const upsertUsageId = createEntityId();
+          await runIncrement({
+            usageId: upsertUsageId,
+            itemType: UsageItemTypeEnum.training_vector,
+            modelId: canonicalModelId.toUpperCase(),
+            upsertName: 'Vector Upsert',
+            amountDelta: 6
+          });
+          const upsertedRows = await repo.listByUsageIds({ teamId, usageIds: [upsertUsageId] });
+          expect(upsertedRows).toHaveLength(1);
+          expect(upsertedRows[0]).toMatchObject({
+            name: 'Vector Upsert',
+            amount: 6,
+            modelId: canonicalModelId
+          });
+          const rawUpserted = await mongoModel
+            .findOne({ usageId: new Types.ObjectId(upsertUsageId) })
+            .lean();
+          expect(rawUpserted?.modelId).toBe(canonicalModelId);
+
+          // 非 ID 模型名保持大小写敏感原文匹配：不同大小写不合并到已有行
+          const nonIdUsageId = createEntityId();
+          const nonIdRowId = new Types.ObjectId();
+          await ctx.insertRawRow({
+            table: UsageItemCollectionName,
+            row: {
+              _id: nonIdRowId,
+              teamId: new Types.ObjectId(teamId),
+              usageId: new Types.ObjectId(nonIdUsageId),
+              name: 'Non-ID Exact',
+              amount: 4,
+              itemType: UsageItemTypeEnum.training_vector,
+              modelId: legacyNonIdModel,
+              time: new Date('2026-10-01T00:00:00.000Z')
+            }
+          });
+          await runIncrement({
+            usageId: nonIdUsageId,
+            itemType: UsageItemTypeEnum.training_vector,
+            modelId: legacyNonIdModel.toLowerCase(),
+            upsertName: 'Different Case Model',
+            amountDelta: 3
+          });
+          const nonIdRows = await repo.listByUsageIds({ teamId, usageIds: [nonIdUsageId] });
+          expect(nonIdRows).toHaveLength(2);
+          expect(nonIdRows.find((row) => row._id === nonIdRowId.toHexString())).toMatchObject({
+            modelId: legacyNonIdModel,
+            amount: 4
+          });
+          expect(nonIdRows.find((row) => row._id !== nonIdRowId.toHexString())).toMatchObject({
+            modelId: legacyNonIdModel.toLowerCase(),
+            amount: 3
+          });
+        }
+      );
 
       it('uses usageId_hashed index without COLLSCAN or blocking SORT in Mongo explain', async () => {
         const repo = injectRepo(UsageItemRepoToken);

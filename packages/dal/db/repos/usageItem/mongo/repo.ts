@@ -1,5 +1,5 @@
-import { type AnyBulkWriteOperation, type FilterQuery, type ProjectionType } from 'mongoose';
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import type { mongo, ProjectionType } from 'mongoose';
+import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { getUsedCacheTokens } from '@fastgpt/global/support/wallet/usage/tools';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../mongo/query';
@@ -46,8 +46,8 @@ const USAGE_ITEM_TRAINING_KEY_PROJECTION: ProjectionType<UsageItemMongoDoc> = {
 };
 
 type UsageItemIncrementOperation = {
-  filter: FilterQuery<UsageItemMongoDoc>;
-  update: Record<string, unknown>[];
+  filter: mongo.Filter<mongo.Document>;
+  update: mongo.Document[];
   upsert: boolean;
 };
 
@@ -68,17 +68,36 @@ export class UsageItemMongoRepository
   ): UsageItemIncrementOperation {
     const parsed = IncrementUsageItemWriteSchema.parse(input);
     const upsert = parsed.upsertName !== undefined;
-    const filter: FilterQuery<UsageItemMongoDoc> = {
+    const hasEntityModelId = parsed.modelId !== undefined && isValidEntityId(parsed.modelId);
+    const filter: mongo.Filter<mongo.Document> = {
       teamId: this.oid(parsed.teamId),
       usageId: this.oid(parsed.usageId),
       itemType: parsed.itemType,
-      ...(parsed.modelId !== undefined ? { modelId: parsed.modelId } : {})
+      ...(parsed.modelId !== undefined
+        ? hasEntityModelId
+          ? {
+              // 与读端 OptionalUsageModelIdReadSchema 及写入端保持同一模型键等价规则：
+              // 24-hex ID 同时匹配存量大小写字符串（\A...\z 精确锚定，不匹配尾换行）与早期 BSON ObjectId，
+              // 避免 upsert 拆行；非 ID 模型名走精确等值匹配。通过原生 collection 执行避免 Mongoose 将 ObjectId 强转为字符串。
+              $or: [
+                { modelId: { $regex: `\\A${parsed.modelId}\\z`, $options: 'i' } },
+                { modelId: this.oid(parsed.modelId) }
+              ]
+            }
+          : { modelId: parsed.modelId }
+        : {})
     };
 
     const setStage: Record<string, unknown> = {
       // 兼容历史缺失或显式 null 数值字段，防止累加写入命中 MongoDB Error 14。
       amount: { $add: [{ $ifNull: ['$amount', 0] }, parsed.amountDelta] }
     };
+
+    if (hasEntityModelId && parsed.modelId !== undefined) {
+      // $or 非等值谓词不会被 MongoDB 自动回填到 upsert 新文档；
+      // 显式写入规范小写 24-hex 同时保证新写规范落盘并原地规整命中的存量大小写/ObjectId 行。
+      setStage.modelId = { $literal: parsed.modelId };
+    }
 
     if (parsed.upsertName !== undefined) {
       setStage.name = { $ifNull: ['$name', { $literal: parsed.upsertName }] };
@@ -231,7 +250,7 @@ export class UsageItemMongoRepository
     const { filter, update, upsert } = this.buildIncrementOperation(data);
 
     await this.withUniqueConflict(() =>
-      this.model.updateOne(filter, update, {
+      this.model.collection.updateOne(filter, update, {
         ...txOpts,
         upsert
       })
@@ -247,14 +266,14 @@ export class UsageItemMongoRepository
       return;
     }
 
-    const operations: AnyBulkWriteOperation<UsageItemMongoDoc>[] = items.map((item) => ({
+    const operations: mongo.AnyBulkWriteOperation<mongo.Document>[] = items.map((item) => ({
       updateOne: this.buildIncrementOperation(item)
     }));
     const ordered = this.isInActiveTransaction(txOpts);
 
     for (const chunk of this.chunkBatch(operations, DEFAULT_MONGO_INSERT_CHUNK_SIZE)) {
       await this.withUniqueConflict(() =>
-        this.model.bulkWrite(chunk, {
+        this.model.collection.bulkWrite(chunk, {
           ...txOpts,
           ordered
         })
