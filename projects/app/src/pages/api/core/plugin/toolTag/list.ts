@@ -1,5 +1,6 @@
 import { NextAPI } from '@/service/middleware/entry';
-import { MongoPluginToolTag } from '@fastgpt/service/core/plugin/tool/tagSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemPluginToolTagRepoToken } from '@fastgpt/dal/db/repos/systemPluginToolTag/repo';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { type GetPluginTagListResponse } from '@fastgpt/global/openapi/core/plugin/toolTag/api';
@@ -14,9 +15,7 @@ async function handler(
 ): Promise<GetPluginTagListResponse> {
   await authCert({ req, authToken: true });
 
-  return (await MongoPluginToolTag.find().sort({ tagOrder: 1 }).lean()).filter(
-    (item) => !!item.tagId
-  );
+  return injectRepo(SystemPluginToolTagRepoToken).listAll();
 }
 
 export default NextAPI(handler);

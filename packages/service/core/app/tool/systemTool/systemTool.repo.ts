@@ -30,7 +30,8 @@ import type {
   ToolDetailType as SDKToolDetailType
 } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { pluginClient, withPluginClientLocale } from '../../../../thirdProvider/fastgptPlugin';
-import { MongoSystemTool } from '../../../plugin/tool/systemToolSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
 import { MongoApp } from '../../schema';
 import {
   getAppVersionById,
@@ -179,20 +180,18 @@ const getFirstSystemToolConfig = (
 
 const getSystemToolConfig = async (pluginId: string) => {
   const configIds = getSystemToolConfigIds(pluginId);
+  const systemPluginToolRepo = injectRepo(SystemPluginToolRepoToken);
   if (configIds[0] === pluginId) {
-    const exactConfig = await MongoSystemTool.findOne({ pluginId });
+    const exactConfig = await systemPluginToolRepo.findByPluginId({ pluginId });
     if (exactConfig) return exactConfig;
   }
 
   return getFirstSystemToolConfig(
     new Map(
-      (
-        await MongoSystemTool.find({
-          pluginId: {
-            $in: configIds
-          }
-        })
-      ).map((item) => [item.pluginId, item])
+      (await systemPluginToolRepo.findByPluginIds({ pluginIds: configIds })).map((item) => [
+        item.pluginId,
+        item
+      ])
     ),
     pluginId
   );
@@ -269,7 +268,7 @@ export class SystemToolRepo {
 
   // TODO: 缓存
   private async getSystemToolRecord(pluginId: string): Promise<SystemPluginToolCollectionType> {
-    const rec = await MongoSystemTool.findOne({ pluginId });
+    const rec = await injectRepo(SystemPluginToolRepoToken).findByPluginId({ pluginId });
     if (!rec) {
       return Promise.reject(new Error(`System tool not found: ${pluginId}`));
     }
@@ -278,7 +277,7 @@ export class SystemToolRepo {
 
   // TODO: 缓存
   private async getAllSystemToolRecords(): Promise<SystemPluginToolCollectionType[]> {
-    return MongoSystemTool.find({});
+    return injectRepo(SystemPluginToolRepoToken).listAll();
   }
 
   /**
@@ -428,7 +427,7 @@ export class SystemToolRepo {
 
       return {
         id: pluginId,
-        name: dbTool.customConfig.name,
+        name: dbTool.customConfig.name ?? '',
         status: getVisiblePluginStatus({ status: dbTool.status, source: toolSource }),
         version: appVersion.versionId,
         versionLabel: appVersion.versionName,
@@ -477,16 +476,15 @@ export class SystemToolRepo {
     if (getChildToolDetail && !child) return Promise.reject(PluginErrEnum.unExist);
 
     const childrenPluginIds = getToolParent
-      ? tool.children?.flatMap((item) => getSystemToolConfigIds(`${pluginId}/${item.id}`))
+      ? (tool.children?.flatMap((item) => getSystemToolConfigIds(`${pluginId}/${item.id}`)) ?? [])
       : [];
 
-    const dbChildren = isTeamPluginSource(toolSource)
-      ? []
-      : await MongoSystemTool.find({
-          pluginId: {
-            $in: childrenPluginIds
-          }
-        });
+    const dbChildren =
+      isTeamPluginSource(toolSource) || childrenPluginIds.length === 0
+        ? []
+        : await injectRepo(SystemPluginToolRepoToken).findByPluginIds({
+            pluginIds: childrenPluginIds
+          });
 
     const dbChildrenMap = new Map(dbChildren.map((item) => [item.pluginId, item]));
     const children = tool.isToolset
@@ -614,12 +612,12 @@ export class SystemToolRepo {
     if (!isIsolatedSource && !childPluginId && exactDbTool?.customConfig?.associatedPluginId) {
       return {
         id: pluginId,
-        version: exactDbTool.customConfig.version,
+        version: exactDbTool.customConfig.version ?? '',
         status: getVisiblePluginStatus({ status: exactDbTool.status, source }),
         source: 'system',
         isToolSet: false,
         avatar: exactDbTool.customConfig.avatar ?? undefined,
-        name: exactDbTool.customConfig.name,
+        name: exactDbTool.customConfig.name ?? '',
         intro: exactDbTool.customConfig.intro ?? '',
         author: exactDbTool.customConfig.author ?? getSystemInstanceConfig().site.name ?? '',
         tags: exactDbTool.customConfig.tags ?? [],
@@ -653,10 +651,8 @@ export class SystemToolRepo {
       ) ?? [];
     const dbTools = isTeamPluginSource(source)
       ? []
-      : await MongoSystemTool.find({
-          pluginId: {
-            $in: [...parentConfigIds, ...childConfigIds]
-          }
+      : await injectRepo(SystemPluginToolRepoToken).findByPluginIds({
+          pluginIds: [...parentConfigIds, ...childConfigIds]
         });
     const dbToolsMap = new Map(dbTools.map((item) => [item.pluginId, item]));
     const parentConfig = !childPluginId
@@ -900,7 +896,7 @@ export class SystemToolRepo {
       chatConfig: appVersion.chatConfig,
       edges: appVersion.edges,
       id: pluginId,
-      name: tool.customConfig.name,
+      name: tool.customConfig.name ?? '',
       nodes: appVersion.nodes,
       currentCost: tool.currentCost,
       systemKeyCost: tool.systemKeyCost,

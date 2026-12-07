@@ -37,6 +37,8 @@ import { systemInstanceConfigMongoCollection } from './systemInstanceConfig/mong
 import { systemMigrationFailedRecordMongoCollection } from './systemMigrationFailedRecord/mongo/schema';
 import { systemMigrationStateMongoCollection } from './systemMigrationState/mongo/schema';
 import { systemModerationPluginMongoCollection } from './systemModerationPlugin/mongo/schema';
+import { systemPluginToolMongoCollection } from './systemPluginTool/mongo/schema';
+import { systemPluginToolTagMongoCollection } from './systemPluginToolTag/mongo/schema';
 import { teamAuditMongoCollection } from './teamAudit/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
@@ -83,6 +85,8 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   systemMigrationFailedRecordMongoCollection,
   systemMigrationStateMongoCollection,
   systemModerationPluginMongoCollection,
+  systemPluginToolMongoCollection,
+  systemPluginToolTagMongoCollection,
   teamAuditMongoCollection,
   teamInstalledPluginMongoCollection,
   timerLockMongoCollection,

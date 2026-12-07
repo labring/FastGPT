@@ -1,6 +1,7 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
 import { NextAPI } from '@/service/middleware/entry';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { MongoSystemTool } from '@fastgpt/service/core/plugin/tool/systemToolSchema';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
 import {
@@ -16,11 +17,6 @@ export type updateWorkflowToolBody = UpdateWorkflowToolBodyType;
 
 export type updateWorkflowToolResponse = Record<string, never>;
 
-const omitUndefinedFields = <T extends Record<string, unknown>>(fields: T) =>
-  Object.fromEntries(
-    Object.entries(fields).filter(([, value]) => value !== undefined)
-  ) as Partial<T>;
-
 export async function handler(
   req: ApiRequestProps<updateWorkflowToolBody, updateWorkflowToolQuery>,
   _res: ApiResponseType<any>
@@ -34,7 +30,8 @@ export async function handler(
     bodySchema: UpdateWorkflowToolBodySchema
   });
 
-  const plugin = await MongoSystemTool.findOne({ pluginId });
+  const systemPluginToolRepo = injectRepo(SystemPluginToolRepoToken);
+  const plugin = await systemPluginToolRepo.findByPluginId({ pluginId });
   if (!plugin?.customConfig?.associatedPluginId) {
     return Promise.reject('Workflow tool not found');
   }
@@ -55,37 +52,34 @@ export async function handler(
     plugin.customConfig.name !== nextCustomConfig.name ||
     plugin.customConfig.avatar !== nextCustomConfig.avatar ||
     plugin.customConfig.intro !== nextCustomConfig.intro;
-  const baseUpdateFields = omitUndefinedFields({
+
+  await systemPluginToolRepo.updateByPluginId({
     pluginId,
-    status: updateFields.status,
-    originCost: updateFields.originCost,
-    currentCost: updateFields.currentCost,
-    hasTokenFee: updateFields.hasTokenFee,
-    systemKeyCost: updateFields.systemKeyCost,
-    promoteTags: 'promoteTags' in updateFields ? (updateFields.promoteTags ?? null) : undefined,
-    hideTags: 'hideTags' in updateFields ? (updateFields.hideTags ?? null) : undefined
-  });
-  if ('secretsVal' in updateFields) {
-    Object.assign(baseUpdateFields, {
-      secretsVal: updateFields.secretsVal ?? null
-    });
-  }
-  await MongoSystemTool.findOneAndUpdate(
-    { pluginId },
-    {
-      ...baseUpdateFields,
+    data: {
+      ...(updateFields.status !== undefined ? { status: updateFields.status } : {}),
+      ...(updateFields.originCost !== undefined ? { originCost: updateFields.originCost } : {}),
+      ...(updateFields.currentCost !== undefined ? { currentCost: updateFields.currentCost } : {}),
+      ...(updateFields.hasTokenFee !== undefined ? { hasTokenFee: updateFields.hasTokenFee } : {}),
+      ...(updateFields.systemKeyCost !== undefined
+        ? { systemKeyCost: updateFields.systemKeyCost }
+        : {}),
+      ...('promoteTags' in updateFields ? { promoteTags: updateFields.promoteTags ?? null } : {}),
+      ...('hideTags' in updateFields ? { hideTags: updateFields.hideTags ?? null } : {}),
+      ...('secretsVal' in updateFields ? { secretsVal: updateFields.secretsVal ?? null } : {}),
       customConfig: {
-        name: nextCustomConfig.name,
-        avatar: nextCustomConfig.avatar,
-        intro: nextCustomConfig.intro,
-        version: isUpdateVersion ? getNanoid() : plugin.customConfig.version,
-        tags: nextCustomConfig.tags,
+        ...(nextCustomConfig.name !== undefined ? { name: nextCustomConfig.name } : {}),
+        ...(nextCustomConfig.avatar !== undefined ? { avatar: nextCustomConfig.avatar } : {}),
+        ...(nextCustomConfig.intro !== undefined ? { intro: nextCustomConfig.intro } : {}),
+        version: isUpdateVersion ? getNanoid() : (plugin.customConfig.version ?? getNanoid()),
+        ...(nextCustomConfig.tags !== undefined ? { tags: nextCustomConfig.tags } : {}),
         associatedPluginId: nextCustomConfig.associatedPluginId,
-        userGuide: nextCustomConfig.userGuide,
-        author: nextCustomConfig.author
+        ...(nextCustomConfig.userGuide !== undefined
+          ? { userGuide: nextCustomConfig.userGuide }
+          : {}),
+        ...(nextCustomConfig.author !== undefined ? { author: nextCustomConfig.author } : {})
       }
     }
-  );
+  });
 
   return {};
 }

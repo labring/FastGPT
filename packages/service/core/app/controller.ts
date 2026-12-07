@@ -35,7 +35,7 @@ import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../common/mo
 import { type ClientSession } from '../../common/mongo';
 import { getLogger, LogCategories } from '../../common/logger';
 import { deleteAppSandboxes } from '../ai/sandbox/interface/resource/sourceCleanup';
-import { MongoSystemTool } from '../plugin/tool/systemToolSchema';
+import { SystemPluginToolRepoToken } from '@fastgpt/dal/db/repos/systemPluginTool/repo';
 import {
   StoredSelectedAgentSkillItemTypeSchema,
   type AppFormEditFormType
@@ -308,13 +308,16 @@ export async function getAppNameAndDeletedMap(
   );
 }
 
-const cleanupWorkflowToolSystemToolAssociation = async (appIds: string[]) => {
+const cleanupWorkflowToolSystemToolAssociation = async (
+  appIds: string[],
+  session?: ClientSession
+) => {
   if (appIds.length === 0) return;
 
-  await MongoSystemTool.updateMany(
-    { 'customConfig.associatedPluginId': { $in: appIds } },
-    { $unset: { 'customConfig.associatedPluginId': '' } }
-  );
+  await injectRepo(SystemPluginToolRepoToken).clearAssociatedPluginIds({
+    associatedPluginIds: appIds,
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
 };
 
 export const deleteAppDataProcessor = async ({
@@ -442,7 +445,10 @@ export const deleteAppsImmediate = async ({
     { session }
   ).lean();
 
-  await cleanupWorkflowToolSystemToolAssociation(workflowToolApps.map((app) => String(app._id)));
+  await cleanupWorkflowToolSystemToolAssociation(
+    workflowToolApps.map((app) => String(app._id)),
+    session
+  );
 
   // 立即清理应用访问记录（归一化历史 Mongoose ObjectId，避免 DAL 实体 ID 契约过滤）
   await appRecordService.deleteByTeamAndAppIds({

@@ -1,15 +1,24 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type { SystemPluginToolTagRepository } from '@fastgpt/dal/db/repos/systemPluginToolTag/repo.type';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { SystemToolSystemSecretStatusEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const mocks = vi.hoisted(() => ({
   authSystemAdmin: vi.fn(),
   getLocale: vi.fn(),
   getInstance: vi.fn(),
   getSystemToolList: vi.fn(),
-  findTags: vi.fn(),
-  leanTags: vi.fn()
+  listAllTags: vi.fn<SystemPluginToolTagRepository['listAll']>()
 }));
+
+const { tagRepoOverrides } = vi.hoisted(
+  (): {
+    tagRepoOverrides: Partial<Pick<SystemPluginToolTagRepository, 'listAll'>>;
+  } => ({ tagRepoOverrides: {} })
+);
 
 vi.mock('@fastgpt/service/support/permission/user/auth', () => ({
   authSystemAdmin: mocks.authSystemAdmin
@@ -25,11 +34,17 @@ vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
   }
 }));
 
-vi.mock('@fastgpt/service/core/plugin/tool/tagSchema', () => ({
-  MongoPluginToolTag: {
-    find: mocks.findTags
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'SystemPluginToolTagRepository',
+    overrides: tagRepoOverrides
+  });
+});
 
 import { handler } from '@/pages/api/core/plugin/admin/tool/list';
 
@@ -41,25 +56,33 @@ describe('admin system tool list handler', () => {
     mocks.getInstance.mockReturnValue({
       getSystemToolList: mocks.getSystemToolList
     });
-    mocks.findTags.mockReturnValue({
-      lean: mocks.leanTags
-    });
-    mocks.leanTags.mockResolvedValue([
+    mocks.listAllTags.mockResolvedValue([
       {
+        _id: createEntityId(),
         tagId: 'search',
         tagName: {
           en: 'Search',
           'zh-CN': '搜索'
-        }
+        },
+        tagOrder: 0,
+        isSystem: true
       },
       {
+        _id: createEntityId(),
         tagId: 'unused',
         tagName: {
           en: 'Unused',
           'zh-CN': '未使用'
-        }
+        },
+        tagOrder: 1,
+        isSystem: true
       }
     ]);
+    tagRepoOverrides.listAll = mocks.listAllTags;
+  });
+
+  afterEach(() => {
+    resetDalRepoOverrides(tagRepoOverrides);
   });
 
   it('returns admin tools with etag and localized tags', async () => {

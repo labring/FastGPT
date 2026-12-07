@@ -3,7 +3,7 @@ import json5 from 'json5';
 import { defaultTemplateTypes } from '@fastgpt/web/core/workflow/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppTemplateTypeRepoToken } from '@fastgpt/dal/db/repos/appTemplateType/repo';
-import { MongoPluginToolTag } from '@fastgpt/service/core/plugin/tool/tagSchema';
+import { SystemPluginToolTagRepoToken } from '@fastgpt/dal/db/repos/systemPluginToolTag/repo';
 import {
   postConcatUsage,
   postCreateUsage,
@@ -118,22 +118,16 @@ export async function initSystemPluginTags() {
     const tags = pluginTagList;
 
     if (tags.length > 0) {
-      const bulkOps = tags.map((tag, index) => ({
-        updateOne: {
-          filter: { tagId: tag.id },
-          update: {
-            $set: {
-              tagId: tag.id,
-              tagName: tag.name,
-              tagOrder: index,
-              isSystem: true
-            }
-          },
-          upsert: true
+      await injectRepo(SystemPluginToolTagRepoToken).upsertMany({
+        data: {
+          tags: tags.map((tag, index) => ({
+            tagId: tag.id,
+            tagName: tag.name,
+            tagOrder: index,
+            isSystem: true
+          }))
         }
-      }));
-
-      await MongoPluginToolTag.bulkWrite(bulkOps);
+      });
     }
   } catch (error) {
     logger.error('Error initializing system plugin tags:', { error });
