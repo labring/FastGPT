@@ -1,6 +1,6 @@
 import type { Readable, Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
-import archiver from 'archiver';
+import { ZipArchive } from 'archiver';
 import {
   LeaseCache,
   RedisLeaseUnavailableError,
@@ -258,7 +258,7 @@ export const writeDatasetArchive = async ({
   signal: AbortSignal;
   getFileStream: (key: string, signal: AbortSignal) => Promise<Readable | undefined>;
 }) => {
-  const archive = archiver('zip', { store: true, forceZip64: true });
+  const archive = new ZipArchive({ store: true, forceZip64: true });
   let currentStream: Readable | undefined;
   let stopped = false;
   let rejectFailure!: (error: unknown) => void;
