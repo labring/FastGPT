@@ -1,5 +1,7 @@
+import z from 'zod';
 import type { AnyBulkWriteOperation } from 'mongoose';
 import { MongoRepositoryBase } from '../../../mongo/base';
+import { extractMongoBsonNumber, normalizeMongoNumericFields } from '../../../mongo/query';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
@@ -26,16 +28,25 @@ const SYSTEM_PLUGIN_TOOL_TAG_PROJECTION = {
 } as const;
 
 const TAG_ORDER_LIST_BATCH_SIZE = 500;
+const SYSTEM_PLUGIN_TOOL_TAG_NUMERIC_FIELDS = ['tagOrder'] as const;
+
+const MongoSystemPluginToolTagReadSchema = z.preprocess(
+  (doc) => normalizeMongoNumericFields(doc, SYSTEM_PLUGIN_TOOL_TAG_NUMERIC_FIELDS),
+  SystemPluginToolTagReadSchema
+);
 
 /** SystemPluginToolTag 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoSystemPluginToolTagRepository
-  extends MongoRepositoryBase<SystemPluginToolTagMongoDoc, typeof SystemPluginToolTagReadSchema>
+  extends MongoRepositoryBase<
+    SystemPluginToolTagMongoDoc,
+    typeof MongoSystemPluginToolTagReadSchema
+  >
   implements SystemPluginToolTagRepository
 {
   constructor(runtime?: DbRuntime) {
     super({
       collection: systemPluginToolTagMongoCollection,
-      readSchema: SystemPluginToolTagReadSchema,
+      readSchema: MongoSystemPluginToolTagReadSchema,
       runtime
     });
   }
@@ -64,7 +75,8 @@ export class MongoSystemPluginToolTagRepository
   async findMinTagOrder({ tx, useReadReplica }: DbReadOptions = {}): Promise<number | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
 
-    // 与 ReadSchema 中 tagOrder 缺省/null 归约为 0 对称：同时经 tagOrder_1 索引查询最小有限数值与空值记录。
+    // 与 ReadSchema 中 tagOrder 缺省/null 归约为 0 及 BSON 数值归一对称：
+    // 经 tagOrder_1 索引限定在可表示为有限 JS double 的范围，跳过 NaN/Infinity/溢出 Decimal128。
     const [minNumericDoc, nullOrderDoc] = await this.runMongoReadPair({
       readOpts,
       runFirst: () =>
@@ -73,8 +85,8 @@ export class MongoSystemPluginToolTagRepository
             {
               tagOrder: {
                 $type: 'number',
-                $gt: Number.NEGATIVE_INFINITY,
-                $lt: Number.POSITIVE_INFINITY
+                $gte: -Number.MAX_VALUE,
+                $lte: Number.MAX_VALUE
               }
             },
             { _id: 1, tagOrder: 1 },
@@ -84,9 +96,12 @@ export class MongoSystemPluginToolTagRepository
       runSecond: () => this.model.findOne({ tagOrder: null }, { _id: 1 }, readOpts).lean()
     });
 
+    const normalizedMinOrder = extractMongoBsonNumber(minNumericDoc?.tagOrder);
     const minNumeric =
-      typeof minNumericDoc?.tagOrder === 'number' && Number.isFinite(minNumericDoc.tagOrder)
-        ? minNumericDoc.tagOrder
+      typeof normalizedMinOrder === 'number' && Number.isFinite(normalizedMinOrder)
+        ? normalizedMinOrder === 0
+          ? 0
+          : normalizedMinOrder
         : null;
     const hasDefaultZero = nullOrderDoc !== null;
 

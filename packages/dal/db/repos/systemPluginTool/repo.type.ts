@@ -50,7 +50,10 @@ const LEGACY_DECIMAL_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
  */
 const parseLegacyPersistedFiniteNumber = (raw: unknown): number | undefined => {
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : undefined;
+    if (!Number.isFinite(raw)) {
+      return undefined;
+    }
+    return raw === 0 ? 0 : raw;
   }
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
@@ -58,7 +61,10 @@ const parseLegacyPersistedFiniteNumber = (raw: unknown): number | undefined => {
       return undefined;
     }
     const parsed = Number(trimmed);
-    return Number.isFinite(parsed) ? parsed : undefined;
+    if (!Number.isFinite(parsed)) {
+      return undefined;
+    }
+    return parsed === 0 ? 0 : parsed;
   }
   return undefined;
 };

@@ -3,7 +3,7 @@ import type { FilterQuery, UpdateQuery, UpdateWithAggregationPipeline } from 'mo
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { buildEqOrInFilter } from '../../../mongo/query';
+import { buildEqOrInFilter, normalizeMongoNumericFields } from '../../../mongo/query';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -45,9 +45,30 @@ const RESTORE_OFFLINE_PREFIX_CHUNK_SIZE = 100;
 // 与 repo.type.ts 中 LEGACY_DECIMAL_NUMBER_RE 保持单一语义对齐，供服务端历史数值字符串查询/聚合复用。
 const LEGACY_DECIMAL_NUMBER_PATTERN = '^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?$';
 
-const MinPluginOrderBucketSchema = z.object({
-  minOrder: z.number().finite()
-});
+const SYSTEM_PLUGIN_TOOL_NUMERIC_FIELDS = [
+  'status',
+  'originCost',
+  'currentCost',
+  'systemKeyCost',
+  'pluginOrder'
+] as const;
+
+// Mongo 读边界统一先将 Decimal128/Long/Int32/Double 等 BSON 数值对象归一为 JS number，
+// 使逐条/批量 DTO 读取与聚合结果复用完全一致的数值规则，同时保持 repo.type.ts 零驱动依赖。
+const MongoSystemPluginToolReadSchema = z.preprocess(
+  (doc) => normalizeMongoNumericFields(doc, SYSTEM_PLUGIN_TOOL_NUMERIC_FIELDS),
+  SystemPluginToolReadSchema
+);
+
+const MinPluginOrderBucketSchema = z.preprocess(
+  (row) => normalizeMongoNumericFields(row, ['minOrder']),
+  z.object({
+    minOrder: z
+      .number()
+      .finite()
+      .transform((val) => (val === 0 ? 0 : val))
+  })
+);
 
 const stripUndefinedCustomConfig = (
   customConfig: SystemPluginToolCustomConfigDTO
@@ -193,13 +214,13 @@ const buildMergedCustomConfigUpdatePipeline = ({
 
 /** SystemPluginTool 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoSystemPluginToolRepository
-  extends MongoRepositoryBase<SystemPluginToolMongoDoc, typeof SystemPluginToolReadSchema>
+  extends MongoRepositoryBase<SystemPluginToolMongoDoc, typeof MongoSystemPluginToolReadSchema>
   implements SystemPluginToolRepository
 {
   constructor(runtime?: DbRuntime) {
     super({
       collection: systemPluginToolMongoCollection,
-      readSchema: SystemPluginToolReadSchema,
+      readSchema: MongoSystemPluginToolReadSchema,
       runtime
     });
   }
@@ -251,20 +272,42 @@ export class MongoSystemPluginToolRepository
 
   async findMinPluginOrder({ tx, useReadReplica }: DbReadOptions = {}): Promise<number | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    // 与 ReadSchema 中 pluginOrder 兼容历史十进制字符串数字与缺失/null 归约 0 对称，
-    // 用单次服务端聚合计算最小有效排序值，避免历史字符串排序值被误归约为 0。
+    // 将 BSON 数值（含 Decimal128）或已校验十进制字符串统一转为有限 double，溢出/NaN/Infinity 归约为 0，
+    // 确保服务端 $min 与 Mongo 读边界（normalizeMongoNumericFields + parseLegacyPersistedFiniteNumber）完全对称。
+    const buildFiniteDoubleOrZeroExpr = (inputExpr: unknown) => ({
+      $let: {
+        vars: {
+          converted: {
+            $convert: {
+              input: inputExpr,
+              to: 'double',
+              onError: null,
+              onNull: null
+            }
+          }
+        },
+        in: {
+          $cond: {
+            if: {
+              $and: [
+                { $ne: ['$$converted', null] },
+                { $gt: ['$$converted', Number.NEGATIVE_INFINITY] },
+                { $lt: ['$$converted', Number.POSITIVE_INFINITY] }
+              ]
+            },
+            then: '$$converted',
+            else: 0
+          }
+        }
+      }
+    });
+
     const effectiveOrderExpr = {
       $switch: {
         branches: [
           {
-            case: {
-              $and: [
-                { $isNumber: '$pluginOrder' },
-                { $gt: ['$pluginOrder', Number.NEGATIVE_INFINITY] },
-                { $lt: ['$pluginOrder', Number.POSITIVE_INFINITY] }
-              ]
-            },
-            then: '$pluginOrder'
+            case: { $isNumber: '$pluginOrder' },
+            then: buildFiniteDoubleOrZeroExpr('$pluginOrder')
           },
           {
             case: { $eq: [{ $type: '$pluginOrder' }, 'string'] },
@@ -281,33 +324,7 @@ export class MongoSystemPluginToolRepository
                         regex: LEGACY_DECIMAL_NUMBER_PATTERN
                       }
                     },
-                    then: {
-                      $let: {
-                        vars: {
-                          converted: {
-                            $convert: {
-                              input: '$$trimmed',
-                              to: 'double',
-                              onError: null,
-                              onNull: null
-                            }
-                          }
-                        },
-                        in: {
-                          $cond: {
-                            if: {
-                              $and: [
-                                { $ne: ['$$converted', null] },
-                                { $gt: ['$$converted', Number.NEGATIVE_INFINITY] },
-                                { $lt: ['$$converted', Number.POSITIVE_INFINITY] }
-                              ]
-                            },
-                            then: '$$converted',
-                            else: 0
-                          }
-                        }
-                      }
-                    },
+                    then: buildFiniteDoubleOrZeroExpr('$$trimmed'),
                     else: 0
                   }
                 }

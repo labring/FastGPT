@@ -1,4 +1,4 @@
-import { Schema, Types, type Model } from 'mongoose';
+import { mongo, Schema, Types, type Model } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
@@ -200,6 +200,48 @@ describe.each(createContractBackends({ mongoCollections: [systemPluginToolTagMon
         }
       });
       expect(await repo.findMinTagOrder()).toBe(-4);
+    });
+
+    it('normalizes BSON Decimal128 tagOrder symmetrically across listAll and findMinTagOrder', async () => {
+      if (ctx.dialect !== 'mongo') {
+        return;
+      }
+
+      const { Decimal128 } = mongo.BSON;
+      await ctx.insertRawRow({
+        table: SystemPluginToolTagCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          tagId: 'decimal-min-tag',
+          tagName: 'Decimal Min',
+          tagOrder: Decimal128.fromString('-3.5'),
+          isSystem: true
+        }
+      });
+      await ctx.insertRawRow({
+        table: SystemPluginToolTagCollectionName,
+        row: {
+          _id: new Types.ObjectId(),
+          tagId: 'decimal-overflow-tag',
+          tagName: 'Decimal Overflow',
+          tagOrder: Decimal128.fromString('-1E+400'),
+          isSystem: false
+        }
+      });
+      await repo.create({
+        data: {
+          tagId: 'regular-tag',
+          tagName: 'Regular',
+          tagOrder: 5
+        }
+      });
+
+      const list = await repo.listAll();
+      expect(list.map((item) => ({ tagId: item.tagId, tagOrder: item.tagOrder }))).toEqual([
+        { tagId: 'decimal-min-tag', tagOrder: -3.5 },
+        { tagId: 'regular-tag', tagOrder: 5 }
+      ]);
+      expect(await repo.findMinTagOrder()).toBe(-3.5);
     });
 
     it('preserves English fallback when zh-CN is missing while honoring explicit empty translations and omitting null optional locales', async () => {

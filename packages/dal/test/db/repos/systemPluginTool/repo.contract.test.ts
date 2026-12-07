@@ -1,4 +1,4 @@
-import { Schema, Types, type Model } from 'mongoose';
+import { mongo, Schema, Types, type Model } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
@@ -326,6 +326,139 @@ describe.each(
       expect(coerced?.hasTokenFee).toBe(legacyDoc?.hasTokenFee);
       expect(coerced?.pluginOrder).toBe(legacyDoc?.pluginOrder);
     }
+  });
+
+  it('normalizes BSON Decimal128 numeric fields identically across DTO reads, findMinPluginOrder, and restoreOfflineByPluginPrefixes', async () => {
+    if (ctx.dialect !== 'mongo') {
+      return;
+    }
+
+    const { Decimal128 } = mongo.BSON;
+    await ctx.insertRawRow({
+      table: SystemPluginToolCollectionName,
+      row: {
+        _id: new Types.ObjectId(),
+        pluginId: 'systemTool-decimal128-record',
+        status: Decimal128.fromString('3'),
+        originCost: Decimal128.fromString('1.5'),
+        currentCost: Decimal128.fromString('3.5'),
+        systemKeyCost: Decimal128.fromString('2'),
+        pluginOrder: Decimal128.fromString('-7.5')
+      }
+    });
+    // 同步插入非有限/溢出 Decimal128 记录，验证不干扰 DTO 宽容归约，也不抢占/破坏 findMinPluginOrder 的有限最小值
+    await ctx.insertRawRow({
+      table: SystemPluginToolCollectionName,
+      row: {
+        _id: new Types.ObjectId(),
+        pluginId: 'systemTool-decimal128-overflow',
+        status: Decimal128.fromString('NaN'),
+        originCost: Decimal128.fromString('1E+400'),
+        currentCost: Decimal128.fromString('Infinity'),
+        systemKeyCost: Decimal128.fromString('-0'),
+        pluginOrder: Decimal128.fromString('-1E+400')
+      }
+    });
+    await ctx.insertRawRow({
+      table: SystemPluginToolCollectionName,
+      row: {
+        _id: new Types.ObjectId(),
+        pluginId: 'systemTool-decimal128-nan-order',
+        status: Decimal128.fromString('1'),
+        pluginOrder: Decimal128.fromString('NaN')
+      }
+    });
+
+    const single = await repo.findByPluginId({ pluginId: 'systemTool-decimal128-record' });
+    const byIds = await repo.findByPluginIds({ pluginIds: ['systemTool-decimal128-record'] });
+    const listed = (await repo.listAll()).find(
+      (item) => item.pluginId === 'systemTool-decimal128-record'
+    );
+
+    for (const loaded of [single, byIds[0], listed]) {
+      expect(loaded).toMatchObject({
+        pluginId: 'systemTool-decimal128-record',
+        status: PluginStatusEnum.Offline,
+        originCost: 1.5,
+        currentCost: 3.5,
+        systemKeyCost: 2,
+        pluginOrder: -7.5
+      });
+    }
+
+    const overflow = await repo.findByPluginId({ pluginId: 'systemTool-decimal128-overflow' });
+    expect(overflow).toMatchObject({
+      pluginId: 'systemTool-decimal128-overflow',
+      status: PluginStatusEnum.Normal,
+      originCost: 0,
+      currentCost: 0,
+      systemKeyCost: 0
+    });
+    expect(Object.is(overflow?.systemKeyCost, 0)).toBe(true);
+    expect(overflow?.pluginOrder).toBeUndefined();
+
+    // 同一原始记录的最小排序返回有限 JS number -7.5，管理员新建工作流工具计算下一排序得 -8.5
+    const minOrder = await repo.findMinPluginOrder();
+    expect(minOrder).toBe(-7.5);
+    expect(minOrder !== null ? minOrder - 1 : 0).toBe(-8.5);
+
+    // 同一原始 Decimal128 记录与基线 Mongoose Schema 读取语义逐字段对照
+    const model = getDbRuntime('mongo').bindMongoModel<
+      SystemPluginToolMongoDoc,
+      Model<SystemPluginToolMongoDoc>
+    >(systemPluginToolMongoCollection);
+    const legacySchema = new Schema({
+      pluginId: { type: String, required: true },
+      status: {
+        type: Number,
+        get(val: number) {
+          switch (val) {
+            case 1:
+              return 'Normal';
+            case 2:
+              return 'SoonOffline';
+            case 3:
+              return 'Offline';
+            case 4:
+              return 'Hidden';
+            default:
+              return 'Normal';
+          }
+        }
+      },
+      originCost: { type: Number, default: 0 },
+      currentCost: { type: Number, default: 0 },
+      pluginOrder: { type: Number },
+      systemKeyCost: { type: Number, default: 0 }
+    });
+    const LegacyModel =
+      model.db.models.__LegacySysToolDecimal128Parity ||
+      model.db.model(
+        '__LegacySysToolDecimal128Parity',
+        legacySchema,
+        SystemPluginToolCollectionName
+      );
+    const legacyDoc = await LegacyModel.findOne({ pluginId: 'systemTool-decimal128-record' });
+    expect(legacyDoc).not.toBeNull();
+    expect(single?.status).toBe(legacyDoc?.status);
+    expect(single?.originCost).toBe(legacyDoc?.originCost);
+    expect(single?.currentCost).toBe(legacyDoc?.currentCost);
+    expect(single?.systemKeyCost).toBe(legacyDoc?.systemKeyCost);
+    expect(single?.pluginOrder).toBe(legacyDoc?.pluginOrder);
+
+    // 对称校验：status 为 Decimal128("3") 时 restoreOfflineByPluginPrefixes 正常恢复为规范数字 1
+    expect(
+      await repo.restoreOfflineByPluginPrefixes({
+        pluginPrefixes: ['systemTool-decimal128-record']
+      })
+    ).toBe(1);
+    expect((await repo.findByPluginId({ pluginId: 'systemTool-decimal128-record' }))?.status).toBe(
+      PluginStatusEnum.Normal
+    );
+    const rawRestored = await model.collection.findOne({
+      pluginId: 'systemTool-decimal128-record'
+    });
+    expect(rawRestored?.status).toBe(SYSTEM_PLUGIN_TOOL_STATUS_CODE.Normal);
   });
 
   it('merges customConfig partially without dropping legacy keys and handles missing/null/corrupted parent customConfig', async () => {

@@ -1,5 +1,6 @@
 import { Types, type FilterQuery } from 'mongoose';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 
 export const DEFAULT_MONGO_INSERT_CHUNK_SIZE = 500;
 export const MAX_MONGO_INSERT_CHUNK_SIZE = 1000;
@@ -198,6 +199,66 @@ export const normalizeMongoBinaryField = (doc: unknown, field: string): unknown 
     ...record,
     [field]: normalized
   };
+};
+
+const normalizeNegativeZero = (value: number): number => (value === 0 ? 0 : value);
+
+/**
+ * 将 MongoDB `.lean()` / `.aggregate()` 返回的 BSON 数值对象（`Decimal128` / `Long` / `Int32` / `Double`）
+ * 归一为对应的 JS `number`（并将 `-0` 规整为 `0`），非 BSON 数值原样透传（仅在 Mongo 仓储边界消解驱动类型）。
+ */
+export const extractMongoBsonNumber = (value: unknown): unknown => {
+  if (typeof value !== 'object' || value === null || !('_bsontype' in value)) {
+    return value;
+  }
+
+  switch (value._bsontype) {
+    case 'Decimal128': {
+      if (typeof value.toString === 'function' && value.toString !== Object.prototype.toString) {
+        return normalizeNegativeZero(Number(value.toString()));
+      }
+      return value;
+    }
+    case 'Long': {
+      if ('toNumber' in value && typeof value.toNumber === 'function') {
+        const parsed: unknown = value.toNumber();
+        if (typeof parsed === 'number') {
+          return normalizeNegativeZero(parsed);
+        }
+      }
+      return value;
+    }
+    case 'Int32':
+    case 'Double': {
+      if ('value' in value && typeof value.value === 'number') {
+        return normalizeNegativeZero(value.value);
+      }
+      return value;
+    }
+    default:
+      return value;
+  }
+};
+
+/** 将 `.lean()` / `.aggregate()` 文档中指定字段的 BSON 数值对象归一为 JS `number`，无变更时原样返回原对象。 */
+export const normalizeMongoNumericFields = (doc: unknown, fields: readonly string[]): unknown => {
+  if (!isPlainRecord(doc)) {
+    return doc;
+  }
+
+  let patched: Record<string, unknown> | undefined;
+  for (const field of fields) {
+    if (!(field in doc)) {
+      continue;
+    }
+    const raw = doc[field];
+    const normalized = extractMongoBsonNumber(raw);
+    if (!Object.is(normalized, raw)) {
+      patched ??= { ...doc };
+      patched[field] = normalized;
+    }
+  }
+  return patched ?? doc;
 };
 
 /** 对非空去重数组生成等值或 `$in` 过滤条件（单元素退化为等值以简化索引扫描计划）。 */
