@@ -263,10 +263,16 @@ const splitTextByCharLengthLimit: SplitTextByLengthLimit = ({
   const chunks: string[] = [];
   const chunkLength = Math.max(1, Math.floor(maxLength));
   const chunkStep = Math.max(1, Math.floor(stepLength));
-  assertChunkLimit(Math.ceil(text.length / chunkStep), maxChunks);
+  // 某一片覆盖到文本末尾即停止：再按步长前进只会产出完全落在该片重叠区内的重复尾片。
+  const chunkCount = (() => {
+    if (text.length === 0) return 0;
+    if (text.length <= chunkLength) return 1;
+    return Math.ceil((text.length - chunkLength) / chunkStep) + 1;
+  })();
+  assertChunkLimit(chunkCount, maxChunks);
 
-  for (let i = 0; i < text.length; i += chunkStep) {
-    chunks.push(text.slice(i, i + chunkLength));
+  for (let i = 0; i < chunkCount; i++) {
+    chunks.push(text.slice(i * chunkStep, i * chunkStep + chunkLength));
   }
 
   return chunks;
@@ -1164,6 +1170,8 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
       // Markdown 标题步骤属于容器级结构划分，必须优先于代码块/表格等叶子分支执行：
       // 先完成各级标题切分与 parentTitle 累积，再由最深标题层作为唯一出口拼回标题并控制 token 预算。
       if (isMarkdownStep) {
+        // 上层传入的未入块尾部已并入本段 newText，清空以免拼进后续每个章节并在收尾时再次入块。
+        lastText = '';
         const fullTitle = `${parentTitle}${item.title}`;
         const isDeepestMarkdownStep = step === markdownIndex + customRegLen;
         const remainingMaxChunks =
@@ -1334,10 +1342,8 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
 
     /* If the last chunk is independent, it needs to be push chunks. */
     const lastChunk = chunks[chunks.length - 1];
-    const shouldPushLastText =
-      props.lengthUnit === 'token'
-        ? !lastTextIsOverlap || !lastChunk?.endsWith(lastText)
-        : !lastChunk?.endsWith(lastText);
+    // 只有重叠文本才可能已被上一个分块包含；未入块的尾部即使与上一块结尾内容相同（重复行）也必须保留。
+    const shouldPushLastText = !lastTextIsOverlap || !lastChunk?.endsWith(lastText);
 
     if (lastText && lastChunk && shouldPushLastText) {
       if (
