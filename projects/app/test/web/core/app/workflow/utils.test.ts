@@ -20,7 +20,8 @@ import {
 import {
   nodeTemplate2FlowNode,
   storeNode2FlowNode,
-  getNodeAllSource
+  getNodeAllSource,
+  shouldRenderNodeIntro
 } from '@/web/core/workflow/utils';
 import {
   filterWorkflowNodeOutputsByType,
@@ -1383,5 +1384,46 @@ describe('getNodeAllSource', () => {
       'pluginStart',
       VARIABLE_NODE_ID
     ]);
+  });
+});
+
+describe('shouldRenderNodeIntro', () => {
+  it('hides empty intro placeholder for workflow and loop start/end nodes', () => {
+    for (const flowNodeType of [
+      FlowNodeTypeEnum.workflowStart,
+      FlowNodeTypeEnum.nestedStart,
+      FlowNodeTypeEnum.loopRunStart,
+      FlowNodeTypeEnum.nestedEnd
+    ]) {
+      expect(shouldRenderNodeIntro({ flowNodeType, intro: '' })).toBe(false);
+      expect(shouldRenderNodeIntro({ flowNodeType, intro: '   ' })).toBe(false);
+      expect(shouldRenderNodeIntro({ flowNodeType, intro: undefined })).toBe(false);
+    }
+  });
+
+  it('renders intro when start/end nodes have non-empty intro or override text', () => {
+    expect(
+      shouldRenderNodeIntro({
+        flowNodeType: FlowNodeTypeEnum.workflowStart,
+        intro: '自定义开始说明'
+      })
+    ).toBe(true);
+    expect(
+      shouldRenderNodeIntro({
+        flowNodeType: FlowNodeTypeEnum.nestedEnd,
+        intro: '并行执行结束说明'
+      })
+    ).toBe(true);
+  });
+
+  it('keeps rendering empty intro placeholder for regular editable nodes', () => {
+    for (const flowNodeType of [
+      FlowNodeTypeEnum.chatNode,
+      FlowNodeTypeEnum.toolSet,
+      FlowNodeTypeEnum.pluginInput,
+      FlowNodeTypeEnum.pluginOutput
+    ]) {
+      expect(shouldRenderNodeIntro({ flowNodeType, intro: '' })).toBe(true);
+    }
   });
 });

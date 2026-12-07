@@ -17,7 +17,9 @@ describe('getEmptyAppsTemplate', () => {
       name: 'translated:workflow:template.plugin_start'
     });
     expect(nodes.filter((node) => node.intro).map((node) => node.intro)).toEqual([
-      'translated:common:core.module.template.ai_chat_intro'
+      'translated:common:core.module.template.ai_chat_intro',
+      'translated:workflow:intro_plugin_input',
+      'translated:workflow:intro_custom_plugin_output'
     ]);
     expect(templates[AppTypeEnum.simple].chatConfig).toMatchObject({
       welcomeConfig: { welcomeText: '' },

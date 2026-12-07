@@ -13,7 +13,7 @@ import {
   useWorkflowOverlayValue,
   useWorkflowRuntime
 } from '@/web/core/workflow/editor/session/workflowSession';
-import { storeNode2FlowNode } from '@/web/core/workflow/utils';
+import { shouldRenderNodeIntro, storeNode2FlowNode } from '@/web/core/workflow/utils';
 import {
   getWorkflowIssueUIStatus,
   useWorkflowIssueTranslation
@@ -118,8 +118,8 @@ type Props = {
   searchedText?: string;
   /** 调试结果标记：同上，调试路径的数据入口在收尾票统一改读 host。 */
   debugResult?: FlowNodeItemType['debugResult'];
-  /** 覆盖文档 intro 的展示文案（并行运行的结束节点用本地化说明）。 */
-  intro?: string;
+  /** 覆盖文档 intro 的展示文案（并行运行的结束节点用本地化说明，避免与展开的 data.intro 碰撞）。 */
+  introOverride?: string;
   menuForbid?: {
     copilot?: boolean;
     debug?: boolean;
@@ -162,7 +162,7 @@ const NodeCard = (props: Props) => {
     selected,
     searchedText,
     debugResult,
-    intro: introOverride,
+    introOverride,
     menuForbid,
     customStyle,
     rtDoms
@@ -194,6 +194,7 @@ const NodeCard = (props: Props) => {
   const intro = introOverride ?? node?.intro;
   const pluginId = node?.pluginId;
   const flowNodeType = node?.flowNodeType;
+  const showIntro = shouldRenderNodeIntro({ flowNodeType, intro });
   const colorSchema = node?.colorSchema;
 
   // 问题文案归 Runtime：直接读节点 snapshot 的 Issue View，标红焦点仍由 host 单点持有。
@@ -473,7 +474,7 @@ const NodeCard = (props: Props) => {
               )}
               {showHeader && (
                 <Box px={4} pt={4} position={'relative'}>
-                  <Flex alignItems={'center'} mb={1}>
+                  <Flex alignItems={'center'} mb={showIntro ? 1 : 0}>
                     <NodeTitleSection
                       nodeId={nodeId}
                       avatar={avatar}
@@ -498,7 +499,9 @@ const NodeCard = (props: Props) => {
                     <NodeStatusBadge status={toolStatus} error={node?.pluginData?.error} />
                   </Flex>
 
-                  <NodeIntro nodeId={nodeId} intro={intro} flowNodeType={flowNodeType} />
+                  {showIntro && (
+                    <NodeIntro nodeId={nodeId} intro={intro} flowNodeType={flowNodeType} />
+                  )}
                 </Box>
               )}
             </Box>
