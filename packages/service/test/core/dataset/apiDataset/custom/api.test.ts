@@ -206,17 +206,15 @@ describe('listFiles pagination', () => {
     );
   });
 
-  it('total 缺失时以短页结束', async () => {
-    mocks.request.mockResolvedValueOnce(ok({ list: [item('a0')] }));
-    await expect(provider().listFiles({})).resolves.toHaveLength(1);
-    expect(mocks.request).toHaveBeenCalledTimes(1);
-  });
-
-  it('total 缺失时以空页结束', async () => {
-    mocks.request
-      .mockResolvedValueOnce(ok({ list: fullPage('a') }))
-      .mockResolvedValueOnce(ok({ list: [] }));
-    await expect(provider().listFiles({})).resolves.toHaveLength(1000);
+  it.each([
+    ['短页', [ok({ list: [item('a0')] })]],
+    ['空页', [ok({ list: fullPage('a') }), ok({ list: [] })]],
+    ['null', [ok({ list: [item('a0')], total: null })]]
+  ])('分页对象缺少有效 total（%s）直接 reject，不当作完整列表', async (_, responses) => {
+    for (const response of responses) mocks.request.mockResolvedValueOnce(response);
+    await expect(provider().listFiles({})).rejects.toBe(
+      'Invalid paginated file list: invalid total'
+    );
   });
 
   it('数组响应视为完整列表，只请求一次', async () => {
@@ -240,7 +238,7 @@ describe('listFiles pagination', () => {
       'total not reached',
       [ok({ list: fullPage('a'), total: 1001 }), ok({ list: [], total: 1001 })]
     ],
-    ['重复 id', 'repeated file id', [ok({ list: [item('a0'), item('a0')] })]],
+    ['重复 id', 'repeated file id', [ok({ list: [item('a0'), item('a0')], total: 2 })]],
     [
       '重复页',
       'repeated file id',
@@ -254,6 +252,15 @@ describe('listFiles pagination', () => {
   ])('分页异常 %s 直接 reject', async (_, message, responses) => {
     for (const response of responses) mocks.request.mockResolvedValueOnce(response);
     await expect(provider().listFiles({})).rejects.toBe(`Invalid paginated file list: ${message}`);
+  });
+
+  it.each([
+    [{ id: 'a', name: 'A', type: 'link' }],
+    [{ id: 'a', name: 'A', type: 'file', parentId: 1 }],
+    [{ id: 'a', name: 'A', type: 'file', hasChild: 'yes' }]
+  ])('分页元素类型非法 %# 在分页边界拒绝', async (bad) => {
+    mocks.request.mockResolvedValueOnce(ok({ list: [bad], total: 1 }));
+    await expect(provider().listFiles({})).rejects.toBe('Invalid file data format');
   });
 
   it.each([

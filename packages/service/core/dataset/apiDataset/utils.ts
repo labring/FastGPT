@@ -108,8 +108,12 @@ export const canSyncApiFileByUpdateTime = (apiDatasetServer?: ApiDatasetServerTy
  * 远端明确返回「文件不存在」（NOT_FOUND）时才可据此删除本地集合；
  * 超时、限流、5xx、鉴权失败都只说明「查不到」，不能当成删除依据。
  */
+/**
+ * 远端明确表示「文件不存在」：结构化 NOT_FOUND，或成功响应但没有详情（对外契约中 `data:null` 即已删除）。
+ * 普通业务失败、超时、限流不在此列，调用方必须保留记录等下一轮。
+ */
 export const isApiFileMissing = (result: ApiDatasetResult<unknown>) =>
-  !result.success && result.code === 'NOT_FOUND';
+  result.success ? !result.data : result.code === 'NOT_FOUND';
 
 /**
  * 删除前能否通过远端单文件接口复核存在性：只有自定义 API 提供 getFileDetail；

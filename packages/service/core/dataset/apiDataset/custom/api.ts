@@ -8,7 +8,8 @@ import type {
 import {
   classifyApiDatasetError,
   toApiDatasetError,
-  toApiDatasetSuccess
+  toApiDatasetSuccess,
+  toValidApiFileDate
 } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import type { IultmzhFileParseConfigType } from '@fastgpt/global/core/dataset/type';
 import { type Method } from 'axios';
@@ -54,6 +55,24 @@ const isApiFileListPage = (data: unknown): data is APIFileListPage =>
   Array.isArray((data as APIFileListPage).list);
 
 /**
+ * 文件条目类型守卫：分页与最终归一化共用，未知 type 直接拒绝。
+ * 非 file/folder 的节点没有本地记录，其子树会因父记录不存在被整棵跳过，不能放行进建树。
+ */
+const isApiFileItem = (value: unknown): value is APIFileListResponse => {
+  if (typeof value !== 'object' || value === null) return false;
+  const item = value as Record<string, unknown>;
+  return (
+    typeof item.id === 'string' &&
+    item.id.length > 0 &&
+    typeof item.name === 'string' &&
+    item.name.length > 0 &&
+    (item.type === 'file' || item.type === 'folder') &&
+    (item.parentId === undefined || item.parentId === null || typeof item.parentId === 'string') &&
+    (item.hasChild === undefined || typeof item.hasChild === 'boolean')
+  );
+};
+
+/**
  * 解析声明了 total 的页：只接受非负安全整数。
  * 字段存在但非法（负数/小数/错误类型）返回 'invalid'，调用方必须中止本轮，
  * 不能降级成"未声明 total"——否则异常响应可能被当成完整列表，缺项会被同步侧当作删除。
@@ -68,24 +87,6 @@ const isPaginationParamRejected = (error: unknown) => {
   const status = (error as { response?: { status?: number } } | undefined)?.response?.status;
   return status === 400 || status === 422;
 };
-
-/**
- * 严格解析远端时间：只接受合法 Date、ISO 8601 字符串或整数毫秒时间戳，其余（null/布尔/非法串/小数）一律视为缺失。
- * 宽松的 `new Date(true)` / `new Date('abc')` 会把假值或 Invalid Date 带进下游，进而被当成「已确认」时间。
- */
-const toValidApiFileDate = (value: unknown): Date | undefined => {
-  const date = (() => {
-    if (value instanceof Date) return value;
-    if (typeof value === 'number' && Number.isSafeInteger(value)) return new Date(value);
-    if (typeof value === 'string' && ISO_DATE_PATTERN.test(value)) return new Date(value);
-    return undefined;
-  })();
-  return date && Number.isFinite(date.getTime()) ? date : undefined;
-};
-
-/** ISO 8601 日期或日期时间（日期可带本地/偏移时区）。 */
-const ISO_DATE_PATTERN =
-  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
 
 export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerType }) => {
   const logger = getLogger(LogCategories.MODULE.DATASET.API_DATASET);
@@ -214,23 +215,26 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       const files: APIFileListResponse[] = [];
       const seenIds = new Set<string>();
       let page = firstPage;
-      let expectedTotal: number | undefined;
+      // 分页对象必须声明有效 total：缺失时无法判断列表是否完整，
+      // 服务端按自身页大小截断时缺项会被同步侧当成删除，因此拒绝本轮而不是当作完整列表
+      const firstTotal = readPageTotal(firstPage.total);
+      if (firstTotal === 'invalid' || firstTotal === undefined) {
+        return Promise.reject('Invalid paginated file list: invalid total');
+      }
+      const expectedTotal = firstTotal;
 
       for (let pageNum = 1; ; pageNum += 1) {
         const pageTotal = readPageTotal(page.total);
-        // 声明了 total 却非法：无法判断列表是否完整，中止本轮而不是当作完整列表
         if (pageTotal === 'invalid') {
           return Promise.reject('Invalid paginated file list: invalid total');
         }
-        if (pageNum === 1) {
-          expectedTotal = pageTotal;
-        } else if (pageTotal !== expectedTotal) {
-          // 后续页丢失或改写 total 都可能提前结束，缺项会被同步侧当作删除
+        // 后续页丢失或改写 total 都可能提前结束，缺项会被同步侧当作删除
+        if (pageTotal !== expectedTotal) {
           return Promise.reject('Invalid paginated file list: total changed');
         }
 
         for (const file of page.list) {
-          if (typeof file?.id !== 'string' || !file.id) {
+          if (!isApiFileItem(file)) {
             return Promise.reject('Invalid file data format');
           }
           if (seenIds.has(file.id)) {
@@ -241,21 +245,15 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
         }
 
         // 累计数量超过声明值同样说明服务端分页实现异常
-        if (expectedTotal !== undefined && files.length > expectedTotal) {
+        if (files.length > expectedTotal) {
           return Promise.reject('Invalid paginated file list: total exceeded');
         }
-        if (expectedTotal !== undefined && files.length === expectedTotal) return files;
+        if (files.length === expectedTotal) return files;
+        // 声明了 total 却提前空页：服务端数据不完整，缺项会被同步侧当作删除
         if (page.list.length === 0) {
-          // 声明了 total 却提前空页：服务端数据不完整，缺项会被同步侧当作删除
-          if (expectedTotal !== undefined) {
-            return Promise.reject('Invalid paginated file list: total not reached');
-          }
-          return files;
+          return Promise.reject('Invalid paginated file list: total not reached');
         }
-        // total 缺失时短页即末页；total 已声明时短页可能是服务端自有页大小上限，继续拉取
-        if (expectedTotal === undefined && page.list.length < API_FILE_LIST_PAGE_SIZE) {
-          return files;
-        }
+        // total 已声明时短页可能是服务端自有页大小上限，继续拉取
         if (pageNum >= API_FILE_LIST_MAX_PAGES) {
           return Promise.reject('Invalid paginated file list: too many pages');
         }
@@ -287,11 +285,8 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
       return Promise.reject('Invalid file list format');
     }
 
-    if (files.some((file) => !file.id || !file.name || typeof file.type === 'undefined')) {
-      return Promise.reject('Invalid file data format');
-    }
-    // 层级语义依赖 hasChild：错误类型会让下游把带子文档的文件当成叶子，后代被误判删除
-    if (files.some((file) => file.hasChild !== undefined && typeof file.hasChild !== 'boolean')) {
+    // 与分页循环共用的元素守卫：层级语义依赖 type/hasChild，错误类型会让下游误判节点与后代
+    if (!files.every(isApiFileItem)) {
       return Promise.reject('Invalid file data format');
     }
 

@@ -136,10 +136,10 @@ curl --location --request POST '{{baseURL}}/v1/file/list' \
 
 - `data` 支持两种返回形态：
   - **数组**：返回该目录的完整列表。兼容未实现分页的服务端，FastGPT 请求一次即结束。
-  - **`{ list: FileListItem[], total: number }`**：返回单页，`total` 为该目录文件总数。FastGPT 会持续翻页直到收满 `total`。
+  - **`{ list: FileListItem[], total: number }`**：返回单页。分页形态**必须**声明有效的非负整数 `total`（该目录文件总数），FastGPT 会持续翻页直到收满 `total`；缺少 `total` 或取值非法（负数、小数、错误类型、`null`）都会中止本轮同步。
 - 未实现分页的服务端可以忽略 `pageNum` / `pageSize` 并返回完整数组，**不得因未知字段拒绝请求**。若服务端仍做严格入参校验并返回 `400` / `422`，FastGPT 会自动回退为一次不带分页参数的请求：功能仍可用，但没有分页收益。
-- 分页结果必须是完整列表：若 `total` 尚未收满却返回空页、出现重复 ID 等异常，FastGPT 会中止本轮同步，避免把缺失文件误判为已删除。
-- 列表中的文件若不再出现，FastGPT 会再调用 `/v1/file/detail` 复核：只有远端明确返回文件不存在（HTTP 404 或 `data` 为空）才会删除本地集合；超时、限流、5xx 等无法确认的情况一律保留到下一轮。单轮待删除数量超过 200 时会整体跳过删除，以避免异常响应被放大成批量删除。声明了 `total` 时，单页数量可少于请求的 `pageSize`（例如服务端有自有页大小上限），FastGPT 会继续拉取直到收满 `total`。`total` 以首页返回值为准，后续页必须返回相同的 `total`，缺失或变化都会中止本轮同步。
+- 分页结果必须是完整列表：缺少有效 `total`、`total` 尚未收满却返回空页、出现重复 ID、单页元素缺少 `id` / `name` 或 `type` 不是 `file` / `folder` 等异常，FastGPT 都会中止本轮同步，避免把缺失文件误判为已删除。
+- 列表中的文件若不再出现，FastGPT 会再调用 `/v1/file/detail` 复核：只有远端明确表示文件不存在（HTTP 404、`{ success: false, code: "NOT_FOUND" }` 或 `{ success: true, data: null }`）才会删除本地集合；超时、限流、5xx、无 `NOT_FOUND` 的业务失败等无法确认的情况一律保留到下一轮。单轮最多复核 200 个远端节点，未轮到的候选与复核失败者顺延到下一轮，已删除的候选会退出集合，大批量删除可以逐轮完成。声明了 `total` 时，单页数量可少于请求的 `pageSize`（例如服务端有自有页大小上限），FastGPT 会继续拉取直到收满 `total`。`total` 以首页返回值为准，后续页必须返回相同的 `total`，缺失或变化都会中止本轮同步。
 
 </Alert>
 
@@ -257,7 +257,7 @@ curl --location --request GET '{{baseURL}}/v1/file/detail?id=xx' \
   folder - updateTime - 更新时间，可选。同样会用于手动「同步」时的增量预筛，未变化时不拉取正文 -
   createTime - 创建时间，可选。
 
-`/v1/file/detail` 同时用于同步删除前的存在性复核：文件已删除时请返回 `404` 或 `success: false` 且 `data` 为空。
+`/v1/file/detail` 同时用于同步删除前的存在性复核：文件已删除时请返回 HTTP `404`、`{ success: false, code: "NOT_FOUND" }` 或 `{ success: true, data: null }`；普通业务失败（没有 `NOT_FOUND` 的 `success: false`、5xx、超时）表示暂时无法确认，FastGPT 会保留本地记录并在下一轮重试。
 
 </Alert>
 

@@ -3,6 +3,7 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { Types } from '../../../common/mongo';
 import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
 import { MongoDatasetCollection } from './schema';
+import { API_FILE_UPDATE_TIME_METADATA_KEY } from '../apiDataset/utils';
 import { UserError } from '@fastgpt/global/common/error/utils';
 
 /**
@@ -111,4 +112,39 @@ export const readChunkImagePrefixIdForRebuild = async ({
   const collection = await query.lean();
   if (!collection) throw new UserError('Collection no longer exists');
   return collection.chunkImagePrefixId;
+};
+
+/**
+ * 同步收敛时更新单个 collection 的名称与已确认的远端时间。
+ * 用 updateOne 而非 save，避免并发覆盖其它字段；条件固定 `_id + teamId + datasetId`，
+ * 防止跨团队/跨库误写。两者都没有可写值时不发空更新。
+ */
+export const updateApiFileCollectionSyncMetadata = async ({
+  collectionId,
+  teamId,
+  datasetId,
+  name,
+  updateTimeMs
+}: {
+  collectionId: string;
+  teamId: string;
+  datasetId: string;
+  name?: string;
+  updateTimeMs?: number;
+}) => {
+  const $set: Record<string, unknown> = {};
+  if (name !== undefined) $set.name = name;
+  if (updateTimeMs !== undefined) {
+    $set[`metadata.${API_FILE_UPDATE_TIME_METADATA_KEY}`] = updateTimeMs;
+  }
+  if (Object.keys($set).length === 0) return;
+
+  await MongoDatasetCollection.updateOne(
+    {
+      _id: new Types.ObjectId(collectionId),
+      teamId: new Types.ObjectId(teamId),
+      datasetId: new Types.ObjectId(datasetId)
+    },
+    { $set }
+  );
 };

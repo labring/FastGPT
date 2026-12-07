@@ -1,6 +1,7 @@
 import z from 'zod';
 import { BoolSchema } from '../../../common/zod';
 import { ensureHttpProtocol } from '../../../common/string/url';
+import { toValidApiFileDate } from './utils';
 import {
   ManageRoleVal,
   OwnerRoleVal,
@@ -9,14 +10,11 @@ import {
 } from '../../../support/permission/constant';
 
 /**
- * 远端时间字段：自定义 API 只输出合法 Date（非法值已在 provider 层剔除），
- * 其它 provider 直接透传 Date 或字符串。`z.coerce.date()` 仍会放行 `null`（=epoch 0），
- * 因此用 preprocess 把空值和布尔值挡掉，避免远古时间被当成「已确认」。
+ * 远端时间字段：必须与 provider 响应解析共用同一严格口径。
+ * 外层 optional 只对原始 undefined 短路；null/''/布尔/非法串经 transform 统一变成 undefined（视为未提供），
+ * 不能用 preprocess + z.coerce.date()——那样 null 会被拒，true 会变成 1ms。
  */
-const ApiFileRemoteDateSchema = z.preprocess(
-  (value) => (value === null || value === undefined || value === '' ? undefined : value),
-  z.coerce.date()
-);
+const ApiFileRemoteDateSchema = z.unknown().transform(toValidApiFileDate).optional();
 
 export const APIFileItemSchema = z.object({
   id: z.string(),
@@ -25,24 +23,11 @@ export const APIFileItemSchema = z.object({
   name: z.string(),
   type: z.enum(['file', 'folder']),
   /** 老服务端可能不返回时间；缺失时下游按不可信处理，退回全量 MD5 校验 */
-  updateTime: ApiFileRemoteDateSchema.optional(),
-  createTime: ApiFileRemoteDateSchema.optional(),
+  updateTime: ApiFileRemoteDateSchema,
+  createTime: ApiFileRemoteDateSchema,
   hasChild: z.boolean().optional()
 });
 export type APIFileItemType = z.infer<typeof APIFileItemSchema>;
-
-/** 浏览接口只回传客户端展示/选择所需字段，时间字段仅在 provider 返回合法值时才出现。 */
-export const ApiFileBrowseItemSchema = APIFileItemSchema.pick({
-  id: true,
-  rawId: true,
-  parentId: true,
-  name: true,
-  type: true,
-  hasChild: true,
-  updateTime: true,
-  createTime: true
-});
-export type ApiFileBrowseItemType = z.infer<typeof ApiFileBrowseItemSchema>;
 
 // Api dataset config
 // baseUrl 在 schema 内统一归一化：缺失协议时补 https://，避免 axios 抛 ERR_INVALID_URL。

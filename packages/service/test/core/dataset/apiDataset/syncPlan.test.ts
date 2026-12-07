@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
+  applyApiFileDeleteAncestorProtection,
   buildApiFileSyncPlan,
+  isDerivedApiFileLocalRecord,
+  selectApiFileSyncDeleteCandidates,
   selectApiFileSyncDeletes
 } from '@fastgpt/service/core/dataset/apiDataset/syncPlan';
 import type { ApiFileRecord } from '@fastgpt/service/core/dataset/apiDataset/tree';
@@ -296,5 +299,84 @@ describe('selectApiFileSyncDeletes', () => {
       })
     ).toEqual([]);
     expect(JSON.stringify(collections)).toBe(before);
+  });
+});
+
+describe('isDerivedApiFileLocalRecord', () => {
+  it('只把 apiFileId 与远端 sourceId 不同的目录视为本地派生记录', () => {
+    expect(
+      isDerivedApiFileLocalRecord(local('doc#dir', { metadata: { apiFileSourceId: 'doc' } }))
+    ).toBe(true);
+    // 历史目录：apiFileId 就是远端 id，仍按远端节点复核
+    expect(
+      isDerivedApiFileLocalRecord(local('doc', { metadata: { apiFileSourceId: 'doc' } }))
+    ).toBe(false);
+    expect(
+      isDerivedApiFileLocalRecord(
+        local('doc', {
+          type: DatasetCollectionTypeEnum.apiFile,
+          metadata: { apiFileSourceId: 'doc' }
+        })
+      )
+    ).toBe(false);
+    expect(isDerivedApiFileLocalRecord(local('doc#dir'))).toBe(false);
+  });
+});
+
+describe('selectApiFileSyncDeleteCandidates / applyApiFileDeleteAncestorProtection', () => {
+  it('候选筛选不做父级保护，保护必须使用复核后的最终保留集合', () => {
+    const parent = local('parent');
+    const child = local('child', {
+      type: DatasetCollectionTypeEnum.apiFile,
+      parentId: parent._id
+    });
+
+    // 子项仍在本地时，候选筛选阶段父级仍是候选，是否保留交给复核后的保护阶段
+    expect(
+      selectApiFileSyncDeleteCandidates({ candidates: [parent], collections: [parent, child] })
+    ).toEqual([parent]);
+    // 详情复核保留子项（暂时查不到）后，父级必须一起保留，避免留下孤儿
+    expect(
+      applyApiFileDeleteAncestorProtection({ deletes: [parent], collections: [parent, child] })
+    ).toEqual([]);
+  });
+
+  it('派生目录无保留后代时删除，正文仍挂在其下时被保护', () => {
+    const directory = local('doc#dir', { metadata: { apiFileSourceId: 'doc' } });
+    const body = local('doc', {
+      type: DatasetCollectionTypeEnum.apiFile,
+      parentId: directory._id
+    });
+    expect(
+      applyApiFileDeleteAncestorProtection({
+        deletes: [directory],
+        collections: [directory, body]
+      })
+    ).toEqual([]);
+    // 正文已 re-parent 到根：派生目录失去最后一个后代，可以塌掉
+    expect(
+      applyApiFileDeleteAncestorProtection({
+        deletes: [directory],
+        collections: [directory, { ...body, parentId: null }]
+      })
+    ).toEqual([directory]);
+  });
+
+  it('整棵复核删除时全部删除，幸存子项保护整条祖先链', () => {
+    const ancestor = local('ancestor');
+    const old = local('old', { parentId: ancestor._id });
+    const child = local(undefined, { parentId: old._id });
+    expect(
+      applyApiFileDeleteAncestorProtection({
+        deletes: [ancestor, old],
+        collections: [ancestor, old, child]
+      })
+    ).toEqual([]);
+    expect(
+      applyApiFileDeleteAncestorProtection({
+        deletes: [ancestor, old],
+        collections: [ancestor, old, { ...child, parentId: null }]
+      })
+    ).toEqual([ancestor, old]);
   });
 });

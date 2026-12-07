@@ -383,15 +383,18 @@ describe('createApiDatasetCollection', () => {
     expect(result).toEqual({ successCount: 550, failedCount: 0 });
   });
 
-  it('导入创建文件时仅自定义 API 写入远端 updateTime，其它 provider 保持原 metadata', async () => {
-    const updateTime = new Date('2026-03-04T05:06:07.000Z');
+  it('根级种子只用服务端根列表的时间，客户端时间不落库', async () => {
+    const serverUpdateTime = new Date('2026-03-04T05:06:07.000Z');
+    mockListFiles.mockImplementation(async ({ parentId }: any) =>
+      parentId === undefined ? [{ ...apiFile('doc', 'file'), updateTime: serverUpdateTime }] : []
+    );
     await call({
-      apiFiles: [{ ...apiFile('doc', 'file'), updateTime }],
+      apiFiles: [{ ...apiFile('doc', 'file'), updateTime: new Date('2000-01-01T00:00:00.000Z') }],
       dataset: createDataset({ apiServer: { baseUrl: 'https://api.example.com' } })
     });
     expect(createdBatchFiles()[0].metadata).toEqual({
       relatedImgId: 'doc',
-      apiFileUpdateTime: updateTime.getTime()
+      apiFileUpdateTime: serverUpdateTime.getTime()
     });
 
     mockCreateApiFileCollectionsBatch.mockClear();
@@ -400,6 +403,28 @@ describe('createApiDatasetCollection', () => {
       dataset: createDataset({ yuqueServer: { userId: 'u', token: 't', basePath: '1' } })
     });
     expect(createdBatchFiles()[0].metadata).toEqual({ relatedImgId: 'doc' });
+  });
+
+  it('根列表未命中或请求失败时剥离客户端时间，仍按客户端 id/name/type 建种子', async () => {
+    // 未命中：根列表返回其它节点
+    mockListFiles.mockResolvedValueOnce([apiFile('other', 'file')]);
+    await call({
+      apiFiles: [
+        { ...apiFile('doc', 'file', false, 'Client Doc'), updateTime: new Date('2000-01-01') }
+      ],
+      dataset: createDataset({ apiServer: { baseUrl: 'https://api.example.com' } })
+    });
+    expect(createdBatchFiles()[0].metadata).toEqual({ relatedImgId: 'doc' });
+    expect(createdBatchFiles()[0].name).toBe('Client Doc');
+
+    // 根列表请求失败：吞掉错误，保留可用的种子结构
+    mockCreateApiFileCollectionsBatch.mockClear();
+    mockListFiles.mockRejectedValueOnce(new Error('server down'));
+    await call({
+      apiFiles: [{ ...apiFile('doc2', 'file'), updateTime: new Date('2000-01-01') }],
+      dataset: createDataset({ apiServer: { baseUrl: 'https://api.example.com' } })
+    });
+    expect(createdBatchFiles()[0].metadata).toEqual({ relatedImgId: 'doc2' });
   });
 
   it('1200 个同层 folder 一次 bulkInsertFolderCollections 交付', async () => {

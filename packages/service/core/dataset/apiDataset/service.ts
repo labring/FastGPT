@@ -441,6 +441,18 @@ export const createApiDatasetCollection = async ({
     const explicitSelectedIds = new Set(verifiedApiFiles.map((item) => item.id));
     const autoAncestorSeeds = new Map<string, ApiFileTreeSeed>();
     const explicitTreeSeeds: ApiFileTreeSeed[] = [];
+    // 无祖先路径的根级种子：客户端时间不可信，必须以服务端根列表条目为准（含时间）。
+    // 根列表不可用或未命中时保留客户端 id/name/type，但剥离时间，避免把未确认版本当成已确认。
+    let rootItemsPromise: Promise<APIFileItemType[]> | undefined;
+    const resolveRootSeed = async (item: APIFileItemType): Promise<APIFileItemType> => {
+      rootItemsPromise ??= cachedListFiles(startId).catch(() => []);
+      const rootItem = (await rootItemsPromise).find((candidate) => candidate.id === item.id);
+      if (rootItem) return rootItem;
+      const seed = { ...item };
+      delete seed.updateTime;
+      delete seed.createTime;
+      return seed;
+    };
 
     for (const item of verifiedApiFiles) {
       const rawPath = ancestorPaths?.[item.id];
@@ -448,7 +460,7 @@ export const createApiDatasetCollection = async ({
         rawPath?.filter((id) => Boolean(id) && id !== LEGACY_SYSTEM_ROOT_API_FILE_ID) ?? [];
       if (path.length === 0) {
         explicitTreeSeeds.push({
-          ...item,
+          ...(await resolveRootSeed(item)),
           serverParentId: null,
           syncChildren: true,
           expandChildren: true,

@@ -132,11 +132,22 @@ export const buildApiFileSyncPlan = <T extends ApiFileLocalCollection & { name: 
 };
 
 /**
- * 用结构操作后的实际快照筛选删除候选，保留所有存活节点仍引用的祖先。
- * 部分目录/移动失败或用户目录仍挂在旧树时不能删掉其父级；迭代遍历也能安全处理历史环。
- * ID 和远端身份必须同时匹配，避免沿用旧快照删除已经替换的记录。
+ * 本地派生目录：正文的辅助目录（apiFileId 形如 `doc#dir`），远端没有对应节点。
+ * 历史目录的 apiFileId === apiFileSourceId，仍按远端节点复核。
  */
-export const selectApiFileSyncDeletes = <T extends ApiFileLocalCollection>({
+export const isDerivedApiFileLocalRecord = (
+  collection: Pick<ApiFileLocalCollection, 'type' | 'apiFileId' | 'metadata'>
+) =>
+  collection.type === DatasetCollectionTypeEnum.folder &&
+  typeof collection.metadata?.apiFileSourceId === 'string' &&
+  collection.apiFileId !== collection.metadata.apiFileSourceId;
+
+/**
+ * 用结构操作后的实际快照筛选删除候选。
+ * ID 和远端身份必须同时匹配，避免沿用旧快照删除已经替换的记录。
+ * 只做候选筛选、不做祖先保护：详情复核可能保留部分候选，保护必须在复核后的最终集合上运行。
+ */
+export const selectApiFileSyncDeleteCandidates = <T extends ApiFileLocalCollection>({
   candidates,
   collections,
   expectedFileIds = new Set<string>()
@@ -147,33 +158,44 @@ export const selectApiFileSyncDeletes = <T extends ApiFileLocalCollection>({
   expectedFileIds?: Set<string>;
 }): T[] => {
   const candidateById = new Map(candidates.map((item) => [String(item._id), item.apiFileId]));
-  const localById = new Map(collections.map((item) => [String(item._id), item]));
-  const pendingDelete = new Set(
-    collections
-      .filter(
-        (item) =>
-          candidateById.has(String(item._id)) &&
-          candidateById.get(String(item._id)) === item.apiFileId
-      )
-      .map((item) => String(item._id))
-  );
-  const visited = new Set<string>();
   const existingFileIds = new Set(
     collections
       .filter((item) => item.type === DatasetCollectionTypeEnum.apiFile)
       .map((item) => item.apiFileId)
   );
-  for (const item of collections) {
-    const sourceId = item.metadata?.apiFileSourceId;
+  return collections.filter((item) => {
     if (
+      !candidateById.has(String(item._id)) ||
+      candidateById.get(String(item._id)) !== item.apiFileId
+    ) {
+      return false;
+    }
+    const sourceId = item.metadata?.apiFileSourceId;
+    // 正文还在远端且本地尚未补建：保留派生目录作为下轮同步范围的凭据
+    return !(
       item.type === DatasetCollectionTypeEnum.folder &&
       typeof sourceId === 'string' &&
       expectedFileIds.has(sourceId) &&
       !existingFileIds.has(sourceId)
-    ) {
-      pendingDelete.delete(String(item._id));
-    }
-  }
+    );
+  });
+};
+
+/**
+ * 移除所有存活节点仍引用的祖先。部分目录/移动失败或用户目录仍挂在旧树时不能删掉其父级；
+ * 迭代遍历也能安全处理历史环。
+ * deletes 必须是复核后的最终待删集合：被复核保留的子项要能保护它的父级和派生目录。
+ */
+export const applyApiFileDeleteAncestorProtection = <T extends ApiFileLocalCollection>({
+  deletes,
+  collections
+}: {
+  deletes: T[];
+  collections: T[];
+}): T[] => {
+  const pendingDelete = new Set(deletes.map((item) => String(item._id)));
+  const localById = new Map(collections.map((item) => [String(item._id), item]));
+  const visited = new Set<string>();
   for (const item of collections) {
     if (pendingDelete.has(String(item._id))) continue;
     let parentId = item.parentId ? String(item.parentId) : null;
@@ -184,5 +206,24 @@ export const selectApiFileSyncDeletes = <T extends ApiFileLocalCollection>({
       parentId = parent?.parentId ? String(parent.parentId) : null;
     }
   }
-  return collections.filter((item) => pendingDelete.has(String(item._id)));
+  return deletes.filter((item) => pendingDelete.has(String(item._id)));
 };
+
+/**
+ * 兼容入口：候选筛选 + 祖先保护一次完成，等价于旧的瞬时删除语义。
+ * 需要先做远端详情复核的调用方，应分别调用上面两个函数并在复核后做保护。
+ */
+export const selectApiFileSyncDeletes = <T extends ApiFileLocalCollection>({
+  candidates,
+  collections,
+  expectedFileIds = new Set<string>()
+}: {
+  candidates: ApiFileLocalCollection[];
+  collections: T[];
+  /** 远端仍保留的正文；正文补建失败时，其派生目录仍是下轮同步范围的唯一凭据。 */
+  expectedFileIds?: Set<string>;
+}): T[] =>
+  applyApiFileDeleteAncestorProtection({
+    deletes: selectApiFileSyncDeleteCandidates({ candidates, collections, expectedFileIds }),
+    collections
+  });

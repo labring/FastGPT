@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DatasetCollectionSyncResultEnum,
-  DatasetCollectionTypeEnum
+  DatasetCollectionTypeEnum,
+  DatasetTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { hashStr } from '@fastgpt/global/common/string/tools';
+import type { CollectionWithDatasetType } from '@fastgpt/global/core/dataset/type';
+import { Types } from '@fastgpt/service/common/mongo';
 import { syncCollection } from '@fastgpt/service/core/dataset/collection/utils';
 
 const mocks = vi.hoisted(() => ({
@@ -15,7 +18,8 @@ const mocks = vi.hoisted(() => ({
   readPrefixId: vi.fn(),
   collaborators: vi.fn(),
   carryOver: vi.fn(),
-  getRequest: vi.fn()
+  getRequest: vi.fn(),
+  enqueueTraining: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/core/dataset/read', () => ({
@@ -30,9 +34,12 @@ vi.mock('@fastgpt/service/core/dataset/collection/controller', () => ({
 }));
 vi.mock('@fastgpt/service/common/mongo/sessionRun', () => ({
   mongoSessionRun: mocks.sessionRun,
-  bridgeClientSessionToDbSession: vi.fn()
+  bridgeClientSessionToDbSession: vi.fn(),
+  bridgeDbSessionToClientSession: vi.fn()
 }));
-vi.mock('@fastgpt/service/core/dataset/collection/entity', () => ({
+// 保留真实持久化 helper，以便断言单次 updateOne 同时写入名称与时间
+vi.mock('@fastgpt/service/core/dataset/collection/entity', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/dataset/collection/entity')>()),
   readChunkImagePrefixIdForRebuild: mocks.readPrefixId
 }));
 vi.mock('@fastgpt/service/support/permission/collection/collaborator', () => ({
@@ -44,26 +51,60 @@ vi.mock('@fastgpt/service/support/permission/collection/controller', () => ({
 vi.mock('@fastgpt/service/core/dataset/apiDataset', () => ({
   getApiDatasetRequest: mocks.getRequest
 }));
+vi.mock('@fastgpt/service/core/dataset/training/runtime', () => ({
+  enqueueDatasetTrainingBatch: mocks.enqueueTraining
+}));
 
 const remoteTime = new Date('2024-11-26T03:05:24.759Z');
 const remoteMs = remoteTime.getTime();
 const sameText = 'same text';
 const sameHash = hashStr(sameText);
+/** syncCollection 的持久化 helper 要求 ObjectId，测试数据使用合法 24 位 hex。 */
+const ids = {
+  collection: '65f000000000000000000001',
+  team: '65f000000000000000000002',
+  member: '65f000000000000000000003',
+  dataset: '65f000000000000000000004'
+};
+/** 持久化 helper 固定按 `_id + teamId + datasetId` 定位，并统一转成 ObjectId。 */
+const collectionFilter = {
+  _id: new Types.ObjectId(ids.collection),
+  teamId: new Types.ObjectId(ids.team),
+  datasetId: new Types.ObjectId(ids.dataset)
+};
 
-const collectionOf = (overrides: Record<string, unknown> = {}) =>
-  ({
-    _id: 'collection-1',
-    teamId: 'team-1',
-    tmbId: 'member-1',
-    datasetId: 'dataset-1',
-    type: DatasetCollectionTypeEnum.apiFile,
-    name: 'Doc',
-    apiFileId: 'file-1',
-    hashRawText: sameHash,
-    metadata: {},
-    dataset: { apiDatasetServer: { apiServer: { baseUrl: 'https://api.example.com' } } },
-    ...overrides
-  }) as any;
+const baseDataset: CollectionWithDatasetType['dataset'] = {
+  _id: ids.dataset,
+  parentId: null,
+  teamId: ids.team,
+  tmbId: ids.member,
+  createTime: new Date(0),
+  updateTime: new Date(0),
+  inheritPermission: true,
+  name: 'Dataset',
+  intro: '',
+  type: DatasetTypeEnum.dataset,
+  apiDatasetServer: { apiServer: { baseUrl: 'https://api.example.com' } }
+};
+const baseCollection: CollectionWithDatasetType = {
+  _id: ids.collection,
+  teamId: ids.team,
+  tmbId: ids.member,
+  datasetId: ids.dataset,
+  parentId: null,
+  name: 'Doc',
+  type: DatasetCollectionTypeEnum.apiFile,
+  createTime: new Date(0),
+  updateTime: new Date(0),
+  apiFileId: 'file-1',
+  hashRawText: sameHash,
+  metadata: {},
+  dataset: baseDataset
+};
+
+const collectionOf = (
+  overrides: Partial<CollectionWithDatasetType> = {}
+): CollectionWithDatasetType => ({ ...baseCollection, ...overrides });
 
 beforeEach(() => {
   Object.values(mocks).forEach((mock) => mock.mockReset());
@@ -91,11 +132,9 @@ describe('syncCollection updateTime 预筛', () => {
       DatasetCollectionSyncResultEnum.sameRaw
     );
     expect(mocks.read).toHaveBeenCalledTimes(1);
-    expect(mocks.updateOne).toHaveBeenCalledWith(
-      { _id: 'collection-1', teamId: 'team-1', datasetId: 'dataset-1' },
-      { $set: { 'metadata.apiFileUpdateTime': remoteMs } },
-      { session: undefined }
-    );
+    expect(mocks.updateOne).toHaveBeenCalledWith(collectionFilter, {
+      $set: { 'metadata.apiFileUpdateTime': remoteMs }
+    });
   });
 
   it('远端时间与已存值不同时重新校验并回填新时间', async () => {
@@ -105,11 +144,9 @@ describe('syncCollection updateTime 预筛', () => {
       DatasetCollectionSyncResultEnum.sameRaw
     );
     expect(mocks.read).toHaveBeenCalledTimes(1);
-    expect(mocks.updateOne).toHaveBeenCalledWith(
-      { _id: 'collection-1', teamId: 'team-1', datasetId: 'dataset-1' },
-      { $set: { 'metadata.apiFileUpdateTime': remoteMs } },
-      { session: undefined }
-    );
+    expect(mocks.updateOne).toHaveBeenCalledWith(collectionFilter, {
+      $set: { 'metadata.apiFileUpdateTime': remoteMs }
+    });
   });
 
   it('hashRawText 缺失时即使远端时间一致也不跳过', async () => {
@@ -141,6 +178,7 @@ describe('syncCollection updateTime 预筛', () => {
     const collection = collectionOf({
       metadata: { apiFileUpdateTime: remoteMs },
       dataset: {
+        ...baseDataset,
         apiDatasetServer: {
           feishuServer: { appId: 'app', folderToken: 'token' }
         }
@@ -198,7 +236,10 @@ describe('syncCollection updateTime 预筛', () => {
   });
 
   it('正文变化重建时把远端时间写进新 collection', async () => {
-    mocks.createAndInsert.mockResolvedValue({ collectionId: 'new-collection' });
+    mocks.createAndInsert.mockResolvedValue({
+      collectionId: 'new-collection',
+      results: { insertLen: 1 }
+    });
     mocks.collaborators.mockResolvedValue([]);
     mocks.read.mockResolvedValue({ title: 'Doc', rawText: 'changed text' });
 
@@ -208,5 +249,43 @@ describe('syncCollection updateTime 预筛', () => {
 
     const [{ createCollectionParams }] = mocks.createAndInsert.mock.calls[0];
     expect(createCollectionParams.metadata).toEqual({ apiFileUpdateTime: remoteMs });
+    expect(mocks.enqueueTraining).toHaveBeenCalledWith({
+      teamId: ids.team,
+      collectionIds: ['new-collection']
+    });
+  });
+
+  it('仅名称变化时同一次更新写入名称与已确认时间', async () => {
+    const collection = collectionOf({
+      name: 'Old title',
+      metadata: { apiFileUpdateTime: remoteMs - 1000 }
+    });
+    mocks.read.mockResolvedValue({ title: 'New title', rawText: sameText });
+
+    await expect(syncCollection(collection, { apiFileUpdateTime: remoteTime })).resolves.toBe(
+      DatasetCollectionSyncResultEnum.success
+    );
+    expect(mocks.createAndInsert).not.toHaveBeenCalled();
+    expect(mocks.updateOne).toHaveBeenCalledTimes(1);
+    expect(mocks.updateOne).toHaveBeenCalledWith(collectionFilter, {
+      $set: { name: 'New title', 'metadata.apiFileUpdateTime': remoteMs }
+    });
+  });
+
+  it('无本地 hash 时仅名称变化只写名称，不推进时间', async () => {
+    const collection = collectionOf({
+      name: 'Old title',
+      hashRawText: undefined,
+      metadata: { apiFileUpdateTime: remoteMs - 1000 }
+    });
+    mocks.read.mockResolvedValue({ title: 'New title', rawText: sameText });
+
+    await expect(syncCollection(collection, { apiFileUpdateTime: remoteTime })).resolves.toBe(
+      DatasetCollectionSyncResultEnum.success
+    );
+    expect(mocks.updateOne).toHaveBeenCalledTimes(1);
+    expect(mocks.updateOne).toHaveBeenCalledWith(collectionFilter, {
+      $set: { name: 'New title' }
+    });
   });
 });

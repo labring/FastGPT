@@ -139,10 +139,10 @@ When paginating, `data` returns a single page:
 
 - `data` supports two response shapes:
   - **Array**: the complete list of the directory. This is compatible with services that do not implement pagination; FastGPT stops after one request.
-  - **`{ list: FileListItem[], total: number }`**: a single page, where `total` is the number of files in the directory. FastGPT keeps paging until it has collected `total` items.
+  - **`{ list: FileListItem[], total: number }`**: a single page. A paginated response **must** carry a valid non-negative integer `total` (the number of files in the directory); FastGPT keeps paging until it has collected `total` items. A missing `total` or an invalid value (negative, fractional, wrong type, `null`) aborts the current sync.
 - Services without pagination may ignore `pageNum`/`pageSize` and return the complete array, but **must not reject unknown fields**. If a service strictly validates input and returns `400`/`422`, FastGPT retries once without pagination parameters: it still works, but loses the pagination benefit.
-- A paginated result must be complete: if a page is empty before `total` is reached, or IDs repeat, FastGPT aborts the current sync instead of treating the missing files as deleted. When `total` is provided, a page may contain fewer than the requested `pageSize` (for example, when the server caps its own page size); FastGPT keeps paging until it has collected `total` items. The `total` from the first page is authoritative: later pages must return the same value, and a missing or changing `total` aborts the current sync.
-- When a listed file disappears from the tree, FastGPT calls `/v1/file/detail` to confirm: it deletes the local collection only when the remote service explicitly reports the file as missing (HTTP `404`, or an empty `data`). Timeouts, rate limits, 5xx and other inconclusive failures keep the file for the next round. If more than 200 files are pending deletion in one run, deletion is skipped entirely so an abnormal response is never amplified into a mass delete.
+- A paginated result must be complete: FastGPT aborts the current sync when `total` is missing or invalid, when a page is empty before `total` is reached, when IDs repeat, or when an item lacks `id` / `name` or has a `type` other than `file` / `folder`, instead of treating the missing files as deleted. When `total` is provided, a page may contain fewer than the requested `pageSize` (for example, when the server caps its own page size); FastGPT keeps paging until it has collected `total` items. The `total` from the first page is authoritative: later pages must return the same value, and a missing or changing `total` aborts the current sync.
+- When a listed file disappears from the tree, FastGPT calls `/v1/file/detail` to confirm: it deletes the local collection only when the remote service explicitly reports the file as missing (HTTP `404`, `{ success: false, code: "NOT_FOUND" }`, or `{ success: true, data: null }`). Timeouts, rate limits, 5xx and ordinary business failures without a `NOT_FOUND` code keep the file for the next round. Each run verifies at most 200 remote nodes; candidates beyond the limit and failed verifications are deferred to the next round, while confirmed deletions leave the candidate set, so large deletions converge across rounds.
 
 </Alert>
 
@@ -264,7 +264,7 @@ curl --location --request GET '{{baseURL}}/v1/file/detail?id=xx' \
 - `updateTime`: Optional last update time. Also used to pre-filter manual "Sync": unchanged files are not fetched.
 - `createTime`: Optional creation time.
 
-`/v1/file/detail` is also used to confirm a file's existence before sync deletes it, so return `404` or `success: false` with an empty `data` once a file is deleted.
+`/v1/file/detail` is also used to confirm a file's existence before sync deletes it. When a file no longer exists, return HTTP `404`, `{ success: false, code: "NOT_FOUND" }`, or `{ success: true, data: null }`. Ordinary business failures (a `success: false` without a `NOT_FOUND` code, 5xx, timeouts) mean the file cannot be confirmed as missing; FastGPT keeps the local record and retries on the next round.
 
 </Alert>
 

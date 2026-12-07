@@ -2,6 +2,7 @@ import { setTestLicenseActive } from '@test/utils/instanceConfigSnapshot';
 import {
   DatasetCollectionDataProcessModeEnum,
   DatasetCollectionTypeEnum,
+  DatasetSourceReadTypeEnum,
   ParagraphChunkAIModeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
@@ -171,8 +172,7 @@ describe('prepareDatasetCollectionParse model validation', () => {
 /**
  * 模板/备份导入即 CSV 结构化（逐行 q/a/index/metadata）。重解析必须逐行还原，
  * 不能被通用分块压成一条、也不能丢掉 metadata 与自定义 indexes。
- */
-describe('prepareDatasetCollectionParse CSV structured collections', () => {
+ */ describe('prepareDatasetCollectionParse CSV structured collections', () => {
   const templateCsv = [
     'q,a,index,metadata',
     '问题一,答案一,索引A,{"src":"doc1"}',
@@ -219,5 +219,68 @@ describe('prepareDatasetCollectionParse CSV structured collections', () => {
     await parse();
 
     expect(mocks.read).not.toHaveBeenCalledWith(expect.objectContaining({ getFormatText: false }));
+  });
+});
+
+describe('prepareDatasetCollectionParse API file cache', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.read.mockResolvedValue({ rawText: 'Original source text.' });
+    mocks.paragraph.mockReset();
+    global.prepareDatasetCollectionParseLen = 0;
+    setTestLicenseActive(true);
+  });
+
+  const createApiFileParse = async () => {
+    const user = await getRootUser();
+    const dataset = await MongoDataset.create({
+      teamId: user.teamId,
+      tmbId: user.tmbId,
+      name: 'api file parse',
+      vectorModelId: getModelTestDefaults().embedding!.modelId,
+      apiDatasetServer: { apiServer: { baseUrl: 'https://api.example.com' } }
+    });
+    const collection = await MongoDatasetCollection.create({
+      teamId: user.teamId,
+      tmbId: user.tmbId,
+      datasetId: dataset._id,
+      name: 'api source',
+      type: DatasetCollectionTypeEnum.apiFile,
+      apiFileId: 'file-1'
+    });
+    return () =>
+      prepareDatasetCollectionParse({
+        collection,
+        dataset,
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        usageId: String(new Types.ObjectId())
+      });
+  };
+
+  it('apiFile 首轮解析强制跳过旧正文缓存，避免把旧版本存成已确认 hash', async () => {
+    await (
+      await createApiFileParse()
+    )();
+
+    expect(mocks.read).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: DatasetSourceReadTypeEnum.apiFile,
+        allowRawTextCache: false
+      })
+    );
+  });
+
+  it('本地文件解析保持默认缓存语义', async () => {
+    await (
+      await createParse()
+    )();
+
+    expect(mocks.read).toHaveBeenCalledWith(
+      expect.objectContaining({ type: DatasetSourceReadTypeEnum.fileLocal })
+    );
+    expect(mocks.read).not.toHaveBeenCalledWith(
+      expect.objectContaining({ allowRawTextCache: false })
+    );
   });
 });

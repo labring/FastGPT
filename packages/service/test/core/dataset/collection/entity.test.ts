@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { countDatasetCollectionsByDatasetIds } from '@fastgpt/service/core/dataset/collection/entity';
+import {
+  countDatasetCollectionsByDatasetIds,
+  updateApiFileCollectionSyncMetadata
+} from '@fastgpt/service/core/dataset/collection/entity';
+import { API_FILE_UPDATE_TIME_METADATA_KEY } from '@fastgpt/service/core/dataset/apiDataset/utils';
 
 const teamId = new Types.ObjectId('65f000000000000000000101');
 const otherTeamId = new Types.ObjectId('65f000000000000000000102');
@@ -115,4 +119,60 @@ describe('countDatasetCollectionsByDatasetIds', () => {
       expect(aggregateSpy).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('updateApiFileCollectionSyncMetadata', () => {
+  beforeEach(async () => {
+    await MongoDatasetCollection.deleteMany({});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('writes name and confirmed update time in one update scoped by team and dataset', async () => {
+    const { insertedIds } = await MongoDatasetCollection.collection.insertMany([
+      collection({ type: DatasetCollectionTypeEnum.apiFile, name: 'old name' }),
+      collection({
+        team: otherTeamId,
+        type: DatasetCollectionTypeEnum.apiFile,
+        name: 'other team'
+      })
+    ]);
+    const [collectionId, otherCollectionId] = Object.values(insertedIds);
+
+    await updateApiFileCollectionSyncMetadata({
+      collectionId: String(collectionId),
+      teamId: String(teamId),
+      datasetId: String(datasetId),
+      name: 'new name',
+      updateTimeMs: 1732590324759
+    });
+
+    const updated = await MongoDatasetCollection.findById(collectionId).lean();
+    expect(updated?.name).toBe('new name');
+    expect(updated?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBe(1732590324759);
+
+    // 条件含 teamId：同名 _id 在其他团队不应被改写
+    await updateApiFileCollectionSyncMetadata({
+      collectionId: String(otherCollectionId),
+      teamId: String(teamId),
+      datasetId: String(datasetId),
+      name: 'should not apply'
+    });
+    const untouched = await MongoDatasetCollection.findById(otherCollectionId).lean();
+    expect(untouched?.name).toBe('other team');
+  });
+
+  it('skips the update when there is nothing to write', async () => {
+    const updateSpy = vi.spyOn(MongoDatasetCollection, 'updateOne');
+
+    await updateApiFileCollectionSyncMetadata({
+      collectionId: String(folderId),
+      teamId: String(teamId),
+      datasetId: String(datasetId)
+    });
+
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
 });

@@ -1,6 +1,6 @@
 import { isProVersion } from '../../../common/system/constants';
 import { MongoDatasetCollection } from './schema';
-import { readChunkImagePrefixIdForRebuild } from './entity';
+import { readChunkImagePrefixIdForRebuild, updateApiFileCollectionSyncMetadata } from './entity';
 import type { ClientSession } from '../../../common/mongo';
 import { datasetCollectionTagService } from '../tag/service';
 import { MongoDatasetCollectionTagsV2 } from '../tag/schemaV2';
@@ -362,32 +362,6 @@ const resolveApiFileRemoteUpdateTime = async (
   }
 };
 
-/** 远端时间（合法 Date）转落库值（epoch ms）；非法或缺失返回 undefined。 */
-const toApiFileUpdateTimeMs = (updateTime?: Date) => {
-  const ms = updateTime?.getTime();
-  return ms !== undefined && Number.isFinite(ms) ? ms : undefined;
-};
-
-/** 在事务内以「id + 归属」定位写已确认时间；用 updateOne 而非 save，避免并发覆盖其它字段。 */
-const persistApiFileUpdateTime = async ({
-  collection,
-  updateTimeMs,
-  session
-}: {
-  collection: CollectionWithDatasetType;
-  updateTimeMs: number;
-  session?: ClientSession;
-}) =>
-  MongoDatasetCollection.updateOne(
-    {
-      _id: collection._id,
-      teamId: collection.teamId,
-      datasetId: collection.datasetId
-    },
-    { $set: { [`metadata.${API_FILE_UPDATE_TIME_METADATA_KEY}`]: updateTimeMs } },
-    { session }
-  );
-
 /**
  * 同步单个集合：拉取远端正文并比 hash，变化则以新 _id 重建。
  * options.apiFileUpdateTime 为每日同步已从远端树取得的修改时间；缺省时自定义 API 会 best-effort
@@ -536,20 +510,21 @@ export const syncCollection = async (
 
     return DatasetCollectionSyncResultEnum.success;
   } else if (title && collection.name !== title) {
-    // 仅改名：正文未重新校验，不推进已确认时间
-    await MongoDatasetCollection.updateOne(
-      {
-        _id: collection._id,
-        teamId: collection.teamId,
-        datasetId: collection.datasetId
-      },
-      { $set: { name: title } }
-    );
+    // 标题来自已确认的正文；名称与时间一次写入，否则 Pro 每轮在远端/本地名称间翻转，时间永远不回填
+    await updateApiFileCollectionSyncMetadata({
+      collectionId: String(collection._id),
+      teamId: String(collection.teamId),
+      datasetId: String(collection.datasetId),
+      name: title,
+      updateTimeMs: apiFileUpdateTimeMs
+    });
     return DatasetCollectionSyncResultEnum.success;
   }
   if (shouldPersistApiFileUpdateTime && apiFileUpdateTimeMs !== undefined) {
-    await persistApiFileUpdateTime({
-      collection,
+    await updateApiFileCollectionSyncMetadata({
+      collectionId: String(collection._id),
+      teamId: String(collection.teamId),
+      datasetId: String(collection.datasetId),
       updateTimeMs: apiFileUpdateTimeMs
     });
   }
