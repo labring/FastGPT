@@ -275,7 +275,7 @@ describe('UsageItemRepository legacy upgrade & index parity', () => {
           amount: null,
           cacheReadTokens: 0,
           modelId: legacyModelOid,
-          time: new Date('2026-10-01T00:00:00.000Z')
+          time: new Date()
         }
       });
 
@@ -479,7 +479,7 @@ describe('UsageItemRepository contract suite', () => {
             inputTokens: null,
             cacheReadTokens: null,
             itemType: UsageItemTypeEnum.training_vector,
-            time: new Date('2026-10-01T00:00:00.000Z')
+            time: new Date()
           }
         });
         await repo.incrementOne({
@@ -696,7 +696,7 @@ describe('UsageItemRepository contract suite', () => {
                 amount: 4,
                 itemType: UsageItemTypeEnum.training_qa,
                 modelId: testCase.storedModelId,
-                time: new Date('2026-10-01T00:00:00.000Z')
+                time: new Date()
               }
             });
             // 同账单混入其他模型、尾换行字符串与异常类型 modelId 行，验证 $or/$regex/ObjectId 谓词精准隔离
@@ -710,7 +710,7 @@ describe('UsageItemRepository contract suite', () => {
                 amount: 10,
                 itemType: UsageItemTypeEnum.training_qa,
                 modelId: siblingModelId,
-                time: new Date('2026-10-01T00:00:00.000Z')
+                time: new Date()
               }
             });
             await ctx.insertRawRow({
@@ -723,7 +723,7 @@ describe('UsageItemRepository contract suite', () => {
                 amount: 2,
                 itemType: UsageItemTypeEnum.training_qa,
                 modelId: `${canonicalModelId}\n`,
-                time: new Date('2026-10-01T00:00:00.000Z')
+                time: new Date()
               }
             });
             await ctx.insertRawRow({
@@ -736,7 +736,7 @@ describe('UsageItemRepository contract suite', () => {
                 amount: 1,
                 itemType: UsageItemTypeEnum.training_qa,
                 modelId: 12345,
-                time: new Date('2026-10-01T00:00:00.000Z')
+                time: new Date()
               }
             });
 
@@ -800,7 +800,7 @@ describe('UsageItemRepository contract suite', () => {
               amount: 4,
               itemType: UsageItemTypeEnum.training_vector,
               modelId: legacyNonIdModel,
-              time: new Date('2026-10-01T00:00:00.000Z')
+              time: new Date()
             }
           });
           await runIncrement({
