@@ -1,5 +1,6 @@
 import z from 'zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { SystemPluginToolCustomConfigSchema } from '@fastgpt/global/core/plugin/tool/type';
 import {
   PluginStatusEnum,
@@ -49,9 +50,6 @@ export const decodeSystemPluginToolStatus = (raw: unknown): PluginStatusType => 
   return PluginStatusEnum.Normal;
 };
 
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 const normalizePersistedUserTags = (raw: unknown): UserTagsType[] | undefined => {
   if (!Array.isArray(raw)) {
     return undefined;
@@ -85,15 +83,8 @@ const normalizePersistedSecretsVal = (raw: unknown): Record<string, unknown> | n
 const normalizePersistedOptionalRecord = (raw: unknown): Record<string, unknown> | undefined =>
   isPlainRecord(raw) ? raw : undefined;
 
-export const SystemPluginToolCustomConfigReadSchema = z.object({
-  name: z.string().optional(),
-  avatar: z.string().optional(),
-  intro: z.string().optional(),
-  version: z.string().optional(),
-  tags: z.array(z.string()).optional(),
-  associatedPluginId: z.string().optional(),
-  userGuide: z.string().optional(),
-  author: z.string().optional()
+export const SystemPluginToolCustomConfigReadSchema = SystemPluginToolCustomConfigSchema.extend({
+  tags: z.array(z.string()).optional()
 });
 export type SystemPluginToolCustomConfigDTO = z.infer<
   typeof SystemPluginToolCustomConfigReadSchema

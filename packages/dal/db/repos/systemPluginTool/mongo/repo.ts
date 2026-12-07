@@ -1,4 +1,5 @@
 import type { FilterQuery, UpdateQuery } from 'mongoose';
+import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
@@ -40,8 +41,6 @@ const SYSTEM_PLUGIN_TOOL_PROJECTION = {
 
 const SYSTEM_PLUGIN_TOOL_LIST_BATCH_SIZE = 500;
 const RESTORE_OFFLINE_PREFIX_CHUNK_SIZE = 100;
-
-const escapeRegexLiteral = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const stripUndefinedCustomConfig = (
   customConfig: SystemPluginToolCustomConfigDTO
@@ -336,7 +335,7 @@ export class MongoSystemPluginToolRepository
     }
 
     const res = await this.model.updateMany(
-      { pluginId: { $regex: `^${escapeRegexLiteral(parentPluginId)}/` } },
+      { pluginId: { $regex: `^${replaceRegChars(parentPluginId)}/` } },
       { $set: setDoc },
       txOpts
     );
@@ -438,7 +437,7 @@ export class MongoSystemPluginToolRepository
           $or: [
             { pluginId: buildEqOrInFilter(chunk) },
             ...chunk.map((prefix) => ({
-              pluginId: { $regex: `^${escapeRegexLiteral(prefix)}/` }
+              pluginId: { $regex: `^${replaceRegChars(prefix)}/` }
             }))
           ]
         },

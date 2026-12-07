@@ -124,11 +124,23 @@ describe.each(
     // 3. 局部更新其他字段（省略 secretsVal）不覆盖既有 secretsVal: null
     await repo.upsertByPluginId({
       pluginId: 'systemTool-legacy-secret',
-      data: { currentCost: 5 }
+      data: { currentCost: 5, promoteTags: ['wecom'], hideTags: ['wecom'] }
     });
     const afterPartialUpdate = await repo.findByPluginId({ pluginId: 'systemTool-legacy-secret' });
     expect(afterPartialUpdate?.currentCost).toBe(5);
     expect(afterPartialUpdate?.secretsVal).toBeNull();
+    expect(afterPartialUpdate?.promoteTags).toEqual(['wecom']);
+    expect(afterPartialUpdate?.hideTags).toEqual(['wecom']);
+
+    // 4. 显式传入 promoteTags: null / hideTags: null 清空已有标签，读回归一为 undefined
+    await repo.updateByPluginId({
+      pluginId: 'systemTool-legacy-secret',
+      data: { promoteTags: null, hideTags: null }
+    });
+    const afterClearTags = await repo.findByPluginId({ pluginId: 'systemTool-legacy-secret' });
+    expect(afterClearTags?.promoteTags).toBeUndefined();
+    expect(afterClearTags?.hideTags).toBeUndefined();
+    expect(afterClearTags?.secretsVal).toBeNull();
   });
 
   it('tolerates historical dirty non-core fields in authoritative reads without silently dropping valid tools', async () => {
