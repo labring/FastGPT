@@ -1,7 +1,6 @@
 import type { PluggableList } from 'unified';
 import RemarkMath from 'remark-math';
 import RemarkBreaks from 'remark-breaks';
-import RehypeKatex from 'rehype-katex';
 import RemarkGfm from 'remark-gfm';
 import remarkCjkFriendly from 'remark-cjk-friendly';
 import remarkCjkFriendlyGfmStrikethrough from 'remark-cjk-friendly-gfm-strikethrough';
@@ -12,6 +11,7 @@ import { isSafeImgSrc } from '@fastgpt/global/common/string/url';
 
 import { fastgptMarkdownSanitizeSchema } from './sanitizeSchema';
 import { rehypeImageCitations } from './rehypeImageCitations';
+import { rehypeSafeKatex } from './rehypeSafeKatex';
 import { rehypeTablePipes } from './rehypeTablePipes';
 import { remarkCjkAutolink } from './remarkCjkAutolink';
 import { remarkSafeSingleDollarMath } from './remarkSafeSingleDollarMath';
@@ -39,7 +39,7 @@ export const markdownRemarkPlugins: PluggableList = [
  * 1. rehypeRaw: 将 Markdown 中的原生 HTML 标签还原为 HAST 抽象语法树节点
  * 2. rehypeSanitize: 基于严格白名单彻底剥离 script/style/on* 事件/非法协议
  * 3. rehypeTablePipes: 恢复表格代码和公式中的管道符实体，保留 LaTeX 语义
- * 4. RehypeKatex: 渲染 KaTeX 数学公式为 HTML
+ * 4. rehypeSafeKatex: 渲染 KaTeX 数学公式，隐式单 `$` 解析失败时还原为原始纯文本
  * 5. RehypeExternalLinks: 外部链接自动添加 target="_blank" 及 noopener 保护
  * 6. rehypeImageCitations: FastGPT 专属引用与图片居中增强插件
  */
@@ -47,7 +47,7 @@ export const markdownBaseRehypePlugins: PluggableList = [
   rehypeRaw,
   [rehypeSanitize, fastgptMarkdownSanitizeSchema],
   rehypeTablePipes,
-  RehypeKatex,
+  rehypeSafeKatex,
   [RehypeExternalLinks, { target: '_blank', rel: ['noopener', 'noreferrer'] }],
   rehypeImageCitations
 ];

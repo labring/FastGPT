@@ -1,5 +1,7 @@
 import { defaultSchema } from 'rehype-sanitize';
 
+import { SINGLE_DOLLAR_MATH_CLASS } from './remarkSafeSingleDollarMath';
+
 /**
  * FastGPT Markdown 受控 HTML 渲染安全白名单 Schema
  * 严格剔除 script、style、所有 on* 事件及 javascript:/data: 伪协议
@@ -82,7 +84,7 @@ export const fastgptMarkdownSanitizeSchema = {
     ],
     textarea: ['name', 'placeholder', 'value', 'rows', 'disabled', 'readOnly'],
     label: ['htmlFor'],
-    code: [['className', /^language-./, 'math-inline', 'math-display']]
+    code: [['className', /^language-./, 'math-inline', 'math-display', SINGLE_DOLLAR_MATH_CLASS]]
   },
   protocols: {
     ...defaultSchema.protocols,
