@@ -8,9 +8,9 @@ const PG_INT32_MAX = 2_147_483_647;
 /**
  * 将 ready 且至少五千行的库各自路由到 FP16 索引，其余库合并精确检索；各组取 limit 后按 FP32 截断。
  * 五千到一万行保留已有索引路由，低于五千或正在移除的库立即回到精确路径，不等待维护任务。
- * datasetId 来自当前团队的路由快照且全局唯一；HNSW 组只按该常量和防 B-tree 索引化的 collection 约束检索，
- * 避免 PG18 B-tree Skip Scan 误选 team_dataset_collection_index 导致弃用局部 HNSW 索引。
- * 精确组保留团队过滤，局部谓词常量使用驱动转义。
+ * datasetId 来自当前团队的路由快照且全局唯一；HNSW 组只按该常量和集合约束检索，
+ * 白名单通过 BooleanTest（IS TRUE）阻止 PG18 对 team_dataset_collection_index 走 B-tree Skip Scan，
+ * 同时保留 collection_id 原列选择率估算。精确组保留团队过滤，局部谓词常量使用驱动转义。
  */
 export const buildPgVectorRecallQuery = ({
   teamId,
@@ -37,13 +37,17 @@ export const buildPgVectorRecallQuery = ({
   const hnswCollectionClauses: string[] = [];
   if (allowed) {
     values.push(allowed);
-    exactCollectionClauses.push(`collection_id = ANY($${values.length}::varchar[])`);
-    // 拼接空串阻止 PG18 对 team_dataset_collection_index 走 B-tree Skip Scan，确保命中局部 HNSW + iterative_scan。
-    hnswCollectionClauses.push(`(collection_id || '') = ANY($${values.length}::varchar[])`);
+    const clause = `collection_id = ANY($${values.length}::varchar[])`;
+    exactCollectionClauses.push(clause);
+    // 用 BooleanTest 包裹阻止 PG18 将白名单匹配到 team_dataset_collection_index 走 B-tree Skip Scan，
+    // 同时保留 collection_id 原列 MCV/NDV 选择率估算（避免函数/拼接表达式破坏列统计导致单大集合退回回表）。
+    hnswCollectionClauses.push(`(${clause}) IS TRUE`);
   } else if (forbidden.length > 0) {
     values.push(forbidden);
-    exactCollectionClauses.push(`NOT (collection_id = ANY($${values.length}::varchar[]))`);
-    hnswCollectionClauses.push(`NOT ((collection_id || '') = ANY($${values.length}::varchar[]))`);
+    // NOT (collection_id = ANY(...)) 在 PG 中本身不可走 B-tree 索引键且保留原列选择率，两组保持一致。
+    const clause = `NOT (collection_id = ANY($${values.length}::varchar[]))`;
+    exactCollectionClauses.push(clause);
+    hnswCollectionClauses.push(clause);
   }
   const exactWhere = [`team_id = ${pg.escapeLiteral(String(teamId))}`, ...exactCollectionClauses];
   const metadata = new Map(datasetVectorData.map((item) => [String(item.datasetId), item]));

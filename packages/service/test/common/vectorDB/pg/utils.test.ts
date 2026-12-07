@@ -79,7 +79,7 @@ describe('buildPgVectorRecallQuery', () => {
     expect(query.text.match(/LIMIT \$2/g)).toHaveLength(3);
   });
 
-  it('prevents B-tree Skip Scan across multiple indexed datasets when collection permissions are applied', () => {
+  it('wraps allowlist predicate in BooleanTest across multiple indexed datasets to prevent B-tree Skip Scan while keeping column selectivity', () => {
     const query = buildPgVectorRecallQuery({
       ...props,
       datasetIds: ['a', 'b'],
@@ -89,7 +89,7 @@ describe('buildPgVectorRecallQuery', () => {
       ],
       filterCollectionIdList: ['col-1', 'col-2']
     })!;
-    expect(query.text.match(/\(collection_id \|\| ''\) = ANY\(\$3::varchar\[\]\)/g)).toHaveLength(
+    expect(query.text.match(/\(collection_id = ANY\(\$3::varchar\[\]\)\) IS TRUE/g)).toHaveLength(
       2
     );
     expect(query.values).toEqual(['[0.1,0.2]', 100, ['col-1', 'col-2']]);
@@ -122,8 +122,8 @@ describe('buildPgVectorRecallQuery', () => {
       forbidCollectionIdList: ['hidden']
     })!;
     expect(query.values[2]).toEqual(['file']);
-    // HNSW 分支用 (collection_id || '') 防止 PG18 B-tree Skip Scan 弃用 HNSW；精确分支保留原生等值过滤。
-    expect(query.text).toContain("(collection_id || '') = ANY($3::varchar[])");
+    // HNSW 分支用 (collection_id = ANY(...)) IS TRUE 防止 PG18 B-tree Skip Scan 同时保留列统计；精确分支保留原生等值过滤。
+    expect(query.text).toContain('(collection_id = ANY($3::varchar[])) IS TRUE');
     expect(query.text).toContain('AND collection_id = ANY($3::varchar[])');
     expect(query.text).not.toContain('hidden');
     const denied = buildPgVectorRecallQuery({
@@ -131,8 +131,7 @@ describe('buildPgVectorRecallQuery', () => {
       datasetVectorData: [{ datasetId: 'large', rows: 10001, pgIndex: 'ready' }],
       forbidCollectionIdList: ['hidden']
     })!;
-    expect(denied.text).toContain("NOT ((collection_id || '') = ANY($3::varchar[]))");
-    expect(denied.text).toContain('NOT (collection_id = ANY($3::varchar[]))');
+    expect(denied.text.match(/NOT \(collection_id = ANY\(\$3::varchar\[\]\)\)/g)).toHaveLength(2);
     expect(denied.values[2]).toEqual(['hidden']);
   });
 
