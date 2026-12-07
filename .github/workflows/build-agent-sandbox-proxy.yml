@@ -63,7 +63,7 @@ jobs:
               exit 1
             fi
             git config --global url."https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
-            git submodule update --init --recursive
+            git submodule update --init --recursive -- pro
           fi
 
       - name: Set up Docker Buildx
