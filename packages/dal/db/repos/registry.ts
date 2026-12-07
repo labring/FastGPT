@@ -40,7 +40,9 @@ import { systemModerationPluginMongoCollection } from './systemModerationPlugin/
 import { systemPluginToolMongoCollection } from './systemPluginTool/mongo/schema';
 import { systemPluginToolTagMongoCollection } from './systemPluginToolTag/mongo/schema';
 import { teamAuditMongoCollection } from './teamAudit/mongo/schema';
+import { teamDiscountCouponMongoCollection } from './teamDiscountCoupon/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
+import { teamSubCouponMongoCollection } from './teamSubCoupon/mongo/schema';
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
 import { tmpDataMongoCollection } from './tmpData/mongo/schema';
 import { trackMongoCollection } from './track/mongo/schema';
@@ -88,7 +90,9 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   systemPluginToolMongoCollection,
   systemPluginToolTagMongoCollection,
   teamAuditMongoCollection,
+  teamDiscountCouponMongoCollection,
   teamInstalledPluginMongoCollection,
+  teamSubCouponMongoCollection,
   timerLockMongoCollection,
   tmpDataMongoCollection,
   trackMongoCollection,
