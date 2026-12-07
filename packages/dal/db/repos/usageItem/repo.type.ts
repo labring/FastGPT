@@ -55,14 +55,18 @@ const OptionalUsedCacheTokensReadSchema = z
   .nullish()
   .transform((val) => (val === null || val === undefined ? undefined : getUsedCacheTokens(val)));
 
-const omitUndefinedFields = <T extends Record<string, unknown>>(obj: T): T => {
-  const result: Record<string, unknown> = {};
+type DefinedFields<T extends Record<string, unknown>> = {
+  [K in keyof T]?: Exclude<T[K], undefined>;
+};
+
+const omitUndefinedFields = <T extends Record<string, unknown>>(obj: T): DefinedFields<T> => {
+  const result: DefinedFields<T> = {};
   for (const [key, value] of Object.entries(obj)) {
     if (value !== undefined) {
-      result[key] = value;
+      Reflect.set(result, key, value);
     }
   }
-  return result as T;
+  return result;
 };
 
 const UsageItemDomainBaseReadSchema = z.object({
