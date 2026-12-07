@@ -70,9 +70,12 @@ type FileListItem = {
   <Tab value="请求示例" >
 
 <Alert icon=" " context="success">
-  - parentId - 父级 id，可选。如果不传或传 null，则使用配置的 basePath 作为根目录 - searchKey -
-  检索词，可选 - pageNum - 页码，从 1 开始，可选。FastGPT 会逐页拉取同一目录下的全部文件 - pageSize
-  - 每页数量，可选。FastGPT 固定使用 1000
+
+- parentId - 父级 id，可选。如果不传或传 null，则使用配置的 basePath 作为根目录
+- searchKey - 检索词，可选
+- pageNum - 页码，从 1 开始，可选。FastGPT 会逐页拉取同一目录下的全部文件
+- pageSize - 每页数量，可选。FastGPT 固定使用 1000
+
 </Alert>
 
 ```bash
@@ -253,9 +256,12 @@ curl --location --request GET '{{baseURL}}/v1/file/detail?id=xx' \
 ```
 
 <Alert icon=" " context="success">
-  - ID - 文件 ID - name - 文件名称 - parentId - 父级 id，null 表示根目录 - type - 文件类型，file 或
-  folder - updateTime - 更新时间，可选。同样会用于手动「同步」时的增量预筛，未变化时不拉取正文 -
-  createTime - 创建时间，可选。
+- ID - 文件 ID
+- name - 文件名称
+- parentId - 父级 id，null 表示根目录
+- type - 文件类型，file 或 folder
+- updateTime - 更新时间，可选。同样会用于手动「同步」时的增量预筛，未变化时不拉取正文
+- createTime - 创建时间，可选。
 
 `/v1/file/detail` 同时用于同步删除前的存在性复核：文件已删除时请返回 HTTP `404`、`{ success: false, code: "NOT_FOUND" }` 或 `{ success: true, data: null }`；普通业务失败（没有 `NOT_FOUND` 的 `success: false`、5xx、超时）表示暂时无法确认，FastGPT 会保留本地记录并在下一轮重试。
 
