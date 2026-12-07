@@ -75,6 +75,14 @@ const requiresEChartsGl = (option: Record<string, unknown>): boolean => {
   ) {
     return true;
   }
+  if (
+    Array.isArray(option.media) &&
+    option.media.some(
+      (entry) => isRecord(entry) && isRecord(entry.option) && hasGlInSingleOption(entry.option)
+    )
+  ) {
+    return true;
+  }
   return false;
 };
 

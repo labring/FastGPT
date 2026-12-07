@@ -119,6 +119,21 @@ const TIMELINE_3D_CODE = `{
   options: []
 }`;
 
+const MEDIA_3D_CODE = `{
+  baseOption: {
+    title: { text: 'Responsive 3D' }
+  },
+  media: [
+    {
+      query: { minWidth: 600 },
+      option: {
+        grid3D: {},
+        series: [{ type: 'bar3D', data: [[0, 0, 5]] }]
+      }
+    }
+  ]
+}`;
+
 describe('EChartsCodeBlock', () => {
   let root: Root;
   let container: HTMLDivElement;
@@ -233,5 +248,37 @@ describe('EChartsCodeBlock', () => {
       'echarts:setOption'
     ]);
     expect(loaderState.setOption).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for echarts-gl when 3D options are declared inside media[].option', async () => {
+    const deferred = createDeferred();
+    loaderState.glMode = 'deferred';
+    loaderState.glDeferred = deferred;
+    registerGlMock();
+
+    const { default: FreshEChartsCodeBlock } =
+      await import('@/components/Markdown/components/EChartsCodeBlock');
+
+    await act(async () => {
+      root.render(React.createElement(FreshEChartsCodeBlock, { code: MEDIA_3D_CODE }));
+      await flushMicrotasks();
+    });
+
+    expect(loaderState.events).toEqual(['gl:import-start']);
+    expect(loaderState.setOption).not.toHaveBeenCalled();
+
+    await act(async () => {
+      deferred.resolve();
+      await flushMicrotasks();
+    });
+
+    expect(loaderState.events).toEqual([
+      'gl:import-start',
+      'gl:loaded',
+      'echarts:init',
+      'echarts:setOption'
+    ]);
+    expect(loaderState.setOption).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="echarts-error-card"]')).toBeNull();
   });
 });
