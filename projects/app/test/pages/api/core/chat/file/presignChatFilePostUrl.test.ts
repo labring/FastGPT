@@ -1,3 +1,4 @@
+import type { ChatSettingRepository } from '@fastgpt/dal/db/repos/chatSetting/repo.type';
 import { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -16,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   assertUploadRateLimit: vi.fn(),
   createUploadChatFileURL: vi.fn(),
   findAppById: vi.fn(),
-  chatSettingExists: vi.fn(),
+  chatSettingExists: vi.fn<ChatSettingRepository['existsByTeamAndApp']>(),
   getAppLatestVersion: vi.fn()
 }));
 
@@ -55,11 +56,18 @@ vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   getAppLatestVersion: mocks.getAppLatestVersion
 }));
 
-vi.mock('@fastgpt/service/core/chat/setting/schema', () => ({
-  MongoChatSetting: {
-    exists: mocks.chatSettingExists
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  return {
+    ...actual,
+    injectRepo: (token: Parameters<typeof actual.injectRepo>[0]) => {
+      if (token.name === 'ChatSettingRepository') {
+        return { existsByTeamAndApp: mocks.chatSettingExists };
+      }
+      return actual.injectRepo(token);
+    }
+  };
+});
 
 import '@/pages/api/core/chat/file/presignChatFilePostUrl';
 

@@ -15,8 +15,8 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
-import { MongoChatSetting } from '../../../../core/chat/setting/schema';
-import { MongoChatFavouriteApp } from '../../../../core/chat/favouriteApp/schema';
+import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
+import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
 import { MongoDiscountCoupon } from '../../../wallet/discountCoupon/schema';
 import { deleteTeamAllDatasets } from '../../../../core/dataset/delete/processor';
 import { onDelAllApp } from './utils';
@@ -64,12 +64,8 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       await imageService.deleteImagesByTeam({ teamId });
 
       // 3. 删除门户
-      await MongoChatSetting.deleteMany({
-        teamId
-      });
-      await MongoChatFavouriteApp.deleteMany({
-        teamId
-      });
+      await injectRepo(ChatSettingRepoToken).deleteByTeam({ teamId: String(teamId) });
+      await injectRepo(ChatFavouriteAppRepoToken).deleteByTeam({ teamId: String(teamId) });
 
       // 4. 删除独立资源
       // 删除 API key

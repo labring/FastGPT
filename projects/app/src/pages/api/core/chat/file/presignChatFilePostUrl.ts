@@ -11,7 +11,8 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { createAuthorizedChatFileUploadUrl } from '@/service/core/chat/file/upload';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { homeChatFileSelectConfig } from '@fastgpt/global/core/chat/setting/constants';
-import { MongoChatSetting } from '@fastgpt/service/core/chat/setting/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
 import { NodeInputKeyEnum, VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
 import {
   FlowNodeInputTypeEnum,
@@ -131,9 +132,9 @@ async function handler(req: ApiRequestProps): Promise<CreatePostPresignedUrlResp
       if (!app) return Promise.reject(AppErrEnum.unExist);
 
       if (app.type === AppTypeEnum.hidden) {
-        const isHomeApp = await MongoChatSetting.exists({
-          teamId: authRes.teamId,
-          appId: authRes.sourceId
+        const isHomeApp = await injectRepo(ChatSettingRepoToken).existsByTeamAndApp({
+          teamId: String(authRes.teamId),
+          appId: String(authRes.sourceId)
         });
         if (isHomeApp) return homeChatFileSelectConfig;
       }
