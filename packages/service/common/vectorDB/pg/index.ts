@@ -134,10 +134,12 @@ export class PgVectorCtrl implements VectorControllerType {
       let destroyClient = false;
       try {
         await client.query('BEGIN');
+        // 多库 HNSW 联合查询可能触发 PG LLVM JIT 编译数十至数百毫秒并放大高并发内存，事务内显式关闭 JIT。
         await client.query(
           `SELECT set_config('hnsw.ef_search', $1, true),
                   set_config('hnsw.max_scan_tuples', $2, true),
-                  set_config('hnsw.iterative_scan', 'relaxed_order', true)`,
+                  set_config('hnsw.iterative_scan', 'relaxed_order', true),
+                  set_config('jit', 'off', true)`,
           [String(props.hnswEfSearch), String(query.maxScanTuples)]
         );
         const result = await client.query<{ id: string; collection_id: string; score: number }>(

@@ -3,11 +3,14 @@ import { DATASET_VECTOR_INDEX_DROP_ROWS } from '@fastgpt/global/core/dataset/vec
 import type { EmbeddingRecallCtrlPropsType } from '../type';
 import { DatasetVectorTableName } from '../constants';
 
+const PG_INT32_MAX = 2_147_483_647;
+
 /**
  * 将 ready 且至少五千行的库各自路由到 FP16 索引，其余库合并精确检索；各组取 limit 后按 FP32 截断。
  * 五千到一万行保留已有索引路由，低于五千或正在移除的库立即回到精确路径，不等待维护任务。
- * datasetId 来自当前团队的路由快照且全局唯一；HNSW 组只按该常量和 collection 约束检索，
- * 避免 team/dataset 关联条件被重复估算。精确组保留团队过滤，局部谓词常量使用驱动转义。
+ * datasetId 来自当前团队的路由快照且全局唯一；HNSW 组只按该常量和集合约束检索，
+ * 白名单通过 BooleanTest（IS TRUE）阻止 PG18 对 team_dataset_collection_index 走 B-tree Skip Scan，
+ * 同时保留 collection_id 原列选择率估算。精确组保留团队过滤，局部谓词常量使用驱动转义。
  */
 export const buildPgVectorRecallQuery = ({
   teamId,
@@ -30,15 +33,23 @@ export const buildPgVectorRecallQuery = ({
 
   // 1. 参数覆盖向量、limit、集合过滤；知识库和团队常量使用 pg.escapeLiteral。
   const values: unknown[] = [`[${vector.join(',')}]`, limit];
-  const collectionClauses: string[] = [];
+  const exactCollectionClauses: string[] = [];
+  const hnswCollectionClauses: string[] = [];
   if (allowed) {
     values.push(allowed);
-    collectionClauses.push(`collection_id = ANY($${values.length}::varchar[])`);
+    const clause = `collection_id = ANY($${values.length}::varchar[])`;
+    exactCollectionClauses.push(clause);
+    // 用 BooleanTest 包裹阻止 PG18 将白名单匹配到 team_dataset_collection_index 走 B-tree Skip Scan，
+    // 同时保留 collection_id 原列 MCV/NDV 选择率估算（避免函数/拼接表达式破坏列统计导致单大集合退回回表）。
+    hnswCollectionClauses.push(`(${clause}) IS TRUE`);
   } else if (forbidden.length > 0) {
     values.push(forbidden);
-    collectionClauses.push(`NOT (collection_id = ANY($${values.length}::varchar[]))`);
+    // NOT (collection_id = ANY(...)) 在 PG 中本身不可走 B-tree 索引键且保留原列选择率，两组保持一致。
+    const clause = `NOT (collection_id = ANY($${values.length}::varchar[]))`;
+    exactCollectionClauses.push(clause);
+    hnswCollectionClauses.push(clause);
   }
-  const exactWhere = [`team_id = ${pg.escapeLiteral(String(teamId))}`, ...collectionClauses];
+  const exactWhere = [`team_id = ${pg.escapeLiteral(String(teamId))}`, ...exactCollectionClauses];
   const metadata = new Map(datasetVectorData.map((item) => [String(item.datasetId), item]));
   const indexed = ids.filter((id) => {
     const data = metadata.get(id);
@@ -48,17 +59,17 @@ export const buildPgVectorRecallQuery = ({
   const exact = ids.filter((id) => !indexedSet.has(id));
   // 事务内各 HNSW 分组独立使用扫描上限，取最大库行数即可；GUC 只接受 int32。
   const maxScanTuples = indexed.reduce(
-    (max, id) => Math.min(2_147_483_647, Math.max(max, metadata.get(id)!.rows)),
+    (max, id) => Math.min(PG_INT32_MAX, Math.max(max, metadata.get(id)!.rows)),
     0
   );
 
   // 2. 参数先声明为 vector，避免 PG 从首次 halfvec 转换推断类型，提前量化重排使用的查询向量。
-  // 候选集先物化，再将存储向量转为 FP32 计算距离；halfvec 存储不会恢复量化前的精度。
+  // 各库候选集分别物化后再统一转为 FP32 计算距离，确保 FP16 同分候选全部参与精确 FP32 比较后再全局截断。
   const candidates = indexed.map(
     (id, i) => `candidates_${i} AS MATERIALIZED (
       SELECT id, collection_id, vector
       FROM ${DatasetVectorTableName}
-      WHERE ${[`dataset_id = ${pg.escapeLiteral(id)}`, ...collectionClauses].join(' AND ')}
+      WHERE ${[`dataset_id = ${pg.escapeLiteral(id)}`, ...hnswCollectionClauses].join(' AND ')}
       ORDER BY vector::halfvec(${vector.length}) <#> $1::vector::halfvec(${vector.length})
       LIMIT $2
     )`
