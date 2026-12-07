@@ -113,7 +113,7 @@ import {
   DatasetDataIndexStatusEnum
 } from '@fastgpt/global/core/dataset/data/constants';
 import { cleanupUnusedDatasetSynonymMappings } from '@fastgpt/service/core/dataset/synonym/controller';
-import { createNextHttpContext } from '#fastgpt/app/test/api/httpFixture';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 
 const teamId = new Types.ObjectId();
 const tmbId = new Types.ObjectId();

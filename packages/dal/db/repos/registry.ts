@@ -8,7 +8,9 @@ import { appRegistrationMongoCollection } from './appRegistration/mongo/schema';
 import { APP_REGISTRATION_OCEANBASE_DDL } from './appRegistration/oceanbase/table';
 import { appTemplateMongoCollection } from './appTemplate/mongo/schema';
 import { appTemplateTypeMongoCollection } from './appTemplateType/mongo/schema';
+import { chatFavouriteAppMongoCollection } from './chatFavouriteApp/mongo/schema';
 import { chatInputGuideMongoCollection } from './chatInputGuide/mongo/schema';
+import { chatSettingMongoCollection } from './chatSetting/mongo/schema';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
 import { datasetCollectionTagV2MongoCollection } from './datasetCollectionTagV2/mongo/schema';
@@ -50,7 +52,9 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   appRegistrationMongoCollection,
   appTemplateMongoCollection,
   appTemplateTypeMongoCollection,
+  chatFavouriteAppMongoCollection,
   chatInputGuideMongoCollection,
+  chatSettingMongoCollection,
   countLimitMongoCollection,
   datasetCollectionTagMongoCollection,
   datasetCollectionTagV2MongoCollection,

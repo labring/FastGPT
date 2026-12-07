@@ -3,7 +3,7 @@ import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createNextHttpContext } from '../../../httpFixture';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 
 const mocks = vi.hoisted(() => ({
   authModelScope: vi.fn(),

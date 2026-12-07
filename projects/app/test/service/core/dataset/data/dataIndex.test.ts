@@ -50,7 +50,7 @@ import type {
   DatasetDataItemType
 } from '@fastgpt/global/core/dataset/type';
 import { getRootUser } from '@test/datas/users';
-import { createNextHttpContext } from '#fastgpt/app/test/api/httpFixture';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { mockGetVectors, createMockVectorsResponse } from '@test/mocks/core/ai/embedding';
 import { mockVectorDelete, mockVectorInsert, resetVectorMocks } from '@test/mocks/common/vector';
 import { serviceEnv } from '@fastgpt/service/env';

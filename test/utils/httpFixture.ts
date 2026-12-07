@@ -5,23 +5,26 @@ import { onTestFinished, vi } from 'vitest';
 
 /**
  * 构造真实 Node HTTP 载体上的类型化 NextApiRequest / NextApiResponse 测试夹具。
- * 统一封装 Next 响应方法与 Socket 生命周期释放，供各 API 路由单测复用，避免局部对象强转。
+ * 统一封装 Next 响应方法与 Socket 生命周期释放，供主仓与 Pro 各 API 路由单测复用，避免局部对象强转与重复样板。
  */
 export const createNextHttpContext = ({
   method = 'POST',
-  url,
+  url = '/',
   body,
-  query = {}
+  query = {},
+  headers = {}
 }: {
   method?: string;
-  url: string;
+  url?: string;
   body?: unknown;
   query?: NextApiRequest['query'];
-}): { req: NextApiRequest; res: NextApiResponse } => {
+  headers?: NextApiRequest['headers'];
+} = {}): { req: NextApiRequest; res: NextApiResponse } => {
   const socket = new Socket();
   const req: NextApiRequest = Object.assign(new IncomingMessage(socket), {
     method,
     url,
+    headers,
     cookies: {},
     env: {},
     body,

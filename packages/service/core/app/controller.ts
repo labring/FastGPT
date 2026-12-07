@@ -20,8 +20,8 @@ import { MongoOutLink } from '../../support/outLink/schema';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { MongoAppVersion } from './version/schema';
 import { chatInputGuideService } from '../chat/inputGuide/service';
-import { MongoChatFavouriteApp } from '../chat/favouriteApp/schema';
-import { MongoChatSetting } from '../chat/setting/schema';
+import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
+import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
 import { resourcePermissionRepo } from '../../support/permission/repository/resourcePermissionRepo';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { removeImageByPath } from '../../common/file/image/controller';
@@ -400,13 +400,17 @@ export const cleanupAppDirectRefs = async ({
   // 删除分享链接
   await MongoOutLink.deleteMany({ teamId, appId: { $in: appIds } }, { session });
   // 删除精选应用记录
-  await MongoChatFavouriteApp.deleteMany({ teamId, appId: { $in: appIds } }, { session });
+  await injectRepo(ChatFavouriteAppRepoToken).deleteByTeamAndApps({
+    teamId: normalizedTeamId,
+    appIds: normalizedAppIds,
+    tx
+  });
   // 从快捷应用中移除对应应用
-  await MongoChatSetting.updateMany(
-    { teamId },
-    { $pull: { quickAppIds: { $in: appIds } } },
-    { session }
-  );
+  await injectRepo(ChatSettingRepoToken).removeQuickAppsFromTeam({
+    teamId: normalizedTeamId,
+    appIds: normalizedAppIds,
+    tx
+  });
   // 从 MCP key apps 数组中移除对应应用
   await injectRepo(McpKeyRepoToken).removeAppsFromTeam({
     teamId: normalizedTeamId,
