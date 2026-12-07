@@ -548,6 +548,24 @@ describe('PG full-text contracts', () => {
       forbidCollectionIdList: []
     });
     expect(capturedAvgdl[0]).toBeCloseTo(109, 5);
+    const smallLimitSql = String(
+      vi.mocked(PgClient.query).mock.calls.find(([sql]) => String(sql).includes('ts_rank_cd'))?.[0]
+    );
+    expect(smallLimitSql).toContain('WITH matched AS MATERIALIZED');
+    expect(smallLimitSql).toContain('LIMIT 10000');
+
+    vi.mocked(PgClient.query).mockClear();
+    await searchPgFullText({
+      teamId: 't1',
+      datasetIds: ['d1'],
+      query: '数据库',
+      limit: 2000,
+      forbidCollectionIdList: []
+    });
+    const largeLimitSql = String(
+      vi.mocked(PgClient.query).mock.calls.find(([sql]) => String(sql).includes('ts_rank_cd'))?.[0]
+    );
+    expect(largeLimitSql).toContain('LIMIT 50000');
   });
 
   it.each([

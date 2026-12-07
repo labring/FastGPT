@@ -45,6 +45,9 @@ const MAX_OR_GATE_TERMS = 12;
 // pg_stats 中 IDF < 3.0 对应语料出现率 DF > 5% 的高频泛化词；封顶 3.0 防止 OOV 高 IDF 词误剪正常实词。
 const MIN_CORE_OR_GATE_IDF = 3.0;
 const FALLBACK_OR_GATE_CAP = 3;
+// 全文 GIN 命中过多高频词行时，在 BM25 精排前截断候选上限，防止单查询扫描数十万行并触发 PG 并行扫描与 LLVM JIT。
+const FULL_TEXT_MIN_CANDIDATE_CAP = 10_000;
+const FULL_TEXT_MAX_CANDIDATE_CAP = 50_000;
 const OOV_PSEUDO_FREQ = 50;
 // 至少包含一个字母或数字，过滤纯标点词，避免 plainto_tsquery 产生空 tsquery 与 NOTICE 日志。
 const INDEXABLE_TERM_PATTERN = /[\p{L}\p{N}]/u;
@@ -698,18 +701,28 @@ export const searchPgFullText = async (
     )
     .join(' + ');
 
+  const candidateCap = Math.min(
+    FULL_TEXT_MAX_CANDIDATE_CAP,
+    Math.max(Math.trunc(limit) * 50, FULL_TEXT_MIN_CANDIDATE_CAP)
+  );
+
   const runStage = async (gateExpr: string) => {
     const { rows } = await PgClient.query<FullTextRecallHit>(
-      `SELECT m.id::text AS id, m.collection_id AS "collectionId",
+      `WITH matched AS MATERIALIZED (
+         SELECT m.id, m.collection_id, m.${tsvColumn}, m.${lenColumn}
+         FROM ${DatasetVectorTableName} m
+         WHERE m.${tsvColumn} @@ (${gateExpr})
+           AND m.team_id = $1 AND m.dataset_id = ANY($2::varchar[])
+           AND ($3::varchar[] IS NULL OR m.collection_id = ANY($3::varchar[]))
+           ${denyClause}
+         LIMIT ${candidateCap}
+       )
+       SELECT m.id::text AS id, m.collection_id AS "collectionId",
          (${scoreExpr})::double precision AS score
-       FROM ${DatasetVectorTableName} m
+       FROM matched m
        CROSS JOIN LATERAL (
          SELECT (${BM25_K1} * (${1 - BM25_B} + ${BM25_B} * COALESCE(m.${lenColumn}, GREATEST(length(m.${tsvColumn}), 1))::double precision / $5::double precision)) AS norm
        ) dl
-       WHERE m.${tsvColumn} @@ (${gateExpr})
-         AND m.team_id = $1 AND m.dataset_id = ANY($2::varchar[])
-         AND ($3::varchar[] IS NULL OR m.collection_id = ANY($3::varchar[]))
-         ${denyClause}
        ORDER BY score DESC, m.id ASC
        LIMIT $4`,
       allValues

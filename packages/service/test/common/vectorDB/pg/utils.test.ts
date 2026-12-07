@@ -59,7 +59,7 @@ describe('buildPgVectorRecallQuery', () => {
     expect(query.text).not.toContain('unselected');
   });
 
-  it('keeps every indexed group at the upstream limit and sorts once across all groups', () => {
+  it('merges multiple indexed datasets lazily via Merge Append and reranks top candidates by PK in FP32', () => {
     const query = buildPgVectorRecallQuery({
       ...props,
       datasetIds: ['a', 'b'],
@@ -69,14 +69,36 @@ describe('buildPgVectorRecallQuery', () => {
       ]
     })!;
     expect(query.maxScanTuples).toBe(150000);
-    expect(query.text.match(/AS MATERIALIZED/g)).toHaveLength(2);
+    // 多库仅物化一次全局归并候选集（hnsw_candidates），内层各库子查询不物化且不投影 vector 列。
+    expect(query.text.match(/AS MATERIALIZED/g)).toHaveLength(1);
+    expect(query.text).toContain('hnsw_candidates AS MATERIALIZED');
+    expect(query.text).toContain('AS approx_score');
+    expect(query.text).toContain('JOIN modeldata m ON m.id = c.id');
     expect(query.text).not.toContain('ANY(');
     expect(query.text).not.toContain('team_id');
-    expect(query.values).toHaveLength(2);
+    // limit=100 -> rerankLimit = min(2*100, max(132, 150)) = 150
+    expect(query.values).toEqual(['[0.1,0.2]', 100, 150]);
+    expect(query.text).toContain('ORDER BY approx_score, id\n      LIMIT $3');
     expect(query.text).toMatch(/ORDER BY score, id LIMIT \$2$/);
-    // 每组候选已有 limit，只需要一次全局 FP32 重排，避免重复的组内排序与截断。
     expect(query.text.match(/ORDER BY score/g)).toHaveLength(1);
     expect(query.text.match(/LIMIT \$2/g)).toHaveLength(3);
+  });
+
+  it('caps multi-dataset rerankLimit by total indexed candidates when limit is small and supports mixed exact datasets', () => {
+    const query = buildPgVectorRecallQuery({
+      ...props,
+      limit: 3,
+      datasetIds: ['a', 'b', 'small'],
+      datasetVectorData: [
+        { datasetId: 'a', rows: 40000, pgIndex: 'ready' },
+        { datasetId: 'b', rows: 50000, pgIndex: 'ready' },
+        { datasetId: 'small', rows: 1000, pgIndex: 'none' }
+      ]
+    })!;
+    // indexed.length * limit = 6 < 35 -> rerankLimit 封顶为 6，exact 组继续走参数化 IN。
+    expect(query.values).toEqual(['[0.1,0.2]', 3, 6, 'small']);
+    expect(query.text).toContain('LIMIT $3');
+    expect(query.text).toContain('dataset_id IN ($4::varchar)');
   });
 
   it('caps the scan budget at the PostgreSQL integer parameter limit', () => {
@@ -98,7 +120,7 @@ describe('buildPgVectorRecallQuery', () => {
     expect(query.text).toContain('dataset_id IN ($3::varchar, $4::varchar, $5::varchar)');
   });
 
-  it('applies allow minus deny before candidate selection and binds collection IDs', () => {
+  it('applies allow minus deny before candidate selection and prevents B-tree Skip Scan on HNSW branches', () => {
     const query = buildPgVectorRecallQuery({
       ...props,
       datasetVectorData: [{ datasetId: 'large', rows: 10001, pgIndex: 'ready' }],
@@ -106,17 +128,18 @@ describe('buildPgVectorRecallQuery', () => {
       forbidCollectionIdList: ['hidden']
     })!;
     expect(query.values[2]).toEqual(['file']);
-    expect(query.text).toContain('collection_id = ANY($3::varchar[])');
-    expect(query.text.match(/collection_id = ANY/g)).toHaveLength(2);
+    // HNSW 分支用 (collection_id || '') 防止 PG18 B-tree Skip Scan 弃用 HNSW；精确分支保留原生等值过滤。
+    expect(query.text).toContain("(collection_id || '') = ANY($3::varchar[])");
+    expect(query.text).toContain('AND collection_id = ANY($3::varchar[])');
     expect(query.text).not.toContain('hidden');
     const denied = buildPgVectorRecallQuery({
       ...props,
       datasetVectorData: [{ datasetId: 'large', rows: 10001, pgIndex: 'ready' }],
       forbidCollectionIdList: ['hidden']
     })!;
+    expect(denied.text).toContain("NOT ((collection_id || '') = ANY($3::varchar[]))");
     expect(denied.text).toContain('NOT (collection_id = ANY($3::varchar[]))');
     expect(denied.values[2]).toEqual(['hidden']);
-    expect(denied.text.match(/NOT \(collection_id = ANY/g)).toHaveLength(2);
   });
 
   it('escapes tenant/dataset literals and binds vector values', () => {
