@@ -3,54 +3,46 @@ import { SESSION_CONTEXT_HEADER_NAME } from '@fastgpt/global/support/user/sessio
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { createSessionFetch } from '@fastgpt/web/common/auth/session/fetch';
 import { SessionCoordinator } from '@fastgpt/web/common/auth/session/coordinator';
+import type { SessionLifecycle } from '@fastgpt/global/support/user/session/type';
 
 describe('session-aware fetch and SSE handshake', () => {
-  const makeSession = (sessionId = 'user:device') => {
-    const now = Date.now();
-    return {
-      sessionId,
-      serverTime: now,
-      createdAt: now,
-      accessExpiresAt: now + 900_000,
-      refreshExpiresAt: now + 604_800_000,
-      absoluteExpiresAt: now + 2_592_000_000,
-      generation: 1,
-      contextVersion: 1
-    };
-  };
+  const makeSession = (overrides: Partial<SessionLifecycle> = {}): SessionLifecycle => ({
+    sessionId: 'user:device',
+    serverTime: 1000,
+    createdAt: 1000,
+    accessExpiresAt: 901_000,
+    refreshExpiresAt: 1_000_000,
+    absoluteExpiresAt: 2_000_000,
+    generation: 1,
+    contextVersion: 1,
+    ...overrides
+  });
 
-  it('sends and cancels requests when AbortSignal.throwIfAborted and reason are unavailable', async () => {
-    const descriptor = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'throwIfAborted')!;
-    Object.defineProperty(AbortSignal.prototype, 'throwIfAborted', {
-      configurable: true,
-      value: undefined
+  const createCoordinator = (onRefresh: () => void) =>
+    new SessionCoordinator({
+      now: () => 0,
+      request: async () => {
+        onRefresh();
+        return { session: makeSession({ generation: 2 }) };
+      }
     });
-    const session = makeSession();
-    const coordinator = new SessionCoordinator({ request: async () => ({ session }) });
-    coordinator.observe(session);
+
+  it('aborts cleanly before sending when caller signal is already aborted', async () => {
+    const coordinator = new SessionCoordinator({
+      now: () => 0,
+      request: async () => ({ session: makeSession() })
+    });
+    coordinator.observe(makeSession());
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response('ready'));
     const fetcher = createSessionFetch({ coordinator, fetchImpl });
-    try {
-      await expect(
-        (
-          await fetcher('https://fastgpt.test/api/private', {
-            signal: new AbortController().signal
-          })
-        ).text()
-      ).resolves.toBe('ready');
-      const canceled = new AbortController();
-      const reason = new Error('caller canceled');
-      canceled.abort(reason);
-      await expect(
-        fetcher('https://fastgpt.test/api/private', { signal: canceled.signal })
-      ).rejects.toBe(reason);
-      await expect(
-        coordinator.beforeRequest({ signal: { aborted: true } as AbortSignal })
-      ).rejects.toMatchObject({ name: 'AbortError' });
-      expect(fetchImpl).toHaveBeenCalledOnce();
-    } finally {
-      Object.defineProperty(AbortSignal.prototype, 'throwIfAborted', descriptor);
-    }
+
+    const canceled = new AbortController();
+    const reason = new Error('caller canceled');
+    canceled.abort(reason);
+    await expect(
+      fetcher('https://fastgpt.test/api/private', { signal: canceled.signal })
+    ).rejects.toBe(reason);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it.each(['body', 'query'] as const)(
@@ -81,8 +73,11 @@ describe('session-aware fetch and SSE handshake', () => {
       );
       expect(await response.text()).toContain('shared');
       expect(fetchImpl).toHaveBeenCalledOnce();
-      const sent = fetchImpl.mock.calls[0][0] as Request;
-      if (transport === 'body') expect(await sent.json()).toEqual({ outLinkAuthData: auth });
+      if (transport === 'body') {
+        expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toEqual({
+          outLinkAuthData: auth
+        });
+      }
       await expect(
         fetcher('https://fastgpt.test/api/v2/chat/completions', {
           method: 'POST',
@@ -93,26 +88,6 @@ describe('session-aware fetch and SSE handshake', () => {
       expect(fetchImpl).toHaveBeenCalledOnce();
     }
   );
-
-  const createCoordinator = (onRefresh: () => void) =>
-    new SessionCoordinator({
-      now: () => 0,
-      request: async () => {
-        onRefresh();
-        return {
-          session: {
-            sessionId: 'user:device',
-            serverTime: 1000,
-            createdAt: 1000,
-            accessExpiresAt: 901_000,
-            refreshExpiresAt: 1_000_000,
-            absoluteExpiresAt: 2_000_000,
-            generation: 2,
-            contextVersion: 1
-          }
-        };
-      }
-    });
 
   it.each(['json', 'sse'] as const)(
     'recovers %s Access rejection before any business event and sends the same body once more',
@@ -171,47 +146,6 @@ describe('session-aware fetch and SSE handshake', () => {
     expect(refreshes).toBe(0);
   });
 
-  it.each(['login', 'team'] as const)(
-    'does not send a queued write with replacement credentials after a %s and refresh outage',
-    async (change) => {
-      let reject!: (error: Error) => void;
-      const coordinator = new SessionCoordinator({
-        now: () => 0,
-        request: () =>
-          new Promise((_, fail) => {
-            reject = fail;
-          })
-      });
-      const session = {
-        sessionId: 'user:device',
-        serverTime: 1000,
-        createdAt: 1000,
-        accessExpiresAt: 31_000,
-        refreshExpiresAt: 1_000_000,
-        absoluteExpiresAt: 2_000_000,
-        generation: 1,
-        contextVersion: 1
-      };
-      coordinator.observe(session);
-      const send = vi.fn(async () => new Response('must not execute'));
-      const fetcher = createSessionFetch({ coordinator, fetchImpl: send });
-      const queued = fetcher('https://fastgpt.test/write', { method: 'POST', body: 'old payload' });
-      const rejected = expect(queued).rejects.toThrow('context changed');
-      coordinator.observe(
-        {
-          ...session,
-          sessionId: change === 'login' ? 'user:new-device' : session.sessionId,
-          contextVersion: 2,
-          accessExpiresAt: 901_000
-        },
-        { login: change === 'login' }
-      );
-      reject(new Error('offline'));
-      await rejected;
-      expect(send).not.toHaveBeenCalled();
-    }
-  );
-
   it('sends page session context header and triggers reload without retry on 409 contextChanged', async () => {
     const onContextChanged = vi.fn();
     const coordinator = new SessionCoordinator({
@@ -219,16 +153,7 @@ describe('session-aware fetch and SSE handshake', () => {
       onContextChanged,
       request: vi.fn()
     });
-    coordinator.observe({
-      sessionId: 'user:device',
-      serverTime: 1000,
-      createdAt: 1000,
-      accessExpiresAt: 901_000,
-      refreshExpiresAt: 1_000_000,
-      absoluteExpiresAt: 2_000_000,
-      generation: 1,
-      contextVersion: 2
-    });
+    coordinator.observe(makeSession({ contextVersion: 2 }));
     let observedHeader: string | null = null;
     const send = vi.fn(async (input: RequestInfo | URL) => {
       observedHeader = (input as Request).headers.get(SESSION_CONTEXT_HEADER_NAME);

@@ -17,24 +17,49 @@ import { CliNetworkError } from '../../src/shared/errors';
 
 describe('CLI persisted dual-token session client', () => {
   const directories: string[] = [];
-  const lifecycle = (): SessionLifecycle => ({
-    sessionId: 'user:device',
-    serverTime: Date.now(),
-    createdAt: Date.now(),
-    accessExpiresAt: Date.now() + 30_000,
-    refreshExpiresAt: Date.now() + 604_800_000,
-    absoluteExpiresAt: Date.now() + 2_592_000_000,
-    generation: 1,
-    contextVersion: 1
-  });
-  const initial = () => ({
-    authType: 'token' as const,
-    secret: `at.user:device.1.1.${'a'.repeat(43)}`,
-    refreshToken: `rt.user:device.1.1.${'b'.repeat(43)}`,
-    session: lifecycle()
+
+  const makeAuth = (accessTtlMs = 30_000) => {
+    const now = Date.now();
+    const session: SessionLifecycle = {
+      sessionId: 'user:device',
+      serverTime: now,
+      createdAt: now,
+      accessExpiresAt: now + accessTtlMs,
+      refreshExpiresAt: now + 604_800_000,
+      absoluteExpiresAt: now + 2_592_000_000,
+      generation: 1,
+      contextVersion: 1
+    };
+    return {
+      authType: 'token' as const,
+      secret: `at.user:device.1.1.${'a'.repeat(43)}`,
+      refreshToken: `rt.user:device.1.1.${'b'.repeat(43)}`,
+      session
+    };
+  };
+
+  const rotatedPair = (session: SessionLifecycle) => ({
+    token: `at.user:device.1.2.${'c'.repeat(43)}`,
+    refreshToken: `rt.user:device.1.2.${'d'.repeat(43)}`,
+    session: {
+      ...session,
+      generation: 2,
+      accessExpiresAt: Date.now() + 900_000,
+      refreshExpiresAt: session.refreshExpiresAt + 1_000
+    }
   });
 
-  const makeStores = async () => {
+  const seedSession = async ({
+    fetchFn,
+    auth = makeAuth(),
+    baseUrl = 'https://fastgpt.test/api',
+    profileBaseUrl = 'https://fastgpt.test/api'
+  }: {
+    fetchFn: typeof fetch;
+    auth?: ReturnType<typeof makeAuth>;
+    baseUrl?: string;
+    profileBaseUrl?: string;
+  }) => {
     const configDir = await mkdtemp(join(tmpdir(), 'fastgpt-cli-session-'));
     directories.push(configDir);
     const configRepo = createFileConfigRepository({ configDir });
@@ -46,10 +71,19 @@ describe('CLI persisted dual-token session client', () => {
       schemaVersion: 1,
       currentProfile: 'default',
       profiles: {
-        default: { baseUrl: 'https://fastgpt.test/api', authType: 'token', updatedAt: Date.now() }
+        default: { baseUrl: profileBaseUrl, authType: 'token', updatedAt: Date.now() }
       }
     });
-    return { configDir, configRepo, secretStore };
+    await secretStore.setSecret('default', encodeSessionCredential(auth));
+    const baseClient = createFastGptHttpClient({ baseUrl, cliVersion: 'test', fetchFn });
+    const client = createSessionAwareClient({
+      client: baseClient,
+      profileBaseUrl,
+      profileName: 'default',
+      configRepo,
+      secretStore
+    });
+    return { configDir, configRepo, secretStore, auth, baseClient, client };
   };
 
   afterEach(async () => {
@@ -57,44 +91,44 @@ describe('CLI persisted dual-token session client', () => {
       await rm(directory, { recursive: true, force: true });
   });
 
-  it('rejects a persisted URL change even when this command uses an alias override', async () => {
-    const stores = await makeStores();
-    const auth = initial();
-    await stores.secretStore.setSecret('default', encodeSessionCredential(auth));
-    const fetchFn = vi.fn();
-    const client = createSessionAwareClient({
-      ...stores,
-      profileName: 'default',
-      profileBaseUrl: 'https://fastgpt.test/api',
-      client: createFastGptHttpClient({
-        baseUrl: 'https://alias.fastgpt.test/api',
-        cliVersion: 'test',
-        fetchFn
-      })
-    });
-    const { config } = await stores.configRepo.read();
-    config.profiles.default.baseUrl = 'https://replacement.fastgpt.test/api';
-    await stores.configRepo.write(config);
-    await expect(client.request({ method: 'GET', path: '/whoami', auth })).rejects.toThrow(
-      'active profile changed'
+  it('rejects corrupt stored session envelopes instead of falling back to plaintext', () => {
+    expect(() => decodeSessionCredential('fastgpt-session-v1:{broken')).toThrowError(
+      expect.objectContaining({ code: 'AUTH_INVALID' })
     );
-    expect(fetchFn).not.toHaveBeenCalled();
   });
+
+  it.each(['baseUrl', 'contextVersion'] as const)(
+    'refuses to send when persisted %s changed concurrently',
+    async (mutation) => {
+      const fetchFn = vi.fn();
+      const { configRepo, secretStore, auth, client } = await seedSession({
+        fetchFn,
+        baseUrl: 'https://alias.fastgpt.test/api'
+      });
+      if (mutation === 'baseUrl') {
+        const { config } = await configRepo.read();
+        config.profiles.default.baseUrl = 'https://replacement.fastgpt.test/api';
+        await configRepo.write(config);
+      } else {
+        await secretStore.setSecret(
+          'default',
+          encodeSessionCredential({
+            ...auth,
+            secret: `at.user:device.2.2.${'c'.repeat(43)}`,
+            session: { ...auth.session, contextVersion: 2, generation: 2 }
+          })
+        );
+      }
+      await expect(client.request({ method: 'POST', path: '/write', auth })).rejects.toMatchObject({
+        code: 'AUTH_CONFLICT'
+      });
+      expect(fetchFn).not.toHaveBeenCalled();
+    }
+  );
 
   it.each(['switch', 'baseUrl'] as const)(
     'serializes profile %s with a delayed automatic refresh',
     async (mutation) => {
-      const stores = await makeStores();
-      const { config } = await stores.configRepo.read();
-      await stores.configRepo.write({
-        ...config,
-        profiles: {
-          ...config.profiles,
-          prod: { baseUrl: 'https://prod.fastgpt.test/api', updatedAt: Date.now() }
-        }
-      });
-      const auth = initial();
-      await stores.secretStore.setSecret('default', encodeSessionCredential(auth));
       let release!: () => void;
       let arrived!: () => void;
       const held = new Promise<void>((resolve) => {
@@ -103,32 +137,33 @@ describe('CLI persisted dual-token session client', () => {
       const started = new Promise<void>((resolve) => {
         arrived = resolve;
       });
-      const next = {
-        token: `at.user:device.1.2.${'c'.repeat(43)}`,
-        refreshToken: `rt.user:device.1.2.${'d'.repeat(43)}`,
-        session: { ...auth.session, generation: 2, accessExpiresAt: Date.now() + 900_000 }
-      };
-      const client = createSessionAwareClient({
-        ...stores,
-        profileName: 'default',
-        client: createFastGptHttpClient({
-          baseUrl: 'https://fastgpt.test/api',
-          cliVersion: 'test',
-          fetchFn: async (input) => {
-            if ((input as Request).url.endsWith('/session/refresh')) {
-              arrived();
-              await held;
-              return Response.json({ code: 200, data: { status: 'rotated', ...next } });
-            }
-            return Response.json({ code: 200, data: { ok: true } });
+      const auth = makeAuth();
+      const next = rotatedPair(auth.session);
+      const { configRepo, client } = await seedSession({
+        auth,
+        fetchFn: async (input) => {
+          if ((input as Request).url.endsWith('/session/refresh')) {
+            arrived();
+            await held;
+            return Response.json({ code: 200, data: { status: 'rotated', ...next } });
           }
-        })
+          return Response.json({ code: 200, data: { ok: true } });
+        }
       });
-      const reading = vi.spyOn(stores.configRepo, 'read');
+      const { config } = await configRepo.read();
+      await configRepo.write({
+        ...config,
+        profiles: {
+          ...config.profiles,
+          prod: { baseUrl: 'https://prod.fastgpt.test/api', updatedAt: Date.now() }
+        }
+      });
+
+      const reading = vi.spyOn(configRepo, 'read');
       const refreshing = client.request({ method: 'GET', path: '/whoami', auth });
       await started;
       const priorReads = reading.mock.calls.length;
-      const service = createProfileService({ configRepo: stores.configRepo, env: {} });
+      const service = createProfileService({ configRepo, env: {} });
       const changing =
         mutation === 'switch'
           ? service.switchProfile({ targetName: 'prod' })
@@ -145,7 +180,6 @@ describe('CLI persisted dual-token session client', () => {
               rawValue: 'https://updated.fastgpt.test/api'
             });
       try {
-        // 配置修改也必须先取得锁，不能在刷新等待网络时读出即将过期的整份快照。
         expect(reading.mock.calls.length).toBe(priorReads);
       } finally {
         release();
@@ -154,28 +188,21 @@ describe('CLI persisted dual-token session client', () => {
       }
       await expect(refreshing).resolves.toEqual({ ok: true });
       await expect(changing).resolves.toMatchObject({ changed: true });
-      const saved = (await stores.configRepo.read()).config;
+      const saved = (await configRepo.read()).config;
       expect(mutation === 'switch' ? saved.currentProfile : saved.profiles.default.baseUrl).toBe(
         mutation === 'switch' ? 'prod' : 'https://updated.fastgpt.test/api'
       );
-      expect(saved.profiles.default.accessExpiresAt).toBe(next.session.accessExpiresAt);
+      expect(saved.profiles.default.sessionExpiresAt).toBe(next.session.refreshExpiresAt);
     }
   );
 
   it('re-reads under a shared file lock so concurrent clients refresh once and save one complete pair', async () => {
-    const stores = await makeStores();
-    const auth = initial();
-    await stores.secretStore.setSecret('default', encodeSessionCredential(auth));
     let refreshes = 0;
     const received: string[] = [];
-    const next = {
-      token: `at.user:device.1.2.${'c'.repeat(43)}`,
-      refreshToken: `rt.user:device.1.2.${'d'.repeat(43)}`,
-      session: { ...auth.session, generation: 2, accessExpiresAt: Date.now() + 900_000 }
-    };
-    const baseClient = createFastGptHttpClient({
-      baseUrl: 'https://fastgpt.test/api',
-      cliVersion: 'test',
+    const auth = makeAuth();
+    const next = rotatedPair(auth.session);
+    const { configRepo, secretStore, baseClient, client } = await seedSession({
+      auth,
       fetchFn: async (input) => {
         const request = input as Request;
         if (request.url.endsWith('/session/refresh')) {
@@ -192,50 +219,42 @@ describe('CLI persisted dual-token session client', () => {
         return Response.json({ code: 200, data: { ok: true } });
       }
     });
-    const a = createSessionAwareClient({ client: baseClient, profileName: 'default', ...stores });
-    const b = createSessionAwareClient({ client: baseClient, profileName: 'default', ...stores });
+    const peer = createSessionAwareClient({
+      client: baseClient,
+      profileName: 'default',
+      configRepo,
+      secretStore
+    });
     const results = await Promise.all(
       Array.from({ length: 12 }, (_, i) =>
-        (i % 2 ? a : b).request({ method: 'GET', path: '/whoami', auth })
+        (i % 2 ? client : peer).request({ method: 'GET', path: '/whoami', auth })
       )
     );
     expect(results.every((value) => (value as { ok: boolean }).ok)).toBe(true);
     expect(refreshes).toBe(1);
     expect(new Set(received)).toEqual(new Set([next.token]));
-    const saved = decodeSessionCredential((await stores.secretStore.getSecret('default'))!);
-    expect(saved).toMatchObject({
+    expect(decodeSessionCredential((await secretStore.getSecret('default'))!)).toMatchObject({
       secret: next.token,
       refreshToken: next.refreshToken,
       session: { generation: 2 }
     });
-    const publicConfig = await readFile(stores.configRepo.getConfigPath(), 'utf8');
+    const publicConfig = await readFile(configRepo.getConfigPath(), 'utf8');
     expect(publicConfig).not.toContain(next.token);
     expect(publicConfig).not.toContain(next.refreshToken);
   });
 
   it('recovers a server-expired Access once and preserves the original write body', async () => {
-    const stores = await makeStores();
-    const auth = initial();
-    auth.session.accessExpiresAt = Date.now() + 900_000;
-    await stores.secretStore.setSecret('default', encodeSessionCredential(auth));
     let refreshes = 0;
     const writes: unknown[] = [];
-    const base = createFastGptHttpClient({
-      baseUrl: 'https://fastgpt.test/api',
-      cliVersion: 'test',
+    const auth = makeAuth(900_000);
+    const next = rotatedPair(auth.session);
+    const { client } = await seedSession({
+      auth,
       fetchFn: async (input) => {
         const request = input as Request;
         if (request.url.endsWith('/session/refresh')) {
           refreshes++;
-          return Response.json({
-            code: 200,
-            data: {
-              status: 'rotated',
-              token: `at.user:device.1.2.${'c'.repeat(43)}`,
-              refreshToken: `rt.user:device.1.2.${'d'.repeat(43)}`,
-              session: { ...auth.session, generation: 2 }
-            }
-          });
+          return Response.json({ code: 200, data: { status: 'rotated', ...next } });
         }
         writes.push(await request.json());
         return writes.length === 1
@@ -243,7 +262,6 @@ describe('CLI persisted dual-token session client', () => {
           : Response.json({ code: 200, data: { created: true } });
       }
     });
-    const client = createSessionAwareClient({ client: base, profileName: 'default', ...stores });
     await expect(
       client.request({
         method: 'POST',
@@ -259,72 +277,85 @@ describe('CLI persisted dual-token session client', () => {
     expect(refreshes).toBe(1);
   });
 
-  it('refuses to execute an old request after another command changed the team context', async () => {
-    const stores = await makeStores();
-    const old = initial();
-    await stores.secretStore.setSecret(
-      'default',
-      encodeSessionCredential({
-        ...old,
-        secret: `at.user:device.2.2.${'c'.repeat(43)}`,
-        session: { ...old.session, contextVersion: 2, generation: 2 }
-      })
-    );
-    const base = createFastGptHttpClient({
-      baseUrl: 'https://fastgpt.test/api',
-      cliVersion: 'test',
-      fetchFn: async () => {
-        throw new Error('must not send');
-      }
-    });
-    const client = createSessionAwareClient({ client: base, profileName: 'default', ...stores });
-    await expect(
-      client.request({ method: 'POST', path: '/write', auth: old })
-    ).rejects.toMatchObject({ code: 'AUTH_CONFLICT' });
-  });
-
-  it('keeps using a still-valid Access during transient pre-refresh failure and backs off across clients', async () => {
-    const stores = await makeStores();
-    const auth = initial();
-    await stores.secretStore.setSecret('default', encodeSessionCredential(auth));
-    let refreshes = 0;
-    let requests = 0;
-    let rejectBusiness = false;
-    const base = createFastGptHttpClient({
-      baseUrl: 'https://fastgpt.test/api',
-      cliVersion: 'test',
-      fetchFn: async (input) => {
-        if ((input as Request).url.endsWith('/session/refresh')) {
-          refreshes++;
-          throw new CliNetworkError('Temporary connection failure');
+  it.each(['network', '503'] as const)(
+    'keeps using a still-valid Access during transient %s pre-refresh failure and backs off across clients',
+    async (failure) => {
+      let refreshes = 0;
+      let requests = 0;
+      let rejectBusiness = false;
+      const { configRepo, secretStore, auth, baseClient, client } = await seedSession({
+        fetchFn: async (input) => {
+          if ((input as Request).url.endsWith('/session/refresh')) {
+            refreshes++;
+            if (failure === 'network') throw new CliNetworkError('Temporary connection failure');
+            return Response.json({ code: 503, message: 'Temporary outage' }, { status: 503 });
+          }
+          requests++;
+          if (rejectBusiness)
+            return Response.json(
+              { code: 401, statusText: SessionErrEnum.accessExpired },
+              { status: 401 }
+            );
+          return Response.json({ code: 200, data: { ok: true } });
         }
-        requests++;
-        if (rejectBusiness)
-          return Response.json(
-            { code: 401, statusText: SessionErrEnum.accessExpired },
-            { status: 401 }
+      });
+      const peer = createSessionAwareClient({
+        client: baseClient,
+        profileName: 'default',
+        configRepo,
+        secretStore
+      });
+      await expect(client.request({ method: 'GET', path: '/whoami', auth })).resolves.toEqual({
+        ok: true
+      });
+      await expect(peer.request({ method: 'GET', path: '/whoami', auth })).resolves.toEqual({
+        ok: true
+      });
+      expect(refreshes).toBe(1);
+      expect(requests).toBe(2);
+      expect(decodeSessionCredential((await secretStore.getSecret('default'))!).secret).toBe(
+        auth.secret
+      );
+      rejectBusiness = true;
+      await expect(peer.request({ method: 'POST', path: '/write', auth })).rejects.toMatchObject({
+        code: 'NETWORK_ERROR'
+      });
+      expect(refreshes).toBe(1);
+    }
+  );
+
+  it('retries streamSse once on pre-emission access expiration and never replays after data emission', async () => {
+    let refreshes = 0;
+    let streamCalls = 0;
+    const auth = makeAuth(900_000);
+    const next = rotatedPair(auth.session);
+    const { client } = await seedSession({
+      auth,
+      fetchFn: async (input) => {
+        const request = input as Request;
+        if (request.url.endsWith('/session/refresh')) {
+          refreshes++;
+          return Response.json({ code: 200, data: { status: 'rotated', ...next } });
+        }
+        streamCalls++;
+        if (streamCalls === 1) {
+          return new Response(
+            `event: error\ndata: ${JSON.stringify({ statusText: SessionErrEnum.accessExpired })}\n\n`,
+            { headers: { 'content-type': 'text/event-stream' } }
           );
-        return Response.json({ code: 200, data: { ok: true } });
+        }
+        return new Response(
+          `event: answer\ndata: ok\n\nevent: error\ndata: ${JSON.stringify({ statusText: SessionErrEnum.accessExpired })}\n\n`,
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
       }
     });
-    const first = createSessionAwareClient({ client: base, profileName: 'default', ...stores });
-    const second = createSessionAwareClient({ client: base, profileName: 'default', ...stores });
-    await expect(first.request({ method: 'GET', path: '/whoami', auth })).resolves.toEqual({
-      ok: true
-    });
-    await expect(second.request({ method: 'GET', path: '/whoami', auth })).resolves.toEqual({
-      ok: true
-    });
+    const events: Array<{ event?: string; data: string }> = [];
+    for await (const event of client.streamSse({ path: '/v2/chat/completions', body: {}, auth })) {
+      events.push(event);
+    }
     expect(refreshes).toBe(1);
-    expect(requests).toBe(2);
-    expect(
-      decodeSessionCredential((await stores.secretStore.getSecret('default'))!).secret ===
-        auth.secret
-    ).toBe(true);
-    rejectBusiness = true;
-    await expect(second.request({ method: 'POST', path: '/write', auth })).rejects.toMatchObject({
-      code: 'NETWORK_ERROR'
-    });
-    expect(refreshes).toBe(1);
+    expect(streamCalls).toBe(2);
+    expect(events.map((e) => e.event)).toEqual(['answer', 'error']);
   });
 });

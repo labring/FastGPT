@@ -204,9 +204,6 @@ export function createServerConnectivityCheck(): DoctorCheck {
       }
       const client = ctx.createHttpClient({
         baseUrl: ctx.resolved.baseUrl,
-        profileBaseUrl: ctx.resolved.profile?.baseUrl,
-        profileName:
-          ctx.resolved.credential?.source === 'profile' ? ctx.resolved.profileName : undefined,
         insecure: ctx.global.insecure,
         caCertPath: ctx.global.caCert
       });
@@ -247,7 +244,7 @@ export function createIdentityProbeCheck(): DoctorCheck {
         baseUrl: ctx.resolved.baseUrl,
         profileBaseUrl: ctx.resolved.profile?.baseUrl,
         profileName:
-          ctx.resolved.credential?.source === 'profile' ? ctx.resolved.profileName : undefined,
+          ctx.resolved.credential.source === 'profile' ? ctx.resolved.profileName : undefined,
         insecure: ctx.global.insecure,
         caCertPath: ctx.global.caCert
       });
@@ -255,10 +252,7 @@ export function createIdentityProbeCheck(): DoctorCheck {
       try {
         const probeResult = await ctx.authPort.probeIdentity({
           client,
-          auth: {
-            authType: ctx.resolved.credential.authType,
-            secret: ctx.resolved.credential.secret
-          }
+          auth: ctx.resolved.credential
         });
         ctx.probeResult = probeResult;
         ctx.warnings.push(...probeResult.warnings);

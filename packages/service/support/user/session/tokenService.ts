@@ -69,14 +69,6 @@ export class UserSessionTokenService {
       preRefreshMs: IntSchema.positive().parse(policy.preRefreshMs ?? SESSION_PREFRESH_MS),
       replayTtlMs: IntSchema.positive().parse(policy.replayTtlMs ?? SESSION_REFRESH_REPLAY_MS)
     };
-    const extendableTtlMs =
-      Math.min(this.policy.accessTtlSeconds, this.policy.refreshTtlSeconds) * 1000;
-    if (
-      extendableTtlMs < this.policy.absoluteTtlSeconds * 1000 &&
-      extendableTtlMs < this.policy.preRefreshMs + this.policy.replayTtlMs
-    ) {
-      throw new Error('Extendable token lifetime must cover the pre-refresh and replay windows');
-    }
   }
 
   /** 摘要覆盖完整 Token，公开定位字段或代次被修改后不能通过认证。 */
@@ -294,9 +286,17 @@ export class UserSessionTokenService {
    * 验证 Refresh 并兑换唯一后继；RT 缺失或用途错误不允许回退到 Access。
    * 调用层在账号 / 团队守卫后执行；最终原子脚本再次检查撤销和版本，禁止创建已删除会话。
    */
-  async refresh({ refreshToken, accessToken }: { refreshToken: string; accessToken?: string }) {
+  async refresh({
+    refreshToken,
+    accessToken,
+    currentData
+  }: {
+    refreshToken: string;
+    accessToken?: string;
+    currentData?: SessionTokenData & { sessionId: string };
+  }) {
     const route = this.parseToken(refreshToken, 'rt');
-    const data = await this.cache.get(route.sessionId);
+    const data = currentData ?? (await this.cache.get(route.sessionId));
     if (!data) throw new Error(SessionErrEnum.revoked);
     if (route.contextVersion !== data.contextVersion)
       throw new Error(SessionErrEnum.contextChanged);
@@ -305,7 +305,7 @@ export class UserSessionTokenService {
       now + this.policy.refreshTtlSeconds * 1000,
       data.absoluteExpiresAt
     );
-    const next = {
+    const next: SessionTokenData = {
       ...data,
       generation: data.generation + 1,
       refreshExpiresAt,

@@ -46,16 +46,7 @@ export const browserSession = new SessionCoordinator({
 });
 
 /** 所有第一方直接 fetch / SSE 入口使用同一页内协调器。 */
-const sessionFetch = createSessionFetch({ coordinator: browserSession });
-export const fetchWithSession: typeof fetch = (input, init) => {
-  const url = input instanceof Request ? input.url : String(input);
-  if (
-    typeof window !== 'undefined' &&
-    new URL(url, window.location.href).origin !== window.location.origin
-  )
-    return fetch(input, init);
-  return sessionFetch(input, init);
-};
+export const fetchWithSession = createSessionFetch({ coordinator: browserSession });
 
 /** 接收响应头公开生命周期元数据，驱动客户端预刷新时钟校准。 */
 export const observeSessionHeader = (
@@ -64,8 +55,7 @@ export const observeSessionHeader = (
 ) => {
   if (typeof value !== 'string') return;
   try {
-    const lifecycle = SessionLifecycleSchema.parse(JSON.parse(value));
-    browserSession.observe(lifecycle, { login });
+    browserSession.observe(JSON.parse(value), { login });
   } catch {
     /* 展示元数据损坏不替代真实服务端鉴权。 */
   }

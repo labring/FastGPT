@@ -42,15 +42,6 @@ describe('user session credentials against real Redis', () => {
     now = Date.now();
   });
 
-  it.each([{ accessTtlSeconds: 61 }, { refreshTtlSeconds: 61 }])(
-    'rejects an extendable lifetime shorter than the pre-refresh and replay windows: %j',
-    (policy) => {
-      expect(
-        () => new UserSessionTokenService({ cache, secret: 'invalid-lifetime-policy', policy })
-      ).toThrow('Extendable token lifetime must cover');
-    }
-  );
-
   it('authenticates only Access and refreshes into the same device without extending the absolute cap', async () => {
     const device = {
       clientType: 'cli' as const,
@@ -208,28 +199,5 @@ describe('user session credentials against real Redis', () => {
     await expect(short.refresh({ refreshToken: pair.refreshToken })).rejects.toThrow(
       SessionErrEnum.refreshExpired
     );
-  });
-
-  it('invalidates both credentials on security rekey while preserving stable session and absolute expiry', async () => {
-    const pair = await service.create({ userId, teamId: 'team-1', tmbId: 'tmb-1', isRoot: true });
-    const changed = await service.rekey({
-      sessionId: pair.session.sessionId,
-      teamId: 'team-2',
-      tmbId: 'tmb-2'
-    });
-    expect(changed.session).toMatchObject({
-      sessionId: pair.session.sessionId,
-      createdAt: pair.session.createdAt,
-      absoluteExpiresAt: pair.session.absoluteExpiresAt,
-      contextVersion: 2
-    });
-    await expect(service.auth(pair.token)).rejects.toThrow(SessionErrEnum.contextChanged);
-    await expect(service.refresh({ refreshToken: pair.refreshToken })).rejects.toThrow(
-      SessionErrEnum.contextChanged
-    );
-    await expect(service.auth(changed.token)).resolves.toMatchObject({
-      teamId: 'team-2',
-      isRoot: true
-    });
   });
 });

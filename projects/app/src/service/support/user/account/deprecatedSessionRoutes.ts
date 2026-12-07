@@ -2,56 +2,27 @@ import type { NextApiResponse } from 'next';
 import { stripUrlTrailingSlash } from '@fastgpt/global/common/string/url';
 import { serviceEnv } from '@fastgpt/service/env';
 
-const DEPRECATED_APP_ACCOUNT_ROUTES = new Map<string, string>([
-  ['preLogin', '/api/support/user/account/session/preLogin'],
-  ['loginByPassword', '/api/support/user/account/session/loginByPassword'],
-  ['loginout', '/api/support/user/account/session/logout'],
-  ['login/verification/captcha', '/api/support/user/account/session/login/verification/captcha'],
-  ['login/verification/sendCode', '/api/support/user/account/session/login/verification/sendCode'],
-  ['login/verification/verify', '/api/support/user/account/session/login/verification/verify']
+const APP_DEPRECATED_SUBPATHS = new Set([
+  'preLogin',
+  'loginByPassword',
+  'login/verification/captcha',
+  'login/verification/sendCode',
+  'login/verification/verify'
 ]);
 
 // 微信公众平台外部回调 login/wx/callback 保持原路径透传，不列入下线表。
-const DEPRECATED_PRO_ACCOUNT_ROUTES = new Map<string, string>([
-  ['support/user/account/loginout', '/api/proApi/support/user/account/session/logout'],
-  ['support/user/account/login/code', '/api/proApi/support/user/account/session/login/code'],
-  [
-    'support/user/account/login/fastLogin',
-    '/api/proApi/support/user/account/session/login/fastLogin'
-  ],
-  [
-    'support/user/account/login/getAuthURL',
-    '/api/proApi/support/user/account/session/login/getAuthURL'
-  ],
-  ['support/user/account/login/oauth', '/api/proApi/support/user/account/session/login/oauth'],
-  [
-    'support/user/account/login/wecom/getRedirectUrl',
-    '/api/proApi/support/user/account/session/login/wecom/getRedirectUrl'
-  ],
-  [
-    'support/user/account/login/wx/getQR',
-    '/api/proApi/support/user/account/session/login/wx/getQR'
-  ],
-  [
-    'support/user/account/login/wx/getResult',
-    '/api/proApi/support/user/account/session/login/wx/getResult'
-  ],
-  [
-    'support/user/account/login/verification/captcha',
-    '/api/proApi/support/user/account/session/login/verification/captcha'
-  ],
-  [
-    'support/user/account/login/verification/config',
-    '/api/proApi/support/user/account/session/login/verification/config'
-  ],
-  [
-    'support/user/account/login/verification/resolve',
-    '/api/proApi/support/user/account/session/login/verification/resolve'
-  ],
-  [
-    'support/user/account/login/verification/sendCode',
-    '/api/proApi/support/user/account/session/login/verification/sendCode'
-  ]
+const PRO_DEPRECATED_SUBPATHS = new Set([
+  'login/code',
+  'login/fastLogin',
+  'login/getAuthURL',
+  'login/oauth',
+  'login/wecom/getRedirectUrl',
+  'login/wx/getQR',
+  'login/wx/getResult',
+  'login/verification/captcha',
+  'login/verification/config',
+  'login/verification/resolve',
+  'login/verification/sendCode'
 ]);
 
 const normalizePath = (segments?: string | string[]) => {
@@ -59,13 +30,35 @@ const normalizePath = (segments?: string | string[]) => {
   return (Array.isArray(segments) ? segments : [segments]).filter(Boolean).join('/');
 };
 
+const resolveDeprecatedSubpath = (
+  subpath: string,
+  allowed: ReadonlySet<string>,
+  prefix: string
+) => {
+  if (subpath === 'loginout') return `${prefix}/session/logout`;
+  if (allowed.has(subpath)) return `${prefix}/session/${subpath}`;
+  return undefined;
+};
+
 /** 查找已迁入 account/session/* 的旧主站路径对应的新接口路径。 */
 export const resolveDeprecatedAppAccountRoute = (segments?: string | string[]) =>
-  DEPRECATED_APP_ACCOUNT_ROUTES.get(normalizePath(segments));
+  resolveDeprecatedSubpath(
+    normalizePath(segments),
+    APP_DEPRECATED_SUBPATHS,
+    '/api/support/user/account'
+  );
 
 /** 查找已迁入 proApi/.../account/session/* 的旧 Pro 路径对应的新接口路径。 */
-export const resolveDeprecatedProAccountRoute = (segments?: string | string[]) =>
-  DEPRECATED_PRO_ACCOUNT_ROUTES.get(normalizePath(segments));
+export const resolveDeprecatedProAccountRoute = (segments?: string | string[]) => {
+  const path = normalizePath(segments);
+  const proAccountPrefix = 'support/user/account/';
+  if (!path.startsWith(proAccountPrefix)) return undefined;
+  return resolveDeprecatedSubpath(
+    path.slice(proAccountPrefix.length),
+    PRO_DEPRECATED_SUBPATHS,
+    '/api/proApi/support/user/account'
+  );
+};
 
 /** 统一返回 410 Gone 迁移引导 JSON，自动拼接子路径部署前缀，使旧版 CLI 或外部调用方直接展示升级提示。 */
 export const sendDeprecatedAccountRouteResponse = ({

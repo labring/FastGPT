@@ -166,37 +166,6 @@ const createRedisStorage = () => {
         return 1;
       }
 
-      if (_script.trim() === "return redis.call('HGET', KEYS[1], 'data')") {
-        if (isExpired(key)) return null;
-        const entry = storage.get(key);
-        return typeof entry?.data === 'string' ? entry.data : null;
-      }
-
-      if (
-        _script.includes("redis.call('HSET', KEYS[1], 'data', ARGV[1])") &&
-        _script.includes("redis.call('DEL', KEYS[2])")
-      ) {
-        if (isExpired(key)) return 0;
-        const entry = storage.get(key);
-        if (typeof entry?.data !== 'string') return 0;
-        const current = JSON.parse(entry.data);
-        const next = JSON.parse(String(argv[0]));
-        const now = Number(argv[1]);
-        if (
-          now >= current.refreshExpiresAt ||
-          now >= current.absoluteExpiresAt ||
-          current.generation !== Number(argv[2]) ||
-          current.contextVersion !== Number(argv[3])
-        ) {
-          return 0;
-        }
-        storage.set(key, { data: String(argv[0]) });
-        expiryMap.set(key, next.refreshExpiresAt);
-        storage.delete(keys[1]);
-        expiryMap.delete(keys[1]);
-        return 1;
-      }
-
       if (_script.includes('redis.call("DEL", KEYS[1], KEYS[2])')) {
         storage.delete(keys[0]);
         expiryMap.delete(keys[0]);

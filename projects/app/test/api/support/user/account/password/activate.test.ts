@@ -98,47 +98,19 @@ describe('password/activate API', () => {
     newPsw = hashStr(NEW_PASSWORD)
   }: { newPsw?: string } = {}): ActivateAccountBody => ({ newPsw });
 
-  it.each([false, true])(
-    'returns replacement credentials without exposing browser Refresh (native=%s)',
-    async (native) => {
-      const now = Date.now();
-      const credentials = {
-        token: 'at.replacement',
-        refreshToken: 'rt.replacement',
-        session: {
-          sessionId: 'user:device',
-          contextVersion: 2,
-          generation: 2,
-          serverTime: now,
-          createdAt: now,
-          accessExpiresAt: now + 900_000,
-          refreshExpiresAt: now + 604_800_000,
-          absoluteExpiresAt: now + 2_592_000_000
-        }
-      };
-      vi.mocked(rekeyUserSession).mockResolvedValueOnce(credentials);
-      const response = await Call(activateAccountApi, {
-        body: getBody(),
-        auth: getAuth(),
-        headers: {
-          'x-fastgpt-session-transport': 'header',
-          ...(native ? {} : { origin: 'https://fastgpt.example.com' })
-        }
-      });
-      expect(response.code).toBe(200);
-      expect(response.data).toEqual(
-        native ? credentials : { token: credentials.token, session: credentials.session }
-      );
-    }
-  );
-
-  it('activates the account and revokes the other sessions on success', async () => {
+  it('activates the account, rekeys the current session, and revokes the other sessions on success', async () => {
     const response = await Call<ActivateAccountBody, Record<string, never>, Credentials>(
       activateAccountApi,
       { body: getBody(), auth: getAuth() }
     );
 
     expect(response.code).toBe(200);
+    expect(response.data).toMatchObject({
+      token: 'rekeyed-session',
+      session: expect.objectContaining({ sessionId: 'current-session', contextVersion: 2 })
+    });
+    expect(response.data).not.toHaveProperty('refreshToken');
+    expect(rekeyUserSession).toHaveBeenCalledWith({ sessionId: 'current-session' });
     expect(mocks.assertPasswordUpdateRateLimit).toHaveBeenCalledWith({
       account: String(pendingUser._id),
       limit: expect.any(Number)

@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { RedisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { SessionTokenCache } from '@fastgpt/dal/redis/session/account/sessionToken';
+import type { SessionTokenData } from '@fastgpt/dal/redis/session/account/schema';
 
 const redisUrl = process.env.REDIS_INTEGRATION_URL;
 const describeWithRedis = redisUrl ? describe : describe.skip;
@@ -12,6 +13,31 @@ describeWithRedis('dual-token Session real Redis integration', () => {
   const ids: string[] = [];
   let client: Redis;
   let cache: SessionTokenCache;
+
+  const nextSessionId = () => {
+    const id = `${userId}:${randomBytes(24).toString('base64url')}`;
+    ids.push(id);
+    return id;
+  };
+
+  const makeSessionData = (
+    now: number,
+    overrides: Partial<SessionTokenData> = {}
+  ): SessionTokenData => ({
+    userId,
+    teamId: 'team-1',
+    tmbId: 'tmb-1',
+    isRoot: false,
+    createdAt: now,
+    accessHash: 'a'.repeat(64),
+    accessExpiresAt: now + 900_000,
+    refreshHash: 'b'.repeat(64),
+    refreshExpiresAt: now + 86_400_000,
+    absoluteExpiresAt: now + 2_592_000_000,
+    generation: 1,
+    contextVersion: 1,
+    ...overrides
+  });
 
   beforeAll(async () => {
     client = new Redis(redisUrl!, {
@@ -33,23 +59,9 @@ describeWithRedis('dual-token Session real Redis integration', () => {
   });
 
   it('creates one stable device session and refuses an overwrite of the same ID', async () => {
-    const sessionId = `${userId}:${randomBytes(24).toString('base64url')}`;
-    ids.push(sessionId);
+    const sessionId = nextSessionId();
     const now = Date.now();
-    const data = {
-      userId,
-      teamId: 'team-1',
-      tmbId: 'tmb-1',
-      isRoot: false,
-      createdAt: now,
-      accessHash: 'a'.repeat(64),
-      accessExpiresAt: now + 900_000,
-      refreshHash: 'b'.repeat(64),
-      refreshExpiresAt: now + 604_800_000,
-      absoluteExpiresAt: now + 2_592_000_000,
-      generation: 1,
-      contextVersion: 1
-    };
+    const data = makeSessionData(now, { refreshExpiresAt: now + 604_800_000 });
 
     await expect(cache.create({ sessionId, data })).resolves.toBe(true);
     await expect(
@@ -61,23 +73,12 @@ describeWithRedis('dual-token Session real Redis integration', () => {
   });
 
   it('gives concurrent instances one successor and replays the identical result after response loss', async () => {
-    const sessionId = `${userId}:${randomBytes(24).toString('base64url')}`;
-    ids.push(sessionId);
+    const sessionId = nextSessionId();
     const now = Date.now();
-    const data = {
-      userId,
-      teamId: 'team-1',
-      tmbId: 'tmb-1',
-      isRoot: false,
+    const data = makeSessionData(now, {
       createdAt: now - 800_000,
-      accessHash: 'a'.repeat(64),
-      accessExpiresAt: now + 30_000,
-      refreshHash: 'b'.repeat(64),
-      refreshExpiresAt: now + 86_400_000,
-      absoluteExpiresAt: now + 2_592_000_000,
-      generation: 1,
-      contextVersion: 1
-    };
+      accessExpiresAt: now + 30_000
+    });
     await cache.create({ sessionId, data });
     const otherCache = new SessionTokenCache({
       redis: new RedisCacheAdapter({ getCommandClient: () => client })
@@ -127,23 +128,9 @@ describeWithRedis('dual-token Session real Redis integration', () => {
   });
 
   it('does not renew a fresh AT, ignores forged RTs, and revokes only confirmed old-RT replay', async () => {
-    const sessionId = `${userId}:${randomBytes(24).toString('base64url')}`;
-    ids.push(sessionId);
+    const sessionId = nextSessionId();
     const now = Date.now();
-    const data = {
-      userId,
-      teamId: 'team-1',
-      tmbId: 'tmb-1',
-      isRoot: false,
-      createdAt: now,
-      accessHash: 'a'.repeat(64),
-      accessExpiresAt: now + 900_000,
-      refreshHash: 'b'.repeat(64),
-      refreshExpiresAt: now + 86_400_000,
-      absoluteExpiresAt: now + 2_592_000_000,
-      generation: 1,
-      contextVersion: 1
-    };
+    const data = makeSessionData(now);
     await cache.create({ sessionId, data });
     const options = {
       sessionId,
@@ -180,23 +167,9 @@ describeWithRedis('dual-token Session real Redis integration', () => {
 
   it('never recreates a revoked session and rejects the exact expiry boundary', async () => {
     for (const reason of ['revoked', 'expired'] as const) {
-      const sessionId = `${userId}:${randomBytes(24).toString('base64url')}`;
-      ids.push(sessionId);
+      const sessionId = nextSessionId();
       const now = Date.now();
-      const data = {
-        userId,
-        teamId: 'team-1',
-        tmbId: 'tmb-1',
-        isRoot: false,
-        createdAt: now,
-        accessHash: 'a'.repeat(64),
-        accessExpiresAt: now + 900_000,
-        refreshHash: 'b'.repeat(64),
-        refreshExpiresAt: now + 86_400_000,
-        absoluteExpiresAt: now + 86_400_000,
-        generation: 1,
-        contextVersion: 1
-      };
+      const data = makeSessionData(now, { absoluteExpiresAt: now + 86_400_000 });
       await cache.create({ sessionId, data });
       if (reason === 'revoked') await cache.delete(sessionId);
       const result = await cache.rotate({

@@ -61,7 +61,7 @@ export const refreshUserSession = async ({
     }
     if (!data.isRoot) await assertUserCanLogin(data.userId);
     assertValid();
-    return userSessionTokenService.refresh({ refreshToken, accessToken });
+    return userSessionTokenService.refresh({ refreshToken, accessToken, currentData: data });
   });
 };
 

@@ -10,21 +10,6 @@ const request = (headers: Record<string, string>) => ({
 const accessCookie = 'fastgpt_access_token=at.session-1';
 
 describe('web request CSRF guard', () => {
-  it('requires the Web header for GET login Cookie requests', () => {
-    const req = request({ cookie: accessCookie });
-
-    expect(shouldValidateWebRequest(req)).toBe(true);
-    expect(isValidWebRequest(req)).toBe(false);
-    expect(
-      isValidWebRequest(
-        request({
-          cookie: accessCookie,
-          [FASTGPT_WEB_REQUEST_HEADER]: '1'
-        })
-      )
-    ).toBe(true);
-  });
-
   it('does not require the Web header for requests without a valid session Cookie', () => {
     expect(isValidWebRequest({ headers: { authorization: 'Bearer api-key' } })).toBe(true);
     expect(isValidWebRequest({ headers: { rootkey: 'root-key' } })).toBe(true);

@@ -14,6 +14,7 @@ import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { serviceEnv } from '@fastgpt/service/env';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
+import { getPublicSessionCredentials } from '@fastgpt/service/support/user/session/http';
 
 const mocks = vi.hoisted(() => ({
   authUserSession: vi.fn(),
@@ -347,5 +348,12 @@ describe('auth cookie', () => {
     const browserSet = createResponse();
     setCookie({ res: browserSet.response, credentials: makeCredentials(), req: browserReq });
     expect(browserSet.response.getHeader('Set-Cookie')).toHaveLength(2);
+
+    const creds = makeCredentials();
+    expect(getPublicSessionCredentials(creds, nativeReq)).toEqual(creds);
+    expect(getPublicSessionCredentials(creds, browserReq)).toEqual({
+      token: creds.token,
+      session: creds.session
+    });
   });
 });

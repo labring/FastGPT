@@ -56,20 +56,6 @@ describe('GET /api/support/user/account/whoami', () => {
       sessionId,
       session: lifecycle
     });
-    vi.spyOn(sessionService.sessionTokenCache, 'get').mockResolvedValue({
-      userId: owner.userId,
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      isRoot: false,
-      createdAt,
-      accessHash: 'a'.repeat(64),
-      accessExpiresAt: lifecycle.accessExpiresAt,
-      refreshHash: 'b'.repeat(64),
-      refreshExpiresAt: lifecycle.refreshExpiresAt,
-      absoluteExpiresAt: lifecycle.absoluteExpiresAt,
-      generation: 1,
-      contextVersion: 1
-    });
 
     const tokenRes = await Call(whoamiDefaultHandler, {
       headers: {

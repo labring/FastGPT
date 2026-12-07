@@ -1,38 +1,12 @@
 import { z } from 'zod';
-import { SessionLifecycleSchema } from '@fastgpt/global/support/user/session/type';
-import type { FastGptHttpClient } from '../../infra/http/fastgpt-http-client';
+import { SessionCredentialsSchema } from '@fastgpt/global/support/user/session/type';
 import type { HttpRequestAuth } from '../../shared/types';
-import { CliAuthError, CliError } from '../../shared/errors';
-import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
-import { RefreshSessionResponseSchema } from '@fastgpt/global/openapi/support/user/account/session/api';
-import {
-  SESSION_REFRESH_HEADER_NAME,
-  SESSION_REFRESH_REQUEST_TIMEOUT_MS
-} from '@fastgpt/global/support/user/session/constants';
+import { CliAuthError } from '../../shared/errors';
 
 const STORED_SESSION_PREFIX = 'fastgpt-session-v1:';
-const StoredSessionSchema = z.object({
-  token: z.string().min(1),
-  refreshToken: z.string().min(1),
-  session: SessionLifecycleSchema,
+const StoredSessionSchema = SessionCredentialsSchema.extend({
   receivedAt: z.number().int().nonnegative()
 });
-
-/** 只允许在服务端执行业务前明确拒绝 Access 时恢复，普通权限错误或网络故障不重提业务。 */
-export const isSessionAccessExpired = (error: unknown): boolean => {
-  const reason =
-    error instanceof CliError
-      ? error.details?.statusText
-      : error && typeof error === 'object'
-        ? (error as { statusText?: unknown }).statusText
-        : undefined;
-  return reason === SessionErrEnum.accessExpired || reason === SessionErrEnum.accessMissing;
-};
-
-/** 临时传输 / 服务故障允许有效 AT 回退，不吞掉凭证失效或权限拒绝。 */
-export const isTemporarySessionRefreshError = (error: unknown): boolean =>
-  error instanceof CliError &&
-  (error.code === 'NETWORK_ERROR' || Number(error.details?.httpStatus) >= 500);
 
 /** 普通轮换允许复用后继凭证；设备或安全上下文改变时，旧命令必须停止。 */
 export const isSameSessionContext = (previous: string, current: string): boolean => {
@@ -82,39 +56,4 @@ export const decodeSessionCredential = (stored: string): HttpRequestAuth => {
       hint: 'Run fastgpt login again.'
     });
   }
-};
-
-/** 仅进行原生客户端 Refresh 兑换；调用方负责在持有凭据锁时原子保存结果。 */
-export const refreshNativeSession = async ({
-  client,
-  auth
-}: {
-  client: FastGptHttpClient;
-  auth: HttpRequestAuth;
-}): Promise<HttpRequestAuth> => {
-  if (!auth.refreshToken)
-    throw new CliAuthError({
-      code: 'AUTH_EXPIRED',
-      message: 'No Refresh Token is available. Run fastgpt login again.'
-    });
-  const result = RefreshSessionResponseSchema.parse(
-    await client.request({
-      method: 'POST',
-      path: '/support/user/account/session/refresh',
-      headers: { [SESSION_REFRESH_HEADER_NAME]: auth.refreshToken },
-      auth,
-      timeoutMs: SESSION_REFRESH_REQUEST_TIMEOUT_MS
-    })
-  );
-  if (result.status !== 'fresh' && (!result.token || !result.refreshToken))
-    throw new CliAuthError({
-      code: 'AUTH_INVALID',
-      message: 'Incomplete refreshed credentials returned by server.'
-    });
-  return {
-    authType: 'token',
-    secret: result.token ?? auth.secret,
-    refreshToken: result.refreshToken ?? auth.refreshToken,
-    session: result.session
-  };
 };

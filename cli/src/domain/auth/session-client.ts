@@ -1,23 +1,74 @@
-import { SESSION_PREFRESH_MS } from '@fastgpt/global/support/user/session/constants';
+import {
+  SESSION_PREFRESH_MS,
+  SESSION_REFRESH_HEADER_NAME,
+  SESSION_REFRESH_REQUEST_TIMEOUT_MS
+} from '@fastgpt/global/support/user/session/constants';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
+import { RefreshSessionResponseSchema } from '@fastgpt/global/openapi/support/user/account/session/api';
 import type { FastGptHttpClient } from '../../infra/http/fastgpt-http-client';
 import type { HttpRequestAuth } from '../../shared/types';
 import type { ConfigRepository } from '../../infra/config/config-repository';
 import type { SecretStore } from '../../infra/secrets/types';
 import { withCredentialLock } from '../../infra/secrets/credential-lock';
-import { CliAuthError, CliNetworkError } from '../../shared/errors';
+import { CliAuthError, CliError, CliNetworkError } from '../../shared/errors';
 import { maskSecret } from '../../shared/redact';
 import {
   decodeSessionCredential,
   encodeSessionCredential,
-  refreshNativeSession,
-  isSameSessionContext,
-  isSessionAccessExpired,
-  isTemporarySessionRefreshError
+  isSameSessionContext
 } from './session-credentials';
 
 export type PreparedSessionAuth = {
   auth: HttpRequestAuth;
   refreshFailure?: unknown;
+};
+
+/** 只允许在服务端执行业务前明确拒绝 Access 时恢复，普通权限错误或网络故障不重提业务。 */
+const isSessionAccessExpired = (error: unknown): boolean => {
+  const reason =
+    error instanceof CliError
+      ? error.details?.statusText
+      : error && typeof error === 'object'
+        ? (error as { statusText?: unknown }).statusText
+        : undefined;
+  return reason === SessionErrEnum.accessExpired || reason === SessionErrEnum.accessMissing;
+};
+
+/** 临时传输 / 服务故障允许有效 AT 回退，不吞掉凭证失效或权限拒绝。 */
+const isTemporarySessionRefreshError = (error: unknown): boolean =>
+  error instanceof CliError &&
+  (error.code === 'NETWORK_ERROR' || Number(error.details?.httpStatus) >= 500);
+
+/** 仅进行原生客户端 Refresh 兑换；调用方负责在持有凭据锁时原子保存结果。 */
+const refreshNativeSession = async ({
+  client,
+  auth,
+  refreshToken
+}: {
+  client: FastGptHttpClient;
+  auth: HttpRequestAuth;
+  refreshToken: string;
+}): Promise<HttpRequestAuth> => {
+  const result = RefreshSessionResponseSchema.parse(
+    await client.request({
+      method: 'POST',
+      path: '/support/user/account/session/refresh',
+      headers: { [SESSION_REFRESH_HEADER_NAME]: refreshToken },
+      auth,
+      timeoutMs: SESSION_REFRESH_REQUEST_TIMEOUT_MS
+    })
+  );
+  if (result.status !== 'fresh' && (!result.token || !result.refreshToken))
+    throw new CliAuthError({
+      code: 'AUTH_INVALID',
+      message: 'Incomplete refreshed credentials returned by server.'
+    });
+  return {
+    authType: 'token',
+    secret: result.token ?? auth.secret,
+    refreshToken: result.refreshToken ?? refreshToken,
+    session: result.session
+  };
 };
 
 /**
@@ -81,7 +132,11 @@ export const prepareLockedProfileAuth = async ({
       )
     };
   let refreshFailure: unknown;
-  const next = await refreshNativeSession({ client, auth: current }).catch(async (error) => {
+  const next = await refreshNativeSession({
+    client,
+    auth: current,
+    refreshToken: current.refreshToken
+  }).catch(async (error) => {
     const temporary = isTemporarySessionRefreshError(error);
     if (shouldForce || !temporary || !accessStillValid()) throw error;
     refreshFailure = error;
@@ -109,8 +164,6 @@ export const prepareLockedProfileAuth = async ({
         ...profile,
         maskedSecret: maskSecret(next.secret),
         sessionExpiresAt: next.session!.refreshExpiresAt,
-        accessExpiresAt: next.session!.accessExpiresAt,
-        absoluteExpiresAt: next.session!.absoluteExpiresAt,
         refreshRetryAt: undefined,
         updatedAt: Date.now()
       }

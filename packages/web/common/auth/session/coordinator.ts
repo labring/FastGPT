@@ -35,7 +35,7 @@ export class SessionRequestContextChangedError extends Error {
 }
 
 /** 同时识别 Axios 错误 envelope 和独立 fetch 返回的业务错误。 */
-export const getSessionErrorReason = (error: unknown): string | undefined => {
+const getSessionErrorReason = (error: unknown): string | undefined => {
   if (!error || typeof error !== 'object') return typeof error === 'string' ? error : undefined;
   const value = error as {
     statusText?: unknown;
@@ -46,7 +46,7 @@ export const getSessionErrorReason = (error: unknown): string | undefined => {
   return typeof reason === 'string' ? reason : undefined;
 };
 
-export const isRecoverableSessionError = (error: unknown) => {
+const isRecoverableSessionError = (error: unknown) => {
   const reason = getSessionErrorReason(error);
   return reason === SessionErrEnum.accessExpired || reason === SessionErrEnum.accessMissing;
 };
@@ -128,12 +128,7 @@ export class SessionCoordinator {
           next.generation < this.session.generation))
     )
       return;
-    if (
-      login ||
-      (this.session &&
-        (this.session.sessionId !== next.sessionId ||
-          this.session.contextVersion !== next.contextVersion))
-    ) {
+    if (login || (this.session && this.session.contextVersion !== next.contextVersion)) {
       this.epoch++;
       this.initializePromise = undefined;
       this.refreshPromise = undefined;
@@ -142,7 +137,6 @@ export class SessionCoordinator {
     const sameGeneration =
       !login &&
       this.session &&
-      next.sessionId === this.session.sessionId &&
       next.contextVersion === this.session.contextVersion &&
       next.generation === this.session.generation;
     const deadline = this.now() + Math.max(0, next.accessExpiresAt - next.serverTime - elapsedMs);
@@ -191,7 +185,6 @@ export class SessionCoordinator {
     if (!signal) return promise;
     return new Promise((resolve, reject) => {
       const onAbort = () => {
-        signal.removeEventListener('abort', onAbort);
         reject(getSessionRequestAbortError(signal));
       };
       signal.addEventListener('abort', onAbort, { once: true });
@@ -219,16 +212,12 @@ export class SessionCoordinator {
     const pending = this.request('refresh')
       .then((result) => {
         this.assertContext(snapshot);
-        if (!result.session) throw new Error('Missing refreshed session lifecycle');
         this.observeRemoteSession(result.session, this.now() - started);
       })
       .catch((error) => {
-        if (
-          snapshot.epoch === this.epoch &&
-          getSessionErrorReason(error) === SessionErrEnum.contextChanged
-        )
-          this.rejectRemoteContextChange();
         if (snapshot.epoch === this.epoch) {
+          if (getSessionErrorReason(error) === SessionErrEnum.contextChanged)
+            this.rejectRemoteContextChange();
           this.lastRefreshFailure = error;
           this.retryAt = this.now() + 3000;
         }
