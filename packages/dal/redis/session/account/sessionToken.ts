@@ -4,9 +4,7 @@ import { RedisInvalidResponseError } from '../../runtime/errors';
 import {
   DigestSchema,
   RotationResultSchema,
-  SessionDataSchema,
   SessionTokenDataSchema,
-  type SessionData,
   type SessionTokenData,
   type SessionTokenRotationResult
 } from './schema';
@@ -18,9 +16,6 @@ import {
   ROTATE_ACCOUNT_SESSION_SCRIPT,
   WAS_ACCOUNT_SESSION_CONSUMED_SCRIPT
 } from './scripts';
-
-export { SessionDataSchema, SessionTokenDataSchema };
-export type { SessionData, SessionTokenData, SessionTokenRotationResult };
 
 /**
  * 账号双凭证会话的 Redis 存储。主记录与短期幂等 Key 使用相同 hash tag，兼容同槽原子脚本。

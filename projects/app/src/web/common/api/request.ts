@@ -21,6 +21,7 @@ import {
   shouldCoordinateSession,
   isSessionLoginResponse
 } from '@fastgpt/web/common/auth/session/request';
+import { SESSION_CONTEXT_HEADER_NAME } from '@fastgpt/global/support/user/session/constants';
 import { SessionRequestContextChangedError } from '@fastgpt/web/common/auth/session/coordinator';
 import {
   FASTGPT_WEB_REQUEST_HEADER,
@@ -313,8 +314,17 @@ function request({
     return existingRequest;
   }
 
-  const send = () =>
-    instance
+  const send = (sessionContext?: string) => {
+    const requestConfig = sessionContext
+      ? {
+          ...config,
+          headers: {
+            ...config.headers,
+            [SESSION_CONTEXT_HEADER_NAME]: sessionContext
+          }
+        }
+      : config;
+    return instance
       .request({
         baseURL: getWebReqUrl('/api'),
         url,
@@ -323,9 +333,10 @@ function request({
         params: shouldSendBody ? undefined : data,
         signal: cancelToken?.signal ?? abortSignal,
         withCredentials,
-        ...config
+        ...requestConfig
       })
       .then((res) => checkRes(res.data));
+  };
 
   const perform = async () => {
     if (
@@ -341,7 +352,7 @@ function request({
       signal: cancelToken?.signal ?? abortSignal
     });
     try {
-      return await send();
+      return await send(snapshot.context);
     } catch (error) {
       if (
         await browserSession.recover(error, {
@@ -349,7 +360,7 @@ function request({
           signal: cancelToken?.signal ?? abortSignal
         })
       )
-        return send().catch((retryError) => {
+        return send(snapshot.context).catch((retryError) => {
           browserSession.assertContext(snapshot);
           throw retryError;
         });

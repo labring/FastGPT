@@ -10,4 +10,5 @@ export const SESSION_REFRESH_COOKIE_NAME = 'fastgpt_refresh_token';
 export const SESSION_ACCESS_HEADER_NAME = 'token';
 export const SESSION_REFRESH_HEADER_NAME = 'x-fastgpt-refresh-token';
 export const SESSION_TRANSPORT_HEADER_NAME = 'x-fastgpt-session-transport';
+export const SESSION_CONTEXT_HEADER_NAME = 'x-fastgpt-session-context';
 export const SESSION_API_PATH = '/support/user/account/session';

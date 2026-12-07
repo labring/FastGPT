@@ -19,7 +19,11 @@ import {
   SESSION_REFRESH_COOKIE_NAME
 } from '@fastgpt/global/support/user/session/constants';
 import type { SessionCredentials } from '@fastgpt/global/support/user/session/type';
-import { isNativeSessionTransport, readRequestSessionCredentials } from '../../user/session/http';
+import {
+  isNativeSessionTransport,
+  readRequestSessionCredentials,
+  readSessionContextHeader
+} from '../../user/session/http';
 
 export const authCert = async (props: AuthModeType) => {
   const result = await parseHeaderCert(props);
@@ -151,6 +155,16 @@ export async function parseHeaderCert({
     if (authToken && sessionCredentials.channel !== 'none') {
       // Cookie 通道优先于 Header 通道；命中 Cookie 通道时即便缺少 AT 也不回退读取 Header。
       const sessionData = await authSessionAccessToken(sessionCredentials.accessToken);
+      // 浏览器多标签共享固定 Cookie：若请求携带页面已知上下文且与当前 Cookie 不一致，拒绝写入并要求同步页面。
+      if (sessionCredentials.channel === 'cookie') {
+        const expectedContext = readSessionContextHeader(req);
+        if (
+          expectedContext &&
+          expectedContext !== `${sessionData.sessionId}:${sessionData.session.contextVersion}`
+        ) {
+          throw new Error(SessionErrEnum.contextChanged);
+        }
+      }
 
       return {
         uid: sessionData.userId,

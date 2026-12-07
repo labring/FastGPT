@@ -13,6 +13,7 @@ import Cookie from 'cookie';
 import {
   SESSION_ACCESS_COOKIE_NAME,
   SESSION_ACCESS_HEADER_NAME,
+  SESSION_CONTEXT_HEADER_NAME,
   SESSION_REFRESH_COOKIE_NAME,
   SESSION_REFRESH_HEADER_NAME,
   SESSION_TRANSPORT_HEADER_NAME
@@ -70,6 +71,10 @@ export const readRequestSessionCredentials = (
 
   return { channel: 'none' };
 };
+
+/** 读取浏览器随业务请求附带的页内预期会话上下文（sessionId:contextVersion）。 */
+export const readSessionContextHeader = (req: NodeHttpRequest) =>
+  readTrimmedHeader(req, SESSION_CONTEXT_HEADER_NAME);
 
 /** 原生客户端显式选择 Header 传输且不得带浏览器 Origin / Cookie，避免将 RT 暴露给网页响应或写 Cookie。 */
 export const isNativeSessionTransport = (req: NodeHttpRequest) =>

@@ -1,3 +1,4 @@
+import { SESSION_CONTEXT_HEADER_NAME } from '@fastgpt/global/support/user/session/constants';
 import { shouldCoordinateSession } from './request';
 import type { SessionCoordinator } from './coordinator';
 import { throwIfSessionRequestAborted } from './coordinator';
@@ -31,6 +32,9 @@ export const createSessionFetch =
     if (!shouldCoordinateSession(template.url, { headers: Object.fromEntries(headers), data }))
       return fetchImpl(template);
     const snapshot = await coordinator.beforeRequest({ signal: template.signal });
+    if (snapshot.context) {
+      template.headers.set(SESSION_CONTEXT_HEADER_NAME, snapshot.context);
+    }
 
     /** 只检查首帧，遇到正常业务事件或注释即交还流，避免等待模型输出而阻塞 onopen。 */
     const inspectResponse = async (

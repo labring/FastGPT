@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SESSION_CONTEXT_HEADER_NAME } from '@fastgpt/global/support/user/session/constants';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { createSessionFetch } from '@fastgpt/web/common/auth/session/fetch';
 import { SessionCoordinator } from '@fastgpt/web/common/auth/session/coordinator';
-import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 
 describe('session-aware fetch and SSE handshake', () => {
   const makeSession = (sessionId = 'user:device') => {
@@ -210,4 +211,39 @@ describe('session-aware fetch and SSE handshake', () => {
       expect(send).not.toHaveBeenCalled();
     }
   );
+
+  it('sends page session context header and triggers reload without retry on 409 contextChanged', async () => {
+    const onContextChanged = vi.fn();
+    const coordinator = new SessionCoordinator({
+      now: () => 0,
+      onContextChanged,
+      request: vi.fn()
+    });
+    coordinator.observe({
+      sessionId: 'user:device',
+      serverTime: 1000,
+      createdAt: 1000,
+      accessExpiresAt: 901_000,
+      refreshExpiresAt: 1_000_000,
+      absoluteExpiresAt: 2_000_000,
+      generation: 1,
+      contextVersion: 2
+    });
+    let observedHeader: string | null = null;
+    const send = vi.fn(async (input: RequestInfo | URL) => {
+      observedHeader = (input as Request).headers.get(SESSION_CONTEXT_HEADER_NAME);
+      return new Response(
+        JSON.stringify({ code: 409, statusText: SessionErrEnum.contextChanged }),
+        { status: 409, headers: { 'content-type': 'application/json' } }
+      );
+    });
+    const fetcher = createSessionFetch({ coordinator, fetchImpl: send });
+
+    await expect(
+      fetcher('https://fastgpt.test/api/core/app/create', { method: 'POST', body: '{}' })
+    ).rejects.toThrow('context changed');
+    expect(observedHeader).toBe('user:device:2');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(onContextChanged).toHaveBeenCalledTimes(1);
+  });
 });

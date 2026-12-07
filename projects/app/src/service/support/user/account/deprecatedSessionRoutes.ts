@@ -1,4 +1,6 @@
 import type { NextApiResponse } from 'next';
+import { stripUrlTrailingSlash } from '@fastgpt/global/common/string/url';
+import { serviceEnv } from '@fastgpt/service/env';
 
 const DEPRECATED_APP_ACCOUNT_ROUTES = new Map<string, string>([
   ['preLogin', '/api/support/user/account/session/preLogin'],
@@ -65,7 +67,7 @@ export const resolveDeprecatedAppAccountRoute = (segments?: string | string[]) =
 export const resolveDeprecatedProAccountRoute = (segments?: string | string[]) =>
   DEPRECATED_PRO_ACCOUNT_ROUTES.get(normalizePath(segments));
 
-/** 统一返回 410 Gone 迁移引导 JSON，使旧版 CLI 或外部调用方直接展示升级提示。 */
+/** 统一返回 410 Gone 迁移引导 JSON，自动拼接子路径部署前缀，使旧版 CLI 或外部调用方直接展示升级提示。 */
 export const sendDeprecatedAccountRouteResponse = ({
   res,
   replacement
@@ -73,11 +75,12 @@ export const sendDeprecatedAccountRouteResponse = ({
   res: NextApiResponse;
   replacement: string;
 }) => {
+  const fullReplacement = `${stripUrlTrailingSlash(serviceEnv.NEXT_PUBLIC_BASE_URL)}${replacement}`;
   res.setHeader('Cache-Control', 'no-store');
   res.status(410).json({
     code: 410,
     statusText: 'api_deprecated',
-    message: `This endpoint has moved to ${replacement}. Please upgrade FastGPT CLI or update your client to use the new /account/session/* API.`,
-    data: { replacement }
+    message: `This endpoint has moved to ${fullReplacement}. Please upgrade FastGPT CLI or update your client to use the new /account/session/* API.`,
+    data: { replacement: fullReplacement }
   });
 };

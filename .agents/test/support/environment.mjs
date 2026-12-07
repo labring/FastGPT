@@ -124,9 +124,13 @@ export async function prepareDevEnvironment({
       // 这些用户由本轮新建；登出只影响各自唯一的测试 session。
       for (const [role, session] of sessions) {
         try {
-          await session.post('/api/support/user/account/session/logout', {
+          const response = await session.post('/api/support/user/account/session/logout', {
             headers: { Origin: new URL(baseUrl).origin }
           });
+          const body = await response.json().catch(() => undefined);
+          if (!response.ok() || body?.code !== 200) {
+            errors.push(`${role}: logout failed (${response.status()}/${body?.code ?? 'no-body'})`);
+          }
         } catch (error) {
           errors.push(role + ': ' + error.name);
         }

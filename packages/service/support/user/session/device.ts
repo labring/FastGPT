@@ -5,7 +5,9 @@ import {
 } from '@fastgpt/global/support/user/session/type';
 import type { NodeHttpRequest } from '../../../types/http';
 
-const readHeader = (req: NodeHttpRequest, name: string): string | undefined => {
+type SessionDeviceRequest = Pick<NodeHttpRequest, 'headers'>;
+
+const readHeader = (req: SessionDeviceRequest, name: string): string | undefined => {
   const value = req.headers?.[name];
   if (typeof value === 'string') return value.trim() || undefined;
   if (Array.isArray(value)) return value.join(' ').trim() || undefined;
@@ -132,7 +134,7 @@ const parseBrowserDeviceKind = ({
  * 从登录请求头提取结构化的签发设备信息，不落库超长原始 UA，避免存储膨胀。
  * 优先级：FastGPT CLI 显式头 > 浏览器 UA/Client Hints > API 工具 UA > unknown。
  */
-export const parseSessionDeviceInfo = (req: NodeHttpRequest): SessionDeviceInfo => {
+export const parseSessionDeviceInfo = (req: SessionDeviceRequest): SessionDeviceInfo => {
   const fastgptClient = readHeader(req, 'x-fastgpt-client');
   if (fastgptClient) {
     const cliDevice = parseCliHeader(fastgptClient);

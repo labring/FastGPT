@@ -297,18 +297,29 @@ export async function appKeyWorld(context) {
     );
     const role = 'foreign-' + context.itemId;
     temporary.push(async () => {
+      let logoutError;
       const state = await readFile(privatePath, 'utf8').catch(() => undefined);
       if (state) {
-        await fetch(c.fixture.baseUrl + '/api/support/user/account/session/logout', {
-          method: 'POST',
-          headers: {
-            'fastgpt-web-request': '1',
-            Origin: new URL(c.fixture.baseUrl).origin,
-            Cookie: JSON.parse(state)
-              .cookies.map((cookie) => `${cookie.name}=${cookie.value}`)
-              .join('; ')
+        try {
+          const response = await fetch(c.fixture.baseUrl + '/api/support/user/account/session/logout', {
+            method: 'POST',
+            headers: {
+              'fastgpt-web-request': '1',
+              Origin: new URL(c.fixture.baseUrl).origin,
+              Cookie: JSON.parse(state)
+                .cookies.map((cookie) => `${cookie.name}=${cookie.value}`)
+                .join('; ')
+            }
+          });
+          const body = await response.json().catch(() => undefined);
+          if (!response.ok || body?.code !== 200) {
+            logoutError = new Error(
+              `${role}: logout failed (${response.status}/${body?.code ?? 'no-body'})`
+            );
           }
-        });
+        } catch (error) {
+          logoutError = error instanceof Error ? error : new Error(String(error));
+        }
       }
       await rm(privatePath, { force: true });
       delete process.env[stateEnv];
@@ -329,6 +340,7 @@ export async function appKeyWorld(context) {
       await db.collection('users').deleteOne({ _id: userId });
       await db.collection('team_members').deleteOne({ _id: tmbId });
       await db.collection('teams').deleteOne({ _id: foreignTeam });
+      if (logoutError) throw logoutError;
     });
     await db.collection('users').insertOne({
       _id: userId,

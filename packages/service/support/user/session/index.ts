@@ -2,10 +2,8 @@ import { getLogger, LogCategories } from '../../../common/logger';
 import { serviceEnv } from '../../../env';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { logInstanceConfigRead } from '../../../common/system/migrationCoverageLog';
-import {
-  SessionTokenCache,
-  type SessionData
-} from '@fastgpt/dal/redis/session/account/sessionToken';
+import { SessionTokenCache } from '@fastgpt/dal/redis/session/account/sessionToken';
+import type { SessionData } from '@fastgpt/dal/redis/session/account/schema';
 import { UserSessionTokenService } from './tokenService';
 import type {
   SessionCredentials,

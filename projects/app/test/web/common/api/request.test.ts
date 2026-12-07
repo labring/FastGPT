@@ -3,6 +3,7 @@ import {
   getPublicModelList,
   getUserModelCatalog
 } from '@/web/core/ai/model/catalogApi';
+import { SESSION_CONTEXT_HEADER_NAME } from '@fastgpt/global/support/user/session/constants';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import { browserSession } from '@fastgpt/web/common/auth/session';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
@@ -761,6 +762,39 @@ describe('request utils', () => {
     it('should handle string data error', async () => {
       const err = { response: { data: 'error string' } };
       await expect(responseError(err)).rejects.toBe('error string');
+    });
+
+    it('sends page session context header on POST and reloads silently without retry on 409 contextChanged', async () => {
+      const now = Date.now();
+      browserSession.observe(
+        {
+          sessionId: 'user:tab-a',
+          contextVersion: 1,
+          generation: 1,
+          serverTime: now,
+          createdAt: now,
+          accessExpiresAt: now + 900_000,
+          refreshExpiresAt: now + 604_800_000,
+          absoluteExpiresAt: now + 2_592_000_000
+        },
+        { login: true }
+      );
+      const requestSpy = vi.spyOn(instance, 'request').mockRejectedValueOnce({
+        code: 409,
+        statusText: SessionErrEnum.contextChanged,
+        message: 'context changed'
+      });
+
+      const error = await POST('/core/app/create', { name: 'stale-team-app' }).catch((e) => e);
+
+      expect(error).toBeInstanceOf(ToastHandledError);
+      expect(requestSpy).toHaveBeenCalledTimes(1);
+      expect(requestSpy.mock.calls[0]?.[0]?.headers?.[SESSION_CONTEXT_HEADER_NAME]).toBe(
+        'user:tab-a:1'
+      );
+      expect(mockLocation.reload).toHaveBeenCalledTimes(1);
+      requestSpy.mockRestore();
+      browserSession.stop();
     });
   });
 });

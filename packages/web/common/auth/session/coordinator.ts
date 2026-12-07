@@ -8,6 +8,8 @@ import { SESSION_PREFRESH_MS } from '@fastgpt/global/support/user/session/consta
 export type SessionRequestSnapshot = {
   epoch: number;
   generation?: number;
+  /** 页面已知的会话上下文标记（sessionId:contextVersion），供浏览器写/业务请求校验跨标签切团队或换账号。 */
+  context?: string;
   refreshFailure?: unknown;
 };
 
@@ -170,6 +172,9 @@ export class SessionCoordinator {
     return {
       epoch: this.epoch,
       generation: this.session?.generation,
+      context: this.session
+        ? `${this.session.sessionId}:${this.session.contextVersion}`
+        : undefined,
       refreshFailure
     };
   }

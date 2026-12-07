@@ -157,7 +157,7 @@ describe('user session service', () => {
           'x-fastgpt-client': 'fastgpt-cli/0.1.0-beta.7 (darwin-arm64; node/v22.23.2)',
           'user-agent': 'undici'
         }
-      } as any)
+      })
     ).toEqual({
       clientType: 'cli',
       clientName: 'FastGPT CLI',
@@ -174,7 +174,7 @@ describe('user session service', () => {
           'user-agent':
             'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
         }
-      } as any)
+      })
     ).toEqual({
       clientType: 'browser',
       clientName: 'Chrome',
@@ -189,7 +189,7 @@ describe('user session service', () => {
           'user-agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.2903.51'
         }
-      } as any)
+      })
     ).toEqual({
       clientType: 'browser',
       clientName: 'Edge',
@@ -204,7 +204,7 @@ describe('user session service', () => {
           'user-agent':
             'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1'
         }
-      } as any)
+      })
     ).toEqual({
       clientType: 'browser',
       clientName: 'Safari',
@@ -216,7 +216,7 @@ describe('user session service', () => {
     expect(
       parseSessionDeviceInfo({
         headers: { 'user-agent': 'curl/8.7.1' }
-      } as any)
+      })
     ).toEqual({
       clientType: 'api',
       clientName: 'curl',
@@ -224,7 +224,7 @@ describe('user session service', () => {
       deviceKind: 'unknown'
     });
 
-    expect(parseSessionDeviceInfo({ headers: {} } as any)).toEqual({
+    expect(parseSessionDeviceInfo({ headers: {} })).toEqual({
       clientType: 'unknown',
       deviceKind: 'unknown'
     });

@@ -1,10 +1,11 @@
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { NodeHttpResponse } from '@fastgpt/service/types/http';
+import type { NodeHttpRequest, NodeHttpResponse } from '@fastgpt/service/types/http';
 import {
   SESSION_ACCESS_COOKIE_NAME,
   SESSION_ACCESS_HEADER_NAME,
+  SESSION_CONTEXT_HEADER_NAME,
   SESSION_REFRESH_COOKIE_NAME,
   SESSION_REFRESH_HEADER_NAME,
   SESSION_TRANSPORT_HEADER_NAME
@@ -22,6 +23,12 @@ const mocks = vi.hoisted(() => ({
 const { clearCookie, setCookie } = await vi.importActual<
   typeof import('@fastgpt/service/support/permission/auth/common')
 >('@fastgpt/service/support/permission/auth/common');
+
+const createRequest = (headers: Record<string, string | undefined>): NodeHttpRequest => {
+  const req = new IncomingMessage(new Socket());
+  req.headers = headers;
+  return req;
+};
 
 describe('token auth cancellation access', () => {
   const session = {
@@ -70,7 +77,7 @@ describe('token auth cancellation access', () => {
 
     await expect(
       parseHeaderCert({
-        req: { headers: { token: 'user-1:token-1' } } as any,
+        req: createRequest({ token: 'user-1:token-1' }),
         authToken: true
       })
     ).rejects.toBe(UserErrEnum.accountCancellationPending);
@@ -87,7 +94,7 @@ describe('token auth cancellation access', () => {
 
     await expect(
       parseHeaderCert({
-        req: { headers: { token: 'user-1:token-1' } } as any,
+        req: createRequest({ token: 'user-1:token-1' }),
         authToken: true,
         allowAccountCancellation: true
       })
@@ -109,12 +116,10 @@ describe('token auth cancellation access', () => {
     mocks.authUserSession.mockResolvedValueOnce(session);
     await expect(
       parseHeaderCert({
-        req: {
-          headers: {
-            cookie: `${SESSION_ACCESS_COOKIE_NAME}=cookie-at`,
-            [SESSION_ACCESS_HEADER_NAME]: 'header-at'
-          }
-        } as any,
+        req: createRequest({
+          cookie: `${SESSION_ACCESS_COOKIE_NAME}=cookie-at`,
+          [SESSION_ACCESS_HEADER_NAME]: 'header-at'
+        }),
         authToken: true,
         allowAccountCancellation: true
       })
@@ -124,12 +129,10 @@ describe('token auth cancellation access', () => {
     mocks.authUserSession.mockRejectedValueOnce(new Error(SessionErrEnum.accessExpired));
     await expect(
       parseHeaderCert({
-        req: {
-          headers: {
-            cookie: `${SESSION_ACCESS_COOKIE_NAME}=expired-cookie-at`,
-            [SESSION_ACCESS_HEADER_NAME]: 'valid-header-at'
-          }
-        } as any,
+        req: createRequest({
+          cookie: `${SESSION_ACCESS_COOKIE_NAME}=expired-cookie-at`,
+          [SESSION_ACCESS_HEADER_NAME]: 'valid-header-at'
+        }),
         authToken: true,
         allowAccountCancellation: true
       })
@@ -140,12 +143,10 @@ describe('token auth cancellation access', () => {
     mocks.authUserSession.mockClear();
     await expect(
       parseHeaderCert({
-        req: {
-          headers: {
-            cookie: `${SESSION_REFRESH_COOKIE_NAME}=cookie-rt`,
-            [SESSION_ACCESS_HEADER_NAME]: 'header-at'
-          }
-        } as any,
+        req: createRequest({
+          cookie: `${SESSION_REFRESH_COOKIE_NAME}=cookie-rt`,
+          [SESSION_ACCESS_HEADER_NAME]: 'header-at'
+        }),
         authToken: true,
         allowAccountCancellation: true
       })
@@ -155,16 +156,67 @@ describe('token auth cancellation access', () => {
     // 3. 无会话 Cookie 且 Header 仅有 Refresh（缺 Access）：拒绝并返回 accessMissing。
     await expect(
       parseHeaderCert({
-        req: {
-          headers: {
-            [SESSION_REFRESH_HEADER_NAME]: 'header-rt'
-          }
-        } as any,
+        req: createRequest({
+          [SESSION_REFRESH_HEADER_NAME]: 'header-rt'
+        }),
         authToken: true,
         allowAccountCancellation: true
       })
     ).rejects.toThrow(SessionErrEnum.accessMissing);
     expect(mocks.authUserSession).not.toHaveBeenCalled();
+  });
+
+  it('rejects stale browser context headers on Cookie auth without extra Redis lookups', async () => {
+    const parseHeaderCert = await loadParseHeaderCert();
+    mocks.authUserSession.mockResolvedValue(session);
+
+    // 匹配当前 sessionId:contextVersion 时放行
+    await expect(
+      parseHeaderCert({
+        req: createRequest({
+          cookie: `${SESSION_ACCESS_COOKIE_NAME}=cookie-at`,
+          [SESSION_CONTEXT_HEADER_NAME]: 'user-1:token-1:1'
+        }),
+        authToken: true,
+        allowAccountCancellation: true
+      })
+    ).resolves.toMatchObject({ userId: 'user-1', teamId: 'team-1' });
+
+    // 其他标签切团队导致 contextVersion 变化，拦截写入并返回 contextChanged
+    await expect(
+      parseHeaderCert({
+        req: createRequest({
+          cookie: `${SESSION_ACCESS_COOKIE_NAME}=cookie-at`,
+          [SESSION_CONTEXT_HEADER_NAME]: 'user-1:token-1:0'
+        }),
+        authToken: true,
+        allowAccountCancellation: true
+      })
+    ).rejects.toThrow(SessionErrEnum.contextChanged);
+
+    // 其他标签退出并登录新账号导致 sessionId 变化，同样拦截
+    await expect(
+      parseHeaderCert({
+        req: createRequest({
+          cookie: `${SESSION_ACCESS_COOKIE_NAME}=cookie-at`,
+          [SESSION_CONTEXT_HEADER_NAME]: 'user-2:token-2:1'
+        }),
+        authToken: true,
+        allowAccountCancellation: true
+      })
+    ).rejects.toThrow(SessionErrEnum.contextChanged);
+
+    // 原生 Header 通道不受浏览器多标签上下文头约束
+    await expect(
+      parseHeaderCert({
+        req: createRequest({
+          [SESSION_ACCESS_HEADER_NAME]: 'header-at',
+          [SESSION_CONTEXT_HEADER_NAME]: 'user-2:token-2:0'
+        }),
+        authToken: true,
+        allowAccountCancellation: true
+      })
+    ).resolves.toMatchObject({ userId: 'user-1' });
   });
 });
 
@@ -277,10 +329,11 @@ describe('auth cookie', () => {
   });
 
   it('原生 Header 传输不下发或清理 Set-Cookie，仅保留元数据头', () => {
-    const nativeReq = { headers: { [SESSION_TRANSPORT_HEADER_NAME]: 'header' } } as any;
-    const browserReq = {
-      headers: { [SESSION_TRANSPORT_HEADER_NAME]: 'header', origin: 'https://fastgpt.example.com' }
-    } as any;
+    const nativeReq = createRequest({ [SESSION_TRANSPORT_HEADER_NAME]: 'header' });
+    const browserReq = createRequest({
+      [SESSION_TRANSPORT_HEADER_NAME]: 'header',
+      origin: 'https://fastgpt.example.com'
+    });
 
     const nativeSet = createResponse();
     setCookie({ res: nativeSet.response, credentials: makeCredentials(), req: nativeReq });

@@ -1,3 +1,5 @@
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
 import { toPlainRecord as asRecord } from '@fastgpt/global/common/system/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
@@ -445,11 +447,11 @@ describe('system configuration migration with the real runner', () => {
           purpose: 'login'
         })
       ).resolves.toEqual({ code: expect.any(String) });
-      const setHeader = vi.fn();
-      const getHeader = vi.fn();
+      const cookieRes = new ServerResponse(new IncomingMessage(new Socket()));
+      const setHeader = vi.spyOn(cookieRes, 'setHeader');
       const now = Date.now();
       setCookie({
-        res: { getHeader, setHeader } as any,
+        res: cookieRes,
         credentials: {
           token: `at.user:test.1.1.${'a'.repeat(43)}`,
           refreshToken: `rt.user:test.1.1.${'b'.repeat(43)}`,

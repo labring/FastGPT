@@ -6,10 +6,8 @@ import {
   timingSafeEqual
 } from 'node:crypto';
 import { IntSchema } from '@fastgpt/global/common/zod';
-import {
-  SessionTokenCache,
-  type SessionTokenData
-} from '@fastgpt/dal/redis/session/account/sessionToken';
+import { SessionTokenCache } from '@fastgpt/dal/redis/session/account/sessionToken';
+import type { SessionTokenData } from '@fastgpt/dal/redis/session/account/schema';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import {
   SESSION_ACCESS_TTL_SECONDS,
