@@ -109,6 +109,99 @@ describe.each(createContractBackends({ mongoCollections: [teamSubCouponMongoColl
       });
       expect(inserted).toBe(3);
 
+      // 签发写边界校验：标准套餐校验部分自定义配额（剔除 null、保留 0/false、拒绝非法值）与必填 level
+      expect(
+        await repo.createMany({
+          items: [
+            {
+              key: 'coupon-custom-normalized',
+              type: CouponTypeEnum.activity,
+              expiredAt: expLater,
+              subscriptions: [
+                {
+                  type: SubTypeEnum.standard,
+                  durationDay: 30,
+                  level: StandardSubLevelEnum.custom,
+                  totalPoints: 2000,
+                  customConfig: {
+                    maxTeamMember: 25,
+                    customDomain: 0,
+                    enableSandbox: false,
+                    ticketResponseTime: null
+                  }
+                }
+              ]
+            },
+            {
+              key: 'coupon-custom-all-null',
+              type: CouponTypeEnum.activity,
+              expiredAt: expLater,
+              subscriptions: [
+                {
+                  type: SubTypeEnum.standard,
+                  durationDay: 30,
+                  level: StandardSubLevelEnum.custom,
+                  customConfig: {
+                    ticketResponseTime: null
+                  }
+                }
+              ]
+            }
+          ]
+        })
+      ).toBe(2);
+      expect(
+        (await repo.findByKey({ key: 'coupon-custom-normalized' }))?.subscriptions[0]?.customConfig
+      ).toEqual({
+        maxTeamMember: 25,
+        customDomain: 0,
+        enableSandbox: false
+      });
+      expect(
+        (await repo.findByKey({ key: 'coupon-custom-all-null' }))?.subscriptions[0]?.customConfig
+      ).toBeUndefined();
+
+      await expect(
+        repo.createMany({
+          items: [
+            {
+              key: 'coupon-invalid-custom-config',
+              type: CouponTypeEnum.activity,
+              subscriptions: [
+                {
+                  type: SubTypeEnum.standard,
+                  durationDay: 30,
+                  level: StandardSubLevelEnum.custom,
+                  customConfig: {
+                    // @ts-expect-error 验证运行时拦截非法非数值自定义配额
+                    maxTeamMember: 'not-a-number'
+                  }
+                }
+              ]
+            }
+          ]
+        })
+      ).rejects.toThrow();
+      await expect(
+        repo.createMany({
+          items: [
+            {
+              key: 'coupon-missing-level',
+              type: CouponTypeEnum.activity,
+              subscriptions: [
+                {
+                  type: SubTypeEnum.standard,
+                  durationDay: 30
+                }
+              ]
+            }
+          ]
+        })
+      ).rejects.toThrow();
+      expect(await repo.findByKey({ key: 'coupon-invalid-custom-config' })).toBeNull();
+      expect(await repo.findByKey({ key: 'coupon-missing-level' })).toBeNull();
+      await repo.disableByKeys({ keys: ['coupon-custom-normalized', 'coupon-custom-all-null'] });
+
       // 重复 key 写入统一映射为 DbUniqueConflictError
       await expect(
         repo.createMany({

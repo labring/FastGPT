@@ -3,6 +3,7 @@ import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/str
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { CouponTypeEnum } from '@fastgpt/global/support/wallet/sub/coupon/constants';
+import { PartialCustomSubConfigSchema } from '@fastgpt/global/support/wallet/sub/coupon/type';
 import { SubscriptionGrantPointsSchema } from '@fastgpt/global/support/wallet/sub/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
@@ -21,15 +22,25 @@ export const TeamSubCouponSubReadSchema = z.object({
 });
 export type TeamSubCouponSubDTO = z.infer<typeof TeamSubCouponSubReadSchema>;
 
-/** 团队兑换码单条套餐权益写契约（严进校验，新发放积分强制非负整数）。 */
-export const CreateTeamSubCouponSubWriteSchema = z.object({
-  type: z.enum(SubTypeEnum),
-  durationDay: z.number().positive(),
-  level: z.enum(StandardSubLevelEnum).optional(),
-  extraDatasetSize: z.number().nonnegative().optional(),
-  totalPoints: SubscriptionGrantPointsSchema.optional(),
-  customConfig: z.record(z.string(), z.unknown()).optional()
-});
+/** 团队兑换码单条套餐权益写契约（严进校验：新发放积分强制非负整数、标准套餐必含等级且共享部分配置校验）。 */
+export const CreateTeamSubCouponSubWriteSchema = z
+  .object({
+    type: z.enum(SubTypeEnum),
+    durationDay: z.number().positive(),
+    level: z.enum(StandardSubLevelEnum).optional(),
+    extraDatasetSize: z.number().nonnegative().optional(),
+    totalPoints: SubscriptionGrantPointsSchema.optional(),
+    customConfig: PartialCustomSubConfigSchema
+  })
+  .superRefine((sub, ctx) => {
+    if (sub.type === SubTypeEnum.standard && !sub.level) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['level'],
+        message: 'Standard subscription coupon requires level'
+      });
+    }
+  });
 export type CreateTeamSubCouponSubWriteInput = z.input<typeof CreateTeamSubCouponSubWriteSchema>;
 
 /**

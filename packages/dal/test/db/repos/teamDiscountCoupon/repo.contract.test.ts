@@ -48,7 +48,39 @@ describe.each(createContractBackends({ mongoCollections: [teamDiscountCouponMong
       await ctx.clearAll();
     });
 
-    it('creates, finds with tenant scope, lists sorted deterministically, redeems atomically, releases, and deletes by team', async () => {
+    const seedCoupon = async ({
+      id = createEntityId(),
+      teamId,
+      type,
+      startTime,
+      expiredTime,
+      usedAt,
+      createTime = new Date()
+    }: {
+      id?: string;
+      teamId: string;
+      type: DiscountCouponTypeEnum;
+      startTime?: Date | null;
+      expiredTime: Date;
+      usedAt?: Date | null;
+      createTime?: Date | null;
+    }) => {
+      await ctx.insertRawRow({
+        table: TeamDiscountCouponCollectionName,
+        row: {
+          _id: new Types.ObjectId(id),
+          teamId: new Types.ObjectId(teamId),
+          type,
+          ...(startTime !== undefined ? { startTime } : {}),
+          expiredTime,
+          ...(usedAt !== undefined ? { usedAt } : {}),
+          ...(createTime !== undefined ? { createTime } : {})
+        }
+      });
+      return { _id: id, teamId, type, startTime, expiredTime, usedAt, createTime };
+    };
+
+    it('finds with tenant scope, lists sorted deterministically, redeems atomically with required teamId, releases, and deletes by team', async () => {
       const teamA = createEntityId();
       const teamB = createEntityId();
       const now = await getCurrentMongoServerTime(teamDiscountCouponMongoCollection);
@@ -57,47 +89,46 @@ describe.each(createContractBackends({ mongoCollections: [teamDiscountCouponMong
       const sameCreateTime = new Date(now.getTime() - 60_000);
       const newerCreateTime = new Date(now.getTime() - 10_000);
 
-      const coupon1 = await repo.create({
-        data: {
-          teamId: teamA.toUpperCase(),
-          type: DiscountCouponTypeEnum.monthStandardDiscount70,
-          startTime: past,
-          expiredTime: future,
-          createTime: sameCreateTime
-        }
+      const coupon1 = await seedCoupon({
+        teamId: teamA,
+        type: DiscountCouponTypeEnum.monthStandardDiscount70,
+        startTime: past,
+        expiredTime: future,
+        createTime: sameCreateTime
       });
-      const coupon2 = await repo.create({
-        data: {
-          teamId: teamA,
-          type: DiscountCouponTypeEnum.yearStandardDiscount90,
-          expiredTime: future,
-          createTime: sameCreateTime
-        }
+      const coupon2 = await seedCoupon({
+        teamId: teamA,
+        type: DiscountCouponTypeEnum.yearStandardDiscount90,
+        expiredTime: future,
+        createTime: sameCreateTime
       });
-      const coupon3 = await repo.create({
-        data: {
-          teamId: teamA,
-          type: DiscountCouponTypeEnum.monthStandardDiscount70,
-          expiredTime: future,
-          createTime: newerCreateTime
-        }
+      const coupon3 = await seedCoupon({
+        teamId: teamA,
+        type: DiscountCouponTypeEnum.monthStandardDiscount70,
+        expiredTime: future,
+        createTime: newerCreateTime
       });
-      const otherTeamCoupon = await repo.create({
-        data: {
-          teamId: teamB,
-          type: DiscountCouponTypeEnum.yearStandardDiscount90,
-          expiredTime: future,
-          createTime: newerCreateTime
-        }
+      const otherTeamCoupon = await seedCoupon({
+        teamId: teamB,
+        type: DiscountCouponTypeEnum.yearStandardDiscount90,
+        expiredTime: future,
+        createTime: newerCreateTime
       });
 
-      expect(coupon1.teamId).toBe(teamA);
-      expect(coupon1.usedAt).toBeUndefined();
-      expect(await repo.findById({ id: coupon1._id.toUpperCase(), useReadReplica: true })).toEqual(
-        coupon1
-      );
+      const readCoupon1 = await repo.findById({
+        id: coupon1._id.toUpperCase(),
+        useReadReplica: true
+      });
+      expect(readCoupon1).toEqual({
+        _id: coupon1._id,
+        teamId: teamA,
+        type: DiscountCouponTypeEnum.monthStandardDiscount70,
+        startTime: past,
+        expiredTime: future,
+        createTime: sameCreateTime
+      });
       expect(await repo.findById({ id: coupon1._id, teamId: teamA.toUpperCase() })).toEqual(
-        coupon1
+        readCoupon1
       );
       expect(await repo.findById({ id: coupon1._id, teamId: teamB })).toBeNull();
       expect(await repo.findById({ id: 'bad-id' })).toBeNull();
@@ -109,13 +140,15 @@ describe.each(createContractBackends({ mongoCollections: [teamDiscountCouponMong
       expect(listA.map((item) => item._id)).toEqual([coupon3._id, ...sameTimeExpected]);
       expect(await repo.listByTeam({ teamId: 'bad-team' })).toEqual([]);
 
-      // 跨租户核销返回 not_found；正确租户核销成功，重复核销返回 unavailable
+      // 跨租户与非法 ID 核销均返回 not_found；正确租户核销成功，重复核销返回 unavailable
       expect(await repo.redeemIfActive({ id: coupon1._id, teamId: teamB })).toBe('not_found');
-      expect(await repo.redeemIfActive({ id: 'bad-id' })).toBe('not_found');
+      expect(await repo.redeemIfActive({ id: 'bad-id', teamId: teamA })).toBe('not_found');
       expect(await repo.redeemIfActive({ id: coupon1._id, teamId: 'bad-team' })).toBe('not_found');
-      expect(await repo.redeemIfActive({ id: createEntityId() })).toBe('not_found');
+      expect(await repo.redeemIfActive({ id: createEntityId(), teamId: teamA })).toBe('not_found');
 
-      expect(await repo.redeemIfActive({ id: coupon1._id, teamId: teamA })).toBe('redeemed');
+      expect(await repo.redeemIfActive({ id: coupon1._id, teamId: teamA.toUpperCase() })).toBe(
+        'redeemed'
+      );
       const afterRedeem = await repo.findById({ id: coupon1._id });
       expect(afterRedeem?.usedAt).toBeInstanceOf(Date);
       expect(await repo.redeemIfActive({ id: coupon1._id, teamId: teamA })).toBe('unavailable');
@@ -131,9 +164,11 @@ describe.each(createContractBackends({ mongoCollections: [teamDiscountCouponMong
 
       // 返还核销状态（$unset usedAt）：错租户不生效，正确租户首次返回 true、二次幂等返回 false
       expect(await repo.releaseUsedById({ id: coupon1._id, teamId: teamB })).toBe(false);
-      expect(await repo.releaseUsedById({ id: 'bad-id' })).toBe(false);
+      expect(await repo.releaseUsedById({ id: 'bad-id', teamId: teamA })).toBe(false);
       expect(await repo.releaseUsedById({ id: coupon1._id, teamId: 'bad-team' })).toBe(false);
-      expect(await repo.releaseUsedById({ id: coupon1._id, teamId: teamA })).toBe(true);
+      expect(await repo.releaseUsedById({ id: coupon1._id, teamId: teamA.toUpperCase() })).toBe(
+        true
+      );
       expect(await repo.releaseUsedById({ id: coupon1._id, teamId: teamA })).toBe(false);
       expect((await repo.findById({ id: coupon1._id }))?.usedAt).toBeUndefined();
       // 返还后可再次核销
@@ -143,7 +178,7 @@ describe.each(createContractBackends({ mongoCollections: [teamDiscountCouponMong
       expect(await repo.deleteByTeam({ teamId: 'bad-team' })).toBe(0);
       expect(await repo.deleteByTeam({ teamId: teamA })).toBe(3);
       expect(await repo.listByTeam({ teamId: teamA })).toEqual([]);
-      expect(await repo.findById({ id: otherTeamCoupon._id })).toEqual(otherTeamCoupon);
+      expect((await repo.findById({ id: otherTeamCoupon._id }))?._id).toBe(otherTeamCoupon._id);
     });
 
     it('enforces server-time boundaries and ReadSchema/CAS symmetry on legacy null & corrupted documents', async () => {
@@ -153,23 +188,18 @@ describe.each(createContractBackends({ mongoCollections: [teamDiscountCouponMong
       const past = new Date(now.getTime() - 24 * 3600 * 1000);
 
       // 1. 历史文档含显式 null 的 startTime / usedAt / createTime：读出口与原子 CAS 核销保持对称
-      const legacyNullId = createEntityId();
-      await ctx.insertRawRow({
-        table: TeamDiscountCouponCollectionName,
-        row: {
-          _id: new Types.ObjectId(legacyNullId),
-          teamId: new Types.ObjectId(teamId),
-          type: DiscountCouponTypeEnum.monthStandardDiscount70,
-          startTime: null,
-          expiredTime: future,
-          usedAt: null,
-          createTime: null
-        }
+      const legacyNull = await seedCoupon({
+        teamId,
+        type: DiscountCouponTypeEnum.monthStandardDiscount70,
+        startTime: null,
+        expiredTime: future,
+        usedAt: null,
+        createTime: null
       });
 
-      const legacyRead = await repo.findById({ id: legacyNullId });
+      const legacyRead = await repo.findById({ id: legacyNull._id });
       expect(legacyRead).toMatchObject({
-        _id: legacyNullId,
+        _id: legacyNull._id,
         teamId,
         type: DiscountCouponTypeEnum.monthStandardDiscount70,
         expiredTime: future,
@@ -178,28 +208,24 @@ describe.each(createContractBackends({ mongoCollections: [teamDiscountCouponMong
       expect(legacyRead?.startTime).toBeUndefined();
       expect(legacyRead?.usedAt).toBeUndefined();
       // usedAt: null 时 releaseUsedById 视为未使用（返回 false），而 redeemIfActive 必须能原子核销
-      expect(await repo.releaseUsedById({ id: legacyNullId })).toBe(false);
-      expect(await repo.redeemIfActive({ id: legacyNullId })).toBe('redeemed');
+      expect(await repo.releaseUsedById({ id: legacyNull._id, teamId })).toBe(false);
+      expect(await repo.redeemIfActive({ id: legacyNull._id, teamId })).toBe('redeemed');
 
       // 2. 已过期与未生效券必须被服务端 $$NOW 原子拒绝
-      const expired = await repo.create({
-        data: {
-          teamId,
-          type: DiscountCouponTypeEnum.monthStandardDiscount70,
-          startTime: new Date(now.getTime() - 48 * 3600 * 1000),
-          expiredTime: past
-        }
+      const expired = await seedCoupon({
+        teamId,
+        type: DiscountCouponTypeEnum.monthStandardDiscount70,
+        startTime: new Date(now.getTime() - 48 * 3600 * 1000),
+        expiredTime: past
       });
-      const notStarted = await repo.create({
-        data: {
-          teamId,
-          type: DiscountCouponTypeEnum.yearStandardDiscount90,
-          startTime: new Date(now.getTime() + 3600 * 1000),
-          expiredTime: future
-        }
+      const notStarted = await seedCoupon({
+        teamId,
+        type: DiscountCouponTypeEnum.yearStandardDiscount90,
+        startTime: new Date(now.getTime() + 3600 * 1000),
+        expiredTime: future
       });
-      expect(await repo.redeemIfActive({ id: expired._id })).toBe('unavailable');
-      expect(await repo.redeemIfActive({ id: notStarted._id })).toBe('unavailable');
+      expect(await repo.redeemIfActive({ id: expired._id, teamId })).toBe('unavailable');
+      expect(await repo.redeemIfActive({ id: notStarted._id, teamId })).toBe('unavailable');
 
       // 3. 日期损坏行：CAS 核销必须 fail-closed 返回 unavailable；findById 抛 DbRecordCorruptedError；listByTeam Warn & Skip
       const corruptedId = createEntityId();
@@ -213,12 +239,12 @@ describe.each(createContractBackends({ mongoCollections: [teamDiscountCouponMong
           createTime: now
         }
       });
-      expect(await repo.redeemIfActive({ id: corruptedId })).toBe('unavailable');
+      expect(await repo.redeemIfActive({ id: corruptedId, teamId })).toBe('unavailable');
       await expect(repo.findById({ id: corruptedId })).rejects.toThrow(DbRecordCorruptedError);
 
       const listed = await repo.listByTeam({ teamId });
       expect(listed.map((item) => item._id)).not.toContain(corruptedId);
-      expect(listed.map((item) => item._id)).toContain(legacyNullId);
+      expect(listed.map((item) => item._id)).toContain(legacyNull._id);
       expect(listed.map((item) => item._id)).toContain(expired._id);
       expect(listed.map((item) => item._id)).toContain(notStarted._id);
     });
@@ -228,31 +254,32 @@ describe.each(createContractBackends({ mongoCollections: [teamDiscountCouponMong
       const now = await getCurrentMongoServerTime(teamDiscountCouponMongoCollection);
       const future = new Date(now.getTime() + 7 * 24 * 3600 * 1000);
 
-      const created = await runInTransaction(
-        async (tx) =>
-          repo.create({
-            data: {
-              teamId,
-              type: DiscountCouponTypeEnum.monthStandardDiscount70,
-              expiredTime: future
-            },
-            tx
-          }),
-        { repos: [TeamDiscountCouponRepoToken] }
-      );
-      expect(await repo.findById({ id: created._id })).toEqual(created);
+      const seeded = await seedCoupon({
+        teamId,
+        type: DiscountCouponTypeEnum.monthStandardDiscount70,
+        expiredTime: future
+      });
 
       // 事务内 redeem 后抛错必须回滚 usedAt
       await expect(
         runInTransaction(
           async (tx) => {
-            expect(await repo.redeemIfActive({ id: created._id, teamId, tx })).toBe('redeemed');
+            expect(await repo.redeemIfActive({ id: seeded._id, teamId, tx })).toBe('redeemed');
             throw new Error('simulated bill write failure');
           },
           { repos: [TeamDiscountCouponRepoToken] }
         )
       ).rejects.toThrow('simulated bill write failure');
-      expect((await repo.findById({ id: created._id }))?.usedAt).toBeUndefined();
+      expect((await repo.findById({ id: seeded._id }))?.usedAt).toBeUndefined();
+
+      // 事务内正常核销后提交可见
+      await runInTransaction(
+        async (tx) => {
+          expect(await repo.redeemIfActive({ id: seeded._id, teamId, tx })).toBe('redeemed');
+        },
+        { repos: [TeamDiscountCouponRepoToken] }
+      );
+      expect((await repo.findById({ id: seeded._id }))?.usedAt).toBeInstanceOf(Date);
 
       // 即使遇非法 ID 早退，首行 readOpts/txOpts 也必须同步拒绝错误方言/数据源/已销毁会话
       const wrongDatasourceManaged = createManagedDbSession({
@@ -273,10 +300,10 @@ describe.each(createContractBackends({ mongoCollections: [teamDiscountCouponMong
           repo.listByTeam({ teamId: 'bad', tx: wrongDialectManaged.session })
         ).rejects.toThrow(DbConfigurationError);
         await expect(
-          repo.redeemIfActive({ id: 'bad', tx: wrongDialectManaged.session })
+          repo.redeemIfActive({ id: 'bad', teamId: 'bad', tx: wrongDialectManaged.session })
         ).rejects.toThrow(DbConfigurationError);
         await expect(
-          repo.releaseUsedById({ id: 'bad', tx: wrongDatasourceManaged.session })
+          repo.releaseUsedById({ id: 'bad', teamId: 'bad', tx: wrongDatasourceManaged.session })
         ).rejects.toThrow(DbConfigurationError);
         await expect(
           repo.deleteByTeam({ teamId: 'bad', tx: wrongDialectManaged.session })
@@ -348,12 +375,12 @@ describe('TeamDiscountCouponRepository Mongo-specific behavior, legacy Expand-Co
       const teamId = createEntityId();
       const future = new Date(Date.now() + 7 * 24 * 3600 * 1000);
 
-      await repo.create({
-        data: {
-          teamId,
-          type: DiscountCouponTypeEnum.monthStandardDiscount70,
-          expiredTime: future
-        }
+      await harness.client.connection.db!.collection(TeamDiscountCouponCollectionName).insertOne({
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(teamId),
+        type: DiscountCouponTypeEnum.monthStandardDiscount70,
+        expiredTime: future,
+        createTime: new Date()
       });
 
       const listExplain = await captureAndExplainMongoQuery({
@@ -383,24 +410,30 @@ describe('TeamDiscountCouponRepository Mongo-specific behavior, legacy Expand-Co
       verify: async ({ harness, assertRejectsOceanBaseTx }) => {
         const repo = injectRepo(TeamDiscountCouponRepoToken);
         const teamId = createEntityId();
+        const couponId = createEntityId();
         const future = new Date(Date.now() + 7 * 24 * 3600 * 1000);
 
-        const created = await runInTransaction(
-          async (tx) =>
-            repo.create({
-              data: {
-                teamId,
-                type: DiscountCouponTypeEnum.yearStandardDiscount90,
-                expiredTime: future
-              },
-              tx
-            }),
+        await harness.client.connection.db!.collection(TeamDiscountCouponCollectionName).insertOne({
+          _id: new Types.ObjectId(couponId),
+          teamId: new Types.ObjectId(teamId),
+          type: DiscountCouponTypeEnum.yearStandardDiscount90,
+          expiredTime: future,
+          createTime: new Date()
+        });
+
+        await runInTransaction(
+          async (tx) => {
+            expect((await repo.findById({ id: couponId, teamId, tx }))?.type).toBe(
+              DiscountCouponTypeEnum.yearStandardDiscount90
+            );
+          },
           { repos: [TeamDiscountCouponRepoToken] }
         );
-        expect(created.type).toBe(DiscountCouponTypeEnum.yearStandardDiscount90);
 
         await assertRejectsOceanBaseTx((obTx) => repo.findById({ id: 'bad', tx: obTx }));
-        await assertRejectsOceanBaseTx((obTx) => repo.redeemIfActive({ id: 'bad', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.redeemIfActive({ id: 'bad', teamId: 'bad', tx: obTx })
+        );
 
         // 验证桥接原生 ClientSession 与存量 pays 集合同事务原子回滚
         const paysCollection = harness.client.connection.db!.collection('pays');
@@ -418,13 +451,13 @@ describe('TeamDiscountCouponRepository Mongo-specific behavior, legacy Expand-Co
               try {
                 expect(
                   await repo.redeemIfActive({
-                    id: created._id,
+                    id: couponId,
                     teamId,
                     tx: managed.session
                   })
                 ).toBe('redeemed');
                 await paysCollection.insertOne(
-                  { _id: billId, couponId: new Types.ObjectId(created._id) },
+                  { _id: billId, couponId: new Types.ObjectId(couponId) },
                   { session: activeSession }
                 );
                 throw new Error('abort co-transactional pays write');
@@ -434,7 +467,7 @@ describe('TeamDiscountCouponRepository Mongo-specific behavior, legacy Expand-Co
             })
           ).rejects.toThrow('abort co-transactional pays write');
 
-          expect((await repo.findById({ id: created._id }))?.usedAt).toBeUndefined();
+          expect((await repo.findById({ id: couponId }))?.usedAt).toBeUndefined();
           expect(await paysCollection.findOne({ _id: billId })).toBeNull();
         } finally {
           await activeSession.endSession();
@@ -446,22 +479,13 @@ describe('TeamDiscountCouponRepository Mongo-specific behavior, legacy Expand-Co
   it('fails closed across all operations in Phase 1A pure OceanBase mode', async () => {
     const repo = injectRepo(TeamDiscountCouponRepoToken);
     const id = createEntityId();
-    const future = new Date(Date.now() + 7 * 24 * 3600 * 1000);
 
     await assertPhase1APureOceanBaseFailClosed({
       invocations: [
         () => repo.findById({ id }),
         () => repo.listByTeam({ teamId: id }),
-        () =>
-          repo.create({
-            data: {
-              teamId: id,
-              type: DiscountCouponTypeEnum.monthStandardDiscount70,
-              expiredTime: future
-            }
-          }),
-        () => repo.redeemIfActive({ id }),
-        () => repo.releaseUsedById({ id }),
+        () => repo.redeemIfActive({ id, teamId: id }),
+        () => repo.releaseUsedById({ id, teamId: id }),
         () => repo.deleteByTeam({ teamId: id })
       ]
     });
