@@ -796,3 +796,22 @@ export const getWorkflowGlobalVariables = ({
 }): EditorVariablePickerType[] => {
   return formatEditorVariablePickerIcon(getWorkflowReferenceVariables({ chatConfig }));
 };
+
+const OPTIONAL_INTRO_NODE_TYPES = new Set<FlowNodeTypeEnum>([
+  FlowNodeTypeEnum.workflowStart,
+  FlowNodeTypeEnum.nestedStart,
+  FlowNodeTypeEnum.loopRunStart,
+  FlowNodeTypeEnum.nestedEnd
+]);
+
+/** 判断节点卡片是否渲染介绍区域：流程/循环起止类节点无介绍时不展示“节点缺少介绍”占位提示。 */
+export const shouldRenderNodeIntro = ({
+  flowNodeType,
+  intro
+}: {
+  flowNodeType?: FlowNodeTypeEnum;
+  intro?: string;
+}): boolean => {
+  if (intro?.trim()) return true;
+  return !flowNodeType || !OPTIONAL_INTRO_NODE_TYPES.has(flowNodeType);
+};
