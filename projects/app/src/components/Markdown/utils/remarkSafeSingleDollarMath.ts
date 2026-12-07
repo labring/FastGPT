@@ -27,9 +27,28 @@ type MicromarkExtension = {
   text?: Record<string, MicromarkConstructValue>;
   [key: string]: unknown;
 };
+type FromMarkdownNode = {
+  type?: string;
+  data?: {
+    hProperties?: {
+      className?: unknown;
+    };
+  };
+};
+type FromMarkdownCompileContext = {
+  stack: FromMarkdownNode[];
+  sliceSerialize: (token: MicromarkToken) => string;
+};
+type FromMarkdownExtension = {
+  exit?: Record<string, (this: FromMarkdownCompileContext, token: MicromarkToken) => void>;
+};
 type ProcessorData = {
   micromarkExtensions?: MicromarkExtension[];
+  fromMarkdownExtensions?: FromMarkdownExtension[];
 };
+
+/** 标记由隐式单 `$` 产生的行内公式节点，供 rehypeSafeKatex 在 KaTeX 失败时还原为原始纯文本。 */
+export const SINGLE_DOLLAR_MATH_CLASS = 'math-single-dollar';
 
 const DOLLAR_CODE = 36;
 const BACKSLASH_CODE = 92;
@@ -143,8 +162,9 @@ const latexParenMathConstruct: MicromarkConstruct = {
  * 1. 开 `$` 后紧跟空白（如 `$ 10`）不视为公式；
  * 2. 闭 `$` 前紧跟空白（如 `$10 到 $20`、`$HOME 和 $PATH`）不视为公式；
  * 3. 闭 `$` 后紧跟数字（如 `$10-$20`、`成本$10，售价$20`）不视为公式；
- * 4. 拒绝时直接回滚（nok），保证同行后续真实公式（如 `售价 $10，公式 $x+1$`）仍可正常解析；
- * 5. 双 `$$...$$` 规则保持原样不受影响。
+ * 4. 单 `$` 仅允许同行闭合，遇换行立即回滚（与显式 `\(...\)` 一致），防止未闭合 `$` 跨行吞并后续内容；
+ * 5. 拒绝时直接回滚（nok），保证同行或后续行的真实公式（如 `售价 $10，公式 $x+1$`）仍可正常解析；
+ * 6. 双 `$$...$$` 规则保持原样不受影响。
  */
 const wrapMathTextTokenizer = (
   tokenize: NonNullable<MicromarkConstruct['tokenize']>
@@ -154,7 +174,7 @@ const wrapMathTextTokenizer = (
     let inOpening = true;
     let lastCode: number | null = null;
     let codeBeforeClosingDollar: number | null = null;
-    let inDollarRun = false;
+    let closeDollarRunLength = 0;
     let exited = false;
 
     const wrappedOk: MicromarkState = (code) => {
@@ -189,15 +209,21 @@ const wrapMathTextTokenizer = (
           }
         } else if (openCount === 1) {
           if (code === DOLLAR_CODE) {
-            if (!inDollarRun) {
+            if (closeDollarRunLength === 0) {
               codeBeforeClosingDollar = lastCode;
-              inDollarRun = true;
             } else {
               lastCode = DOLLAR_CODE;
             }
+            closeDollarRunLength += 1;
           } else {
+            // 当 closeDollarRunLength === 1 时，当前 code 是闭合 `$` 后的 lookahead 字符（可能是行尾换行），
+            // 需放行给内部 sequenceClose 完成闭合；其余情况遇换行立即回滚，禁止单 `$` 跨行配对。
+            if (closeDollarRunLength !== 1 && isLineEndingCode(code)) {
+              exited = true;
+              return nok(code);
+            }
             lastCode = code;
-            inDollarRun = false;
+            closeDollarRunLength = 0;
           }
         }
 
@@ -256,6 +282,28 @@ export function remarkSafeSingleDollarMath(this: Processor) {
       [BACKSLASH_CODE]: {
         ...latexParenMathConstruct,
         ...(mathTextResolve ? { resolve: mathTextResolve } : {})
+      }
+    }
+  });
+
+  // 为单 `$` 产生的 inlineMath 附加来源类标记，供 rehypeSafeKatex 区分隐式单 `$` 与显式公式定界符。
+  if (!Array.isArray(data.fromMarkdownExtensions)) {
+    data.fromMarkdownExtensions = [];
+  }
+  data.fromMarkdownExtensions.push({
+    exit: {
+      mathTextSequence(token) {
+        if (this.sliceSerialize(token) !== '$') return;
+        for (let i = this.stack.length - 1; i >= 0; i -= 1) {
+          const node = this.stack[i];
+          if (node?.type === 'inlineMath') {
+            const className = node.data?.hProperties?.className;
+            if (Array.isArray(className) && !className.includes(SINGLE_DOLLAR_MATH_CLASS)) {
+              className.push(SINGLE_DOLLAR_MATH_CLASS);
+            }
+            break;
+          }
+        }
       }
     }
   });
