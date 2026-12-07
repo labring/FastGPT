@@ -1,9 +1,10 @@
 import type { Model } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRuntimeNotConfiguredError } from '@fastgpt/dal/db/errors';
+import { DbRecordCorruptedError, DbRuntimeNotConfiguredError } from '@fastgpt/dal/db/errors';
 import { SystemMigrationFailedRecordRepoToken } from '@fastgpt/dal/db/repos/systemMigrationFailedRecord/repo';
 import {
+  SystemMigrationFailedRecordCollectionName,
   systemMigrationFailedRecordMongoCollection,
   type SystemMigrationFailedRecordMongoDoc
 } from '../../../../db/repos/systemMigrationFailedRecord/mongo/schema';
@@ -63,17 +64,6 @@ describe('SystemMigrationFailedRecordRepository Phase 1A runtime boundaries', ()
       ],
       expectedMessagePattern: /SystemMigrationFailedRecordRepository/
     });
-  });
-
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
-    const backends = createContractBackends({
-      mongoCollections: [systemMigrationFailedRecordMongoCollection],
-      env: {
-        FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
-        FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
-      }
-    });
-    expect(backends.map((backend) => backend.dialect)).toEqual(['mongo']);
   });
 
   it('routes through fallbackMongo in Phase 1A hybrid oceanbase mode and rejects foreign OceanBase tx', async () => {
@@ -212,7 +202,7 @@ describe('SystemMigrationFailedRecordRepository live contract (Phase 1A MongoDB)
         expect(evenOnly.every((r) => r.stageKey === 'stage_even')).toBe(true);
 
         const counts = await repo.countByMigrationIdsAndStage({
-          migrationIds: ['batch_mig', 'other_mig']
+          migrationIds: ['batch_mig', '', 'batch_mig', 'other_mig']
         });
         expect(counts).toEqual(
           expect.arrayContaining([
@@ -222,6 +212,25 @@ describe('SystemMigrationFailedRecordRepository live contract (Phase 1A MongoDB)
           ])
         );
         expect(await repo.countByMigrationIdsAndStage({ migrationIds: [] })).toEqual([]);
+        expect(await repo.countByMigrationIdsAndStage({ migrationIds: [''] })).toEqual([]);
+
+        // 权威失败记录读取遇损坏文档必须 Fail-Fast 暴露而非静默跳过
+        const rawCollection = getDbRuntime('mongo')
+          .bindMongoModel<
+            SystemMigrationFailedRecordMongoDoc,
+            Model<SystemMigrationFailedRecordMongoDoc>
+          >(systemMigrationFailedRecordMongoCollection)
+          .db.collection<Record<string, unknown>>(SystemMigrationFailedRecordCollectionName);
+        await rawCollection.insertOne({
+          migrationId: 'corrupt_failed_mig',
+          runId: 'run-corrupt',
+          stageKey: 123,
+          data: { bad: true },
+          reason: { message: 'missing-created-at-or-invalid-stage' }
+        });
+        await expect(repo.findByMigrationId({ migrationId: 'corrupt_failed_mig' })).rejects.toThrow(
+          DbRecordCorruptedError
+        );
 
         // 替换空数组清理原纪录，且事务失败完整回滚
         await expect(

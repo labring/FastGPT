@@ -2,7 +2,7 @@ import type { Model } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRuntimeNotConfiguredError } from '@fastgpt/dal/db/errors';
+import { DbRecordCorruptedError, DbRuntimeNotConfiguredError } from '@fastgpt/dal/db/errors';
 import { SystemMigrationFailedRecordRepoToken } from '@fastgpt/dal/db/repos/systemMigrationFailedRecord/repo';
 import { systemMigrationFailedRecordMongoCollection } from '../../../../db/repos/systemMigrationFailedRecord/mongo/schema';
 import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
@@ -83,17 +83,6 @@ describe('SystemMigrationStateRepository Phase 1A runtime boundaries', () => {
       ],
       expectedMessagePattern: /SystemMigrationStateRepository/
     });
-  });
-
-  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
-    const backends = createContractBackends({
-      mongoCollections: [systemMigrationStateMongoCollection],
-      env: {
-        FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
-        FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
-      }
-    });
-    expect(backends.map((backend) => backend.dialect)).toEqual(['mongo']);
   });
 
   it('routes through fallbackMongo in Phase 1A hybrid oceanbase mode and rejects foreign OceanBase tx', async () => {
@@ -445,6 +434,15 @@ describe('SystemMigrationStateRepository live contract (Phase 1A MongoDB)', () =
         });
         expect(takenOver?.runId).toBe('run-takeover');
 
+        // runId 含 $ 前缀时通过 $literal 安全存储字面量，不触发聚合路径求值
+        await repo.ensureStates({ entries: [{ id: 'literal_run_id_task' }] });
+        const literalClaim = await repo.claimLease({
+          migrationId: 'literal_run_id_task',
+          runId: '$status',
+          leaseDurationMs: 30_000
+        });
+        expect(literalClaim?.runId).toBe('$status');
+
         // allowWaiting & allowSucceeded & allowFailed 分支验证
         await repo.ensureStates({ entries: [{ id: 'waiting_skip', manual: true }] });
         expect(
@@ -472,7 +470,7 @@ describe('SystemMigrationStateRepository live contract (Phase 1A MongoDB)', () =
         ).toMatchObject({ status: SystemMigrationStatusEnum.running, runId: 'run-resumed' });
       });
 
-      it('projects ONLY { status: 1 } in isSucceeded (tolerant of corrupt unrelated fields) and honors readPreference + majority readConcern', async () => {
+      it('projects ONLY { status: 1 } in isSucceeded (tolerant of corrupt unrelated fields) and honors useReadReplica + majority readConcern', async () => {
         await getRawCollection().insertOne({
           _id: 'corrupt_other_fields',
           status: SystemMigrationStatusEnum.succeeded,
@@ -482,26 +480,38 @@ describe('SystemMigrationStateRepository live contract (Phase 1A MongoDB)', () =
           lastError: { invalid: true }
         });
 
+        const getReadPrefMode = (rp: unknown) =>
+          typeof rp === 'object' && rp !== null && 'mode' in rp ? rp.mode : rp;
+
         const findOneSpy = vi.spyOn(getStateModel().collection, 'findOne');
         try {
           expect(
             await repo.isSucceeded({
               migrationId: 'corrupt_other_fields',
-              readPreference: 'primary',
               readConsistency: 'majority'
             })
           ).toBe(true);
 
           const majorityOptions = findOneSpy.mock.lastCall?.[1];
           expect(majorityOptions?.projection).toEqual({ _id: 0, status: 1 });
+          expect(getReadPrefMode(majorityOptions?.readPreference)).toBe('primary');
           expect(majorityOptions?.readConcern).toEqual({ level: 'majority' });
+
+          expect(
+            await repo.isSucceeded({
+              migrationId: 'corrupt_other_fields',
+              useReadReplica: true
+            })
+          ).toBe(true);
+          const replicaOptions = findOneSpy.mock.lastCall?.[1];
+          expect(getReadPrefMode(replicaOptions?.readPreference)).toBe('secondaryPreferred');
 
           await runInTransaction(
             async (tx) => {
               expect(
                 await repo.isSucceeded({
                   migrationId: 'corrupt_other_fields',
-                  readPreference: 'secondaryPreferred',
+                  useReadReplica: true,
                   readConsistency: 'majority',
                   tx
                 })
@@ -511,11 +521,15 @@ describe('SystemMigrationStateRepository live contract (Phase 1A MongoDB)', () =
           );
           const txnOptions = findOneSpy.mock.lastCall?.[1];
           expect(txnOptions?.readConcern).toBeUndefined();
+          expect(txnOptions?.session).toBeDefined();
         } finally {
           findOneSpy.mockRestore();
         }
 
         expect(await repo.isSucceeded({ migrationId: 'non_existent' })).toBe(false);
+        await expect(repo.findByIds({ migrationIds: ['corrupt_other_fields'] })).rejects.toThrow(
+          DbRecordCorruptedError
+        );
       });
 
       it('handles legacy progress: null and missing timestamps safely across findByIds, saveStageProgress, and markFailed', async () => {

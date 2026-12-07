@@ -11,7 +11,7 @@ import {
 } from '@fastgpt/global/migration/schema';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { PersistedDateSchema } from '../../parse';
-import type { DbSession } from '../../types';
+import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
 export const SystemMigrationStateErrorReadSchema = SystemMigrationFailureDetailSchema.extend({
   stageKey: optionalNullToUndefined(SystemMigrationStageKeySchema),
@@ -61,10 +61,8 @@ export type SystemMigrationStateEnsureEntry = {
 
 export type IsSystemMigrationSucceededInput = {
   migrationId: string;
-  readPreference?: 'primary' | 'secondaryPreferred';
   readConsistency?: 'default' | 'majority';
-  tx?: DbSession;
-};
+} & DbReadOptions;
 
 export type ClaimSystemMigrationLeaseInput = {
   migrationId: string;
@@ -75,52 +73,43 @@ export type ClaimSystemMigrationLeaseInput = {
   allowSucceeded?: boolean;
   /** 方言门控跳过纯旧 Mongo 任务时，允许将 waiting 状态的手动任务直接领取完成。 */
   allowWaiting?: boolean;
-  tx?: DbSession;
-};
+} & DbWriteOptions;
 
 export type RenewSystemMigrationLeaseInput = {
   migrationId: string;
   runId: string;
   leaseDurationMs: number;
   allowFailed?: boolean;
-  tx?: DbSession;
-};
+} & DbWriteOptions;
 
 export type ActiveSystemMigrationRunInput = {
   migrationId: string;
   runId: string;
-  tx?: DbSession;
-};
+} & DbWriteOptions;
 
 export type SaveSystemMigrationCheckpointInput = {
   migrationId: string;
   runId: string;
   checkpoint: Record<string, unknown>;
-  tx?: DbSession;
-};
+} & DbWriteOptions;
 
 export type TouchSystemMigrationRunInput = {
   migrationId: string;
   runId: string;
   now?: Date;
-  tx?: DbSession;
-};
+} & DbWriteOptions;
 
 export type SaveSystemMigrationStageProgressInput = {
   migrationId: string;
   runId: string;
   progress: SystemMigrationProgressInput;
-  updatedAt?: Date;
-  tx?: DbSession;
-};
+} & DbWriteOptions;
 
 export type MarkSystemMigrationSucceededInput = {
   migrationId: string;
   runId: string;
   result?: SystemMigrationResultData;
-  completedAt?: Date;
-  tx?: DbSession;
-};
+} & DbWriteOptions;
 
 export type MarkSystemMigrationFailedInput = {
   migrationId: string;
@@ -129,16 +118,16 @@ export type MarkSystemMigrationFailedInput = {
   lastError: SystemMigrationError;
   failedStageKeys?: readonly string[];
   now?: Date;
-  tx?: DbSession;
-};
+} & DbWriteOptions;
 
 /** 持久化状态机终态/运行态查询与 CAS/fencing 租约仓储契约。 */
 export type SystemMigrationStateRepository = {
   /** 幂等初始化静态注册表对应的状态文档，已存在文档不被覆盖。 */
-  ensureStates(params: {
-    entries: readonly SystemMigrationStateEnsureEntry[];
-    tx?: DbSession;
-  }): Promise<void>;
+  ensureStates(
+    params: {
+      entries: readonly SystemMigrationStateEnsureEntry[];
+    } & DbWriteOptions
+  ): Promise<void>;
 
   /** 从主库读取指定任务 ID 列表的状态，用于调度决策与依赖判断。 */
   findByIds(params: {
@@ -180,8 +169,8 @@ export type SystemMigrationStateRepository = {
   markFailed(params: MarkSystemMigrationFailedInput): Promise<boolean>;
 
   /** 管理员修复坏数据后将 failed 任务重置回 pending 并解除旧 lease。 */
-  resetFailed(params: { migrationId: string; tx?: DbSession }): Promise<boolean>;
+  resetFailed(params: { migrationId: string } & DbWriteOptions): Promise<boolean>;
 
   /** 原子接受 waiting 状态手动任务的首次执行入队请求。 */
-  enqueueManual(params: { migrationId: string; tx?: DbSession }): Promise<boolean>;
+  enqueueManual(params: { migrationId: string } & DbWriteOptions): Promise<boolean>;
 };

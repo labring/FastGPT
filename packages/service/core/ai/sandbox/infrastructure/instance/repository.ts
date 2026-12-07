@@ -708,8 +708,7 @@ export async function hasPendingLegacySandboxInstance(params: {
   if (!legacyDoc) return false;
 
   const migrationSucceeded = await injectRepo(SystemMigrationStateRepoToken).isSucceeded({
-    migrationId: sandboxMigrationId,
-    readPreference: 'primary'
+    migrationId: sandboxMigrationId
   });
   return !migrationSucceeded;
 }

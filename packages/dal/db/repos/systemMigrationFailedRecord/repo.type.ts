@@ -8,7 +8,7 @@ import {
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { PersistedDateSchema } from '../../parse';
-import type { DbSession } from '../../types';
+import type { DbSession, DbWriteOptions } from '../../types';
 
 /** 系统升级单条失败记录读取契约。 */
 export const SystemMigrationFailedRecordReadSchema = z.object({
@@ -49,14 +49,15 @@ export type SystemMigrationFailedRecordRepository = {
   }): Promise<SystemMigrationFailedRecordCountDTO[]>;
 
   /** 替换指定迁移任务的完整失败数据快照（500 条分片写入，常由调用方事务包裹）。 */
-  replaceByMigrationId(params: {
-    migrationId: string;
-    runId: string;
-    failedRecords: readonly SystemMigrationFailedRecord[];
-    createdAt?: Date;
-    tx?: DbSession;
-  }): Promise<void>;
+  replaceByMigrationId(
+    params: {
+      migrationId: string;
+      runId: string;
+      failedRecords: readonly SystemMigrationFailedRecord[];
+      createdAt?: Date;
+    } & DbWriteOptions
+  ): Promise<void>;
 
   /** 清空指定迁移任务的全部失败记录，返回删除条数。 */
-  deleteByMigrationId(params: { migrationId: string; tx?: DbSession }): Promise<number>;
+  deleteByMigrationId(params: { migrationId: string } & DbWriteOptions): Promise<number>;
 };

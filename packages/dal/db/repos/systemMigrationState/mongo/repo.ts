@@ -117,19 +117,20 @@ export class MongoSystemMigrationStateRepository
     const docs = await this.model
       .find({ _id: { $in: targetIds } }, SYSTEM_MIGRATION_STATE_PROJECTION, readOpts)
       .lean();
-    return this.parseList(docs);
+    // 调度与依赖检查属于控制面权威读取，遇到损坏状态文档必须 Fail-Fast 暴露而非静默跳过
+    return docs.map((doc) => this.parseRow(doc));
   }
 
   async isSucceeded({
     migrationId,
-    readPreference = 'primary',
     readConsistency = 'default',
-    tx
+    tx,
+    useReadReplica
   }: IsSystemMigrationSucceededInput): Promise<boolean> {
     const readOpts = this.readOpts({
       tx,
-      useReadReplica: readPreference === 'secondaryPreferred',
-      forcePrimary: readPreference === 'primary'
+      useReadReplica,
+      forcePrimary: useReadReplica !== true
     });
     const findOptions = {
       ...readOpts,
@@ -182,7 +183,7 @@ export class MongoSystemMigrationStateRepository
           {
             $set: {
               status: SystemMigrationStatusEnum.running,
-              runId,
+              runId: { $literal: runId },
               startedAt: { $ifNull: ['$startedAt', '$$NOW'] },
               lastStartedAt: '$$NOW',
               heartbeatAt: '$$NOW',
@@ -196,7 +197,7 @@ export class MongoSystemMigrationStateRepository
             }
           }
         ],
-        { ...txOpts, returnDocument: 'after' }
+        { ...txOpts, projection: SYSTEM_MIGRATION_STATE_PROJECTION, returnDocument: 'after' }
       )
       .lean();
 
@@ -287,10 +288,10 @@ export class MongoSystemMigrationStateRepository
     migrationId,
     runId,
     progress,
-    updatedAt = new Date(),
     tx
   }: SaveSystemMigrationStageProgressInput): Promise<boolean> {
     const txOpts = this.txOpts(tx);
+    const updatedAt = new Date();
     const activeFilter = buildActiveRunFilter({ migrationId, runId });
     const storedProgress = {
       ...progress,
@@ -350,10 +351,10 @@ export class MongoSystemMigrationStateRepository
     migrationId,
     runId,
     result: migrationResult,
-    completedAt = new Date(),
     tx
   }: MarkSystemMigrationSucceededInput): Promise<boolean> {
     const txOpts = this.txOpts(tx);
+    const completedAt = new Date();
     const hasResult = migrationResult !== undefined;
     const updateResult = await this.model.updateOne(
       buildActiveRunFilter({ migrationId, runId }),

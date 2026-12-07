@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
 import { MongoRepositoryBase } from '../../../mongo/base';
+import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -59,7 +60,8 @@ export class MongoSystemMigrationFailedRecordRepository
       )
       .sort({ _id: 1 })
       .lean();
-    return this.parseList(docs);
+    // 失败明细属于重试与导出权威数据，遇损坏文档 Fail-Fast 暴露而非静默丢行
+    return docs.map((doc) => this.parseRow(doc));
   }
 
   async countByMigrationIdsAndStage({
@@ -70,11 +72,12 @@ export class MongoSystemMigrationFailedRecordRepository
     tx?: DbSession;
   }): Promise<SystemMigrationFailedRecordCountDTO[]> {
     const readOpts = this.readOpts({ tx });
-    if (migrationIds.length === 0) return [];
+    const targetIds = dedupeNonEmptyStrings(migrationIds);
+    if (targetIds.length === 0) return [];
 
     const rows = await this.model.aggregate(
       [
-        { $match: { migrationId: { $in: [...migrationIds] } } },
+        { $match: { migrationId: { $in: targetIds } } },
         {
           $group: {
             _id: { migrationId: '$migrationId', stageKey: '$stageKey' },
