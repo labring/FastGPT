@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => {
     create: vi.fn(),
     get: vi.fn(),
     delete: vi.fn(),
+    listSessionIdsByUser: vi.fn(),
     listByUser: vi.fn(),
     replace: vi.fn()
   };
@@ -31,6 +32,7 @@ vi.mock('@fastgpt/dal/redis/session/account/sessionToken', () => ({
 let authUserSession: typeof import('@fastgpt/service/support/user/session').authUserSession;
 let createUserSession: typeof import('@fastgpt/service/support/user/session').createUserSession;
 let delUserAllSession: typeof import('@fastgpt/service/support/user/session').delUserAllSession;
+let getUserSessionCount: typeof import('@fastgpt/service/support/user/session').getUserSessionCount;
 let originalMaxLoginSession: number;
 
 beforeAll(async () => {
@@ -40,6 +42,7 @@ beforeAll(async () => {
   authUserSession = sessionModule.authUserSession;
   createUserSession = sessionModule.createUserSession;
   delUserAllSession = sessionModule.delUserAllSession;
+  getUserSessionCount = sessionModule.getUserSessionCount;
   originalMaxLoginSession = getTestInstanceConfig().security.maxLoginSession;
 });
 
@@ -47,6 +50,7 @@ describe('user session service', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.tokenCache.create.mockResolvedValue(true);
+    mocks.tokenCache.listSessionIdsByUser.mockResolvedValue([]);
     mocks.tokenCache.listByUser.mockResolvedValue([]);
     mocks.tokenCache.get.mockResolvedValue(undefined);
     mocks.tokenCache.delete.mockResolvedValue(undefined);
@@ -115,15 +119,20 @@ describe('user session service', () => {
     });
   });
 
-  it('deletes all sessions except explicitly whitelisted session IDs', async () => {
-    mocks.tokenCache.listByUser.mockResolvedValue([
-      { sessionId: 'user-1:keep', data: {} },
-      { sessionId: 'user-1:remove', data: {} }
+  it('deletes and counts user sessions by scanned IDs without deserializing session values', async () => {
+    mocks.tokenCache.listSessionIdsByUser.mockResolvedValue([
+      'user-1:keep',
+      'user-1:remove',
+      'user-1:corrupt'
     ]);
 
+    await expect(getUserSessionCount('user-1')).resolves.toBe(3);
     await delUserAllSession('user-1', ['user-1:keep', undefined]);
 
+    expect(mocks.tokenCache.listByUser).not.toHaveBeenCalled();
+    expect(mocks.tokenCache.get).not.toHaveBeenCalled();
     expect(mocks.tokenCache.delete).toHaveBeenCalledWith('user-1:remove');
+    expect(mocks.tokenCache.delete).toHaveBeenCalledWith('user-1:corrupt');
     expect(mocks.tokenCache.delete).not.toHaveBeenCalledWith('user-1:keep');
   });
 

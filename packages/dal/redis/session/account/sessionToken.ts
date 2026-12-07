@@ -189,17 +189,36 @@ export class SessionTokenCache {
     await this.redis.deleteMany([this.getKey(sessionId), this.getReplayKey(sessionId)]);
   }
 
-  /** 按稳定用户前缀枚举设备，辅助 Key 使用独立命名空间，不计入设备数量。 */
-  async listByUser(userId: string) {
+  /** 按稳定用户前缀仅扫描设备会话 ID（不读取或反序列化 value），避免单条脏数据阻断全设备撤销或计数。 */
+  async listSessionIdsByUser(userId: string): Promise<string[]> {
     if (!/^[\w-]+$/.test(userId)) throw new Error('Invalid session user ID');
-    const result: { sessionId: string; data: SessionTokenData }[] = [];
+    const keyPrefix = 'session-token:{';
+    const sessionIds = new Set<string>();
     for await (const keys of this.redis.iterateByPrefix({
-      prefix: asRedisLogicalKey(`session-token:{${userId}`)
+      prefix: asRedisLogicalKey(`${keyPrefix}${userId}`)
     })) {
       for (const key of keys) {
-        const sessionId = key.slice('session-token:{'.length, -1);
+        if (!key.startsWith(keyPrefix) || !key.endsWith('}')) continue;
+        const sessionId = key.slice(keyPrefix.length, -1);
+        if (/^[\w-]+:[\w-]+$/.test(sessionId)) {
+          sessionIds.add(sessionId);
+        }
+      }
+    }
+    return Array.from(sessionIds);
+  }
+
+  /** 按稳定用户前缀枚举可解析的设备会话；单条损坏记录隔离跳过，连接等基础设施错误继续上抛。 */
+  async listByUser(userId: string) {
+    const sessionIds = await this.listSessionIdsByUser(userId);
+    const result: { sessionId: string; data: SessionTokenData }[] = [];
+    for (const sessionId of sessionIds) {
+      try {
         const data = await this.get(sessionId);
         if (data) result.push({ sessionId, data });
+      } catch (error) {
+        if (error instanceof RedisInvalidResponseError) continue;
+        throw error;
       }
     }
     return result;

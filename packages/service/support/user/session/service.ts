@@ -34,7 +34,7 @@ export const refreshUserSession = async ({
   accessToken?: string;
 }) => {
   const identity = await userSessionTokenService.verifyRefresh(refreshToken);
-  return withUserLock({ userId: identity.userId, waitTimeoutMs: 8000 }, async ({ assertValid }) => {
+  return withUserLock(identity.userId, async ({ assertValid }) => {
     const data = await userSessionTokenService.verifyRefresh(refreshToken);
     const [user, member, team] = await Promise.all([
       MongoUser.findById(data.userId, 'username status').lean(),
@@ -81,7 +81,7 @@ export const logoutUserSessions = async ({
         : authCert({ req, authToken: true, allowAccountCancellation: true });
     const identity = await authenticate();
     const userId = identity.userId;
-    await withUserLock({ userId, waitTimeoutMs: 8000 }, async ({ assertValid }) => {
+    await withUserLock(userId, async ({ assertValid }) => {
       await authenticate();
       assertValid();
       await delUserAllSession(userId);

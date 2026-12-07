@@ -6,7 +6,13 @@ redis.call('PEXPIREAT', KEYS[1], ARGV[2])
 return 1
 `;
 
-export const GET_ACCOUNT_SESSION_DATA_SCRIPT = "return redis.call('HGET', KEYS[1], 'data')";
+/** 读取账号会话主记录；键不存在返回 nil，键类型异常返回 0 由上层按损坏数据处理。 */
+export const GET_ACCOUNT_SESSION_DATA_SCRIPT = `
+local t = redis.call('TYPE', KEYS[1]).ok
+if t == 'none' then return nil end
+if t ~= 'hash' then return 0 end
+return redis.call('HGET', KEYS[1], 'data')
+`;
 
 export const WAS_ACCOUNT_SESSION_CONSUMED_SCRIPT =
   "return redis.call('HGET', KEYS[1], 'used:' .. ARGV[1]) == ARGV[2] and 1 or 0";

@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { LeaseCache } from '@fastgpt/dal/redis/caches';
-import { withTeamLock } from '@fastgpt/service/support/user/lock';
+import { LeaseCache, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches';
+import { withTeamLock, withUserLock } from '@fastgpt/service/support/user/lock';
 
-describe('team lock', () => {
+describe('user and team locks', () => {
   let withLease: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
@@ -23,5 +23,47 @@ describe('team lock', () => {
       fn: expect.any(Function)
     });
     expect(callback).toHaveBeenCalledOnce();
+  });
+
+  it('waits by default when bare userId contends with a concurrent holder such as session refresh', async () => {
+    const contention = new RedisLeaseUnavailableError({
+      key: 'user:user-1',
+      label: 'user-operation'
+    });
+    withLease
+      .mockRejectedValueOnce(contention)
+      .mockImplementationOnce(async ({ fn }) => fn({} as any));
+
+    const callback = vi.fn().mockResolvedValue('switched');
+    await expect(withUserLock('user-1', callback)).resolves.toBe('switched');
+    expect(withLease).toHaveBeenCalledTimes(2);
+    expect(callback).toHaveBeenCalledOnce();
+  });
+
+  it('fails fast when waitTimeoutMs is 0 and never retries callback or non-lease errors', async () => {
+    const contention = new RedisLeaseUnavailableError({
+      key: 'user:user-1',
+      label: 'user-operation'
+    });
+    withLease.mockRejectedValueOnce(contention);
+    await expect(withUserLock({ userId: 'user-1', waitTimeoutMs: 0 }, vi.fn())).rejects.toBe(
+      contention
+    );
+    expect(withLease).toHaveBeenCalledTimes(1);
+
+    withLease.mockClear();
+    withLease.mockImplementationOnce(async ({ fn }) => fn({} as any));
+    await expect(
+      withUserLock('user-1', async () => {
+        throw contention;
+      })
+    ).rejects.toBe(contention);
+    expect(withLease).toHaveBeenCalledTimes(1);
+
+    withLease.mockClear();
+    const infraError = new Error('redis down');
+    withLease.mockRejectedValueOnce(infraError);
+    await expect(withUserLock('user-1', vi.fn())).rejects.toBe(infraError);
+    expect(withLease).toHaveBeenCalledTimes(1);
   });
 });

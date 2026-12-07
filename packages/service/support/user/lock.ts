@@ -5,18 +5,23 @@ import {
 } from '@fastgpt/dal/redis/caches/lease';
 
 const lockTtlMs = 10 * 60 * 1000;
+const defaultWaitTimeoutMs = 8000;
 const leaseCache = new LeaseCache();
 
 /**
- * 用户变更共用独占锁；刷新可指定有界等待，避免正常并发被当作服务故障。
- * 只重试进入临界区前的锁占用，业务回调和 Redis 故障均不重试。
+ * 用户变更共用独占锁；默认有界等待，避免切团队/改密/禁用等写操作与后台自动续约撞锁直接报 500。
+ * 显式传入 waitTimeoutMs（如 0）可覆写；只重试进入临界区前的锁占用，业务回调和 Redis 故障均不重试。
  */
 export const withUserLock = async <T>(
-  target: string | { userId: string; waitTimeoutMs: number },
+  target: string | { userId: string; waitTimeoutMs?: number },
   fn: (context: RedisLeaseContext) => Promise<T>
 ) => {
   const userId = typeof target === 'string' ? target : target.userId;
-  const deadline = Date.now() + (typeof target === 'string' ? 0 : target.waitTimeoutMs);
+  const waitTimeoutMs =
+    typeof target === 'string'
+      ? defaultWaitTimeoutMs
+      : (target.waitTimeoutMs ?? defaultWaitTimeoutMs);
+  const deadline = Date.now() + Math.max(0, waitTimeoutMs);
   while (true) {
     let entered = false;
     try {
@@ -30,9 +35,10 @@ export const withUserLock = async <T>(
         }
       });
     } catch (error) {
-      if (entered || !(error instanceof RedisLeaseUnavailableError) || Date.now() >= deadline)
+      const remainingMs = deadline - Date.now();
+      if (entered || !(error instanceof RedisLeaseUnavailableError) || remainingMs <= 0)
         throw error;
-      await new Promise((resolve) => setTimeout(resolve, Math.min(50, deadline - Date.now())));
+      await new Promise((resolve) => setTimeout(resolve, Math.min(50, remainingMs)));
     }
   }
 };

@@ -52,7 +52,11 @@ import {
 import { withUserLock } from '@fastgpt/service/support/user/lock';
 import { UserSessionTokenService } from '@fastgpt/service/support/user/session/tokenService';
 import { SessionTokenCache } from '@fastgpt/dal/redis/session/account/sessionToken';
-import { RedisCacheAdapter } from '@fastgpt/dal/redis/adapter';
+import {
+  asRedisLogicalKey,
+  RedisCacheAdapter,
+  redisCacheAdapter
+} from '@fastgpt/dal/redis/adapter';
 
 describe('Session HTTP pipeline with real Mongo and Redis', () => {
   const runId = randomUUID();
@@ -517,5 +521,38 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
       headers: { rootkey: serviceEnv.ROOT_KEY }
     });
     expect(rootResult.body.data.isRoot).toBe(true);
+  });
+
+  it('serializes bare withUserLock against concurrent refresh and revokes all devices despite a corrupt Redis record', async () => {
+    const keep = await createUserSession({ userId, teamId, tmbId, isRoot: false });
+    const victim = await createUserSession({ userId, teamId, tmbId, isRoot: false });
+    const corruptId = `${userId}:corrupt-device`;
+    await redisCacheAdapter.set({
+      key: asRedisLogicalKey(`session-token:{${corruptId}}`),
+      value: '{corrupt-json',
+      ttlMs: 60_000
+    });
+
+    // 真实并发：bare withUserLock（模拟切团队/改密/禁用）与后台 /refresh 竞争同一用户锁，应串行等待而非 500。
+    const [refreshRes, lockedOp] = await Promise.all([
+      request('/refresh', {
+        method: 'POST',
+        body: '{}',
+        headers: { cookie: cookie(keep) }
+      }),
+      withUserLock(userId, async () => {
+        await delUserAllSession(userId, [keep.session.sessionId]);
+        return 'revoked';
+      })
+    ]);
+    expect([200, 401]).toContain(refreshRes.response.status);
+    expect(lockedOp).toBe('revoked');
+
+    // 坏记录不得中断全设备下线：其他正常设备与坏记录均被清掉，白名单设备仍可用。
+    await expect(authUserSession(victim.token)).rejects.toThrow(SessionErrEnum.revoked);
+    expect(
+      await redisCacheAdapter.get(asRedisLogicalKey(`session-token:{${corruptId}}`))
+    ).toBeNull();
+    expect(await getUserSessionCount(userId)).toBe(1);
   });
 });

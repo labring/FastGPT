@@ -24,18 +24,17 @@ export const userSessionTokenService = new UserSessionTokenService({
 const listUserSessions = (userId: string) => sessionTokenCache.listByUser(String(userId));
 
 export const delUserAllSession = async (userId: string, whiteList?: (string | undefined)[]) => {
-  const sessions = await listUserSessions(userId);
+  // 全设备下线只需 sessionId，不反序列化 value，避免单条脏数据阻断改密/退出/禁用踢人。
+  const sessionIds = await sessionTokenCache.listSessionIdsByUser(String(userId));
   const whiteListSet = new Set(whiteList?.filter((item): item is string => Boolean(item)));
-  const sessionIds = sessions
-    .filter(({ sessionId }) => !whiteListSet.has(sessionId))
-    .map(({ sessionId }) => sessionId);
+  const targetSessionIds = sessionIds.filter((sessionId) => !whiteListSet.has(sessionId));
 
-  await Promise.all(sessionIds.map(delUserSession));
+  await Promise.all(targetSessionIds.map(delUserSession));
 };
 
 export const getUserSessionCount = async (userId: string) => {
-  const sessions = await listUserSessions(userId);
-  return sessions.length;
+  const sessionIds = await sessionTokenCache.listSessionIdsByUser(String(userId));
+  return sessionIds.length;
 };
 
 // 会根据创建时间，删除超出客户端登录限制的 session

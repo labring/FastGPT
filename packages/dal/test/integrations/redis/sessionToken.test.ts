@@ -1,7 +1,7 @@
 import Redis from 'ioredis';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { RedisCacheAdapter } from '@fastgpt/dal/redis/adapter';
+import { RedisCacheAdapter, RedisInvalidResponseError } from '@fastgpt/dal/redis/adapter';
 import { SessionTokenCache } from '@fastgpt/dal/redis/session/account/sessionToken';
 import type { SessionTokenData } from '@fastgpt/dal/redis/session/account/schema';
 
@@ -184,5 +184,37 @@ describeWithRedis('dual-token Session real Redis integration', () => {
       expect(result.status).toBe(reason);
       await expect(cache.get(sessionId)).resolves.toBeUndefined();
     }
+  });
+
+  it('lists all scanned session IDs and isolates corrupt records while keeping get() fail-closed', async () => {
+    const isolatedUser = `corrupt-test-${randomUUID()}`;
+    const validA = `${isolatedUser}:${randomBytes(12).toString('base64url')}`;
+    const validB = `${isolatedUser}:${randomBytes(12).toString('base64url')}`;
+    const corruptHash = `${isolatedUser}:${randomBytes(12).toString('base64url')}`;
+    const wrongType = `${isolatedUser}:${randomBytes(12).toString('base64url')}`;
+    ids.push(validA, validB, corruptHash, wrongType);
+
+    const now = Date.now();
+    await cache.create({ sessionId: validA, data: makeSessionData(now, { userId: isolatedUser }) });
+    await cache.create({
+      sessionId: validB,
+      data: makeSessionData(now + 1000, { userId: isolatedUser })
+    });
+    await client.hset(`fastgpt:session-token:{${corruptHash}}`, 'data', '{corrupt-json');
+    await client.pexpire(`fastgpt:session-token:{${corruptHash}}`, 60_000);
+    await client.set(`fastgpt:session-token:{${wrongType}}`, 'wrong-type', 'PX', 60_000);
+
+    // 单条认证读取对坏 JSON 与错类型键均严格 fail-closed。
+    await expect(cache.get(corruptHash)).rejects.toBeInstanceOf(RedisInvalidResponseError);
+    await expect(cache.get(wrongType)).rejects.toBeInstanceOf(RedisInvalidResponseError);
+    // 仅扫 ID 不反序列化，覆盖全部正常与损坏记录以保障全设备撤销。
+    const scannedIds = await cache.listSessionIdsByUser(isolatedUser);
+    expect(new Set(scannedIds)).toEqual(new Set([validA, validB, corruptHash, wrongType]));
+    // 枚举详情时隔离单条脏记录，不阻断其余正常设备读取。
+    const listed = await cache.listByUser(isolatedUser);
+    expect(new Set(listed.map((item) => item.sessionId))).toEqual(new Set([validA, validB]));
+
+    await Promise.all(scannedIds.map((id) => cache.delete(id)));
+    await expect(cache.listSessionIdsByUser(isolatedUser)).resolves.toEqual([]);
   });
 });
