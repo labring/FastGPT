@@ -242,22 +242,22 @@ export const queryExtension = async ({
 
     // Intercept the content of [] and retain []
     const jsonStr = answer.substring(start, end + 1);
-    /**
-     * 合法 JSON 原样解析，保留检索词中的转义引号、反斜杠和连续空格。
-     * 解析失败时（如模型把整段引号转义成 [\"a\"]），沿用旧的清理方式去掉转义符和连续空格后再解析。
-     */
-    const parseQueries = () => {
-      try {
-        return json5.parse(jsonStr);
-      } catch {
-        return json5.parse(jsonStr.replace(/(\\n|\\)/g, '').replace(/  /g, ''));
-      }
-    };
 
     try {
-      let queries = parseQueries() as string[];
+      // 优先原样解析，保留检索词中的转义引号、反斜杠和连续空格；
+      // 解析失败时（如模型把整段引号转义成 [\"a\"]），沿用旧的清理方式去掉转义符和连续空格后再解析。
+      const parsedQueries: unknown = (() => {
+        try {
+          return json5.parse(jsonStr);
+        } catch {
+          return json5.parse(jsonStr.replace(/(\\n|\\)/g, '').replace(/  /g, ''));
+        }
+      })();
+      const queries = Array.isArray(parsedQueries)
+        ? parsedQueries.map((item) => String(item).trim()).filter(Boolean)
+        : [];
 
-      if (!Array.isArray(queries) || queries.length === 0) {
+      if (queries.length === 0) {
         return {
           rawQuery: query,
           extensionQueries: [],
@@ -278,23 +278,6 @@ export const queryExtension = async ({
       const { lazyGreedyQuerySelection, embeddingModel: useEmbeddingModel } = useTextCosine({
         embeddingModel
       });
-      queries = queries.map((item) => String(item).trim()).filter(Boolean);
-      if (queries.length === 0) {
-        return {
-          rawQuery: query,
-          extensionQueries: [],
-          llmModel: llmModel.model,
-          embeddingModel: embeddingModel.model,
-          requestId,
-          seconds: getSeconds(),
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheCreationTokens,
-          usedUserOpenAIKey,
-          embeddingTokens: 0
-        };
-      }
 
       const { selectedData: selectedQueries, embeddingTokens } = await lazyGreedyQuerySelection({
         originalText: query,
