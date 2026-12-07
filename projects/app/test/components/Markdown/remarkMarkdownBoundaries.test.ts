@@ -217,14 +217,49 @@ describe('Markdown CJK emphasis and safe single-dollar / paren math boundaries',
       const explicitParenInvalid = String.raw`显式括号 \(&"\) 测试`;
       const explicitParenHtml = renderStatic(explicitParenInvalid);
       expect(explicitParenHtml).toBe(renderCached(explicitParenInvalid));
-      expect(explicitParenHtml).toContain('katex-error');
+      expect(explicitParenHtml).toContain('class="katex-error"');
+      expect(explicitParenHtml).toContain('color:#cc0000');
+      expect(explicitParenHtml).not.toContain('class="katex"');
       expect(decodeHtml(explicitParenHtml)).toBe('显式括号 &" 测试');
 
       const explicitDoubleDollarInvalid = '显式双美元 $$&"$$ 测试';
       const explicitDoubleDollarHtml = renderStatic(explicitDoubleDollarInvalid);
       expect(explicitDoubleDollarHtml).toBe(renderCached(explicitDoubleDollarInvalid));
-      expect(explicitDoubleDollarHtml).toContain('katex-error');
+      expect(explicitDoubleDollarHtml).toContain('class="katex-error"');
+      expect(explicitDoubleDollarHtml).toContain('color:#cc0000');
+      expect(explicitDoubleDollarHtml).not.toContain('class="katex"');
       expect(decodeHtml(explicitDoubleDollarHtml)).toBe('显式双美元 &" 测试');
+
+      // 未知命令触发 ParseError：显式公式必须走 .katex-error 并保留完整花括号源码，隐式单 `$` 回退纯文本
+      const explicitUnknownCases = [
+        {
+          source: String.raw`显式未知命令 \(\fracc{1}{2}\) 测试`,
+          expectedText: String.raw`显式未知命令 \fracc{1}{2} 测试`
+        },
+        {
+          source: String.raw`显式双美元 $$\fracc{1}{2}$$ 测试`,
+          expectedText: String.raw`显式双美元 \fracc{1}{2} 测试`
+        },
+        {
+          source: '```math\n\\fracc{1}{2}\n```',
+          expectedText: String.raw`\fracc{1}{2}`
+        }
+      ];
+      for (const { source, expectedText } of explicitUnknownCases) {
+        const html = renderStatic(source);
+        expect(html).toBe(renderCached(source));
+        expect(html).toContain('class="katex-error"');
+        expect(html).toContain('color:#cc0000');
+        expect(html).not.toContain('class="katex"');
+        expect(decodeHtml(html).trim()).toBe(expectedText);
+      }
+
+      const implicitUnknown = String.raw`隐式未知命令 $\fracc{1}{2}$ 测试`;
+      const implicitUnknownHtml = renderStatic(implicitUnknown);
+      expect(implicitUnknownHtml).toBe(renderCached(implicitUnknown));
+      expect(implicitUnknownHtml).not.toContain('katex-error');
+      expect(implicitUnknownHtml).not.toContain('class="katex"');
+      expect(decodeHtml(implicitUnknownHtml)).toBe(implicitUnknown);
 
       // 降级为纯文本时，含 HTML 标签的片段仍以文本节点安全转义，不触发 XSS 注入
       const xssLikeSingleDollar = '{"a":"$&<script>alert(1)</script>","b":"$"}';

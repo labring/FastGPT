@@ -3,49 +3,13 @@ import { VFile } from 'vfile';
 
 import { SINGLE_DOLLAR_MATH_CLASS } from './remarkSafeSingleDollarMath';
 
-type HastText = {
-  type: 'text';
-  value: string;
-};
+type KatexTransformer = ReturnType<typeof RehypeKatex>;
+type HastRoot = Parameters<KatexTransformer>[0];
+type HastRootContent = HastRoot['children'][number];
+type HastElement = Extract<HastRootContent, { type: 'element' }>;
+type HastElementContent = HastElement['children'][number];
 
-type HastElement = {
-  type: 'element';
-  tagName: string;
-  properties?: Record<string, unknown>;
-  children: HastNode[];
-};
-
-type HastNode =
-  | HastElement
-  | HastText
-  | {
-      type: string;
-      children?: HastNode[];
-      value?: string;
-      [key: string]: unknown;
-    };
-
-type HastRoot = {
-  type: 'root';
-  children: HastNode[];
-};
-
-const isElement = (node: HastNode): node is HastElement =>
-  node.type === 'element' && typeof (node as HastElement).tagName === 'string';
-
-const isText = (node: HastNode): node is HastText =>
-  node.type === 'text' && typeof (node as HastText).value === 'string';
-
-const getClassNames = (node: HastElement): string[] => {
-  const className = node.properties?.className;
-  if (Array.isArray(className)) {
-    return className.filter((item): item is string => typeof item === 'string');
-  }
-  if (typeof className === 'string') {
-    return className.split(/\s+/).filter(Boolean);
-  }
-  return [];
-};
+const DEFAULT_ERROR_COLOR = '#cc0000';
 
 /**
  * 受控 KaTeX 渲染插件：在复用 rehype-katex 的基础上区分隐式单 `$` 与显式公式定界符的失败降级策略。
@@ -54,61 +18,117 @@ const getClassNames = (node: HastElement): string[] => {
  * - 隐式单 `$`（带 `SINGLE_DOLLAR_MATH_CLASS`）触发 KaTeX 报错时，还原为原始纯文本 `$...$`
  *   并与相邻文本节点合并，避免普通文本/JSON 中的同行 `$` 偶发配对被渲染成大片红色错误；
  * - 显式公式（`\(...\)`、`$$...$$`、`\[...\]`、```` ```math ````）触发 KaTeX 报错时，
- *   保留 `.katex-error` 错误提示，但用原始未转义文本填充子节点，避免错误回退泄露 HTML 转义实体。
+ *   直接以原始未转义文本构造 `.katex-error` 节点，避免宽容重试丢失源码分组（如未知命令 `\fracc{1}{2}`）
+ *   或泄露 HTML 转义实体。
  */
 export function rehypeSafeKatex(options?: Readonly<RehypeKatexOptions> | null) {
   const runKatex = RehypeKatex(options);
+  const errorColor = options?.errorColor || DEFAULT_ERROR_COLOR;
+
+  const getClassNames = (node: HastElement): string[] => {
+    const className = node.properties?.className;
+    if (Array.isArray(className)) {
+      return className.filter((item): item is string => typeof item === 'string');
+    }
+    if (typeof className === 'string') {
+      return className.split(/\s+/).filter(Boolean);
+    }
+    return [];
+  };
+
+  const isMathClasses = (classes: string[]) =>
+    classes.includes('language-math') ||
+    classes.includes('math-display') ||
+    classes.includes('math-inline');
+
+  const isDisplayMathPre = (node: HastElement) =>
+    node.tagName === 'pre' &&
+    node.children.some(
+      (child) =>
+        child.type === 'element' &&
+        child.tagName === 'code' &&
+        getClassNames(child).includes('language-math')
+    );
+
+  const extractText = (node: HastRootContent): string => {
+    if (node.type === 'text') return node.value;
+    if (node.type === 'element') {
+      return node.children.map(extractText).join('');
+    }
+    return '';
+  };
+
+  const appendMergedNode = <Extra extends HastRootContent = never>(
+    list: Array<HastElementContent | Extra>,
+    node: HastElementContent | Extra
+  ) => {
+    const last = list[list.length - 1];
+    if (node.type === 'text' && last?.type === 'text') {
+      list[list.length - 1] = { type: 'text', value: `${last.value}${node.value}` };
+      return;
+    }
+    list.push(node);
+  };
 
   return (tree: HastRoot, file: VFile): undefined => {
-    const isMathClasses = (classes: string[]) =>
-      classes.includes('language-math') ||
-      classes.includes('math-display') ||
-      classes.includes('math-inline');
+    const renderMathElement = ({
+      child,
+      isPreMath,
+      classes
+    }: {
+      child: HastElement;
+      isPreMath: boolean;
+      classes: string[];
+    }): HastElementContent[] => {
+      const isSingleDollar =
+        !isPreMath &&
+        !classes.includes('math-display') &&
+        classes.includes(SINGLE_DOLLAR_MATH_CLASS);
+      const rawValue = extractText(child);
 
-    const isDisplayMathPre = (node: HastElement) =>
-      node.tagName === 'pre' &&
-      node.children.some(
-        (child) =>
-          isElement(child) &&
-          child.tagName === 'code' &&
-          getClassNames(child).includes('language-math')
-      );
+      // 隐式单 `$` 降级属于预期回退，用独立 VFile 隔离警告消息避免污染外层 file.messages。
+      const targetFile = isSingleDollar ? new VFile() : file;
+      const messageCountBefore = targetFile.messages.length;
+      const wrapper: HastRoot = { type: 'root', children: [child] };
+      runKatex(wrapper, targetFile);
 
-    const extractText = (node: HastNode): string => {
-      if (isText(node)) return node.value;
-      if (Array.isArray(node.children)) {
-        return node.children.map(extractText).join('');
+      const failed = targetFile.messages.length > messageCountBefore;
+      if (failed && isSingleDollar) {
+        return [{ type: 'text', value: `$${rawValue}$` }];
       }
-      return '';
+
+      if (failed) {
+        // KaTeX 宽容重试遇到未知命令（如 \fracc{1}{2}）会返回普通 .katex 节点并吞掉花括号，
+        // 显式公式失败时统一直接以原始文本构造 .katex-error 节点，保留错误样式与完整源码。
+        const errorMessage = targetFile.messages[messageCountBefore];
+        const title = String(errorMessage?.cause ?? errorMessage?.reason ?? '');
+        return [
+          {
+            type: 'element',
+            tagName: 'span',
+            properties: {
+              className: ['katex-error'],
+              style: `color:${errorColor}`,
+              ...(title ? { title } : {})
+            },
+            children: [{ type: 'text', value: rawValue }]
+          }
+        ];
+      }
+
+      return wrapper.children.filter((node) => node.type !== 'doctype');
     };
 
-    const findKatexErrorSpan = (nodes: HastNode[]): HastElement | undefined => {
-      for (const node of nodes) {
-        if (!isElement(node)) continue;
-        if (getClassNames(node).includes('katex-error')) return node;
-        const nested = findKatexErrorSpan(node.children);
-        if (nested) return nested;
-      }
-      return undefined;
-    };
-
-    const appendMergedNode = (list: HastNode[], node: HastNode) => {
-      const last = list[list.length - 1];
-      if (isText(node) && last && isText(last)) {
-        list[list.length - 1] = { type: 'text', value: `${last.value}${node.value}` };
-        return;
-      }
-      list.push(node);
-    };
-
-    const visit = (parent: HastRoot | HastElement) => {
-      if (!Array.isArray(parent.children) || parent.children.length === 0) return;
+    const transformChildren = <Extra extends HastRootContent = never>(
+      children: Array<HastElementContent | Extra>
+    ): Array<HastElementContent | Extra> | undefined => {
+      if (children.length === 0) return undefined;
 
       let replaced = false;
-      const nextChildren: HastNode[] = [];
+      const nextChildren: Array<HastElementContent | Extra> = [];
 
-      for (const child of parent.children) {
-        if (!isElement(child)) {
+      for (const child of children) {
+        if (child.type !== 'element') {
           appendMergedNode(nextChildren, child);
           continue;
         }
@@ -124,39 +144,22 @@ export function rehypeSafeKatex(options?: Readonly<RehypeKatexOptions> | null) {
         }
 
         replaced = true;
-        const isSingleDollar =
-          !isPreMath &&
-          !classes.includes('math-display') &&
-          classes.includes(SINGLE_DOLLAR_MATH_CLASS);
-        const rawValue = extractText(child);
-
-        // 隐式单 `$` 降级属于预期回退，用独立 VFile 隔离警告消息避免污染外层 file.messages。
-        const targetFile = isSingleDollar ? new VFile() : file;
-        const messageCountBefore = targetFile.messages.length;
-        const wrapper: HastRoot = { type: 'root', children: [child] };
-        runKatex(wrapper as Parameters<typeof runKatex>[0], targetFile);
-
-        const failed = targetFile.messages.length > messageCountBefore;
-        if (failed && isSingleDollar) {
-          appendMergedNode(nextChildren, { type: 'text', value: `$${rawValue}$` });
-          continue;
-        }
-
-        if (failed) {
-          const errorSpan = findKatexErrorSpan(wrapper.children);
-          if (errorSpan) {
-            errorSpan.children = [{ type: 'text', value: rawValue }];
-          }
-        }
-
-        for (const rendered of wrapper.children) {
+        for (const rendered of renderMathElement({ child, isPreMath, classes })) {
           appendMergedNode(nextChildren, rendered);
         }
       }
 
-      if (replaced) {
-        parent.children = nextChildren;
+      return replaced ? nextChildren : undefined;
+    };
+
+    const visit = (parent: HastRoot | HastElement) => {
+      if (parent.type === 'root') {
+        const nextChildren = transformChildren(parent.children);
+        if (nextChildren) parent.children = nextChildren;
+        return;
       }
+      const nextChildren = transformChildren(parent.children);
+      if (nextChildren) parent.children = nextChildren;
     };
 
     visit(tree);
