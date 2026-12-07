@@ -1,3 +1,7 @@
 [submodule "pro"]
 path = pro
 url = https://github.com/labring/fastgpt-pro.git
+[submodule "test-case"]
+	path = test-case
+	url = https://github.com/fastgpt-apps/fastgpt-test.git
+	branch = main
