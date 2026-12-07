@@ -34,7 +34,7 @@ const NodeLoopEnd = ({ data, selected }: CanvasNodeProps) => {
     <NodeCard
       selected={selected}
       {...data}
-      {...(parallelRunIntro && { intro: parallelRunIntro })}
+      {...(parallelRunIntro && { introOverride: parallelRunIntro })}
       w={'420px'}
       menuForbid={{
         copy: true,

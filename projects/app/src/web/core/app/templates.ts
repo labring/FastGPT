@@ -13,6 +13,8 @@ import {
   type FlowNodeOutputItemType
 } from '@fastgpt/global/core/workflow/type/io';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { PluginInputModule } from '@fastgpt/global/core/workflow/template/system/pluginInput';
+import { PluginOutputModule } from '@fastgpt/global/core/workflow/template/system/pluginOutput';
 
 // TODO: 需要做一个类型强制约束
 export const getEmptyAppsTemplate = (t: any) => {
@@ -273,6 +275,7 @@ export const getEmptyAppsTemplate = (t: any) => {
         {
           nodeId: 'pluginInput',
           name: t(i18nT('workflow:template.plugin_start')),
+          intro: t(PluginInputModule.intro),
           avatar: 'core/workflow/template/workflowStart',
           flowNodeType: FlowNodeTypeEnum.pluginInput,
           showStatus: false,
@@ -287,6 +290,7 @@ export const getEmptyAppsTemplate = (t: any) => {
         {
           nodeId: 'pluginOutput',
           name: t(i18nT('common:core.module.template.self_output')),
+          intro: t(PluginOutputModule.intro),
           avatar: '/imgs/workflow/output.png',
           flowNodeType: FlowNodeTypeEnum.pluginOutput,
           showStatus: false,
