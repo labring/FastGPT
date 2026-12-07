@@ -59,7 +59,7 @@ describe('buildPgVectorRecallQuery', () => {
     expect(query.text).not.toContain('unselected');
   });
 
-  it('merges multiple indexed datasets lazily via Merge Append and reranks top candidates by PK in FP32', () => {
+  it('keeps every indexed group at the upstream limit and sorts once across all groups in FP32 without pre-truncation', () => {
     const query = buildPgVectorRecallQuery({
       ...props,
       datasetIds: ['a', 'b'],
@@ -69,36 +69,30 @@ describe('buildPgVectorRecallQuery', () => {
       ]
     })!;
     expect(query.maxScanTuples).toBe(150000);
-    // 多库仅物化一次全局归并候选集（hnsw_candidates），内层各库子查询不物化且不投影 vector 列。
-    expect(query.text.match(/AS MATERIALIZED/g)).toHaveLength(1);
-    expect(query.text).toContain('hnsw_candidates AS MATERIALIZED');
-    expect(query.text).toContain('AS approx_score');
-    expect(query.text).toContain('JOIN modeldata m ON m.id = c.id');
+    // 每个已建索引的知识库都保留完整 limit 候选进入 FP32 比较，避免 FP16 同分截断丢弃更高 FP32 得分。
+    expect(query.text.match(/AS MATERIALIZED/g)).toHaveLength(2);
     expect(query.text).not.toContain('ANY(');
     expect(query.text).not.toContain('team_id');
-    // limit=100 -> rerankLimit = min(2*100, max(132, 150)) = 150
-    expect(query.values).toEqual(['[0.1,0.2]', 100, 150]);
-    expect(query.text).toContain('ORDER BY approx_score, id\n      LIMIT $3');
+    expect(query.values).toHaveLength(2);
     expect(query.text).toMatch(/ORDER BY score, id LIMIT \$2$/);
     expect(query.text.match(/ORDER BY score/g)).toHaveLength(1);
     expect(query.text.match(/LIMIT \$2/g)).toHaveLength(3);
   });
 
-  it('caps multi-dataset rerankLimit by total indexed candidates when limit is small and supports mixed exact datasets', () => {
+  it('prevents B-tree Skip Scan across multiple indexed datasets when collection permissions are applied', () => {
     const query = buildPgVectorRecallQuery({
       ...props,
-      limit: 3,
-      datasetIds: ['a', 'b', 'small'],
+      datasetIds: ['a', 'b'],
       datasetVectorData: [
         { datasetId: 'a', rows: 40000, pgIndex: 'ready' },
-        { datasetId: 'b', rows: 50000, pgIndex: 'ready' },
-        { datasetId: 'small', rows: 1000, pgIndex: 'none' }
-      ]
+        { datasetId: 'b', rows: 50000, pgIndex: 'ready' }
+      ],
+      filterCollectionIdList: ['col-1', 'col-2']
     })!;
-    // indexed.length * limit = 6 < 35 -> rerankLimit 封顶为 6，exact 组继续走参数化 IN。
-    expect(query.values).toEqual(['[0.1,0.2]', 3, 6, 'small']);
-    expect(query.text).toContain('LIMIT $3');
-    expect(query.text).toContain('dataset_id IN ($4::varchar)');
+    expect(query.text.match(/\(collection_id \|\| ''\) = ANY\(\$3::varchar\[\]\)/g)).toHaveLength(
+      2
+    );
+    expect(query.values).toEqual(['[0.1,0.2]', 100, ['col-1', 'col-2']]);
   });
 
   it('caps the scan budget at the PostgreSQL integer parameter limit', () => {

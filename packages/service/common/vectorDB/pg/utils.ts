@@ -3,8 +3,6 @@ import { DATASET_VECTOR_INDEX_DROP_ROWS } from '@fastgpt/global/core/dataset/vec
 import type { EmbeddingRecallCtrlPropsType } from '../type';
 import { DatasetVectorTableName } from '../constants';
 
-// 多库 HNSW 懒加载归并后进入 FP32 主键精排的最小过采样余量，避免 FP16 边界并列影响 Top-K 精度。
-const MULTI_HNSW_RERANK_EXTRA = 32;
 const PG_INT32_MAX = 2_147_483_647;
 
 /**
@@ -12,7 +10,7 @@ const PG_INT32_MAX = 2_147_483_647;
  * 五千到一万行保留已有索引路由，低于五千或正在移除的库立即回到精确路径，不等待维护任务。
  * datasetId 来自当前团队的路由快照且全局唯一；HNSW 组只按该常量和防 B-tree 索引化的 collection 约束检索，
  * 避免 PG18 B-tree Skip Scan 误选 team_dataset_collection_index 导致弃用局部 HNSW 索引。
- * 多 HNSW 库使用无物化子查询 + Merge Append 懒加载归并，仅对全局 Top 候选回表主键做 FP32 精排，大幅减少 TOAST 读盘。
+ * 精确组保留团队过滤，局部谓词常量使用驱动转义。
  */
 export const buildPgVectorRecallQuery = ({
   teamId,
@@ -62,47 +60,21 @@ export const buildPgVectorRecallQuery = ({
   );
 
   // 2. 参数先声明为 vector，避免 PG 从首次 halfvec 转换推断类型，提前量化重排使用的查询向量。
-  // 单 HNSW 库仅取 limit 行直接物化并做 FP32 重排；多 HNSW 库通过 Merge Append 懒加载归并后再按主键回表做 FP32 精排。
-  const ctes: string[] = [];
-  const groups: string[] = [];
-  const halfvecExpr = `vector::halfvec(${vector.length}) <#> $1::vector::halfvec(${vector.length})`;
-
-  if (indexed.length === 1) {
-    const id = indexed[0];
-    ctes.push(`candidates_0 AS MATERIALIZED (
+  // 各库候选集分别物化后再统一转为 FP32 计算距离，确保 FP16 同分候选全部参与精确 FP32 比较后再全局截断。
+  const candidates = indexed.map(
+    (id, i) => `candidates_${i} AS MATERIALIZED (
       SELECT id, collection_id, vector
       FROM ${DatasetVectorTableName}
       WHERE ${[`dataset_id = ${pg.escapeLiteral(id)}`, ...hnswCollectionClauses].join(' AND ')}
-      ORDER BY ${halfvecExpr}
+      ORDER BY vector::halfvec(${vector.length}) <#> $1::vector::halfvec(${vector.length})
       LIMIT $2
-    )`);
-    groups.push(`(SELECT id, collection_id, vector::vector <#> $1::vector AS score
-      FROM candidates_0)`);
-  } else if (indexed.length > 1) {
-    const rerankLimit = Math.min(
-      PG_INT32_MAX,
-      indexed.length * limit,
-      Math.max(limit + MULTI_HNSW_RERANK_EXTRA, Math.ceil(limit * 1.5))
-    );
-    values.push(rerankLimit);
-    const rerankLimitParam = `$${values.length}`;
-    const branches = indexed.map(
-      (id) => `(SELECT id, collection_id, ${halfvecExpr} AS approx_score
-        FROM ${DatasetVectorTableName}
-        WHERE ${[`dataset_id = ${pg.escapeLiteral(id)}`, ...hnswCollectionClauses].join(' AND ')}
-        ORDER BY ${halfvecExpr}
-        LIMIT $2)`
-    );
-    ctes.push(`hnsw_candidates AS MATERIALIZED (
-      SELECT id, collection_id
-      FROM (${branches.join('\nUNION ALL\n')}) AS hnsw_union
-      ORDER BY approx_score, id
-      LIMIT ${rerankLimitParam}
-    )`);
-    groups.push(`(SELECT c.id, c.collection_id, m.vector::vector <#> $1::vector AS score
-      FROM hnsw_candidates c
-      JOIN ${DatasetVectorTableName} m ON m.id = c.id)`);
-  }
+    )`
+  );
+  // 候选集每组已经限制数量，FP32 距离只需在末尾统一排序，不再逐组排序和截断。
+  const groups = indexed.map(
+    (_, i) => `(SELECT id, collection_id, vector::vector <#> $1::vector AS score
+      FROM candidates_${i})`
+  );
 
   if (exact.length > 0) {
     const datasetParams = exact.map((id) => {
@@ -117,7 +89,7 @@ export const buildPgVectorRecallQuery = ({
   }
 
   return {
-    text: `${ctes.length > 0 ? `WITH ${ctes.join(',\n')}` : ''}
+    text: `${candidates.length > 0 ? `WITH ${candidates.join(',\n')}` : ''}
       SELECT id, collection_id, score FROM (${groups.join('\nUNION ALL\n')}) AS grouped_results
       ORDER BY score, id LIMIT $2`,
     values,
