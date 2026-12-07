@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { parsePkg, type ToolDetailType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import {
+  MarketplacePendingCleanupRevisionZodSchema,
   MarketplaceToolIndexZodSchema,
   MarketplaceToolManifestZodSchema,
   MongoMarketplaceTool,
+  type MarketplacePendingCleanupRevisionType,
   type MarketplaceToolIndexSchemaType,
   type MarketplaceToolManifestSchemaType
 } from '../mongo/models/tool';
@@ -200,10 +202,22 @@ export class PluginRepo {
     type?: 'tool' | 'moderation';
     etag?: string;
   }) {
+    let promotedPendingCleanup = false;
     const deletedResult = await withMarketplaceVersionLock(
       { pluginId, version },
       async ({ assertLeaseHeld }) => {
         await assertLeaseHeld();
+
+        // 删除权威索引前先把单文档内原子暂存的被覆盖旧 revision 提升到独立回收队列，
+        // 避免删除索引后尚未入队即崩溃导致历史被覆盖对象失去持久化回收凭据。
+        const promotedCount = await this.flushPendingSupersededRevisions({
+          pluginId,
+          version,
+          throwOnFailure: true
+        });
+        if (promotedCount > 0) {
+          promotedPendingCleanup = true;
+        }
 
         const baseFilter = {
           type,
@@ -228,6 +242,21 @@ export class PluginRepo {
             }
           }
           throw new Error(`Marketplace tool not found: ${pluginId}@${version}`);
+        }
+
+        // 防御性兜底：若已删除文档仍携带未清空的暂存记录，尽力补写入独立回收队列。
+        const remainingPending =
+          typeof deleted === 'object' &&
+          deleted !== null &&
+          'pendingCleanupRevisions' in deleted &&
+          Array.isArray(deleted.pendingCleanupRevisions)
+            ? deleted.pendingCleanupRevisions
+            : [];
+        if (remainingPending.length > 0) {
+          const fallbackPromoted = await this.promotePendingCleanupEntries(remainingPending);
+          if (fallbackPromoted.length > 0) {
+            promotedPendingCleanup = true;
+          }
         }
 
         // 索引已原子删除，且新发布均落在独立 publishId 键空间内，清理已删除记录对应对象不会误伤并发新发布。
@@ -271,6 +300,9 @@ export class PluginRepo {
     // 顺带回收该版本已过缓存宽限期（deleteAfter <= $$NOW）的历史被覆盖对象，
     // 确保原写入副本退出后接替副本删除当前版本时一并清理到期旧对象且不突破宽限窗口。
     await this.safeCleanupDueSupersededRevisions({ pluginId, version });
+    if (promotedPendingCleanup && this.supersededCleanupDelayMs > 0) {
+      this.scheduleSupersededCleanupWakeup({ pluginId, version });
+    }
 
     return deletedResult;
   }
@@ -322,7 +354,6 @@ export class PluginRepo {
     }
 
     let shouldScheduleCleanupWakeup = false;
-    let fallbackSuperseded: MarketplaceToolIndexSchemaType | null = null;
 
     const publishedRecord = await withMarketplaceVersionLock(
       { pluginId: record.pluginId, version: record.version },
@@ -375,32 +406,80 @@ export class PluginRepo {
               pluginId: record.pluginId,
               version: record.version
             },
-            {
-              $set: {
-                type: record.type,
-                pluginId: record.pluginId,
-                version: record.version,
-                etag: record.etag,
-                source: record.source,
-                filename: record.filename,
-                publishId: record.publishId,
-                updateTime: record.updateTime
+            [
+              {
+                $set: {
+                  // 在切换活跃字段的同一单文档原子写内暂存服务端当前旧 revision 与最早回收时间（$$NOW + delay），
+                  // 即使服务端已提交但客户端断连/超时丢失应答，旧 revision 也不会失去持久化回收凭据。
+                  pendingCleanupRevisions: {
+                    $cond: [
+                      { $eq: [{ $type: '$etag' }, 'string'] },
+                      {
+                        $concatArrays: [
+                          {
+                            $cond: [
+                              { $isArray: '$pendingCleanupRevisions' },
+                              '$pendingCleanupRevisions',
+                              []
+                            ]
+                          },
+                          [
+                            {
+                              pluginId: '$pluginId',
+                              version: '$version',
+                              etag: '$etag',
+                              source: '$source',
+                              filename: '$filename',
+                              publishId: '$publishId',
+                              deleteAfter: { $add: ['$$NOW', this.supersededCleanupDelayMs] }
+                            }
+                          ]
+                        ]
+                      },
+                      {
+                        $cond: [
+                          {
+                            $and: [
+                              { $isArray: '$pendingCleanupRevisions' },
+                              { $gt: [{ $size: '$pendingCleanupRevisions' }, 0] }
+                            ]
+                          },
+                          '$pendingCleanupRevisions',
+                          '$$REMOVE'
+                        ]
+                      }
+                    ]
+                  },
+                  createTime: { $ifNull: ['$createTime', recordToPublish.createTime] }
+                }
               },
-              $setOnInsert: {
-                createTime: recordToPublish.createTime
+              {
+                $set: {
+                  type: { $literal: record.type },
+                  pluginId: { $literal: record.pluginId },
+                  version: { $literal: record.version },
+                  etag: { $literal: record.etag },
+                  source: { $literal: record.source },
+                  filename: { $literal: record.filename },
+                  publishId: { $literal: record.publishId },
+                  updateTime: record.updateTime
+                }
               },
-              $unset: {
-                tool: '',
-                downloadObjectKey: '',
-                downloadUrl: '',
-                readmeUrl: '',
-                readmeUrls: '',
-                size: ''
+              {
+                $unset: [
+                  'tool',
+                  'downloadObjectKey',
+                  'downloadUrl',
+                  'readmeUrl',
+                  'readmeUrls',
+                  'size'
+                ]
               }
-            },
+            ],
             {
               strict: false,
-              upsert: true
+              upsert: true,
+              setDefaultsOnInsert: false
             }
           );
           committed = true;
@@ -411,14 +490,13 @@ export class PluginRepo {
           });
 
           if (existing) {
-            // 在版本锁内且返回前把被覆盖旧 revision 与最早回收时间（$$NOW + delay）持久化到 MongoDB，
-            // 即使写入副本随后退出或重启，接替副本也能在宽限期满后复核索引并完成回收。
-            const enqueued = await this.enqueueSupersededRevisionCleanup(existing);
-            if (enqueued) {
-              shouldScheduleCleanupWakeup = true;
-            } else {
-              fallbackSuperseded = existing;
-            }
+            // 将单文档原子暂存的旧 revision 尽快提升到独立回收队列并清空暂存字段；
+            // 若此处瞬时失败，记录已持久化在 marketplace_tools.pendingCleanupRevisions，后续扫表或写删会自动续推。
+            await this.safeFlushPendingSupersededRevisions({
+              pluginId: record.pluginId,
+              version: record.version
+            });
+            shouldScheduleCleanupWakeup = true;
           }
 
           return recordToPublish;
@@ -451,23 +529,15 @@ export class PluginRepo {
       }
     );
 
-    if (fallbackSuperseded) {
-      if (this.supersededCleanupDelayMs <= 0) {
-        await this.cleanupSupersededRevision(fallbackSuperseded);
-      } else {
-        this.scheduleFallbackSupersededCleanup(fallbackSuperseded);
-      }
-    } else {
-      await this.safeCleanupDueSupersededRevisions({
+    await this.safeCleanupDueSupersededRevisions({
+      pluginId: record.pluginId,
+      version: record.version
+    });
+    if (shouldScheduleCleanupWakeup && this.supersededCleanupDelayMs > 0) {
+      this.scheduleSupersededCleanupWakeup({
         pluginId: record.pluginId,
         version: record.version
       });
-      if (shouldScheduleCleanupWakeup && this.supersededCleanupDelayMs > 0) {
-        this.scheduleSupersededCleanupWakeup({
-          pluginId: record.pluginId,
-          version: record.version
-        });
-      }
     }
 
     return publishedRecord;
@@ -590,13 +660,20 @@ export class PluginRepo {
   }
 
   /**
-   * 持久化记录被覆盖的旧 revision 与服务端基准最早回收时间（$$NOW + supersededCleanupDelayMs）。
-   * 若写入持久化队列异常则记录错误并返回 false，由调用方降级为本地尽力清理，不影响已提交发布。
+   * 持久化记录被覆盖的旧 revision 与服务端基准最早回收时间（保留已有更晚的 deleteAfter，不缩短缓存宽限期）。
    */
   private async enqueueSupersededRevisionCleanup(
-    existing: MarketplaceToolIndexSchemaType
+    candidate: Pick<
+      MarketplaceToolIndexSchemaType,
+      'pluginId' | 'version' | 'etag' | 'source' | 'filename' | 'publishId'
+    > & {
+      deleteAfter?: Date;
+    }
   ): Promise<boolean> {
-    const cleanupKey = getMarketplaceRevisionCleanupKey(existing);
+    const cleanupKey = getMarketplaceRevisionCleanupKey(candidate);
+    const targetDeleteAfter = candidate.deleteAfter ?? {
+      $add: ['$$NOW', this.supersededCleanupDelayMs]
+    };
 
     try {
       await MongoMarketplaceRevisionCleanup.updateOne(
@@ -604,17 +681,21 @@ export class PluginRepo {
         [
           {
             $set: {
-              pluginId: { $literal: existing.pluginId },
-              version: { $literal: existing.version },
-              etag: { $literal: existing.etag },
-              source: existing.source !== undefined ? { $literal: existing.source } : '$$REMOVE',
+              pluginId: { $literal: candidate.pluginId },
+              version: { $literal: candidate.version },
+              etag: { $literal: candidate.etag },
+              source: candidate.source !== undefined ? { $literal: candidate.source } : '$$REMOVE',
               filename:
-                existing.filename !== undefined ? { $literal: existing.filename } : '$$REMOVE',
+                candidate.filename !== undefined ? { $literal: candidate.filename } : '$$REMOVE',
               publishId:
-                existing.publishId !== undefined ? { $literal: existing.publishId } : '$$REMOVE',
-              deleteAfter: { $add: ['$$NOW', this.supersededCleanupDelayMs] },
-              claimedUntil: '$$REMOVE',
-              claimToken: '$$REMOVE',
+                candidate.publishId !== undefined ? { $literal: candidate.publishId } : '$$REMOVE',
+              deleteAfter: {
+                $cond: [
+                  { $eq: [{ $type: '$deleteAfter' }, 'date'] },
+                  { $max: ['$deleteAfter', targetDeleteAfter] },
+                  targetDeleteAfter
+                ]
+              },
               createTime: { $ifNull: ['$createTime', '$$NOW'] }
             }
           }
@@ -627,33 +708,170 @@ export class PluginRepo {
       return true;
     } catch (error) {
       logger.error('Persist superseded marketplace revision cleanup record failed', {
-        pluginId: existing.pluginId,
-        version: existing.version,
-        publishId: existing.publishId,
+        pluginId: candidate.pluginId,
+        version: candidate.version,
+        publishId: candidate.publishId,
         error
       });
       return false;
     }
   }
 
+  private async promotePendingCleanupEntries(
+    rawEntries: unknown[],
+    { throwOnFailure = false }: { throwOnFailure?: boolean } = {}
+  ): Promise<MarketplacePendingCleanupRevisionType[]> {
+    const promoted: MarketplacePendingCleanupRevisionType[] = [];
+
+    for (const rawEntry of rawEntries) {
+      const parsed = MarketplacePendingCleanupRevisionZodSchema.safeParse(rawEntry);
+      if (!parsed.success) {
+        logger.warning('Invalid pending superseded marketplace revision skipped', {
+          error: parsed.error
+        });
+        continue;
+      }
+
+      const enqueued = await this.enqueueSupersededRevisionCleanup(parsed.data);
+      if (!enqueued) {
+        if (throwOnFailure) {
+          throw new Error(
+            `Persist pending superseded marketplace revision cleanup failed: ${parsed.data.pluginId}@${parsed.data.version}`
+          );
+        }
+        continue;
+      }
+
+      promoted.push(parsed.data);
+    }
+
+    return promoted;
+  }
+
+  /**
+   * 将原子暂存在 `marketplace_tools.pendingCleanupRevisions` 的旧 revision 提升到独立回收集合
+   * `marketplace_revision_cleanups`，并按精确匹配安全裁剪已提升条目（为空时移除字段）。
+   */
+  async flushPendingSupersededRevisions(
+    filter: {
+      pluginId?: string;
+      version?: string;
+      limit?: number;
+      throwOnFailure?: boolean;
+    } = {}
+  ): Promise<number> {
+    const limit = Math.max(1, filter.limit ?? DEFAULT_SUPERSEDED_CLEANUP_BATCH_LIMIT);
+    const docs = await MongoMarketplaceTool.find(
+      {
+        ...(filter.pluginId ? { pluginId: filter.pluginId } : {}),
+        ...(filter.version ? { version: filter.version } : {}),
+        'pendingCleanupRevisions.deleteAfter': { $gte: new Date(0) }
+      },
+      {
+        pluginId: 1,
+        version: 1,
+        pendingCleanupRevisions: 1
+      }
+    )
+      .limit(limit)
+      .lean();
+
+    let promotedCount = 0;
+
+    for (const doc of docs) {
+      const rawEntries = Array.isArray(doc.pendingCleanupRevisions)
+        ? doc.pendingCleanupRevisions
+        : [];
+      if (rawEntries.length === 0) continue;
+
+      const promotedEntries = await this.promotePendingCleanupEntries(rawEntries, {
+        throwOnFailure: filter.throwOnFailure
+      });
+      if (promotedEntries.length === 0) continue;
+
+      promotedCount += promotedEntries.length;
+
+      const promotedMatchers = promotedEntries.map((entry) => ({
+        $and: [
+          { $eq: ['$$item.pluginId', { $literal: entry.pluginId }] },
+          { $eq: ['$$item.version', { $literal: entry.version }] },
+          { $eq: ['$$item.etag', { $literal: entry.etag }] },
+          { $eq: [{ $ifNull: ['$$item.source', ''] }, { $literal: entry.source ?? '' }] },
+          { $eq: [{ $ifNull: ['$$item.filename', ''] }, { $literal: entry.filename ?? '' }] },
+          { $eq: [{ $ifNull: ['$$item.publishId', ''] }, { $literal: entry.publishId ?? '' }] },
+          { $eq: ['$$item.deleteAfter', entry.deleteAfter] }
+        ]
+      }));
+
+      try {
+        await MongoMarketplaceTool.updateOne(
+          {
+            pluginId: doc.pluginId,
+            version: doc.version,
+            'pendingCleanupRevisions.deleteAfter': { $gte: new Date(0) }
+          },
+          [
+            {
+              $set: {
+                pendingCleanupRevisions: {
+                  $let: {
+                    vars: {
+                      remaining: {
+                        $filter: {
+                          input: {
+                            $cond: [
+                              { $isArray: '$pendingCleanupRevisions' },
+                              '$pendingCleanupRevisions',
+                              []
+                            ]
+                          },
+                          as: 'item',
+                          cond: {
+                            $not: [{ $or: promotedMatchers }]
+                          }
+                        }
+                      }
+                    },
+                    in: {
+                      $cond: [{ $gt: [{ $size: '$$remaining' }, 0] }, '$$remaining', '$$REMOVE']
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        );
+      } catch (error) {
+        logger.warning('Prune promoted pending superseded marketplace revisions failed', {
+          pluginId: doc.pluginId,
+          version: doc.version,
+          promotedCount: promotedEntries.length,
+          error
+        });
+      }
+    }
+
+    return promotedCount;
+  }
+
+  private async safeFlushPendingSupersededRevisions(filter: {
+    pluginId?: string;
+    version?: string;
+    limit?: number;
+  }) {
+    try {
+      await this.flushPendingSupersededRevisions(filter);
+    } catch (error) {
+      logger.warning('Flush pending superseded marketplace revisions failed', {
+        ...filter,
+        error
+      });
+    }
+  }
+
   private scheduleSupersededCleanupWakeup(filter: { pluginId: string; version: string }) {
     const timer = setTimeout(() => {
       void this.safeCleanupDueSupersededRevisions(filter);
-    }, this.supersededCleanupDelayMs);
-
-    timer.unref?.();
-  }
-
-  private scheduleFallbackSupersededCleanup(existing: MarketplaceToolIndexSchemaType) {
-    const timer = setTimeout(() => {
-      void this.cleanupSupersededRevision(existing).catch((error) => {
-        logger.warning('Fallback deferred cleanup of superseded marketplace revision failed', {
-          pluginId: existing.pluginId,
-          version: existing.version,
-          publishId: existing.publishId,
-          error
-        });
-      });
     }, this.supersededCleanupDelayMs);
 
     timer.unref?.();
@@ -676,12 +894,18 @@ export class PluginRepo {
 
   /**
    * 跨进程原子认领并回收已过缓存宽限期（deleteAfter <= $$NOW）的旧版本 S3 对象。
-   * 回收前复核权威索引；若索引查询或任一 S3 删除失败，保留任务文档待认领租约过期后自动重试。
+   * 回收前先将单文档暂存的旧 revision 提升入队，再复核权威索引；若索引查询或任一 S3 删除失败，保留任务文档待认领租约过期后自动重试。
    */
   async cleanupDueSupersededRevisions(
     filter: { pluginId?: string; version?: string; limit?: number } = {}
   ): Promise<number> {
     const limit = Math.max(1, filter.limit ?? DEFAULT_SUPERSEDED_CLEANUP_BATCH_LIMIT);
+    await this.safeFlushPendingSupersededRevisions({
+      pluginId: filter.pluginId,
+      version: filter.version,
+      limit
+    });
+
     let attempts = 0;
     let completedCount = 0;
 

@@ -60,6 +60,9 @@ const s3Mocks = vi.hoisted(() => ({
 
 vi.mock('@/service/mongo/models/tool', () => ({
   MongoMarketplaceTool: modelMocks,
+  MarketplacePendingCleanupRevisionZodSchema: {
+    safeParse: (value: unknown) => ({ success: true, data: value })
+  },
   MarketplaceToolIndexZodSchema: { parse: (value: unknown) => value },
   MarketplaceToolManifestZodSchema: { parse: (value: unknown) => value }
 }));
