@@ -13,6 +13,12 @@ const lockModelMocks = vi.hoisted(() => ({
   deleteOne: vi.fn()
 }));
 
+const cleanupModelMocks = vi.hoisted(() => ({
+  updateOne: vi.fn(),
+  findOneAndUpdate: vi.fn(),
+  deleteOne: vi.fn()
+}));
+
 const s3Mocks = vi.hoisted(() => ({
   deleteObjectFromS3: vi.fn(),
   deleteObjectsByPrefixFromS3: vi.fn(),
@@ -89,6 +95,37 @@ vi.mock('../../../src/service/mongo/models/tool', () => ({
 
 vi.mock('../../../src/service/mongo/models/versionLock', () => ({
   MongoMarketplaceVersionLock: lockModelMocks
+}));
+
+vi.mock('../../../src/service/mongo/models/revisionCleanup', () => ({
+  MongoMarketplaceRevisionCleanup: cleanupModelMocks,
+  getMarketplaceRevisionCleanupKey: ({
+    pluginId,
+    version,
+    etag,
+    source,
+    filename,
+    publishId
+  }: {
+    pluginId: string;
+    version: string;
+    etag: string;
+    source?: string;
+    filename?: string;
+    publishId?: string;
+  }) => JSON.stringify([pluginId, version, etag, source ?? '', filename ?? '', publishId ?? '']),
+  MarketplaceRevisionCleanupZodSchema: {
+    parse: (value: any) => ({
+      ...value,
+      source: value.source ?? undefined,
+      filename: value.filename || undefined,
+      publishId: value.publishId || undefined,
+      deleteAfter: new Date(value.deleteAfter),
+      claimedUntil: value.claimedUntil ? new Date(value.claimedUntil) : undefined,
+      claimToken: value.claimToken || undefined,
+      createTime: new Date(value.createTime)
+    })
+  }
 }));
 
 vi.mock('../../../src/service/s3', () => s3Mocks);
@@ -264,8 +301,142 @@ const setupInMemoryVersionLockStore = () => {
   return lockDocs;
 };
 
+type InMemoryRevisionCleanupDoc = {
+  _id: string;
+  pluginId: string;
+  version: string;
+  etag: string;
+  source?: string;
+  filename?: string;
+  publishId?: string;
+  deleteAfter: Date;
+  claimedUntil?: Date;
+  claimToken?: string;
+  createTime: Date;
+};
+
+const setupInMemoryRevisionCleanupStore = () => {
+  const cleanupDocs = new Map<string, InMemoryRevisionCleanupDoc>();
+
+  const evalStage = (
+    pipeline: unknown,
+    existing: InMemoryRevisionCleanupDoc | undefined,
+    nowMs: number
+  ) => {
+    const next: Record<string, unknown> = existing ? { ...existing } : {};
+    if (!Array.isArray(pipeline)) return next;
+
+    for (const stage of pipeline) {
+      if (typeof stage !== 'object' || stage === null || !('$set' in stage)) continue;
+      const setStage: unknown = Reflect.get(stage, '$set');
+      if (typeof setStage !== 'object' || setStage === null) continue;
+
+      for (const [key, expr] of Object.entries(setStage as Record<string, unknown>)) {
+        if (expr === '$$REMOVE') {
+          delete next[key];
+          continue;
+        }
+        if (expr === '$$NOW') {
+          next[key] = new Date(nowMs);
+          continue;
+        }
+        if (typeof expr === 'object' && expr !== null) {
+          if ('$literal' in expr) {
+            next[key] = Reflect.get(expr, '$literal');
+            continue;
+          }
+          if ('$add' in expr) {
+            const operands: unknown = Reflect.get(expr, '$add');
+            if (
+              Array.isArray(operands) &&
+              operands[0] === '$$NOW' &&
+              typeof operands[1] === 'number'
+            ) {
+              next[key] = new Date(nowMs + operands[1]);
+              continue;
+            }
+          }
+          if ('$ifNull' in expr) {
+            const operands: unknown = Reflect.get(expr, '$ifNull');
+            if (Array.isArray(operands) && operands.length === 2) {
+              const fieldRef = operands[0];
+              const fallback = operands[1];
+              const existingVal =
+                typeof fieldRef === 'string' && fieldRef.startsWith('$')
+                  ? existing?.[fieldRef.slice(1) as keyof InMemoryRevisionCleanupDoc]
+                  : undefined;
+              next[key] =
+                existingVal !== undefined && existingVal !== null
+                  ? existingVal
+                  : fallback === '$$NOW'
+                    ? new Date(nowMs)
+                    : fallback;
+              continue;
+            }
+          }
+        }
+        next[key] = expr;
+      }
+    }
+
+    return next;
+  };
+
+  cleanupModelMocks.updateOne.mockImplementation(
+    async (filter: { _id: string }, pipeline: unknown) => {
+      const nowMs = Date.now();
+      const existing = cleanupDocs.get(filter._id);
+      const next = evalStage(pipeline, existing, nowMs);
+      next._id = filter._id;
+      cleanupDocs.set(filter._id, next as InMemoryRevisionCleanupDoc);
+      return { acknowledged: true };
+    }
+  );
+
+  cleanupModelMocks.findOneAndUpdate.mockImplementation(
+    (filter: { pluginId?: string; version?: string }, pipeline: unknown) => ({
+      lean: async () => {
+        const nowMs = Date.now();
+        const candidates = Array.from(cleanupDocs.values())
+          .filter((doc) => {
+            if (filter.pluginId && doc.pluginId !== filter.pluginId) return false;
+            if (filter.version && doc.version !== filter.version) return false;
+            if (doc.deleteAfter.getTime() > nowMs) return false;
+            if (doc.claimedUntil instanceof Date && doc.claimedUntil.getTime() > nowMs) {
+              return false;
+            }
+            return true;
+          })
+          .sort((a, b) => a.deleteAfter.getTime() - b.deleteAfter.getTime());
+
+        const matched = candidates[0];
+        if (!matched) return null;
+
+        const updated = evalStage(pipeline, matched, nowMs) as InMemoryRevisionCleanupDoc;
+        cleanupDocs.set(matched._id, updated);
+        return { ...updated };
+      }
+    })
+  );
+
+  cleanupModelMocks.deleteOne.mockImplementation(
+    async (filter: { _id: string; claimToken?: string }) => {
+      const existing = cleanupDocs.get(filter._id);
+      if (!existing) return { deletedCount: 0 };
+      if (filter.claimToken !== undefined && existing.claimToken !== filter.claimToken) {
+        return { deletedCount: 0 };
+      }
+      cleanupDocs.delete(filter._id);
+      return { deletedCount: 1 };
+    }
+  );
+
+  return cleanupDocs;
+};
+
 describe('PluginRepo', () => {
   let activeLockDocs: Map<string, { _id: string; ownerToken: string; expiredTime: Date }>;
+  let activeCleanupDocs: Map<string, InMemoryRevisionCleanupDoc>;
 
   beforeEach(() => {
     modelMocks.find.mockReset();
@@ -275,7 +446,11 @@ describe('PluginRepo', () => {
     modelMocks.deleteOne.mockReset();
     lockModelMocks.findOneAndUpdate.mockReset();
     lockModelMocks.deleteOne.mockReset();
+    cleanupModelMocks.updateOne.mockReset();
+    cleanupModelMocks.findOneAndUpdate.mockReset();
+    cleanupModelMocks.deleteOne.mockReset();
     activeLockDocs = setupInMemoryVersionLockStore();
+    activeCleanupDocs = setupInMemoryRevisionCleanupStore();
     Object.values(s3Mocks).forEach((mock) => {
       if (typeof mock === 'function' && 'mockClear' in mock) {
         mock.mockClear();
@@ -285,6 +460,10 @@ describe('PluginRepo', () => {
     loggerMocks.warning.mockReset();
     loggerMocks.error.mockReset();
     Reflect.deleteProperty(globalThis, 'marketplacePluginManifestCache');
+    if (globalThis.marketplaceSupersededRevisionCleanupSweeper) {
+      clearInterval(globalThis.marketplaceSupersededRevisionCleanupSweeper);
+      Reflect.deleteProperty(globalThis, 'marketplaceSupersededRevisionCleanupSweeper');
+    }
   });
 
   it('compares numeric versions segment by segment', async () => {
@@ -1459,6 +1638,243 @@ describe('PluginRepo', () => {
             publishId: 'pub-1'
           })
         );
+        // 索引复核失败时任务必须保留在持久化队列中，供认领租约过期后重试。
+        expect(activeCleanupDocs.size).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('reclaims superseded revision after writer process exits when replacement process deletes current version past grace window', async () => {
+      vi.useFakeTimers();
+      try {
+        const rev1 = createIndex({
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          etag: 'etag-1',
+          source: 'official',
+          filename: 'tool-a@1.0.0@etag-1.pkg',
+          publishId: 'pub-1'
+        });
+        const rev2 = createIndex({
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          etag: 'etag-2',
+          source: 'official',
+          filename: 'tool-a@1.0.0@etag-2.pkg',
+          publishId: 'pub-2'
+        });
+        const { mongoDocs, s3Objects } = setupInMemoryStore([]);
+
+        const rev1ManifestKey = 'marketplace/tools/official/tool-a/1.0.0/pub-1.json';
+        const rev1PkgKey = 'pkgs/official/pub-1/tool-a@1.0.0@etag-1.pkg';
+        const rev1AssetKey = 'official/plugin/revisions/pub-1/tool-a/1.0.0/etag-1/README.md';
+        const rev2ManifestKey = 'marketplace/tools/official/tool-a/1.0.0/pub-2.json';
+        const rev2PkgKey = 'pkgs/official/pub-2/tool-a@1.0.0@etag-2.pkg';
+        const rev2AssetKey = 'official/plugin/revisions/pub-2/tool-a/1.0.0/etag-2/README.md';
+
+        // 进程 A 连续发布 rev1 与覆盖发布 rev2，随后正常退出（清空其进程内全部定时器）。
+        vi.resetModules();
+        const {
+          PluginRepo: PluginRepoProcessA,
+          MARKETPLACE_TOOL_LIST_CACHE_TTL_MS,
+          SUPERSEDED_REVISION_CLEANUP_DELAY_MS
+        } = await import('../../../src/service/plugin/repo');
+        const processA = new PluginRepoProcessA();
+
+        await processA.publishToolVersion({
+          record: createManifest(rev1),
+          uploadObjects: async () => {
+            s3Objects.set(rev1PkgKey, 'rev1-pkg');
+            s3Objects.set(rev1AssetKey, 'rev1-readme');
+          }
+        });
+        await processA.publishToolVersion({
+          record: createManifest(rev2),
+          uploadObjects: async () => {
+            s3Objects.set(rev2PkgKey, 'rev2-pkg');
+            s3Objects.set(rev2AssetKey, 'rev2-readme');
+          }
+        });
+
+        // 模拟进程 A 退出：进程内所有 setTimeout 全部丢失，仅剩共享 MongoDB 中的持久化清理任务。
+        vi.clearAllTimers();
+        expect(activeCleanupDocs.size).toBe(1);
+
+        // 接替进程 B 启动（独立模块实例，无进程 A 的任何内存状态）。
+        vi.resetModules();
+        const { PluginRepo: PluginRepoProcessB } = await import('../../../src/service/plugin/repo');
+        expect(PluginRepoProcessB).not.toBe(PluginRepoProcessA);
+        const processB = new PluginRepoProcessB();
+
+        // 仍在 10 分钟缓存宽限期内：即使接替进程主动扫表，旧对象仍保持可读。
+        await vi.advanceTimersByTimeAsync(MARKETPLACE_TOOL_LIST_CACHE_TTL_MS);
+        await expect(processB.cleanupDueSupersededRevisions()).resolves.toBe(0);
+        expect(s3Objects.has(rev1ManifestKey)).toBe(true);
+        expect(s3Objects.get(rev1PkgKey)).toBe('rev1-pkg');
+        expect(s3Objects.get(rev1AssetKey)).toBe('rev1-readme');
+
+        // 超过 11 分钟宽限期后，接替进程 B 删除当前版本 rev2：
+        // 当前版本与被覆盖的 rev1（pkg、manifest、附件）均应被回收干净。
+        await vi.advanceTimersByTimeAsync(
+          SUPERSEDED_REVISION_CLEANUP_DELAY_MS - MARKETPLACE_TOOL_LIST_CACHE_TTL_MS
+        );
+        await processB.deleteToolVersion({
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          source: 'official',
+          etag: 'etag-2'
+        });
+
+        expect(mongoDocs.size).toBe(0);
+        expect(activeCleanupDocs.size).toBe(0);
+        expect(s3Objects.has(rev2ManifestKey)).toBe(false);
+        expect(s3Objects.has(rev2PkgKey)).toBe(false);
+        expect(s3Objects.has(rev2AssetKey)).toBe(false);
+        expect(s3Objects.has(rev1ManifestKey)).toBe(false);
+        expect(s3Objects.has(rev1PkgKey)).toBe(false);
+        expect(s3Objects.has(rev1AssetKey)).toBe(false);
+        expect(s3Objects.size).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('reclaims superseded revision after writer process exits via idle replacement replica sweeper', async () => {
+      vi.useFakeTimers();
+      try {
+        const rev1 = createIndex({
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          etag: 'etag-1',
+          source: 'official',
+          filename: 'tool-a@1.0.0@etag-1.pkg',
+          publishId: 'pub-1'
+        });
+        const rev2 = createIndex({
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          etag: 'etag-2',
+          source: 'official',
+          filename: 'tool-a@1.0.0@etag-2.pkg',
+          publishId: 'pub-2'
+        });
+        const { s3Objects } = setupInMemoryStore([rev1]);
+
+        const rev1ManifestKey = 'marketplace/tools/official/tool-a/1.0.0/pub-1.json';
+        const rev1PkgKey = 'pkgs/official/pub-1/tool-a@1.0.0@etag-1.pkg';
+        const rev1AssetKey = 'official/plugin/revisions/pub-1/tool-a/1.0.0/etag-1/README.md';
+        const rev2ManifestKey = 'marketplace/tools/official/tool-a/1.0.0/pub-2.json';
+        const rev2PkgKey = 'pkgs/official/pub-2/tool-a@1.0.0@etag-2.pkg';
+        const rev2AssetKey = 'official/plugin/revisions/pub-2/tool-a/1.0.0/etag-2/README.md';
+        s3Objects.set(rev1ManifestKey, JSON.stringify(createManifest(rev1)));
+        s3Objects.set(rev1PkgKey, 'rev1-pkg');
+        s3Objects.set(rev1AssetKey, 'rev1-readme');
+
+        vi.resetModules();
+        const {
+          PluginRepo: PluginRepoProcessA,
+          SUPERSEDED_REVISION_CLEANUP_DELAY_MS,
+          SUPERSEDED_REVISION_CLEANUP_SWEEP_INTERVAL_MS
+        } = await import('../../../src/service/plugin/repo');
+        await new PluginRepoProcessA().publishToolVersion({
+          record: createManifest(rev2),
+          uploadObjects: async () => {
+            s3Objects.set(rev2PkgKey, 'rev2-pkg');
+            s3Objects.set(rev2AssetKey, 'rev2-readme');
+          }
+        });
+
+        // 模拟写入副本退出，原进程内定时器销毁。
+        vi.clearAllTimers();
+
+        // 空闲接替副本仅启动定期扫表，无任何新写请求。
+        vi.resetModules();
+        const { startSupersededRevisionCleanupSweeper } =
+          await import('../../../src/service/plugin/repo');
+        const sweeper = startSupersededRevisionCleanupSweeper();
+        try {
+          await vi.advanceTimersByTimeAsync(
+            SUPERSEDED_REVISION_CLEANUP_DELAY_MS + SUPERSEDED_REVISION_CLEANUP_SWEEP_INTERVAL_MS
+          );
+
+          expect(activeCleanupDocs.size).toBe(0);
+          expect(s3Objects.has(rev1ManifestKey)).toBe(false);
+          expect(s3Objects.has(rev1PkgKey)).toBe(false);
+          expect(s3Objects.has(rev1AssetKey)).toBe(false);
+          expect(s3Objects.has(rev2ManifestKey)).toBe(true);
+          expect(s3Objects.get(rev2PkgKey)).toBe('rev2-pkg');
+          expect(s3Objects.get(rev2AssetKey)).toBe('rev2-readme');
+        } finally {
+          clearInterval(sweeper);
+          Reflect.deleteProperty(globalThis, 'marketplaceSupersededRevisionCleanupSweeper');
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('retains persisted cleanup record for retry after claim lease expires when S3 deletion partially fails', async () => {
+      vi.useFakeTimers();
+      try {
+        const rev1 = createIndex({
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          etag: 'etag-1',
+          source: 'official',
+          filename: 'tool-a@1.0.0@etag-1.pkg',
+          publishId: 'pub-1'
+        });
+        const rev2 = createIndex({
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          etag: 'etag-2',
+          source: 'official',
+          filename: 'tool-a@1.0.0@etag-2.pkg',
+          publishId: 'pub-2'
+        });
+        const { s3Objects } = setupInMemoryStore([rev1]);
+
+        const rev1ManifestKey = 'marketplace/tools/official/tool-a/1.0.0/pub-1.json';
+        const rev1PkgKey = 'pkgs/official/pub-1/tool-a@1.0.0@etag-1.pkg';
+        const rev1AssetKey = 'official/plugin/revisions/pub-1/tool-a/1.0.0/etag-1/README.md';
+        s3Objects.set(rev1ManifestKey, JSON.stringify(createManifest(rev1)));
+        s3Objects.set(rev1PkgKey, 'rev1-pkg');
+        s3Objects.set(rev1AssetKey, 'rev1-readme');
+
+        const {
+          PluginRepo,
+          SUPERSEDED_REVISION_CLEANUP_CLAIM_TTL_MS,
+          SUPERSEDED_REVISION_CLEANUP_DELAY_MS
+        } = await import('../../../src/service/plugin/repo');
+        const repo = new PluginRepo();
+
+        await repo.publishToolVersion({
+          record: createManifest(rev2),
+          uploadObjects: async () => {
+            s3Objects.set('pkgs/official/pub-2/tool-a@1.0.0@etag-2.pkg', 'rev2-pkg');
+          }
+        });
+        vi.clearAllTimers();
+
+        // 首次到期清理时 S3 附件前缀删除部分失败：任务应保留且带有认领租约，不被同一轮立刻重复认领。
+        s3Mocks.deleteObjectsByPrefixFromS3.mockResolvedValueOnce({
+          keys: [rev1AssetKey]
+        });
+
+        await vi.advanceTimersByTimeAsync(SUPERSEDED_REVISION_CLEANUP_DELAY_MS);
+        await expect(repo.cleanupDueSupersededRevisions()).resolves.toBe(0);
+        expect(activeCleanupDocs.size).toBe(1);
+        expect(s3Objects.has(rev1AssetKey)).toBe(true);
+
+        // 认领租约尚未过期前再次扫表不会重复认领。
+        await expect(repo.cleanupDueSupersededRevisions()).resolves.toBe(0);
+
+        // 认领租约过期且 S3 恢复后，下一次扫表重新认领并彻底清理残留附件及任务文档。
+        await vi.advanceTimersByTimeAsync(SUPERSEDED_REVISION_CLEANUP_CLAIM_TTL_MS);
+        await expect(repo.cleanupDueSupersededRevisions()).resolves.toBe(1);
+        expect(activeCleanupDocs.size).toBe(0);
+        expect(s3Objects.has(rev1AssetKey)).toBe(false);
       } finally {
         vi.useRealTimers();
       }

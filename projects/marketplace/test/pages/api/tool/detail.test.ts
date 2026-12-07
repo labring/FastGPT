@@ -66,6 +66,11 @@ vi.mock('@/service/mongo/models/tool', () => ({
 vi.mock('@/service/mongo/models/versionLock', () => ({
   MongoMarketplaceVersionLock: {}
 }));
+vi.mock('@/service/mongo/models/revisionCleanup', () => ({
+  MongoMarketplaceRevisionCleanup: {},
+  MarketplaceRevisionCleanupZodSchema: { parse: (value: unknown) => value },
+  getMarketplaceRevisionCleanupKey: () => 'mock-cleanup-key'
+}));
 vi.mock('@/service/downloadCount', () => downloadMocks);
 vi.mock('@/service/logger', () => ({
   LogCategories: { MODULE: { API: 'api' } },
