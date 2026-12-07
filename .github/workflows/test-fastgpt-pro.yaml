@@ -246,7 +246,7 @@ jobs:
               exit 1
             fi
             AUTH_CFG="url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/"
-            git -c "${AUTH_CFG}" submodule update --init --recursive --jobs 8
+            git -c "${AUTH_CFG}" submodule update --init --recursive --jobs 8 -- pro
 
             if [ "${MODE_ADMIN}" = "incremental" ] && [ -n "${RESOLVED_BASE}" ]; then
               MERGE_BASE="$(git merge-base "${RESOLVED_BASE}" HEAD 2>/dev/null || printf '%s' "${RESOLVED_BASE}")"
