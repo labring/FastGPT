@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IncomingMessage, ServerResponse } from 'node:http';
-import { Socket } from 'node:net';
-import type { NextApiRequest, NextApiResponse } from 'next';
+import { createNextHttpContext } from '../../../httpFixture';
 
 const envMock = vi.hoisted(() => ({
   NEXT_PUBLIC_BASE_URL: ''
@@ -17,60 +15,6 @@ import {
   sendDeprecatedAccountRouteResponse
 } from '@/service/support/user/account/deprecatedSessionRoutes';
 
-const createMockResponse = (req: IncomingMessage) => {
-  let statusCode = 200;
-  let payload: unknown;
-  const responseHeaders = new Map<string, string | number | readonly string[]>();
-  const base = new ServerResponse(req);
-  const originalSetHeader = base.setHeader.bind(base);
-  const res: NextApiResponse = Object.assign(base, {
-    setHeader(name: string, value: string | number | readonly string[]) {
-      responseHeaders.set(name.toLowerCase(), value);
-      originalSetHeader(name, value);
-      return res;
-    },
-    getHeader(name: string) {
-      return responseHeaders.get(name.toLowerCase());
-    },
-    status(code: number) {
-      statusCode = code;
-      res.statusCode = code;
-      return res;
-    },
-    json(body: unknown) {
-      payload = body;
-      res.end(JSON.stringify(body));
-      return res;
-    },
-    send(body: unknown) {
-      payload = body;
-      res.end(typeof body === 'string' ? body : JSON.stringify(body));
-      return res;
-    },
-    redirect() {
-      return res;
-    },
-    setDraftMode() {
-      return res;
-    },
-    setPreviewData() {
-      return res;
-    },
-    clearPreviewData() {
-      return res;
-    },
-    async revalidate() {
-      return;
-    }
-  });
-  return {
-    res,
-    getStatusCode: () => statusCode,
-    getPayload: () => payload,
-    headers: responseHeaders
-  };
-};
-
 const invoke = async ({
   deprecated,
   method = 'GET',
@@ -80,23 +24,27 @@ const invoke = async ({
   method?: string;
   headers?: Record<string, string>;
 }) => {
-  const socket = new Socket();
-  const baseReq = new IncomingMessage(socket);
-  baseReq.method = method;
-  baseReq.url = `/api/support/user/account/${Array.isArray(deprecated) ? deprecated.join('/') : (deprecated ?? '')}`;
-  baseReq.headers = headers;
-  const req: NextApiRequest = Object.assign(baseReq, {
-    query: deprecated === undefined ? {} : { deprecated },
-    cookies: {},
+  const { req, res } = createNextHttpContext({
+    method,
+    url: `/api/support/user/account/${Array.isArray(deprecated) ? deprecated.join('/') : (deprecated ?? '')}`,
     body: {},
-    env: {}
+    query: deprecated === undefined ? {} : { deprecated }
+  });
+  Object.assign(req.headers, headers);
+
+  const jsonSpy = vi.mocked(res.json);
+  jsonSpy.mockImplementation((body: unknown) => {
+    res.end(JSON.stringify(body));
+    return res;
   });
 
-  const { res, getStatusCode, getPayload, headers: responseHeaders } = createMockResponse(baseReq);
   await handler(req, res);
-  socket.destroy();
 
-  return { statusCode: getStatusCode(), payload: getPayload(), headers: responseHeaders };
+  return {
+    statusCode: res.statusCode,
+    payload: jsonSpy.mock.calls.at(-1)?.[0],
+    cacheControl: res.getHeader('cache-control')
+  };
 };
 
 describe('deprecated account routes 410 guidance', () => {
@@ -122,14 +70,14 @@ describe('deprecated account routes 410 guidance', () => {
     ]
   ])('returns 410 Gone with upgrade guidance for %j', async (deprecated, replacement) => {
     envMock.NEXT_PUBLIC_BASE_URL = '';
-    const { statusCode, payload, headers } = await invoke({
+    const { statusCode, payload, cacheControl } = await invoke({
       deprecated,
       method: deprecated[0] === 'preLogin' || deprecated[0] === 'loginout' ? 'GET' : 'POST',
       headers: { cookie: 'fastgpt_access_token=old-cookie' }
     });
 
     expect(statusCode).toBe(410);
-    expect(headers.get('cache-control')).toBe('no-store');
+    expect(cacheControl).toBe('no-store');
     expect(payload).toMatchObject({
       code: 410,
       statusText: 'api_deprecated',
@@ -169,9 +117,10 @@ describe('deprecated account routes 410 guidance', () => {
       });
       expect((appRes.payload as { message: string }).message).toContain(expectedAppReplacement);
 
-      const socket = new Socket();
-      const baseReq = new IncomingMessage(socket);
-      const { res, getStatusCode, getPayload } = createMockResponse(baseReq);
+      const { res } = createNextHttpContext({
+        method: 'POST',
+        url: '/api/proApi/support/user/account/login/code'
+      });
       const proReplacement = resolveDeprecatedProAccountRoute([
         'support',
         'user',
@@ -180,15 +129,16 @@ describe('deprecated account routes 410 guidance', () => {
         'code'
       ])!;
       sendDeprecatedAccountRouteResponse({ res, replacement: proReplacement });
-      socket.destroy();
 
-      expect(getStatusCode()).toBe(410);
-      expect(getPayload()).toMatchObject({
+      const proPayload = vi.mocked(res.json).mock.calls[0]?.[0];
+      expect(res.statusCode).toBe(410);
+      expect(res.getHeader('cache-control')).toBe('no-store');
+      expect(proPayload).toMatchObject({
         code: 410,
         statusText: 'api_deprecated',
         data: { replacement: expectedProReplacement }
       });
-      expect((getPayload() as { message: string }).message).toContain(expectedProReplacement);
+      expect((proPayload as { message: string }).message).toContain(expectedProReplacement);
     }
   );
 
