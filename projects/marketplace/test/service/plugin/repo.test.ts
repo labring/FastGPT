@@ -384,23 +384,24 @@ describe('PluginRepo', () => {
 
   it('publishes manifest index under publishId and cleans up superseded revision objects', async () => {
     const existing = createIndex({ pluginId: 'tool-a', version: '1.0.0', etag: 'old-etag' });
-    const record = createManifest(
-      createIndex({
-        pluginId: 'tool-a',
-        version: '1.0.0',
-        etag: 'new-etag',
-        source: 'official',
-        publishId: 'pub-1'
-      })
-    );
-    modelMocks.findOne.mockReturnValue(mockLean(existing));
+    const committedIndex = createIndex({
+      pluginId: 'tool-a',
+      version: '1.0.0',
+      etag: 'new-etag',
+      source: 'official',
+      publishId: 'pub-1'
+    });
+    const record = createManifest(committedIndex);
+    modelMocks.findOne
+      .mockReturnValueOnce(mockLean(existing))
+      .mockReturnValueOnce(mockLean(committedIndex));
     modelMocks.updateOne.mockResolvedValue({ acknowledged: true });
     s3Mocks.uploadJsonToS3.mockResolvedValue(undefined);
     s3Mocks.deleteObjectFromS3.mockResolvedValue(undefined);
     s3Mocks.deleteObjectsByPrefixFromS3.mockResolvedValue({ keys: [] });
 
     const { PluginRepo } = await import('../../../src/service/plugin/repo');
-    await new PluginRepo().publishToolVersion({ record });
+    await new PluginRepo({ supersededCleanupDelayMs: 0 }).publishToolVersion({ record });
 
     const indexFilter = {
       pluginId: 'tool-a',
@@ -439,10 +440,16 @@ describe('PluginRepo', () => {
 
   it('reports failed asset keys without failing a completed version publish', async () => {
     const existing = createIndex({ pluginId: 'tool-a', version: '1.0.0', etag: 'old-etag' });
-    const record = createManifest(
-      createIndex({ pluginId: 'tool-a', version: '1.0.0', etag: 'new-etag', publishId: 'pub-2' })
-    );
-    modelMocks.findOne.mockReturnValue(mockLean(existing));
+    const committedIndex = createIndex({
+      pluginId: 'tool-a',
+      version: '1.0.0',
+      etag: 'new-etag',
+      publishId: 'pub-2'
+    });
+    const record = createManifest(committedIndex);
+    modelMocks.findOne
+      .mockReturnValueOnce(mockLean(existing))
+      .mockReturnValueOnce(mockLean(committedIndex));
     modelMocks.updateOne.mockResolvedValue({ acknowledged: true });
     s3Mocks.uploadJsonToS3.mockResolvedValue(undefined);
     s3Mocks.deleteObjectFromS3.mockResolvedValue(undefined);
@@ -451,7 +458,9 @@ describe('PluginRepo', () => {
     });
 
     const { PluginRepo } = await import('../../../src/service/plugin/repo');
-    await expect(new PluginRepo().publishToolVersion({ record })).resolves.toMatchObject({
+    await expect(
+      new PluginRepo({ supersededCleanupDelayMs: 0 }).publishToolVersion({ record })
+    ).resolves.toMatchObject({
       pluginId: 'tool-a',
       version: '1.0.0',
       etag: 'new-etag',
@@ -831,8 +840,8 @@ describe('PluginRepo', () => {
       const { PluginRepo: PluginRepoB } = await import('../../../src/service/plugin/repo');
       expect(PluginRepoA).not.toBe(PluginRepoB);
 
-      const writerA = new PluginRepoA();
-      const writerB = new PluginRepoB();
+      const writerA = new PluginRepoA({ supersededCleanupDelayMs: 0 });
+      const writerB = new PluginRepoB({ supersededCleanupDelayMs: 0 });
 
       const uploadPromise = writerA.publishToolVersion({
         record: republishRecord,
@@ -917,8 +926,8 @@ describe('PluginRepo', () => {
       const { PluginRepo: PluginRepoB } = await import('../../../src/service/plugin/repo');
       expect(PluginRepoA).not.toBe(PluginRepoB);
 
-      const writerA = new PluginRepoA();
-      const writerB = new PluginRepoB();
+      const writerA = new PluginRepoA({ supersededCleanupDelayMs: 0 });
+      const writerB = new PluginRepoB({ supersededCleanupDelayMs: 0 });
 
       const deletePromise = writerA.deleteToolVersion({
         pluginId: 'tool-a',
@@ -1001,7 +1010,7 @@ describe('PluginRepo', () => {
 
       const { MarketplaceDeleteConflictError, PluginRepo } =
         await import('../../../src/service/plugin/repo');
-      const repo = new PluginRepo();
+      const repo = new PluginRepo({ supersededCleanupDelayMs: 0 });
 
       const publishPromise = repo.publishToolVersion({
         record: updatedManifest,
@@ -1233,6 +1242,226 @@ describe('PluginRepo', () => {
         source: 'official'
       });
       expect(mongoDocs.has('tool-a@1.0.0')).toBe(false);
+    });
+
+    it('preserves publishId objects when Mongo updateOne fails with an indeterminate write outcome', async () => {
+      const initial = createIndex({
+        pluginId: 'tool-a',
+        version: '1.0.0',
+        etag: 'etag-1',
+        source: 'official',
+        filename: 'tool-a@1.0.0@etag-1.pkg',
+        publishId: 'pub-old'
+      });
+      const nextIndex = createIndex({
+        pluginId: 'tool-a',
+        version: '1.0.0',
+        etag: 'etag-2',
+        source: 'official',
+        filename: 'tool-a@1.0.0@etag-2.pkg',
+        publishId: 'pub-indeterminate'
+      });
+      const nextRecord = createManifest(nextIndex);
+      const { mongoDocs, s3Objects } = setupInMemoryStore([initial]);
+
+      const manifestKey = 'marketplace/tools/official/tool-a/1.0.0/pub-indeterminate.json';
+      const pkgKey = 'pkgs/official/pub-indeterminate/tool-a@1.0.0@etag-2.pkg';
+      const assetKey = 'official/plugin/revisions/pub-indeterminate/tool-a/1.0.0/etag-2/README.md';
+
+      // 模拟服务端已落库更新权威索引、但响应丢失导致客户端 updateOne 抛出网络异常。
+      modelMocks.updateOne.mockImplementationOnce(
+        async (filter: Record<string, any>, update: Record<string, any>) => {
+          const key = `${filter.pluginId}@${filter.version}`;
+          const existing = mongoDocs.get(key);
+          mongoDocs.set(key, {
+            ...(existing ?? {}),
+            ...(update.$setOnInsert && !existing ? update.$setOnInsert : {}),
+            ...(update.$set ?? {})
+          } as ReturnType<typeof createIndex>);
+          throw new Error('MongoNetworkError: connection closed before response');
+        }
+      );
+
+      const { PluginRepo } = await import('../../../src/service/plugin/repo');
+      await expect(
+        new PluginRepo().publishToolVersion({
+          record: nextRecord,
+          uploadObjects: async () => {
+            s3Objects.set(pkgKey, 'new-pkg');
+            s3Objects.set(assetKey, 'new-readme');
+          }
+        })
+      ).rejects.toThrow('MongoNetworkError: connection closed before response');
+
+      // 索引已指向新 publishId，对应 S3 对象必须完整保留，禁止触发未提交对象回收。
+      expect(mongoDocs.get('tool-a@1.0.0')?.publishId).toBe('pub-indeterminate');
+      expect(s3Objects.has(manifestKey)).toBe(true);
+      expect(s3Objects.get(pkgKey)).toBe('new-pkg');
+      expect(s3Objects.get(assetKey)).toBe('new-readme');
+      expect(s3Mocks.deleteObjectFromS3).not.toHaveBeenCalled();
+      expect(s3Mocks.deleteObjectsByPrefixFromS3).not.toHaveBeenCalled();
+      expect(loggerMocks.warning).toHaveBeenCalledWith(
+        'Preserving publishId objects after indeterminate Mongo index commit error',
+        expect.objectContaining({
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          publishId: 'pub-indeterminate'
+        })
+      );
+    });
+
+    it('retains superseded revision S3 objects across the multi-replica list cache TTL window before deferred cleanup', async () => {
+      vi.useFakeTimers();
+      try {
+        const initial = createIndex({
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          etag: 'etag-same',
+          source: 'official',
+          filename: 'tool-a@1.0.0@etag-same.pkg',
+          publishId: 'pub-1'
+        });
+        const nextRecord = createManifest(
+          createIndex({
+            pluginId: 'tool-a',
+            version: '1.0.0',
+            etag: 'etag-same',
+            source: 'official',
+            filename: 'tool-a@1.0.0@etag-same.pkg',
+            publishId: 'pub-2'
+          })
+        );
+        const { mongoDocs, s3Objects } = setupInMemoryStore([initial]);
+
+        const oldManifestKey = 'marketplace/tools/official/tool-a/1.0.0/pub-1.json';
+        const oldPkgKey = 'pkgs/official/pub-1/tool-a@1.0.0@etag-same.pkg';
+        const oldAssetKey = 'official/plugin/revisions/pub-1/tool-a/1.0.0/etag-same/README.md';
+        s3Objects.set(oldManifestKey, JSON.stringify(createManifest(initial)));
+        s3Objects.set(oldPkgKey, 'old-pkg');
+        s3Objects.set(oldAssetKey, 'old-readme');
+
+        const newManifestKey = 'marketplace/tools/official/tool-a/1.0.0/pub-2.json';
+        const newPkgKey = 'pkgs/official/pub-2/tool-a@1.0.0@etag-same.pkg';
+        const newAssetKey = 'official/plugin/revisions/pub-2/tool-a/1.0.0/etag-same/README.md';
+
+        const {
+          MARKETPLACE_TOOL_LIST_CACHE_TTL_MS,
+          PluginRepo,
+          SUPERSEDED_REVISION_CLEANUP_DELAY_MS
+        } = await import('../../../src/service/plugin/repo');
+
+        expect(SUPERSEDED_REVISION_CLEANUP_DELAY_MS).toBeGreaterThan(
+          MARKETPLACE_TOOL_LIST_CACHE_TTL_MS
+        );
+
+        await new PluginRepo().publishToolVersion({
+          record: nextRecord,
+          uploadObjects: async () => {
+            s3Objects.set(newPkgKey, 'new-pkg');
+            s3Objects.set(newAssetKey, 'new-readme');
+          }
+        });
+
+        expect(mongoDocs.get('tool-a@1.0.0')?.publishId).toBe('pub-2');
+        // 发布刚完成以及多副本 10 分钟列表缓存 TTL 尚未超过前，旧 publishId 对象均保持可读。
+        expect(s3Objects.has(oldManifestKey)).toBe(true);
+        expect(s3Objects.get(oldPkgKey)).toBe('old-pkg');
+        expect(s3Objects.get(oldAssetKey)).toBe('old-readme');
+
+        await vi.advanceTimersByTimeAsync(MARKETPLACE_TOOL_LIST_CACHE_TTL_MS);
+        expect(s3Objects.has(oldManifestKey)).toBe(true);
+        expect(s3Objects.get(oldPkgKey)).toBe('old-pkg');
+        expect(s3Objects.get(oldAssetKey)).toBe('old-readme');
+
+        // 超过延迟回收窗口后，被替换的旧对象被自动清理，新对象保持完整。
+        await vi.advanceTimersByTimeAsync(
+          SUPERSEDED_REVISION_CLEANUP_DELAY_MS - MARKETPLACE_TOOL_LIST_CACHE_TTL_MS
+        );
+        expect(s3Objects.has(oldManifestKey)).toBe(false);
+        expect(s3Objects.has(oldPkgKey)).toBe(false);
+        expect(s3Objects.has(oldAssetKey)).toBe(false);
+        expect(s3Objects.has(newManifestKey)).toBe(true);
+        expect(s3Objects.get(newPkgKey)).toBe('new-pkg');
+        expect(s3Objects.get(newAssetKey)).toBe('new-readme');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('skips deferred superseded cleanup when active index check fails or still references the candidate revision', async () => {
+      vi.useFakeTimers();
+      try {
+        const initial = createIndex({
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          etag: 'etag-1',
+          source: 'official',
+          filename: 'tool-a@1.0.0@etag-1.pkg',
+          publishId: 'pub-1'
+        });
+        const nextRecord = createManifest(
+          createIndex({
+            pluginId: 'tool-a',
+            version: '1.0.0',
+            etag: 'etag-2',
+            source: 'official',
+            filename: 'tool-a@1.0.0@etag-2.pkg',
+            publishId: 'pub-2'
+          })
+        );
+        const { mongoDocs, s3Objects } = setupInMemoryStore([initial]);
+
+        const oldManifestKey = 'marketplace/tools/official/tool-a/1.0.0/pub-1.json';
+        const oldPkgKey = 'pkgs/official/pub-1/tool-a@1.0.0@etag-1.pkg';
+        const oldAssetKey = 'official/plugin/revisions/pub-1/tool-a/1.0.0/etag-1/README.md';
+        s3Objects.set(oldManifestKey, JSON.stringify(createManifest(initial)));
+        s3Objects.set(oldPkgKey, 'old-pkg');
+        s3Objects.set(oldAssetKey, 'old-readme');
+
+        const { PluginRepo, SUPERSEDED_REVISION_CLEANUP_DELAY_MS } =
+          await import('../../../src/service/plugin/repo');
+        const repo = new PluginRepo();
+
+        // 场景 1：延迟回收触发时权威索引已被回滚为仍指向 pub-1，必须跳过删除。
+        await repo.publishToolVersion({
+          record: nextRecord,
+          uploadObjects: async () => {
+            s3Objects.set('pkgs/official/pub-2/tool-a@1.0.0@etag-2.pkg', 'new-pkg');
+          }
+        });
+        mongoDocs.set('tool-a@1.0.0', initial);
+
+        await vi.advanceTimersByTimeAsync(SUPERSEDED_REVISION_CLEANUP_DELAY_MS);
+        expect(s3Objects.has(oldManifestKey)).toBe(true);
+        expect(s3Objects.get(oldPkgKey)).toBe('old-pkg');
+        expect(s3Objects.get(oldAssetKey)).toBe('old-readme');
+
+        // 场景 2：延迟回收复核权威索引时 MongoDB 查询异常，必须记录告警并跳过删除。
+        await repo.publishToolVersion({
+          record: nextRecord,
+          uploadObjects: async () => {
+            s3Objects.set('pkgs/official/pub-2/tool-a@1.0.0@etag-2.pkg', 'new-pkg');
+          }
+        });
+        modelMocks.findOne.mockImplementationOnce(() => ({
+          lean: vi.fn().mockRejectedValue(new Error('Mongo read timeout'))
+        }));
+
+        await vi.advanceTimersByTimeAsync(SUPERSEDED_REVISION_CLEANUP_DELAY_MS);
+        expect(s3Objects.has(oldManifestKey)).toBe(true);
+        expect(s3Objects.get(oldPkgKey)).toBe('old-pkg');
+        expect(s3Objects.get(oldAssetKey)).toBe('old-readme');
+        expect(loggerMocks.warning).toHaveBeenCalledWith(
+          'Skip superseded marketplace revision cleanup because active index check failed',
+          expect.objectContaining({
+            pluginId: 'tool-a',
+            version: '1.0.0',
+            publishId: 'pub-1'
+          })
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });
