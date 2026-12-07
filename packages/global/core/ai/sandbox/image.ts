@@ -1,9 +1,9 @@
-import type { SandboxImageStoredForm } from '../../type';
+import type { SandboxImageStoredForm } from './type';
 
 /**
  * 将标准单字符串或 4.18.0 早期落库的 `{ repository, tag }` 镜像值归一化为字符串。
  *
- * 供运行期镜像比对与运维只读展示复用，避免存量灰度实例在读侧因旧对象格式报错或误判。
+ * 供 DAL 读契约归一化、运行期镜像比对与运维只读展示复用，避免存量灰度实例在读侧因旧对象格式报错或误判。
  */
 export const resolveSandboxImage = (image: unknown): string | undefined => {
   if (typeof image === 'string') {

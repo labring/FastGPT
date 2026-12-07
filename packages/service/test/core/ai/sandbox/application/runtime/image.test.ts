@@ -4,7 +4,7 @@ import {
   getSandboxImageStoredForms,
   isSandboxRuntimeImageMatched,
   resolveSandboxImage
-} from '@fastgpt/service/core/ai/sandbox/application/runtime/image';
+} from '@fastgpt/global/core/ai/sandbox/image';
 
 describe('isSandboxRuntimeImageMatched', () => {
   it('compares normalized image strings strictly', () => {

@@ -1,60 +1,51 @@
 /** 持久化生命周期执行器：统一 claim、运行期持久化心跳、checkpoint、失败记录和终态 CAS，不决定业务方向。 */
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import type {
+  SandboxCheckpointPatch,
+  SandboxInstanceDTO,
+  SandboxUnsetField
+} from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { getErrText } from '@fastgpt/global/common/error/utils';
-import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches';
-import {
-  advanceSandboxOperation,
-  claimSandboxOperation,
-  completeSandboxOperation,
-  deleteClaimedSandboxRecord,
-  markSandboxOperationFailed,
-  touchSandboxOperationHeartbeat,
-  type SandboxResourceDoc,
-  type SandboxUnsetField
-} from '../../infrastructure/instance/repository';
+import { expectedOperationByStatus } from '@fastgpt/global/core/ai/sandbox/constants';
 import type {
-  SandboxInstanceStatusType,
-  SandboxStableStatusType
+  SandboxStableStatusType,
+  SandboxTransitionalStatusType
 } from '@fastgpt/global/core/ai/sandbox/type';
-import {
-  expectedOperationByStatus,
-  SANDBOX_OPERATION_HEARTBEAT_INTERVAL_MS
-} from '../../constants';
+import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches';
+import { SANDBOX_OPERATION_HEARTBEAT_INTERVAL_MS } from '../../constants';
 import { isUncertainControlPlaneError } from '../../infrastructure/opensandbox/errors';
 import { SandboxOperationConflictError } from './error';
 import { getStaleOperationTimeoutMs } from './utils';
 
 type SandboxLifecycleStepContext = {
-  resource: SandboxResourceDoc;
+  resource: SandboxInstanceDTO;
   operationId: string;
   lease: RedisLeaseContext;
   assertValid: () => void;
-};
-type SandboxCheckpoint = Partial<
-  Pick<SandboxResourceDoc, 'storage' | 'image' | 'versionId' | 'instanceId'>
-> & {
-  limit?: Partial<NonNullable<SandboxResourceDoc['limit']>>;
 };
 
 export type SandboxLifecycleStep = {
   fromPhase: string;
   toPhase: string;
   /** 返回值与阶段原子提交；后续 step 从 context.resource 读取持久化结果。 */
-  run: (context: SandboxLifecycleStepContext) => Promise<void | SandboxCheckpoint>;
+  run: (context: SandboxLifecycleStepContext) => Promise<void | SandboxCheckpointPatch>;
   /**
-   * 可选事务内原子钩子：与 `advanceSandboxOperation` 处于同一个数据库事务中执行，
+   * 可选事务内原子钩子：与 `advanceOperation` 处于同一个数据库事务中执行，
    * 仅允许纯数据库/Outbox 写入（严禁在事务内执行远端 I/O）。
    */
   onAdvanceTx?: (params: {
-    previousResource: SandboxResourceDoc;
-    advancedResource: SandboxResourceDoc;
+    previousResource: SandboxInstanceDTO;
+    advancedResource: SandboxInstanceDTO;
     tx: DbSession;
   }) => Promise<void>;
 };
 
 type SandboxLifecycleSteps = {
-  status: Exclude<SandboxInstanceStatusType, SandboxStableStatusType>;
+  status: SandboxTransitionalStatusType;
   steps: readonly SandboxLifecycleStep[];
   /**
    * 滚动升级兼容：允许识别已废弃的历史阶段（例如曾持久化的 `archiveDeleted`），
@@ -68,7 +59,9 @@ export type SandboxLifecycleDefinition = SandboxLifecycleSteps & {
     status: SandboxStableStatusType;
     touchActive?: boolean;
     beforeComplete?: (context: SandboxLifecycleStepContext) => Promise<void>;
-    set?: SandboxCheckpoint | ((context: SandboxLifecycleStepContext) => SandboxCheckpoint);
+    set?:
+      | SandboxCheckpointPatch
+      | ((context: SandboxLifecycleStepContext) => SandboxCheckpointPatch);
     unset?: readonly SandboxUnsetField[];
   };
 };
@@ -76,10 +69,10 @@ type SandboxLifecycleDeleteDefinition = SandboxLifecycleSteps & {
   finish: {
     type: 'delete';
     /**
-     * 可选事务内原子钩子：与 `deleteClaimedSandboxRecord` 处于同一个数据库事务中执行，
+     * 可选事务内原子钩子：与 `deleteClaimed` 处于同一个数据库事务中执行，
      * 仅允许纯数据库/Outbox 写入（严禁在事务内执行远端 I/O）。
      */
-    onDeleteTx?: (params: { resource: SandboxResourceDoc; tx: DbSession }) => Promise<void>;
+    onDeleteTx?: (params: { resource: SandboxInstanceDTO; tx: DbSession }) => Promise<void>;
   };
 };
 
@@ -88,13 +81,13 @@ type LifecycleClaim =
   | {
       type: 'claim';
       initialPhase?: string;
-      set?: SandboxCheckpoint;
+      set?: SandboxCheckpointPatch;
       previousStatus?: SandboxStableStatusType;
       matchLastActiveAt?: boolean;
       matchInstanceIdentity?: boolean;
     };
 type RunSandboxLifecycleParams = {
-  resource: SandboxResourceDoc;
+  resource: SandboxInstanceDTO;
   lease: RedisLeaseContext;
   definition: SandboxLifecycleDefinition;
   claim?: LifecycleClaim;
@@ -112,7 +105,7 @@ async function executeSandboxLifecycle<T>(
   const claimed =
     claim?.type === 'created'
       ? resource
-      : await claimSandboxOperation({
+      : await injectRepo(SandboxInstanceRepoToken).claimOperation({
           resource,
           status: definition.status,
           type: operationType,
@@ -142,11 +135,12 @@ async function executeSandboxLifecycle<T>(
   const heartbeatTimer = setInterval(() => {
     if (!heartbeatActive || heartbeatInFlight || lease.signal.aborted) return;
     heartbeatInFlight = true;
-    void touchSandboxOperationHeartbeat({
-      resource: claimed,
-      operationId: operation.id,
-      status: definition.status
-    })
+    void injectRepo(SandboxInstanceRepoToken)
+      .touchOperationHeartbeat({
+        resource: claimed,
+        operationId: operation.id,
+        status: definition.status
+      })
       .catch(() => undefined)
       .finally(() => {
         heartbeatInFlight = false;
@@ -177,7 +171,7 @@ async function executeSandboxLifecycle<T>(
       const previousResource = context.resource;
       const onAdvanceTx = step.onAdvanceTx;
       const advance = async (tx?: DbSession) => {
-        const next = await advanceSandboxOperation({
+        const next = await injectRepo(SandboxInstanceRepoToken).advanceOperation({
           resource: claimed,
           operationId: operation.id,
           status: definition.status,
@@ -199,7 +193,7 @@ async function executeSandboxLifecycle<T>(
               await onAdvanceTx({ previousResource, advancedResource: next, tx });
               return next;
             },
-            { dialect: 'mongo' }
+            { repos: [SandboxInstanceRepoToken, S3TtlRepoToken] }
           )
         : await advance();
       context.resource = advanced;
@@ -214,13 +208,15 @@ async function executeSandboxLifecycle<T>(
     const cooldownMs = isUncertainControlPlaneError(error)
       ? getStaleOperationTimeoutMs(context.resource)
       : 0;
-    await markSandboxOperationFailed({
-      resource: claimed,
-      operationId: operation.id,
-      status: definition.status,
-      error: getErrText(error),
-      retryAfter: new Date(Date.now() + cooldownMs)
-    }).catch(() => undefined);
+    await injectRepo(SandboxInstanceRepoToken)
+      .markOperationFailed({
+        resource: claimed,
+        operationId: operation.id,
+        status: definition.status,
+        error: getErrText(error),
+        retryAfter: new Date(Date.now() + cooldownMs)
+      })
+      .catch(() => undefined);
     throw error;
   } finally {
     heartbeatActive = false;
@@ -231,12 +227,12 @@ async function executeSandboxLifecycle<T>(
 /** 成功完成一定返回最新记录；抢占冲突和终态 CAS 失败抛错，不用 null 表示多种结果。 */
 export async function runSandboxLifecycleOperation(
   params: RunSandboxLifecycleParams
-): Promise<SandboxResourceDoc> {
+): Promise<SandboxInstanceDTO> {
   return executeSandboxLifecycle(params, async (context) => {
     const finish = params.definition.finish;
     await finish.beforeComplete?.(context);
     context.assertValid();
-    const completed = await completeSandboxOperation({
+    const completed = await injectRepo(SandboxInstanceRepoToken).completeOperation({
       resource: context.resource,
       operationId: context.operationId,
       fromStatus: params.definition.status,
@@ -259,8 +255,12 @@ export async function runSandboxLifecycleDeletion(
   const onDeleteTx = params.definition.finish.onDeleteTx;
   await executeSandboxLifecycle(params, async ({ resource, operationId }) => {
     const deleteRecord = async (tx?: DbSession) => {
-      const deleted = await deleteClaimedSandboxRecord({ resource, operationId, tx });
-      if (deleted.deletedCount !== 1) {
+      const deletedCount = await injectRepo(SandboxInstanceRepoToken).deleteClaimed({
+        resource,
+        operationId,
+        tx
+      });
+      if (deletedCount !== 1) {
         throw new Error('Sandbox delete operation lost ownership before record cleanup');
       }
     };
@@ -270,7 +270,7 @@ export async function runSandboxLifecycleDeletion(
           await deleteRecord(tx);
           await onDeleteTx({ resource, tx });
         },
-        { dialect: 'mongo' }
+        { repos: [SandboxInstanceRepoToken, S3TtlRepoToken] }
       );
       return;
     }

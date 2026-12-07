@@ -8,6 +8,15 @@
  */
 import { randomUUID } from 'node:crypto';
 import { addHours, subDays } from 'date-fns';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import {
+  SandboxArchiveInfoWriteSchema,
+  type SandboxArchiveCandidateCursor,
+  type SandboxArchiveInfoType,
+  type SandboxInstanceDTO,
+  type SandboxStorageType
+} from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import {
   LeaseCache,
   RedisLeaseUnavailableError,
@@ -15,8 +24,16 @@ import {
 } from '@fastgpt/dal/redis/caches';
 import { sandboxArchiveRunCache } from '@fastgpt/dal/redis/caches/sandboxArchiveRun';
 import { getErrText } from '@fastgpt/global/common/error/utils';
-import { GIB_BYTES, MIB_BYTES } from '@fastgpt/global/core/ai/sandbox/constants';
-import type { SandboxArchiveRun } from '@fastgpt/global/core/ai/sandbox/type';
+import {
+  GIB_BYTES,
+  MIB_BYTES,
+  SANDBOX_PROVIDER,
+  SandboxInstanceStatusEnum
+} from '@fastgpt/global/core/ai/sandbox/constants';
+import type {
+  SandboxArchiveRun,
+  SandboxResourceLimitsType
+} from '@fastgpt/global/core/ai/sandbox/type';
 import type {
   AgentSandboxOpsArchiveBody,
   AgentSandboxOpsArchiveResponse
@@ -42,16 +59,9 @@ import {
 import {
   SANDBOX_LEASE_RENEW_INTERVAL_MS,
   SANDBOX_LEASE_TTL_MS,
-  SANDBOX_PVC_RESIZE_INITIAL_GI,
-  SandboxInstanceStatusEnum
+  SANDBOX_PVC_RESIZE_INITIAL_GI
 } from '../constants';
 import { runWithSandboxPvcDiskFullRetry } from './pvcResize/service';
-import {
-  countSandboxArchiveCandidates,
-  findSandboxArchiveCandidates,
-  findSandboxInstanceBySandboxId,
-  type SandboxResourceDoc
-} from '../infrastructure/instance/repository';
 import { getOpenSandboxRuntimeConfig } from '../infrastructure/opensandbox/config';
 import {
   createRuntimeOpenSandboxClient,
@@ -66,12 +76,6 @@ import {
   getSessionVolumeClaimName,
   getSessionVolumeConfig
 } from '../infrastructure/volume/service';
-import {
-  SANDBOX_PROVIDER,
-  type SandboxArchiveInfoType,
-  type SandboxInstanceSchemaType,
-  type SandboxStorageType
-} from '../type';
 import { sanitizeSandboxError } from '../utils';
 import { withSandboxLease } from './lease';
 import { SandboxOperationConflictError } from './lifecycle/error';
@@ -88,10 +92,10 @@ const SANDBOX_ARCHIVE_RUN_RUNNING_TTL_MS = 60_000;
 const SANDBOX_ARCHIVE_RUN_KEEPALIVE_INTERVAL_MS = 15_000;
 const SANDBOX_ARCHIVE_RUN_FINISHED_TTL_MS = 60 * 60 * 1000;
 
-type ArchiveCandidateSnapshot = Pick<SandboxResourceDoc, 'status' | 'lastActiveAt'>;
+type ArchiveCandidateSnapshot = Pick<SandboxInstanceDTO, 'status' | 'lastActiveAt'>;
 
 type SandboxArchiveSingleResult =
-  | { status: 'success'; resource: SandboxResourceDoc }
+  | { status: 'success'; resource: SandboxInstanceDTO }
   | { status: 'skipped'; reason: string }
   | { status: 'failed'; error: string };
 
@@ -102,7 +106,7 @@ async function connectSandboxForArchive({
   signal,
   operationId
 }: {
-  resource: SandboxResourceDoc;
+  resource: SandboxInstanceDTO;
   assertValid: () => void;
   signal: AbortSignal;
   operationId?: string;
@@ -127,7 +131,7 @@ async function connectSandboxForArchive({
 }
 
 /** 仅删除 Mongo 中明确登记的 workspace PVC，不按前缀猜测其他 generation。 */
-async function deleteSandboxVolumeResource(resource: SandboxResourceDoc) {
+async function deleteSandboxVolumeResource(resource: SandboxInstanceDTO) {
   const claimName = getSessionVolumeClaimName(resource.storage);
   if (!claimName) return;
   await deleteSessionVolume(claimName);
@@ -227,7 +231,7 @@ async function restoreWorkspaceArchive(params: {
 
 /** 在已持有的 Sandbox Lease 内执行归档流水线（上传 `.tar.zst` 到 S3、销毁容器并删除 PVC）。 */
 export async function archiveSandboxResourceWithinLease(params: {
-  resource: SandboxResourceDoc;
+  resource: SandboxInstanceDTO;
   lease: RedisLeaseContext;
   expected?: ArchiveCandidateSnapshot;
   now?: Date;
@@ -305,7 +309,11 @@ export async function archiveSandboxResourceWithinLease(params: {
           onAdvanceTx: async ({ previousResource, advancedResource, tx }) => {
             const newArchive = advancedResource.storage?.archive;
             const previousArchiveKey = previousResource.storage?.archive?.objectKey;
-            if (newArchive && newArchive.sizeBytes > 0) {
+            if (
+              newArchive?.objectKey &&
+              typeof newArchive.sizeBytes === 'number' &&
+              newArchive.sizeBytes > 0
+            ) {
               const promoted = await removeS3TTL({
                 key: newArchive.objectKey,
                 bucketName: 'private',
@@ -356,10 +364,9 @@ export async function archiveSandboxResourceWithinLease(params: {
       finish: {
         type: 'complete',
         status: SandboxInstanceStatusEnum.archived,
-        set: ({ resource: claimed }) => ({
-          storage: claimed.storage?.archive ? { archive: claimed.storage.archive } : undefined
-        }),
-        unset: ['instanceId']
+        set: ({ resource: claimed }) =>
+          claimed.storage?.archive ? { storage: { archive: claimed.storage.archive } } : {},
+        unset: ['instanceId', 'storage.volumes', 'storage.mountPath']
       }
     };
 
@@ -403,7 +410,9 @@ async function readAndArchiveSandbox(params: {
   expected?: ArchiveCandidateSnapshot;
   now?: Date;
 }): Promise<SandboxArchiveSingleResult> {
-  const resource = await findSandboxInstanceBySandboxId({ sandboxId: params.sandboxId });
+  const resource = await injectRepo(SandboxInstanceRepoToken).findBySandboxId({
+    sandboxId: params.sandboxId
+  });
   if (!resource) {
     return { status: 'skipped', reason: 'Sandbox record no longer exists' };
   }
@@ -446,7 +455,7 @@ async function archiveSingleSandbox(params: {
 
 /** 持非阻塞单实例租约立即归档单个 sandbox（既有上游导出，供沙盒集成测试调用）。 */
 export async function archiveSandboxResource(
-  resource: SandboxResourceDoc
+  resource: SandboxInstanceDTO
 ): Promise<SandboxArchiveSingleResult> {
   return archiveSingleSandbox({ sandboxId: resource.sandboxId });
 }
@@ -463,7 +472,8 @@ async function archiveSandboxCandidates(params: {
   onResult?: (result: SandboxArchiveSingleResult) => void;
 }) {
   const { statuses, sweepLease, inactiveBefore, activeAtOrBefore, onResult } = params;
-  let after: { lastActiveAt: Date; _id: unknown } | undefined;
+  const sandboxRepo = injectRepo(SandboxInstanceRepoToken);
+  let cursor: SandboxArchiveCandidateCursor | undefined;
 
   while (true) {
     // 同步校验截止时间，避免到期定时器尚未触发时仍凭未 abort 的 signal 派发新批次。
@@ -471,41 +481,41 @@ async function archiveSandboxCandidates(params: {
     // 每批读取最新并发配置，确保后台调整热生效且拉取量不小于并发上限。
     const concurrency = getAgentSandboxLifecycleConcurrency();
     const batchLimit = Math.max(SANDBOX_ARCHIVE_KEYSET_BATCH_SIZE, concurrency);
-    const candidates = await findSandboxArchiveCandidates({
+    const { items: candidates, nextCursor } = await sandboxRepo.findArchiveCandidates({
       statuses,
       inactiveBefore,
       activeAtOrBefore,
-      after,
+      cursor,
       limit: batchLimit
     });
-    if (candidates.length === 0) return;
+    if (candidates.length === 0 && !nextCursor) return;
 
-    const last = candidates[candidates.length - 1];
-    after = { lastActiveAt: last.lastActiveAt, _id: last._id };
-
-    await batchRun({
-      arr: candidates,
-      fn: async (candidate) => {
-        sweepLease.assertValid();
-        const result = await archiveSingleSandbox({
-          sandboxId: candidate.sandboxId,
-          expected: { status: candidate.status, lastActiveAt: candidate.lastActiveAt }
-        }).catch((error): SandboxArchiveSingleResult => {
-          logger.error('Failed to execute sandbox archive task', {
+    if (candidates.length > 0) {
+      await batchRun({
+        arr: candidates,
+        fn: async (candidate) => {
+          sweepLease.assertValid();
+          const result = await archiveSingleSandbox({
             sandboxId: candidate.sandboxId,
-            provider: SANDBOX_PROVIDER,
-            error
+            expected: { status: candidate.status, lastActiveAt: candidate.lastActiveAt }
+          }).catch((error): SandboxArchiveSingleResult => {
+            logger.error('Failed to execute sandbox archive task', {
+              sandboxId: candidate.sandboxId,
+              provider: SANDBOX_PROVIDER,
+              error
+            });
+            return { status: 'failed', error: getErrText(error) };
           });
-          return { status: 'failed', error: getErrText(error) };
-        });
-        onResult?.(result);
-      },
-      batchSize: concurrency
-    });
+          onResult?.(result);
+        },
+        batchSize: concurrency
+      });
+    }
 
-    if (candidates.length < batchLimit) {
+    if (!nextCursor) {
       return;
     }
+    cursor = nextCursor;
   }
 }
 
@@ -775,7 +785,7 @@ export async function dispatchSandboxArchive(
     prepare: async (sweepLease) => {
       sweepLease.assertValid();
       const cutoff = new Date();
-      const matchedCount = await countSandboxArchiveCandidates({
+      const matchedCount = await injectRepo(SandboxInstanceRepoToken).countArchiveCandidates({
         statuses: targetStatuses,
         activeAtOrBefore: cutoff
       });
@@ -806,14 +816,15 @@ export async function dispatchSandboxArchive(
 export async function restoreArchivedSandboxWithinLease(params: {
   resource: OwnedSandboxResource;
   lease: RedisLeaseContext;
-  resourceLimit?: Partial<NonNullable<SandboxInstanceSchemaType['limit']>>;
+  resourceLimit?: Partial<SandboxResourceLimitsType>;
   createConfig?: SandboxCreateSpec;
 }) {
   const { resource, lease } = params;
-  const archive = resource.storage?.archive;
-  if (archive?.format !== 'tar.zst') {
+  const parsedArchive = SandboxArchiveInfoWriteSchema.safeParse(resource.storage?.archive);
+  if (!parsedArchive.success) {
     throw new Error(`Sandbox ${resource.sandboxId} has no valid tar.zst archive metadata`);
   }
+  const archive = parsedArchive.data;
 
   const { image: runtimeImage } = getOpenSandboxRuntimeConfig({
     createConfig: params.createConfig

@@ -5,7 +5,7 @@ import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
+import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 
 const mocks = vi.hoisted(() => ({
   authSystemAdmin: vi.fn(),

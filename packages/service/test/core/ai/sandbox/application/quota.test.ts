@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import type { SandboxInstanceRepository } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { asRedisLogicalKey, redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
@@ -12,12 +13,27 @@ import {
   getSandboxFilesystemUsage,
   invalidateIdeAgentPasswordCache
 } from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+
+const sandboxRepoOverrides = vi.hoisted(
+  (): Partial<Pick<SandboxInstanceRepository, 'countActive'>> => ({})
+);
 
 const mocks = vi.hoisted(() => ({
-  countActiveSandboxInstances: vi.fn(),
-  getAgentSandboxCommonConfig: vi.fn()
+  countActive: vi.fn<SandboxInstanceRepository['countActive']>(),
+  getAgentSandboxCommonConfig: vi.fn<() => { maxEditDebug: number; maxPerTeam: number | null }>()
 }));
-vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/instance/repository', () => mocks);
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'SandboxInstanceRepository',
+    overrides: sandboxRepoOverrides
+  });
+});
 vi.mock('@fastgpt/service/core/ai/sandbox/config', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/service/core/ai/sandbox/config')>();
   return {
@@ -46,7 +62,9 @@ const identity = {
 
 describe('checkSandboxQuota', () => {
   beforeEach(() => {
-    mocks.countActiveSandboxInstances.mockReset().mockResolvedValue(0);
+    resetDalRepoOverrides(sandboxRepoOverrides);
+    sandboxRepoOverrides.countActive = mocks.countActive;
+    mocks.countActive.mockReset().mockResolvedValue(0);
     mocks.getAgentSandboxCommonConfig.mockReset().mockReturnValue({
       maxEditDebug: 10,
       maxPerTeam: 5
@@ -54,30 +72,30 @@ describe('checkSandboxQuota', () => {
   });
 
   it('skips quota checks for active instances even when quotas are full', async () => {
-    mocks.countActiveSandboxInstances.mockResolvedValue(100);
+    mocks.countActive.mockResolvedValue(100);
     await expect(
       checkSandboxQuota({
         ...identity,
         current: { status: 'running', teamId: identity.teamId } as any
       })
     ).resolves.toBeUndefined();
-    expect(mocks.countActiveSandboxInstances).not.toHaveBeenCalled();
+    expect(mocks.countActive).not.toHaveBeenCalled();
   });
 
   it('checks system quota then team quota using the prepared team id', async () => {
     await expect(checkSandboxQuota(identity)).resolves.toBeUndefined();
-    expect(mocks.countActiveSandboxInstances.mock.calls).toEqual([[], [{ teamId: 'team-1' }]]);
+    expect(mocks.countActive.mock.calls).toEqual([[], [{ teamId: 'team-1' }]]);
   });
 
   it('rejects when system or team limit is reached', async () => {
-    mocks.countActiveSandboxInstances.mockResolvedValueOnce(10);
+    mocks.countActive.mockResolvedValueOnce(10);
     await expect(checkSandboxQuota(identity)).rejects.toMatchObject({
       message: SandboxErrEnum.agentSandboxLimitReached
     });
-    expect(mocks.countActiveSandboxInstances).toHaveBeenCalledTimes(1);
+    expect(mocks.countActive).toHaveBeenCalledTimes(1);
 
-    mocks.countActiveSandboxInstances.mockReset();
-    mocks.countActiveSandboxInstances.mockResolvedValueOnce(1).mockResolvedValueOnce(5);
+    mocks.countActive.mockReset();
+    mocks.countActive.mockResolvedValueOnce(1).mockResolvedValueOnce(5);
     await expect(checkSandboxQuota(identity)).rejects.toMatchObject({
       message: SandboxErrEnum.agentSandboxTeamLimitReached
     });
@@ -89,7 +107,7 @@ describe('checkSandboxQuota', () => {
       maxPerTeam: null
     });
     await checkSandboxQuota(identity);
-    expect(mocks.countActiveSandboxInstances.mock.calls).toEqual([[]]);
+    expect(mocks.countActive.mock.calls).toEqual([[]]);
   });
 
   it('applies live snapshot quota changes, including zero and nullable team limits', async () => {
@@ -103,18 +121,18 @@ describe('checkSandboxQuota', () => {
       const common = getTestInstanceConfig().subservice.agentSandbox.common;
       common.maxEditDebug = 10;
       common.maxPerTeam = 1;
-      mocks.countActiveSandboxInstances.mockResolvedValue(1);
+      mocks.countActive.mockResolvedValue(1);
       await expect(checkSandboxQuota(identity)).rejects.toMatchObject({
         message: SandboxErrEnum.agentSandboxTeamLimitReached
       });
       common.maxPerTeam = 2;
       await expect(checkSandboxQuota(identity)).resolves.toBeUndefined();
       common.maxPerTeam = null;
-      mocks.countActiveSandboxInstances.mockClear();
+      mocks.countActive.mockClear();
       await expect(checkSandboxQuota(identity)).resolves.toBeUndefined();
-      expect(mocks.countActiveSandboxInstances.mock.calls).toEqual([[]]);
+      expect(mocks.countActive.mock.calls).toEqual([[]]);
       common.maxEditDebug = 0;
-      mocks.countActiveSandboxInstances.mockResolvedValue(0);
+      mocks.countActive.mockResolvedValue(0);
       await expect(checkSandboxQuota(identity)).rejects.toMatchObject({
         message: SandboxErrEnum.agentSandboxLimitReached
       });

@@ -33,6 +33,7 @@ import { opsPerfEventMongoCollection } from './opsPerfEvent/mongo/schema';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
 import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
 import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
+import { sandboxInstanceMongoCollection } from './sandboxInstance/mongo/schema';
 import { systemInstanceConfigMongoCollection } from './systemInstanceConfig/mongo/schema';
 import { systemMigrationFailedRecordMongoCollection } from './systemMigrationFailedRecord/mongo/schema';
 import { systemMigrationStateMongoCollection } from './systemMigrationState/mongo/schema';
@@ -81,6 +82,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   s3DownloadAliasMongoCollection,
   s3TtlMongoCollection,
   s3UploadSessionMongoCollection,
+  sandboxInstanceMongoCollection,
   systemInstanceConfigMongoCollection,
   systemMigrationFailedRecordMongoCollection,
   systemMigrationStateMongoCollection,

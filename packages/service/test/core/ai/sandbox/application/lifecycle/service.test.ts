@@ -1,7 +1,14 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { MongoSandboxInstance } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
-import * as repository from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/repository';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import type { SandboxProviderType } from '@fastgpt/global/core/ai/sandbox/type';
+import {
+  ensureSandboxInstanceTestIndexes,
+  findSandboxInstanceBySandboxId,
+  getSandboxInstanceCollection
+} from '@test/utils/sandboxInstanceFixture';
 import { checkSandboxQuota } from '@fastgpt/service/core/ai/sandbox/application/quota';
 import { buildVolumeConfig } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
 import {
@@ -15,7 +22,6 @@ import {
   isSandboxActivationRecoverable,
   isSandboxActivationRollback
 } from '@fastgpt/service/core/ai/sandbox/application/lifecycle/utils';
-import type { SandboxProviderType } from '@fastgpt/service/core/ai/sandbox/type';
 
 const mocks = vi.hoisted(() => ({
   stop: vi.fn(),
@@ -83,10 +89,10 @@ const createResource = async (
     heartbeatAt?: Date;
     storage?: Record<string, unknown> | null;
   } = {}
-) => {
+): Promise<SandboxInstanceDTO> => {
   const status = params.status ?? 'restoring';
   const defaultStorage = status === 'restoring' ? { ...storage, archive } : storage;
-  const doc = await MongoSandboxInstance.create({
+  await getSandboxInstanceCollection().insertOne({
     sandboxId,
     teamId,
     sourceType: ChatSourceTypeEnum.app,
@@ -95,7 +101,8 @@ const createResource = async (
     provider: params.provider ?? 'opensandbox',
     ...(params.instanceId !== undefined ? { instanceId: params.instanceId } : {}),
     status,
-    storage: params.storage === null ? undefined : (params.storage ?? defaultStorage),
+    ...(params.storage === null ? {} : { storage: params.storage ?? defaultStorage }),
+    createdAt: new Date(0),
     lastActiveAt: new Date(0),
     image: 'preserved-image:v1',
     versionId: 'preserved-version',
@@ -109,7 +116,7 @@ const createResource = async (
       error: 'request failed'
     }
   });
-  return doc.toObject();
+  return (await read())!;
 };
 
 const makeResourceDoc = (params: {
@@ -117,40 +124,41 @@ const makeResourceDoc = (params: {
   phase?: string;
   heartbeatAt?: Date;
   retryAfter?: Date;
-}) =>
-  ({
-    sandboxId,
-    teamId,
-    sourceType: ChatSourceTypeEnum.app,
-    sourceId: 'recovery-app',
-    userId: 'user',
-    provider: 'opensandbox',
-    status: params.status ?? 'restoring',
-    storage: { ...storage, archive },
-    lastActiveAt: new Date(0),
-    image: 'preserved-image:v1',
-    versionId: 'preserved-version',
-    operation: {
-      id: 'original-operation',
-      type: (params.status ?? 'restoring') === 'restoring' ? 'restore' : 'provision',
-      phase: params.phase ?? 'claimed',
-      previousStatus: (params.status ?? 'restoring') === 'restoring' ? 'archived' : 'stopped',
-      startedAt: new Date(0),
-      heartbeatAt: params.heartbeatAt ?? new Date(0),
-      retryAfter: params.retryAfter
-    }
-  }) as repository.SandboxResourceDoc;
+}): SandboxInstanceDTO => ({
+  _id: '507f1f77bcf86cd799439011',
+  sandboxId,
+  teamId,
+  sourceType: ChatSourceTypeEnum.app,
+  sourceId: 'recovery-app',
+  userId: 'user',
+  provider: 'opensandbox',
+  status: params.status ?? 'restoring',
+  storage: { ...storage, archive },
+  createdAt: new Date(0),
+  lastActiveAt: new Date(0),
+  image: 'preserved-image:v1',
+  versionId: 'preserved-version',
+  operation: {
+    id: 'original-operation',
+    type: (params.status ?? 'restoring') === 'restoring' ? 'restore' : 'provision',
+    phase: params.phase ?? 'claimed',
+    previousStatus: (params.status ?? 'restoring') === 'restoring' ? 'archived' : 'stopped',
+    startedAt: new Date(0),
+    heartbeatAt: params.heartbeatAt ?? new Date(0),
+    retryAfter: params.retryAfter
+  }
+});
 
-const read = () => repository.findSandboxInstanceBySandboxId({ sandboxId });
+const read = () => findSandboxInstanceBySandboxId(sandboxId);
 
 beforeAll(async () => {
-  await MongoSandboxInstance.init();
+  await ensureSandboxInstanceTestIndexes();
 });
 
 beforeEach(async () => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
-  await MongoSandboxInstance.deleteMany({ teamId });
+  await getSandboxInstanceCollection().deleteMany({ teamId });
   lease.assertValid.mockReset();
   remoteState = 'Running';
   mocks.isAgentSandboxOpenSandboxConfigured.mockReturnValue(true);
@@ -289,7 +297,7 @@ describe('recoverSandboxActivationWithinLease', () => {
       'probe timed out'
     );
     expect((await read())?.operation?.id).toBe('original-operation');
-    expect(await repository.countActiveSandboxInstances({ teamId })).toBe(1);
+    expect(await injectRepo(SandboxInstanceRepoToken).countActive({ teamId })).toBe(1);
     expect(mocks.delete).not.toHaveBeenCalled();
     expect(mocks.disconnectSandbox).toHaveBeenCalledOnce();
   });
@@ -309,7 +317,7 @@ describe('recoverSandboxActivationWithinLease', () => {
     await expect(recoverSandboxActivationWithinLease({ resource, lease, now })).rejects.toThrow(
       fault.message
     );
-    expect(await repository.countActiveSandboxInstances({ teamId })).toBe(1);
+    expect(await injectRepo(SandboxInstanceRepoToken).countActive({ teamId })).toBe(1);
     const identity = {
       sourceType: ChatSourceTypeEnum.app,
       sourceId: 'another-app',
@@ -335,7 +343,7 @@ describe('recoverSandboxActivationWithinLease', () => {
       now: current?.operation?.retryAfter ?? now
     });
     expect((await read())?.status).toBe('archived');
-    expect(await repository.countActiveSandboxInstances({ teamId })).toBe(0);
+    expect(await injectRepo(SandboxInstanceRepoToken).countActive({ teamId })).toBe(0);
     await expect(checkSandboxQuota(identity)).resolves.toBeUndefined();
     expect(mocks.s3).not.toHaveBeenCalled();
   });
@@ -396,7 +404,7 @@ describe('recoverSandboxActivation / retryStaleSandboxActivations', () => {
   it('rereads after acquiring the lease and leaves a concurrent stable transition untouched', async () => {
     await createResource();
     mocks.withSandboxLease.mockImplementation(async ({ fn }) => {
-      await MongoSandboxInstance.updateOne(
+      await getSandboxInstanceCollection().updateOne(
         { sandboxId },
         { $set: { status: 'running' }, $unset: { operation: '' } }
       );
@@ -410,7 +418,7 @@ describe('recoverSandboxActivation / retryStaleSandboxActivations', () => {
   it('accepts disappearance while waiting for the lease', async () => {
     await createResource();
     mocks.withSandboxLease.mockImplementation(async ({ fn }) => {
-      await MongoSandboxInstance.deleteMany({ sandboxId });
+      await getSandboxInstanceCollection().deleteMany({ sandboxId });
       return fn(lease);
     });
     await expect(recoverSandboxActivation({ sandboxId, now })).resolves.toBeNull();
@@ -419,7 +427,7 @@ describe('recoverSandboxActivation / retryStaleSandboxActivations', () => {
   it('does not take over a new forward operation that replaced the stale scan candidate', async () => {
     await createResource();
     mocks.withSandboxLease.mockImplementation(async ({ fn }) => {
-      await MongoSandboxInstance.updateOne(
+      await getSandboxInstanceCollection().updateOne(
         { sandboxId },
         { $set: { 'operation.id': 'new-operation', 'operation.heartbeatAt': now } }
       );
@@ -434,7 +442,7 @@ describe('recoverSandboxActivation / retryStaleSandboxActivations', () => {
     await createResource({ status: 'provisioning' });
     await retryStaleSandboxActivations(now);
     expect((await read())?.status).toBe('stopped');
-    await MongoSandboxInstance.deleteMany({ sandboxId });
+    await getSandboxInstanceCollection().deleteMany({ sandboxId });
     await createResource();
     mocks.delete.mockRejectedValueOnce(new Error('provider unavailable'));
     await retryStaleSandboxActivations(now);
@@ -450,7 +458,8 @@ describe('recoverSandboxActivation / retryStaleSandboxActivations', () => {
   it('continues the cron batch after another identity fails cleanup', async () => {
     await createResource({ status: 'provisioning' });
     const secondId = `${sandboxId}-second`;
-    const second = await MongoSandboxInstance.create({
+    const createdAt = new Date();
+    await getSandboxInstanceCollection().insertOne({
       sandboxId: secondId,
       teamId,
       provider: 'opensandbox',
@@ -459,6 +468,8 @@ describe('recoverSandboxActivation / retryStaleSandboxActivations', () => {
       userId: 'user',
       status: 'restoring',
       storage: { ...storage, archive },
+      createdAt,
+      lastActiveAt: createdAt,
       operation: {
         id: 'second-operation',
         type: 'restore',
@@ -498,7 +509,7 @@ describe('recoverSandboxActivation / retryStaleSandboxActivations', () => {
     );
     await retryStaleSandboxActivations(now);
     expect((await read())?.status).toBe('provisioning');
-    expect((await MongoSandboxInstance.findById(second._id).lean())?.status).toBe('archived');
+    expect((await findSandboxInstanceBySandboxId(secondId))?.status).toBe('archived');
     expect(mocks.error).toHaveBeenCalledOnce();
   });
 
@@ -542,8 +553,8 @@ describe('recoverSandboxActivation / retryStaleSandboxActivations', () => {
   });
 
   it('rolls back instead of committing running when instanceId mismatches the remote container id', async () => {
-    await MongoSandboxInstance.deleteMany({ teamId });
-    await MongoSandboxInstance.create({
+    await getSandboxInstanceCollection().deleteMany({ teamId });
+    await getSandboxInstanceCollection().insertOne({
       sandboxId,
       teamId,
       sourceType: ChatSourceTypeEnum.app,
@@ -553,6 +564,7 @@ describe('recoverSandboxActivation / retryStaleSandboxActivations', () => {
       instanceId: 'expected-instance-1',
       status: 'provisioning',
       storage,
+      createdAt: new Date(0),
       lastActiveAt: new Date(0),
       operation: {
         id: 'op-current',

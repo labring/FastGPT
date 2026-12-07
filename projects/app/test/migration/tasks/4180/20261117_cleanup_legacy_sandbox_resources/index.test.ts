@@ -4,11 +4,9 @@ import {
   LEGACY_SANDBOX_ARCHIVE_PREFIX,
   SANDBOX_ARCHIVE_PREFIX
 } from '@fastgpt/service/common/s3/sources/sandbox';
-import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
-import {
-  getLegacySandboxInstanceCollection,
-  MongoSandboxInstance
-} from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
+import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
+import { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/legacy/mongo/v2Collection';
+import { getSandboxInstanceCollection } from '@test/utils/sandboxInstanceFixture';
 import {
   createMigrationContext as createSharedMigrationContext,
   getMockS3SandboxSource,
@@ -100,7 +98,7 @@ describe('cleanupLegacySandboxResources', () => {
     resourceMockState.deletedVolumes = [];
     leaseMockState.sandboxIds = [];
     await getLegacySandboxInstanceCollection().deleteMany({});
-    await MongoSandboxInstance.collection.deleteMany({});
+    await getSandboxInstanceCollection().deleteMany({});
   });
 
   it('fast-paths an empty deployment when v2 and v3 are empty and no legacy zips exist', async () => {
@@ -617,7 +615,7 @@ describe('cleanupLegacySandboxResources', () => {
     // v2 旧集合全部保留只读不删除，v3 活跃记录完好无损。
     expect(await getLegacySandboxInstanceCollection().countDocuments({})).toBe(8);
     expect(
-      await MongoSandboxInstance.collection.findOne({ _id: migratedLegacyOsbV3._id })
+      await getSandboxInstanceCollection().findOne({ _id: migratedLegacyOsbV3._id })
     ).toMatchObject({
       status: SandboxInstanceStatusEnum.running,
       instanceId: 'live-v3-container',
@@ -803,7 +801,7 @@ describe('cleanupLegacySandboxResources', () => {
     const prevImpl = leaseSpy.getMockImplementation()!;
     leaseSpy.mockImplementationOnce(async (params) => {
       if (params.label.startsWith('cleanup-legacy-zip:')) {
-        await MongoSandboxInstance.collection.updateOne(
+        await getSandboxInstanceCollection().updateOne(
           { _id: row._id },
           {
             $set: {
@@ -909,7 +907,7 @@ describe('cleanupLegacySandboxResources', () => {
     vi.mocked(state.context.reportProgress).mockImplementation(async (progress) => {
       if (!removedV3 && progress.key === 'preflight' && progress.status === 'succeeded') {
         removedV3 = true;
-        await MongoSandboxInstance.collection.deleteOne({ _id: v2MissingTarget._id });
+        await getSandboxInstanceCollection().deleteOne({ _id: v2MissingTarget._id });
       }
     });
 
@@ -1013,7 +1011,7 @@ describe('cleanupLegacySandboxResources', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(leaseMockState.sandboxIds).toEqual([]);
     expect(s3State.deleteArchiveObjectSpy).not.toHaveBeenCalled();
-    expect(await MongoSandboxInstance.collection.countDocuments({ _id: liveV3Row._id })).toBe(1);
+    expect(await getSandboxInstanceCollection().countDocuments({ _id: liveV3Row._id })).toBe(1);
 
     // 3. v2 restoring（operation.previousStatus = 'archived'）无 targetV3 时也必须携带 allowLegacyUnlabeled: true 清理残留容器，且保留 v2 行。
     const restoringOrphanV2 = await insertLegacySandboxRow({
@@ -1160,7 +1158,7 @@ describe('cleanupLegacySandboxResources', () => {
 
     // 2. 验证 cleanupLegacyZips 失败项重试期间同样推进 current/total 至 succeeded。
     await getLegacySandboxInstanceCollection().deleteMany({});
-    await MongoSandboxInstance.collection.deleteMany({});
+    await getSandboxInstanceCollection().deleteMany({});
     s3State.objects.clear();
     s3State.deleteArchiveObjectSpy.mockReset();
 

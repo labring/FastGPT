@@ -1,12 +1,17 @@
 import {
+  SANDBOX_PROVIDER,
   SandboxUnavailableReasonEnum,
   sandboxInstanceStatusList,
   sandboxOperationTypeList,
   sandboxRemoteStateList,
   sandboxSourceTypeList,
-  sandboxStableStatusList
+  sandboxStableStatusList,
+  sandboxTransitionalStatusList
 } from './constants';
 import z from 'zod';
+
+export const SandboxProviderSchema = z.literal(SANDBOX_PROVIDER);
+export type SandboxProviderType = z.infer<typeof SandboxProviderSchema>;
 
 export const SandboxUnavailableReasonSchema = z.enum(SandboxUnavailableReasonEnum);
 export type SandboxUnavailableReason = z.infer<typeof SandboxUnavailableReasonSchema>;
@@ -17,6 +22,9 @@ export type SandboxInstanceStatusType = z.infer<typeof SandboxInstanceStatusSche
 export const SandboxStableStatusSchema = z.enum(sandboxStableStatusList);
 export type SandboxStableStatusType = z.infer<typeof SandboxStableStatusSchema>;
 
+export const SandboxTransitionalStatusSchema = z.enum(sandboxTransitionalStatusList);
+export type SandboxTransitionalStatusType = z.infer<typeof SandboxTransitionalStatusSchema>;
+
 export const SandboxOperationTypeSchema = z.enum(sandboxOperationTypeList);
 export type SandboxOperationType = z.infer<typeof SandboxOperationTypeSchema>;
 
@@ -25,6 +33,24 @@ export type SandboxSourceType = z.infer<typeof SandboxSourceTypeSchema>;
 
 export const SandboxRemoteStateSchema = z.enum(sandboxRemoteStateList);
 export type SandboxRemoteState = z.infer<typeof SandboxRemoteStateSchema>;
+
+export const SandboxVolumeSchema = z.object({
+  name: z.string(),
+  claimName: z.string().optional(),
+  mountPath: z.string(),
+  subPath: z.string().optional()
+});
+export type SandboxVolumeType = z.infer<typeof SandboxVolumeSchema>;
+
+/** Mongo 中与单字符串镜像等价的存储形态（标准字符串或 4.18.0 早期落库的 `{ repository, tag? }` 对象）。 */
+export const SandboxImageStoredFormSchema = z.union([
+  z.string().min(1),
+  z.object({
+    repository: z.string().min(1),
+    tag: z.string().optional()
+  })
+]);
+export type SandboxImageStoredForm = z.infer<typeof SandboxImageStoredFormSchema>;
 
 export const OpenSandboxRuntimeSchema = z.enum(['docker', 'kubernetes']).meta({
   description: 'OpenSandbox 底层容器运行时',

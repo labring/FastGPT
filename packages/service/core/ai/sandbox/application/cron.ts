@@ -3,10 +3,11 @@
  *
  * 只负责 cron 调度和锁控制，具体生命周期与清理流程交给对应业务服务。
  */
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { setCron } from '../../../../common/system/cron';
 import { subMinutes } from 'date-fns';
-import { findInactiveRunningSandboxResources } from '../infrastructure/instance/repository';
 import {
   reconcileOrphanSandboxResources,
   retryStaleDeletingSandboxes,
@@ -36,9 +37,9 @@ export const cronJob = async () => {
       if (!locked) return;
 
       const { suspendMinutes } = getAgentSandboxCommonConfig();
-      const instances = await findInactiveRunningSandboxResources(
-        subMinutes(new Date(), suspendMinutes)
-      );
+      const instances = await injectRepo(SandboxInstanceRepoToken).findInactiveRunning({
+        inactiveBefore: subMinutes(new Date(), suspendMinutes)
+      });
       if (!instances.length) return;
 
       logger.info(`Found running sandboxes inactive > ${suspendMinutes} min`, {
