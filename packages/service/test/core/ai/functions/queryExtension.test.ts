@@ -196,6 +196,49 @@ describe('queryExtension', () => {
     });
   });
 
+  it.each([
+    {
+      name: 'keeps escaped quotes in valid JSON',
+      answerText: '["What does \\"top-k\\" mean in RAG", "RAG top-k parameter"]',
+      candidates: ['What does "top-k" mean in RAG', 'RAG top-k parameter']
+    },
+    {
+      name: 'keeps backslashes and inner spaces in valid JSON',
+      answerText: '["C:\\\\Users  path", "Windows  path  separators"]',
+      candidates: ['C:\\Users  path', 'Windows  path  separators']
+    },
+    {
+      name: 'still parses an array whose quotes are escaped as a whole',
+      answerText: '[\\"expanded query\\", \\"another query\\"]',
+      candidates: ['expanded query', 'another query']
+    }
+  ])('$name', async ({ answerText, candidates }) => {
+    createLLMResponseMock.mockResolvedValue({
+      answerText,
+      requestId: 'req_query_extension_json',
+      usage: {
+        inputTokens: 11,
+        outputTokens: 3,
+        usedUserOpenAIKey: false
+      }
+    });
+
+    await queryExtension({
+      query: 'original query',
+      histories: [],
+      llmModel,
+      embeddingModel,
+      teamId: 'team_1'
+    });
+
+    expect(lazyGreedyQuerySelectionMock).toHaveBeenCalledWith({
+      originalText: 'original query',
+      candidates,
+      k: candidates.length,
+      alpha: 0.3
+    });
+  });
+
   it('does not run cosine selection when generated queries are all blank', async () => {
     createLLMResponseMock.mockResolvedValue({
       answerText: '["  ", ""]',
