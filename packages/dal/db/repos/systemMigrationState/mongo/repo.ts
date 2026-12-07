@@ -6,6 +6,7 @@ import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
+  SystemMigrationClaimedLeaseReadSchema,
   SystemMigrationStateReadSchema,
   SystemMigrationStateStatusOnlyReadSchema,
   type ActiveSystemMigrationRunInput,
@@ -16,6 +17,7 @@ import {
   type RenewSystemMigrationLeaseInput,
   type SaveSystemMigrationCheckpointInput,
   type SaveSystemMigrationStageProgressInput,
+  type SystemMigrationClaimedLeaseDTO,
   type SystemMigrationStateDTO,
   type SystemMigrationStateEnsureEntry,
   type SystemMigrationStateRepository,
@@ -40,6 +42,19 @@ const SYSTEM_MIGRATION_STATE_PROJECTION = {
   completedAt: 1,
   createdAt: 1,
   updatedAt: 1
+} as const;
+
+/** `claimLease` 写后仅投影执行器实际消费与本次写入的字段，隔离无关历史坏字段。 */
+const SYSTEM_MIGRATION_CLAIMED_LEASE_PROJECTION = {
+  _id: 1,
+  status: 1,
+  runId: 1,
+  heartbeatAt: 1,
+  leaseExpireAt: 1,
+  lastStartedAt: 1,
+  checkpoint: 1,
+  'progress.key': 1,
+  'progress.status': 1
 } as const;
 
 /** 只允许仍处于 running、runId 匹配且 lease 未过期的执行者修改运行状态。 */
@@ -157,7 +172,7 @@ export class MongoSystemMigrationStateRepository
     allowSucceeded = false,
     allowWaiting = false,
     tx
-  }: ClaimSystemMigrationLeaseInput): Promise<SystemMigrationStateDTO | null> {
+  }: ClaimSystemMigrationLeaseInput): Promise<SystemMigrationClaimedLeaseDTO | null> {
     const txOpts = this.txOpts(tx);
     const expiredStatuses = allowFailed
       ? [SystemMigrationStatusEnum.running, SystemMigrationStatusEnum.failed]
@@ -198,11 +213,16 @@ export class MongoSystemMigrationStateRepository
             }
           }
         ],
-        { ...txOpts, projection: SYSTEM_MIGRATION_STATE_PROJECTION, returnDocument: 'after' }
+        {
+          ...txOpts,
+          projection: SYSTEM_MIGRATION_CLAIMED_LEASE_PROJECTION,
+          returnDocument: 'after'
+        }
       )
       .lean();
 
-    return this.parseNullable(doc);
+    // 写后仅解析执行器所需的窄视图，避免无关历史脏字段在租约落库后抛错导致悬挂租约。
+    return this.parseNullable(doc, SystemMigrationClaimedLeaseReadSchema);
   }
 
   async renewLease({

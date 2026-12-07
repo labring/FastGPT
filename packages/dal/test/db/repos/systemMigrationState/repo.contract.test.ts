@@ -304,7 +304,20 @@ describe('SystemMigrationStateRepository live contract (Phase 1A MongoDB)', () =
                 })
               }
             ],
-            expect.objectContaining({ returnDocument: 'after' })
+            expect.objectContaining({
+              projection: {
+                _id: 1,
+                status: 1,
+                runId: 1,
+                heartbeatAt: 1,
+                leaseExpireAt: 1,
+                lastStartedAt: 1,
+                checkpoint: 1,
+                'progress.key': 1,
+                'progress.status': 1
+              },
+              returnDocument: 'after'
+            })
           );
 
           expect(
@@ -677,6 +690,128 @@ describe('SystemMigrationStateRepository live contract (Phase 1A MongoDB)', () =
         await expect(repo.findByIds({ migrationIds: ['corrupt_progress_range'] })).rejects.toThrow(
           DbRecordCorruptedError
         );
+      });
+
+      it('returns narrow claimed lease view in claimLease without dangling leases when unrelated legacy fields are corrupt', async () => {
+        const now = new Date();
+        await getRawCollection().insertMany([
+          {
+            _id: 'claim_dirty_last_error',
+            status: SystemMigrationStatusEnum.pending,
+            checkpoint: { cursor: 'p1' },
+            lastError: { message: '', runId: 'legacy-run', createdAt: now },
+            result: { invalid: { nested: true } },
+            createdAt: 'not-a-date'
+          },
+          {
+            _id: 'claim_dirty_progress_range',
+            status: SystemMigrationStatusEnum.running,
+            runId: 'stale-run-1',
+            leaseExpireAt: EPOCH,
+            checkpoint: { cursor: 'r1' },
+            progress: [
+              {
+                key: 'stage_a',
+                status: SystemMigrationStatusEnum.running,
+                current: 2,
+                total: 1,
+                error: { message: '' },
+                updatedAt: now
+              }
+            ]
+          },
+          {
+            _id: 'claim_dirty_progress_no_updated_at',
+            status: SystemMigrationStatusEnum.failed,
+            runId: 'stale-run-2',
+            leaseExpireAt: EPOCH,
+            lastError: { message: '' },
+            progress: [
+              {
+                key: 'stage_b',
+                status: SystemMigrationStatusEnum.succeeded
+              }
+            ]
+          }
+        ]);
+
+        const claimedPending = await repo.claimLease({
+          migrationId: 'claim_dirty_last_error',
+          runId: 'run-clean-1',
+          leaseDurationMs: 30_000
+        });
+        expect(claimedPending).toMatchObject({
+          _id: 'claim_dirty_last_error',
+          status: SystemMigrationStatusEnum.running,
+          runId: 'run-clean-1',
+          checkpoint: { cursor: 'p1' }
+        });
+        expect(claimedPending?.heartbeatAt).toBeInstanceOf(Date);
+        expect(claimedPending?.leaseExpireAt).toBeInstanceOf(Date);
+        expect(claimedPending?.lastStartedAt).toBeInstanceOf(Date);
+        expect(claimedPending).not.toHaveProperty('lastError');
+        expect(claimedPending).not.toHaveProperty('result');
+        expect(claimedPending).not.toHaveProperty('createdAt');
+        expect(
+          await repo.isLeaseActive({
+            migrationId: 'claim_dirty_last_error',
+            runId: 'run-clean-1'
+          })
+        ).toBe(true);
+        expect(
+          await repo.markSucceeded({
+            migrationId: 'claim_dirty_last_error',
+            runId: 'run-clean-1'
+          })
+        ).toBe(true);
+
+        const claimedExpiredRunning = await repo.claimLease({
+          migrationId: 'claim_dirty_progress_range',
+          runId: 'run-clean-2',
+          leaseDurationMs: 30_000
+        });
+        expect(claimedExpiredRunning).toMatchObject({
+          _id: 'claim_dirty_progress_range',
+          status: SystemMigrationStatusEnum.running,
+          runId: 'run-clean-2',
+          checkpoint: { cursor: 'r1' },
+          progress: [{ key: 'stage_a', status: SystemMigrationStatusEnum.running }]
+        });
+        expect(claimedExpiredRunning?.progress?.[0]).toEqual({
+          key: 'stage_a',
+          status: SystemMigrationStatusEnum.running
+        });
+        // 全量权威读仍对损坏的 current > total 保持 Fail-Fast
+        await expect(
+          repo.findByIds({ migrationIds: ['claim_dirty_progress_range'] })
+        ).rejects.toThrow(DbRecordCorruptedError);
+        expect(
+          await repo.renewLease({
+            migrationId: 'claim_dirty_progress_range',
+            runId: 'run-clean-2',
+            leaseDurationMs: 45_000
+          })
+        ).toBe(true);
+
+        const claimedExpiredFailed = await repo.claimLease({
+          migrationId: 'claim_dirty_progress_no_updated_at',
+          runId: 'run-clean-3',
+          leaseDurationMs: 30_000,
+          allowFailed: true
+        });
+        expect(claimedExpiredFailed).toMatchObject({
+          _id: 'claim_dirty_progress_no_updated_at',
+          status: SystemMigrationStatusEnum.running,
+          runId: 'run-clean-3',
+          progress: [{ key: 'stage_b', status: SystemMigrationStatusEnum.succeeded }]
+        });
+        expect(claimedExpiredFailed).not.toHaveProperty('lastError');
+        expect(
+          await repo.markSucceeded({
+            migrationId: 'claim_dirty_progress_no_updated_at',
+            runId: 'run-clean-3'
+          })
+        ).toBe(true);
       });
 
       it('requires an active transaction on markFailed before mutating state and rolls back partial stage failure', async () => {

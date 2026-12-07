@@ -22,6 +22,7 @@ import type {
   RenewSystemMigrationLeaseInput,
   SaveSystemMigrationCheckpointInput,
   SaveSystemMigrationStageProgressInput,
+  SystemMigrationClaimedLeaseDTO,
   SystemMigrationStateDTO,
   SystemMigrationStateEnsureEntry
 } from '@fastgpt/dal/db/repos/systemMigrationState/repo.type';
@@ -52,7 +53,9 @@ export type SystemMigrationRunnerStore = {
   ensureStates: (entries: readonly SystemMigrationStateEnsureEntry[]) => Promise<void>;
   getStates: (migrationIds: readonly string[]) => Promise<SystemMigrationStateDTO[]>;
   getFailedRecords: typeof getMigrationFailedRecords;
-  claimLease: (params: ClaimSystemMigrationLeaseInput) => Promise<SystemMigrationStateDTO | null>;
+  claimLease: (
+    params: ClaimSystemMigrationLeaseInput
+  ) => Promise<SystemMigrationClaimedLeaseDTO | null>;
   renewLease: (params: RenewSystemMigrationLeaseInput) => Promise<boolean>;
   isLeaseActive: (params: ActiveSystemMigrationRunInput) => Promise<boolean>;
   saveCheckpoint: (params: SaveSystemMigrationCheckpointInput) => Promise<boolean>;
@@ -212,7 +215,7 @@ export const createSystemMigrationRunner = ({
     concurrencyLease
   }: {
     migration: SystemMigration;
-    claimedState: SystemMigrationStateDTO;
+    claimedState: SystemMigrationClaimedLeaseDTO;
     concurrencyLease?: RedisLeaseContext;
   }): Promise<SystemMigrationExecutionOutcome> => {
     const runId = claimedState.runId;
@@ -235,7 +238,7 @@ export const createSystemMigrationRunner = ({
     let currentCheckpoint = claimedState.checkpoint;
     const progressStepKeys = new Set(migration.progressSteps.map((step) => step.key));
     const progressState = new Map(
-      (claimedState.progress ?? []).map((progress) => [progress.key, progress])
+      (claimedState.progress ?? []).map((progress) => [progress.key, progress.status])
     );
     let currentProgressKey = claimedState.progress?.find(
       (progress) => progress.status === SystemMigrationStatusEnum.running
@@ -313,10 +316,7 @@ export const createSystemMigrationRunner = ({
         await runFencedMutation(() =>
           store.saveProgress({ migrationId: migration.id, runId, progress })
         );
-        progressState.set(progress.key, {
-          ...progress,
-          updatedAt: new Date()
-        });
+        progressState.set(progress.key, progress.status);
         if (
           progress.status === SystemMigrationStatusEnum.running &&
           progress.key !== currentProgressKey
@@ -463,7 +463,7 @@ export const createSystemMigrationRunner = ({
       // 先校验任务返回值，再与 succeeded 一起提交，避免提前暴露尚未成功的结果。
       const result = SystemMigrationResultDataSchema.optional().parse(await migration.run(context));
       const incompleteProgressStep = migration.progressSteps.find(
-        (step) => progressState.get(step.key)?.status !== SystemMigrationStatusEnum.succeeded
+        (step) => progressState.get(step.key) !== SystemMigrationStatusEnum.succeeded
       );
       if (incompleteProgressStep) {
         throw new Error(

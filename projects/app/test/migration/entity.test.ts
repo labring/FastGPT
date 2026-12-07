@@ -112,6 +112,10 @@ describe('system migration entity coordination', () => {
     expect(claims.filter(Boolean)).toHaveLength(1);
     expect(claims.find(Boolean)).toMatchObject({
       status: SystemMigrationStatusEnum.running,
+      checkpoint: { cursor: 1 }
+    });
+    expect(await findState(migrationId)).toMatchObject({
+      status: SystemMigrationStatusEnum.running,
       checkpoint: { cursor: 1 },
       lastError: { message: 'startup failed' }
     });

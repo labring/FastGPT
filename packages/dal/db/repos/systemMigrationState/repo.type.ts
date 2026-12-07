@@ -53,6 +53,27 @@ export const SystemMigrationStateReadSchema = z.object({
 
 export type SystemMigrationStateDTO = z.infer<typeof SystemMigrationStateReadSchema>;
 
+/** `claimLease` 写后窄进度项契约：仅消费阶段键与状态，避免无关展示明细阻断租约抢占。 */
+export const SystemMigrationClaimedProgressReadSchema = z.object({
+  key: SystemMigrationStageKeySchema,
+  status: SystemMigrationStatusSchema
+});
+
+/** `claimLease` 写后窄返回契约：仅投影抢占写入字段及执行器消费的 `checkpoint`/`progress.{key,status}`，避免无关历史脏字段在落库后抛错留下悬挂租约。 */
+export const SystemMigrationClaimedLeaseReadSchema = SystemMigrationStateReadSchema.pick({
+  _id: true,
+  status: true,
+  checkpoint: true
+}).extend({
+  runId: z.string(),
+  heartbeatAt: PersistedDateSchema,
+  leaseExpireAt: PersistedDateSchema,
+  lastStartedAt: PersistedDateSchema,
+  progress: optionalNullToUndefined(z.array(SystemMigrationClaimedProgressReadSchema))
+});
+
+export type SystemMigrationClaimedLeaseDTO = z.infer<typeof SystemMigrationClaimedLeaseReadSchema>;
+
 /** 仅用于只读终态门禁检查的极窄投影校验，避免无关损坏字段阻断启动/运行期检查。 */
 export const SystemMigrationStateStatusOnlyReadSchema = z.object({
   status: optionalNullToUndefined(z.string())
@@ -146,8 +167,10 @@ export type SystemMigrationStateRepository = {
   /** 读取数据库主节点权威时间，用于与持久化 leaseExpireAt 对比判断租约是否过期。 */
   getServerTime(): Promise<Date>;
 
-  /** 原子抢占可执行任务租约并写入 fencing `runId` 与服务端过期时间。 */
-  claimLease(params: ClaimSystemMigrationLeaseInput): Promise<SystemMigrationStateDTO | null>;
+  /** 原子抢占可执行任务租约并写入 fencing `runId` 与服务端过期时间，仅返回执行器所需的窄视图。 */
+  claimLease(
+    params: ClaimSystemMigrationLeaseInput
+  ): Promise<SystemMigrationClaimedLeaseDTO | null>;
 
   /** 校验 `runId` 持有有效租约并续期。 */
   renewLease(params: RenewSystemMigrationLeaseInput): Promise<boolean>;
