@@ -172,7 +172,8 @@ describe('prepareDatasetCollectionParse model validation', () => {
 /**
  * 模板/备份导入即 CSV 结构化（逐行 q/a/index/metadata）。重解析必须逐行还原，
  * 不能被通用分块压成一条、也不能丢掉 metadata 与自定义 indexes。
- */ describe('prepareDatasetCollectionParse CSV structured collections', () => {
+ */
+describe('prepareDatasetCollectionParse CSV structured collections', () => {
   const templateCsv = [
     'q,a,index,metadata',
     '问题一,答案一,索引A,{"src":"doc1"}',

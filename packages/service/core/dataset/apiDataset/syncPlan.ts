@@ -132,17 +132,6 @@ export const buildApiFileSyncPlan = <T extends ApiFileLocalCollection & { name: 
 };
 
 /**
- * 本地派生目录：正文的辅助目录（apiFileId 形如 `doc#dir`），远端没有对应节点。
- * 历史目录的 apiFileId === apiFileSourceId，仍按远端节点复核。
- */
-export const isDerivedApiFileLocalRecord = (
-  collection: Pick<ApiFileLocalCollection, 'type' | 'apiFileId' | 'metadata'>
-) =>
-  collection.type === DatasetCollectionTypeEnum.folder &&
-  typeof collection.metadata?.apiFileSourceId === 'string' &&
-  collection.apiFileId !== collection.metadata.apiFileSourceId;
-
-/**
  * 用结构操作后的实际快照筛选删除候选。
  * ID 和远端身份必须同时匹配，避免沿用旧快照删除已经替换的记录。
  * 只做候选筛选、不做祖先保护：详情复核可能保留部分候选，保护必须在复核后的最终集合上运行。
@@ -208,22 +197,3 @@ export const applyApiFileDeleteAncestorProtection = <T extends ApiFileLocalColle
   }
   return deletes.filter((item) => pendingDelete.has(String(item._id)));
 };
-
-/**
- * 兼容入口：候选筛选 + 祖先保护一次完成，等价于旧的瞬时删除语义。
- * 需要先做远端详情复核的调用方，应分别调用上面两个函数并在复核后做保护。
- */
-export const selectApiFileSyncDeletes = <T extends ApiFileLocalCollection>({
-  candidates,
-  collections,
-  expectedFileIds = new Set<string>()
-}: {
-  candidates: ApiFileLocalCollection[];
-  collections: T[];
-  /** 远端仍保留的正文；正文补建失败时，其派生目录仍是下轮同步范围的唯一凭据。 */
-  expectedFileIds?: Set<string>;
-}): T[] =>
-  applyApiFileDeleteAncestorProtection({
-    deletes: selectApiFileSyncDeleteCandidates({ candidates, collections, expectedFileIds }),
-    collections
-  });

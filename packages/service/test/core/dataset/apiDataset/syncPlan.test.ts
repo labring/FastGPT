@@ -4,9 +4,7 @@ import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constant
 import {
   applyApiFileDeleteAncestorProtection,
   buildApiFileSyncPlan,
-  isDerivedApiFileLocalRecord,
-  selectApiFileSyncDeleteCandidates,
-  selectApiFileSyncDeletes
+  selectApiFileSyncDeleteCandidates
 } from '@fastgpt/service/core/dataset/apiDataset/syncPlan';
 import type { ApiFileRecord } from '@fastgpt/service/core/dataset/apiDataset/tree';
 import type { ApiFileLocalCollection } from '@fastgpt/service/core/dataset/apiDataset/utils';
@@ -32,6 +30,20 @@ const record = (apiFileId: string, fields: Partial<ApiFileRecord> = {}): ApiFile
   name: apiFileId,
   ...fields
 });
+/** 旧组合语义（候选筛选后立即做祖先保护），仅用于锁定拆分前的既有行为。 */
+const composedDeletes = <T extends ApiFileLocalCollection>({
+  candidates,
+  collections,
+  expectedFileIds
+}: {
+  candidates: ApiFileLocalCollection[];
+  collections: T[];
+  expectedFileIds?: Set<string>;
+}) =>
+  applyApiFileDeleteAncestorProtection({
+    deletes: selectApiFileSyncDeleteCandidates({ candidates, collections, expectedFileIds }),
+    collections
+  });
 
 describe('buildApiFileSyncPlan', () => {
   it('一次计算目录、文件、改名、移动、删除与内容候选，规划不修改输入或已提交映射', () => {
@@ -206,7 +218,7 @@ describe('buildApiFileSyncPlan', () => {
   });
 });
 
-describe('selectApiFileSyncDeletes', () => {
+describe('候选筛选 + 祖先保护的组合语义', () => {
   it('实际移动成功后允许清理旧目录，移动失败时保留整条祖先链', () => {
     const ancestor = local('ancestor');
     const old = local('old', { parentId: ancestor._id });
@@ -216,11 +228,11 @@ describe('selectApiFileSyncDeletes', () => {
     });
     const gone = local('gone');
     const candidates = [ancestor, old, gone];
+    expect(composedDeletes({ candidates, collections: [ancestor, old, retained, gone] })).toEqual([
+      gone
+    ]);
     expect(
-      selectApiFileSyncDeletes({ candidates, collections: [ancestor, old, retained, gone] })
-    ).toEqual([gone]);
-    expect(
-      selectApiFileSyncDeletes({
+      composedDeletes({
         candidates,
         collections: [ancestor, old, { ...retained, parentId: null }, gone]
       })
@@ -231,18 +243,16 @@ describe('selectApiFileSyncDeletes', () => {
     const old = local('old');
     const manual = local(undefined, { parentId: old._id });
     const created = local('created', { parentId: old._id });
-    expect(
-      selectApiFileSyncDeletes({ candidates: [old], collections: [old, manual, created] })
-    ).toEqual([]);
+    expect(composedDeletes({ candidates: [old], collections: [old, manual, created] })).toEqual([]);
   });
 
   it('重建后的新 ID、已消失候选及 ID 被复用为其他远端身份均不能误删', () => {
     const old = local('old');
     const replaced = local('old');
-    expect(selectApiFileSyncDeletes({ candidates: [old], collections: [replaced] })).toEqual([]);
-    expect(selectApiFileSyncDeletes({ candidates: [old], collections: [] })).toEqual([]);
+    expect(composedDeletes({ candidates: [old], collections: [replaced] })).toEqual([]);
+    expect(composedDeletes({ candidates: [old], collections: [] })).toEqual([]);
     expect(
-      selectApiFileSyncDeletes({
+      composedDeletes({
         candidates: [old],
         collections: [{ ...old, apiFileId: 'different' }]
       })
@@ -255,10 +265,10 @@ describe('selectApiFileSyncDeletes', () => {
     a.parentId = b._id;
     const manual = local(undefined, { parentId: a._id });
     const orphan = local(undefined, { parentId: 'missing' });
-    expect(
-      selectApiFileSyncDeletes({ candidates: [a, b], collections: [a, b, manual, orphan] })
-    ).toEqual([]);
-    expect(selectApiFileSyncDeletes({ candidates: [a, b], collections: [a, b] })).toEqual([a, b]);
+    expect(composedDeletes({ candidates: [a, b], collections: [a, b, manual, orphan] })).toEqual(
+      []
+    );
+    expect(composedDeletes({ candidates: [a, b], collections: [a, b] })).toEqual([a, b]);
   });
 
   it('正文创建失败时保留其派生目录和祖先，正文成功后允许删除临时目录', () => {
@@ -269,7 +279,7 @@ describe('selectApiFileSyncDeletes', () => {
     });
     const candidates = [ancestor, directory];
     expect(
-      selectApiFileSyncDeletes({
+      composedDeletes({
         candidates,
         collections: candidates,
         expectedFileIds: new Set(['doc'])
@@ -277,7 +287,7 @@ describe('selectApiFileSyncDeletes', () => {
     ).toEqual([]);
     const body = local('doc', { type: DatasetCollectionTypeEnum.apiFile, parentId: null });
     expect(
-      selectApiFileSyncDeletes({
+      composedDeletes({
         candidates,
         collections: [...candidates, body],
         expectedFileIds: new Set(['doc'])
@@ -293,33 +303,12 @@ describe('selectApiFileSyncDeletes', () => {
     }));
     const before = JSON.stringify(collections);
     expect(
-      selectApiFileSyncDeletes({
+      composedDeletes({
         candidates: collections,
         collections: [...collections, local(undefined, { parentId: '9999' })]
       })
     ).toEqual([]);
     expect(JSON.stringify(collections)).toBe(before);
-  });
-});
-
-describe('isDerivedApiFileLocalRecord', () => {
-  it('只把 apiFileId 与远端 sourceId 不同的目录视为本地派生记录', () => {
-    expect(
-      isDerivedApiFileLocalRecord(local('doc#dir', { metadata: { apiFileSourceId: 'doc' } }))
-    ).toBe(true);
-    // 历史目录：apiFileId 就是远端 id，仍按远端节点复核
-    expect(
-      isDerivedApiFileLocalRecord(local('doc', { metadata: { apiFileSourceId: 'doc' } }))
-    ).toBe(false);
-    expect(
-      isDerivedApiFileLocalRecord(
-        local('doc', {
-          type: DatasetCollectionTypeEnum.apiFile,
-          metadata: { apiFileSourceId: 'doc' }
-        })
-      )
-    ).toBe(false);
-    expect(isDerivedApiFileLocalRecord(local('doc#dir'))).toBe(false);
   });
 });
 
