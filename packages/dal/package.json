@@ -145,6 +145,8 @@
     "./db/repos/track/repo.type": "./db/repos/track/repo.type.ts",
     "./db/repos/ttsBuffer/repo": "./db/repos/ttsBuffer/repo.ts",
     "./db/repos/ttsBuffer/repo.type": "./db/repos/ttsBuffer/repo.type.ts",
+    "./db/repos/usageItem/repo": "./db/repos/usageItem/repo.ts",
+    "./db/repos/usageItem/repo.type": "./db/repos/usageItem/repo.type.ts",
     "./db/repos/user/repo": "./db/repos/user/repo.ts",
     "./db/repos/user/repo.type": "./db/repos/user/repo.type.ts"
   },

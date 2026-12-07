@@ -24,6 +24,8 @@ import {
   DatasetDataIndexStatusEnum,
   DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
@@ -31,7 +33,6 @@ import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
-import { MongoUsageItem } from '@fastgpt/service/support/wallet/usage/usageItemSchema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { mockVectorDelete, mockVectorInsert } from '@test/mocks/common/vector';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
@@ -104,10 +105,16 @@ it('keeps one bill with complete usage items when QA is appended during a rebuil
   const usageId = (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training
     ?.usageId;
   expect(usageId).toEqual(expect.any(String));
-  expect(await MongoUsageItem.findOne({ usageId }).lean()).toMatchObject({
-    itemType: UsageItemTypeEnum.training_vector,
-    modelId: nextModel.modelId
+  const initialItems = await injectRepo(UsageItemRepoToken).listByUsageIds({
+    teamId: scope.teamId,
+    usageIds: [usageId!]
   });
+  expect(initialItems).toContainEqual(
+    expect.objectContaining({
+      itemType: UsageItemTypeEnum.training_vector,
+      modelId: nextModel.modelId
+    })
+  );
 
   const results = await Promise.all(
     ['First source', 'Second source'].map((q) =>
@@ -129,8 +136,12 @@ it('keeps one bill with complete usage items when QA is appended during a rebuil
   expect(await MongoDatasetCollection.findById(scope.collectionId).lean()).toMatchObject({
     training: { usageId }
   });
+  const updatedItems = await injectRepo(UsageItemRepoToken).listByUsageIds({
+    teamId: scope.teamId,
+    usageIds: [usageId!]
+  });
   expect(
-    await MongoUsageItem.find({ usageId, itemType: UsageItemTypeEnum.training_qa }).lean()
+    updatedItems.filter((item) => item.itemType === UsageItemTypeEnum.training_qa)
   ).toMatchObject([{ amount: 0, modelId: getModelTestDefaults().llm?.modelId }]);
 });
 

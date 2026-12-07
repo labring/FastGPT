@@ -1,0 +1,652 @@
+import { Mongoose, Schema, Types, type Model } from 'mongoose';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  assertLegacyMongoIndexUpgradeInPlace,
+  assertPhase1APureOceanBaseFailClosed,
+  captureAndExplainMongoQuery,
+  createContractBackends,
+  createMongoTestHarness,
+  runPhase1AHybridVerification,
+  type ContractBackendContext
+} from '@fastgpt/dal/testing';
+import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
+import {
+  UsageItemDomainReadSchema,
+  UsageItemTrainingKeyReadSchema
+} from '@fastgpt/dal/db/repos/usageItem/repo.type';
+import {
+  USAGE_ITEM_TTL_SECONDS,
+  UsageItemCollectionName,
+  usageItemMongoCollection,
+  type UsageItemMongoDoc
+} from '../../../../db/repos/usageItem/mongo/schema';
+
+const buildLegacyUsageItemSchema = () =>
+  new Schema({
+    teamId: { type: Schema.Types.ObjectId, ref: 'teams', required: true },
+    usageId: { type: Schema.Types.ObjectId, ref: 'usages', required: true },
+    name: { type: String, required: true },
+    amount: { type: Number, default: 0 },
+    itemType: Number,
+    time: { type: Date, default: () => new Date() },
+    inputTokens: Number,
+    outputTokens: Number,
+    totalTokens: Number,
+    cacheReadTokens: Number,
+    cacheCreationTokens: Number,
+    charsLength: Number,
+    duration: Number,
+    pages: Number,
+    count: Number,
+    modelId: { type: String },
+    model: String
+  });
+
+describe('UsageItemRepository Phase 1A purity, schema & OceanBase guards', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+  });
+
+  it('preserves frozen collection name, main datasource, schema options, and exact 2 legacy indexes', () => {
+    expect(UsageItemCollectionName).toBe('usage_items');
+    expect(usageItemMongoCollection.datasource).toBe('main');
+    expect(usageItemMongoCollection.schema.get('versionKey')).toBe(false);
+    expect(
+      usageItemMongoCollection.indexes.map(({ key, options }) => ({
+        key,
+        name: options?.name,
+        expireAfterSeconds: options?.expireAfterSeconds
+      }))
+    ).toEqual([
+      { key: { usageId: 'hashed' }, name: undefined, expireAfterSeconds: undefined },
+      {
+        key: { time: 1 },
+        name: undefined,
+        expireAfterSeconds: USAGE_ITEM_TTL_SECONDS
+      }
+    ]);
+  });
+
+  it('normalizes historical modelId formats, zero cache tokens, unknown itemType, and nullish fields in ReadSchemas', () => {
+    const id = createEntityId();
+    const teamId = createEntityId();
+    const usageId = createEntityId();
+    const modelOid = new Types.ObjectId('507F1F77BCF86CD799439011');
+    const time = new Date('2026-11-01T10:00:00.000Z');
+
+    const legacyObjectIdRow = UsageItemDomainReadSchema.parse({
+      _id: new Types.ObjectId(id),
+      teamId: new Types.ObjectId(teamId),
+      usageId: new Types.ObjectId(usageId),
+      name: null,
+      amount: null,
+      itemType: 9999,
+      time,
+      cacheReadTokens: 0,
+      cacheCreationTokens: null,
+      inputTokens: 0,
+      outputTokens: null,
+      modelId: modelOid,
+      model: null
+    });
+
+    expect(legacyObjectIdRow).toEqual({
+      _id: id,
+      teamId,
+      usageId,
+      name: '',
+      amount: 0,
+      time,
+      inputTokens: 0,
+      modelId: '507f1f77bcf86cd799439011'
+    });
+    expect(legacyObjectIdRow).not.toHaveProperty('cacheReadTokens');
+    expect(legacyObjectIdRow).not.toHaveProperty('cacheCreationTokens');
+    expect(legacyObjectIdRow).not.toHaveProperty('itemType');
+    expect(legacyObjectIdRow).not.toHaveProperty('outputTokens');
+    expect(legacyObjectIdRow).not.toHaveProperty('model');
+
+    const nonObjectIdModelRow = UsageItemDomainReadSchema.parse({
+      _id: id,
+      teamId,
+      usageId,
+      name: 'Legacy Embedding',
+      amount: 1.5,
+      modelId: 'Text-Embedding-3-Small',
+      time: null
+    });
+    expect(nonObjectIdModelRow).toEqual({
+      _id: id,
+      teamId,
+      usageId,
+      name: 'Legacy Embedding',
+      amount: 1.5,
+      modelId: 'Text-Embedding-3-Small'
+    });
+    expect(nonObjectIdModelRow).not.toHaveProperty('time');
+
+    expect(() =>
+      UsageItemDomainReadSchema.parse({
+        _id: id,
+        teamId,
+        usageId,
+        name: 'Bad Time',
+        amount: 0,
+        time: '2026-11-01T10:00:00.000Z'
+      })
+    ).toThrow();
+
+    expect(
+      UsageItemTrainingKeyReadSchema.parse({
+        itemType: UsageItemTypeEnum.training_qa,
+        modelId: '507F1F77BCF86CD799439012',
+        time: 'corrupted-string-ignored-by-narrow-projection'
+      })
+    ).toEqual({
+      itemType: UsageItemTypeEnum.training_qa,
+      modelId: '507f1f77bcf86cd799439012'
+    });
+  });
+
+  it('fails closed in pure OceanBase mode across all repository methods and enforces first-line runtime check', async () => {
+    const repo = injectRepo(UsageItemRepoToken);
+    const validId = createEntityId();
+
+    await assertPhase1APureOceanBaseFailClosed({
+      invocations: [
+        () => repo.createMany({ items: [] }),
+        () => repo.listByUsageIds({ teamId: 'invalid-id', usageIds: [] }),
+        () => repo.listTrainingKeysByUsageId({ teamId: 'invalid-id', usageId: validId }),
+        () =>
+          repo.incrementOne({
+            data: {
+              teamId: validId,
+              usageId: validId,
+              itemType: UsageItemTypeEnum.training_vector,
+              amountDelta: 1
+            }
+          }),
+        () => repo.bulkIncrement({ items: [] })
+      ],
+      expectedMessagePattern: /UsageItemRepository/
+    });
+  });
+
+  it('routes Mongo-only transactions cleanly in Phase 1A hybrid mode and rejects OceanBase transactions', async () => {
+    const teamId = createEntityId();
+    const usageId = createEntityId();
+
+    await runPhase1AHybridVerification({
+      collections: [usageItemMongoCollection],
+      verify: async ({ getOceanBaseTxCalls, assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(UsageItemRepoToken);
+        await runInTransaction(
+          async (tx) => {
+            await repo.createMany({
+              items: [
+                {
+                  teamId,
+                  usageId,
+                  name: 'Hybrid Vector',
+                  itemType: UsageItemTypeEnum.training_vector,
+                  amount: 0,
+                  inputTokens: 0,
+                  modelId: '507f1f77bcf86cd799439022'
+                }
+              ],
+              tx
+            });
+            await repo.incrementOne({
+              data: {
+                teamId,
+                usageId,
+                itemType: UsageItemTypeEnum.training_vector,
+                modelId: '507f1f77bcf86cd799439022',
+                upsertName: 'Vector',
+                amountDelta: 3,
+                inputTokensDelta: 100
+              },
+              tx
+            });
+          },
+          { repos: [UsageItemRepoToken] }
+        );
+        expect(getOceanBaseTxCalls()).toBe(0);
+
+        const rows = await repo.listByUsageIds({ teamId, usageIds: [usageId] });
+        expect(rows).toMatchObject([{ amount: 3, inputTokens: 100 }]);
+
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.createMany({
+            items: [{ teamId, usageId, name: 'Should fail', amount: 1 }],
+            tx: obTx
+          })
+        );
+      }
+    });
+  });
+});
+
+describe('UsageItemRepository legacy upgrade & index parity', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+  });
+
+  it('upgrades a legacy MongoDB usage_items collection in place with zero drift and passes full registry sync', async () => {
+    const harness = await createMongoTestHarness({ collections: [] });
+    try {
+      const legacyTeamId = new Types.ObjectId();
+      const legacyUsageId = new Types.ObjectId();
+      const legacyModelOid = new Types.ObjectId();
+
+      const legacyProbe = new Mongoose();
+      const legacyModel = legacyProbe.model(UsageItemCollectionName, buildLegacyUsageItemSchema());
+      expect(legacyModel.collection.name).toBe(UsageItemCollectionName);
+
+      const { report: syncReport, liveIndexes } = await assertLegacyMongoIndexUpgradeInPlace({
+        client: harness.client,
+        collection: usageItemMongoCollection,
+        legacyIndexes: [
+          { key: { usageId: 'hashed' } },
+          { key: { time: 1 }, options: { expireAfterSeconds: USAGE_ITEM_TTL_SECONDS } }
+        ]
+      });
+      expect(syncReport.created).toEqual([]);
+      expect(liveIndexes.map((idx) => idx.name).sort()).toEqual([
+        '_id_',
+        'time_1',
+        'usageId_hashed'
+      ]);
+
+      await harness.insertRawRow({
+        collection: UsageItemCollectionName,
+        doc: {
+          teamId: legacyTeamId,
+          usageId: legacyUsageId,
+          name: 'Legacy Row',
+          amount: null,
+          cacheReadTokens: 0,
+          modelId: legacyModelOid,
+          time: new Date('2026-10-01T00:00:00.000Z')
+        }
+      });
+
+      const fullSyncReport = await syncMongoCollectionIndexes({
+        client: harness.client,
+        collections: coreMongoCollections
+      });
+      const inspectReport = await inspectMongoIndexes({
+        client: harness.client,
+        collections: coreMongoCollections
+      });
+      expect(fullSyncReport.errors).toEqual([]);
+      expect(
+        fullSyncReport.created.filter((entry) => entry.collection === UsageItemCollectionName)
+      ).toEqual([]);
+      expect(
+        inspectReport.missingIndexes.filter((entry) => entry.collection === UsageItemCollectionName)
+      ).toEqual([]);
+      expect(
+        inspectReport.optionMismatches.filter(
+          (entry) => entry.collection === UsageItemCollectionName
+        )
+      ).toEqual([]);
+    } finally {
+      await harness.close();
+    }
+  });
+});
+
+describe('UsageItemRepository contract suite', () => {
+  const contractBackends = createContractBackends({
+    mongoCollections: [usageItemMongoCollection]
+  });
+
+  for (const backend of contractBackends) {
+    describe(`${backend.name} backend`, () => {
+      let ctx!: ContractBackendContext;
+
+      beforeAll(async () => {
+        ctx = await backend.setup();
+      });
+
+      afterEach(async () => {
+        await ctx.clearAll();
+      });
+
+      afterAll(async () => {
+        await backend.teardown();
+      });
+
+      it('isolates teams/usages, omits zero cache tokens in physical BSON, preserves explicit zeros, and handles >500 chunking', async () => {
+        const repo = injectRepo(UsageItemRepoToken);
+        const teamA = createEntityId();
+        const teamB = createEntityId();
+        const usageIdsA = Array.from({ length: 501 }, () => createEntityId());
+        const usageIdB = createEntityId();
+
+        const insertedCount = await repo.createMany({
+          items: [
+            ...usageIdsA.map((usageId, index) => ({
+              teamId: teamA,
+              usageId,
+              name: `Item ${index}`,
+              amount: index === 0 ? 0 : index,
+              itemType: UsageItemTypeEnum.training_vector,
+              inputTokens: 0,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              cacheCreationTokens: index === 1 ? 250 : 0,
+              duration: 0,
+              modelId: index === 0 ? 'Text-Embedding-3-Small' : '507F1F77BCF86CD799439011'
+            })),
+            {
+              teamId: teamB,
+              usageId: usageIdB,
+              name: 'Foreign Team Item',
+              amount: 99
+            }
+          ]
+        });
+        expect(insertedCount).toBe(502);
+
+        // Invalid IDs return empty array gracefully
+        expect(await repo.listByUsageIds({ teamId: 'bad-id', usageIds: usageIdsA })).toEqual([]);
+        expect(await repo.listByUsageIds({ teamId: teamA, usageIds: ['bad-id'] })).toEqual([]);
+
+        const rowsA = await repo.listByUsageIds({
+          teamId: teamA,
+          usageIds: [...usageIdsA, usageIdB, usageIdsA[0]!]
+        });
+        expect(rowsA).toHaveLength(501);
+        expect(rowsA[0]).toMatchObject({
+          teamId: teamA,
+          usageId: usageIdsA[0],
+          name: 'Item 0',
+          amount: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          duration: 0,
+          modelId: 'Text-Embedding-3-Small'
+        });
+        expect(rowsA[0]).not.toHaveProperty('cacheReadTokens');
+        expect(rowsA[0]).not.toHaveProperty('cacheCreationTokens');
+        expect(rowsA[1]).toMatchObject({
+          cacheCreationTokens: 250,
+          modelId: '507f1f77bcf86cd799439011'
+        });
+        expect(rowsA[1]).not.toHaveProperty('cacheReadTokens');
+
+        // 校验物理 BSON 确无 0 值缓存字段落盘
+        const mongoModel = getDbRuntime().bindMongoModel<
+          UsageItemMongoDoc,
+          Model<UsageItemMongoDoc>
+        >(usageItemMongoCollection);
+        const rawZeroDoc = await mongoModel
+          .findOne({ usageId: new Types.ObjectId(usageIdsA[0]!) })
+          .lean();
+        expect(rawZeroDoc).not.toHaveProperty('cacheReadTokens');
+        expect(rawZeroDoc).not.toHaveProperty('cacheCreationTokens');
+        expect(rawZeroDoc).toMatchObject({ inputTokens: 0, outputTokens: 0, duration: 0 });
+
+        // Duplicate _id maps to DbUniqueConflictError
+        const fixedId = createEntityId();
+        await repo.createMany({
+          items: [
+            { _id: fixedId, teamId: teamA, usageId: usageIdsA[0]!, name: 'Unique Check', amount: 1 }
+          ]
+        });
+        await expect(
+          repo.createMany({
+            items: [{ _id: fixedId, teamId: teamA, usageId: usageIdsA[0]!, name: 'Dup', amount: 1 }]
+          })
+        ).rejects.toThrow(DbUniqueConflictError);
+      });
+
+      it('listTrainingKeysByUsageId uses narrow schema resilience against corrupted unrelated fields', async () => {
+        const repo = injectRepo(UsageItemRepoToken);
+        const teamId = createEntityId();
+        const usageId = createEntityId();
+
+        await ctx.insertRawRow({
+          table: UsageItemCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(teamId),
+            usageId: new Types.ObjectId(usageId),
+            name: null,
+            amount: 'corrupted-amount',
+            itemType: UsageItemTypeEnum.training_qa,
+            modelId: '507F1F77BCF86CD799439033',
+            time: 'not-a-date'
+          }
+        });
+
+        const keys = await repo.listTrainingKeysByUsageId({ teamId, usageId });
+        expect(keys).toEqual([
+          {
+            itemType: UsageItemTypeEnum.training_qa,
+            modelId: '507f1f77bcf86cd799439033'
+          }
+        ]);
+      });
+
+      it('handles incrementOne & bulkIncrement (>500 chunks), legacy null fields, $literal name, zero cache guard, and transactions', async () => {
+        const repo = injectRepo(UsageItemRepoToken);
+        const teamId = createEntityId();
+        const usageId = createEntityId();
+        const modelId = '507f1f77bcf86cd799439044';
+
+        // 1. Non-upsert update on missing item is a no-op
+        await repo.incrementOne({
+          data: {
+            teamId,
+            usageId,
+            itemType: UsageItemTypeEnum.training_vector,
+            amountDelta: 5
+          }
+        });
+        expect(await repo.listByUsageIds({ teamId, usageIds: [usageId] })).toEqual([]);
+
+        // 2. Legacy null fields accumulate cleanly without MongoDB Error 14
+        await ctx.insertRawRow({
+          table: UsageItemCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(teamId),
+            usageId: new Types.ObjectId(usageId),
+            name: 'Legacy Null Counters',
+            amount: null,
+            inputTokens: null,
+            cacheReadTokens: null,
+            itemType: UsageItemTypeEnum.training_vector,
+            time: new Date('2026-10-01T00:00:00.000Z')
+          }
+        });
+        await repo.incrementOne({
+          data: {
+            teamId,
+            usageId,
+            itemType: UsageItemTypeEnum.training_vector,
+            amountDelta: 4,
+            inputTokensDelta: 100,
+            cacheReadTokensDelta: 0,
+            charsLengthDelta: 0
+          }
+        });
+        const [legacyUpdated] = await repo.listByUsageIds({ teamId, usageIds: [usageId] });
+        expect(legacyUpdated).toMatchObject({ amount: 4, inputTokens: 100 });
+        expect(legacyUpdated).not.toHaveProperty('cacheReadTokens');
+        expect(legacyUpdated).not.toHaveProperty('charsLength');
+
+        // 3. Upsert with $literal name guard + server $$NOW time + subsequent increment preserves name
+        await repo.incrementOne({
+          data: {
+            teamId,
+            usageId,
+            itemType: UsageItemTypeEnum.training_qa,
+            modelId,
+            upsertName: '$teamId',
+            amountDelta: 2,
+            inputTokensDelta: 50,
+            cacheReadTokensDelta: 10
+          }
+        });
+        await repo.incrementOne({
+          data: {
+            teamId,
+            usageId,
+            itemType: UsageItemTypeEnum.training_qa,
+            modelId,
+            upsertName: 'ShouldNotOverwrite',
+            amountDelta: 3,
+            cacheReadTokensDelta: 0
+          }
+        });
+        const upsertedItems = (await repo.listByUsageIds({ teamId, usageIds: [usageId] })).filter(
+          (item) => item.itemType === UsageItemTypeEnum.training_qa
+        );
+        expect(upsertedItems).toHaveLength(1);
+        expect(upsertedItems[0]).toMatchObject({
+          name: '$teamId',
+          modelId,
+          amount: 5,
+          inputTokens: 50,
+          cacheReadTokens: 10
+        });
+        expect(upsertedItems[0]!.time).toBeInstanceOf(Date);
+
+        // 4. bulkIncrement across >500 items
+        const bulkUsageIds = Array.from({ length: 501 }, () => createEntityId());
+        await repo.bulkIncrement({
+          items: bulkUsageIds.map((uid, idx) => ({
+            teamId,
+            usageId: uid,
+            itemType: UsageItemTypeEnum.training_autoIndex,
+            modelId,
+            upsertName: `Auto ${idx}`,
+            amountDelta: 1,
+            inputTokensDelta: 10
+          }))
+        });
+        const bulkRows = await repo.listByUsageIds({ teamId, usageIds: bulkUsageIds });
+        expect(bulkRows).toHaveLength(501);
+
+        // 5. Transaction commit & rollback + ordinary non-transactional ClientSession
+        const txUsageId = createEntityId();
+        await expect(
+          runInTransaction(async (tx) => {
+            await repo.createMany({
+              items: [{ teamId, usageId: txUsageId, name: 'Rolled Back', amount: 1 }],
+              tx
+            });
+            throw new Error('force rollback');
+          })
+        ).rejects.toThrow('force rollback');
+        expect(await repo.listByUsageIds({ teamId, usageIds: [txUsageId] })).toEqual([]);
+
+        await runInTransaction(async (tx) => {
+          await repo.createMany({
+            items: [
+              {
+                teamId,
+                usageId: txUsageId,
+                name: 'Committed',
+                itemType: UsageItemTypeEnum.training_vector,
+                modelId,
+                amount: 1
+              }
+            ],
+            tx
+          });
+          await repo.bulkIncrement({
+            items: [
+              {
+                teamId,
+                usageId: txUsageId,
+                itemType: UsageItemTypeEnum.training_vector,
+                modelId,
+                upsertName: 'Vector',
+                amountDelta: 2
+              }
+            ],
+            tx
+          });
+        });
+        expect(await repo.listByUsageIds({ teamId, usageIds: [txUsageId] })).toMatchObject([
+          { name: 'Committed', amount: 3 }
+        ]);
+
+        const mongoModel = getDbRuntime().bindMongoModel<
+          UsageItemMongoDoc,
+          Model<UsageItemMongoDoc>
+        >(usageItemMongoCollection);
+        const clientSession = await mongoModel.db.startSession();
+        try {
+          expect(clientSession.inTransaction()).toBe(false);
+          const nonTxManaged = createManagedDbSession({
+            dialect: 'mongo',
+            datasource: 'main',
+            nativeTx: clientSession
+          });
+          const nonTxRows = await repo.listByUsageIds({
+            teamId,
+            usageIds: [txUsageId],
+            tx: nonTxManaged.session
+          });
+          expect(nonTxRows).toHaveLength(1);
+          nonTxManaged.dispose('committed');
+        } finally {
+          await clientSession.endSession();
+        }
+      });
+
+      it('uses usageId_hashed index without COLLSCAN or blocking SORT in Mongo explain', async () => {
+        const repo = injectRepo(UsageItemRepoToken);
+        const teamId = createEntityId();
+        const usageId = createEntityId();
+
+        await repo.createMany({
+          items: Array.from({ length: 5 }, (_, idx) => ({
+            teamId,
+            usageId,
+            name: `Explain ${idx}`,
+            itemType: UsageItemTypeEnum.training_vector,
+            amount: idx
+          }))
+        });
+
+        const mongoModel = getDbRuntime().bindMongoModel<
+          UsageItemMongoDoc,
+          Model<UsageItemMongoDoc>
+        >(usageItemMongoCollection);
+
+        const { explain: listExplain } = await captureAndExplainMongoQuery({
+          model: mongoModel,
+          method: 'find',
+          run: () => repo.listByUsageIds({ teamId, usageIds: [usageId] })
+        });
+        expect(listExplain.hasCollscan).toBe(false);
+        expect(listExplain.hasSort).toBe(false);
+        expect(listExplain.usesIndex('usageId_hashed')).toBe(true);
+
+        const { explain: keysExplain } = await captureAndExplainMongoQuery({
+          model: mongoModel,
+          method: 'find',
+          run: () => repo.listTrainingKeysByUsageId({ teamId, usageId })
+        });
+        expect(keysExplain.hasCollscan).toBe(false);
+        expect(keysExplain.hasSort).toBe(false);
+        expect(keysExplain.usesIndex('usageId_hashed')).toBe(true);
+      });
+    });
+  }
+});

@@ -1,5 +1,79 @@
-import { pushChatItemUsage } from '@fastgpt/service/support/wallet/usage/controller';
+import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import {
+  buildUsageItemIncrementInput,
+  pushChatItemUsage
+} from '@fastgpt/service/support/wallet/usage/controller';
 import { describe, expect, it, vi } from 'vitest';
+
+const TEAM_ID = '507f1f77bcf86cd799439011';
+const USAGE_ID = '507f1f77bcf86cd799439012';
+const MODEL_ID = '507f1f77bcf86cd799439013';
+
+describe('buildUsageItemIncrementInput', () => {
+  it('enables upsertName and modelId for training items with a modelId', () => {
+    const input = buildUsageItemIncrementInput({
+      teamId: TEAM_ID,
+      usageId: USAGE_ID,
+      itemType: UsageItemTypeEnum.training_qa,
+      modelId: MODEL_ID,
+      totalPoints: 12.5,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      charsLength: 0,
+      duration: 0,
+      pages: 0,
+      count: 0
+    });
+
+    expect(input).toEqual({
+      teamId: TEAM_ID,
+      usageId: USAGE_ID,
+      itemType: UsageItemTypeEnum.training_qa,
+      modelId: MODEL_ID,
+      upsertName: 'account_usage:qa',
+      amountDelta: 12.5,
+      inputTokensDelta: 0,
+      outputTokensDelta: 0
+    });
+  });
+
+  it('omits upsertName and modelId for legacy training calls without modelId or evaluation itemType', () => {
+    const legacyTraining = buildUsageItemIncrementInput({
+      teamId: TEAM_ID,
+      usageId: USAGE_ID,
+      itemType: UsageItemTypeEnum.training_vector,
+      totalPoints: 3,
+      cacheReadTokens: 20,
+      cacheCreationTokens: 10,
+      charsLength: 100
+    });
+    expect(legacyTraining).toEqual({
+      teamId: TEAM_ID,
+      usageId: USAGE_ID,
+      itemType: UsageItemTypeEnum.training_vector,
+      amountDelta: 3,
+      cacheReadTokensDelta: 20,
+      cacheCreationTokensDelta: 10,
+      charsLengthDelta: 100
+    });
+
+    const evalItem = buildUsageItemIncrementInput({
+      teamId: TEAM_ID,
+      usageId: USAGE_ID,
+      itemType: UsageItemTypeEnum.evaluation_answerAccuracy,
+      modelId: MODEL_ID,
+      totalPoints: 2
+    });
+    expect(evalItem).toEqual({
+      teamId: TEAM_ID,
+      usageId: USAGE_ID,
+      itemType: UsageItemTypeEnum.evaluation_answerAccuracy,
+      amountDelta: 2
+    });
+  });
+});
 
 describe('pushChatItemUsage', () => {
   it('preserves PDF page counts when workflow usage is persisted', () => {
