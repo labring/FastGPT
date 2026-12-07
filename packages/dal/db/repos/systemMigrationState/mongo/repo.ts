@@ -1,5 +1,6 @@
 import type { FilterQuery } from 'mongoose';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
+import { DbConfigurationError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -387,6 +388,12 @@ export class MongoSystemMigrationStateRepository
     tx
   }: MarkSystemMigrationFailedInput): Promise<boolean> {
     const txOpts = this.txOpts(tx);
+    // 需分别更新任务终态与各阶段错误，必须在活跃事务内执行以避免部分提交
+    if (!this.isInActiveTransaction(txOpts)) {
+      throw new DbConfigurationError(
+        'SystemMigrationStateRepository.markFailed requires an active transaction'
+      );
+    }
     const statusResult = await this.model.updateOne(
       buildActiveRunFilter({ migrationId, runId }),
       {

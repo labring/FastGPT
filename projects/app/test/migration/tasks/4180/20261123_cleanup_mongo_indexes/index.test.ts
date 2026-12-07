@@ -12,7 +12,10 @@ import {
   createMongoIndexCleanupMigration,
   type DeprecatedMongoIndexMigrationEntry
 } from '@/migration/mongoIndexCleanup';
-import { getMigrationStates } from '@/migration/entity';
+import {
+  findSystemMigrationState,
+  getSystemMigrationFailedRecordCollection
+} from '@test/utils/systemMigrationFixture';
 import {
   systemMigrations,
   type SystemMigration,
@@ -842,7 +845,7 @@ describe('20261123_cleanup_mongo_indexes', () => {
       runner.startBackgroundMigrations();
       await runner.tick();
 
-      const [deferredState] = await getMigrationStates(['20261123_cleanup_mongo_indexes']);
+      const deferredState = await findSystemMigrationState('20261123_cleanup_mongo_indexes');
       expect(deferredState?.status).toBe(SystemMigrationStatusEnum.failed);
 
       const deferredRecords = await getSystemMigrationFailedRecords({
@@ -888,11 +891,9 @@ describe('20261123_cleanup_mongo_indexes', () => {
         }
       });
       expect(
-        await connectionMongo.connection
-          .collection('system_migration_failed_records')
-          .countDocuments({
-            migrationId: '20261123_cleanup_mongo_indexes'
-          })
+        await getSystemMigrationFailedRecordCollection().countDocuments({
+          migrationId: '20261123_cleanup_mongo_indexes'
+        })
       ).toBe(0);
 
       // 所有 7 条旧索引已删除
@@ -918,7 +919,7 @@ describe('20261123_cleanup_mongo_indexes', () => {
 
       // 已 succeeded 后再次 tick 不重跑
       await runner.tick();
-      expect((await getMigrationStates(['20261123_cleanup_mongo_indexes']))[0]?.status).toBe(
+      expect((await findSystemMigrationState('20261123_cleanup_mongo_indexes'))?.status).toBe(
         SystemMigrationStatusEnum.succeeded
       );
     } finally {

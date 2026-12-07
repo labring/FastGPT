@@ -123,11 +123,7 @@ import * as mongoInit from '@fastgpt/service/common/mongo/init';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { registerNodeInstrumentation } from '@/instrumentation-node';
 import { getSystemInstanceConfigCollection } from '@test/utils/systemInstanceConfigFixture';
-
-const getMigrationStateCollection = () =>
-  connectionMongo.connection.collection<{ _id: string } & Record<string, unknown>>(
-    'system_migration_states'
-  );
+import { getSystemMigrationStateCollection as getMigrationStateCollection } from '@test/utils/systemMigrationFixture';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { FastGPTPluginClient } from '@fastgpt/global/sdk/fastgpt-plugin';
 

@@ -25,12 +25,11 @@ import {
 } from '@fastgpt/service/core/ai/modelStatus/service';
 import { SecurityConfigSchema } from '@fastgpt/global/common/system/config/schemas/security';
 import { ModelStatusProbeConfigSchema } from '@fastgpt/global/common/system/config/modelStatus';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { getMigrationStates } from '@/migration/entity';
+import {
+  findSystemMigrationState as findState,
+  getSystemMigrationStateCollection
+} from '@test/utils/systemMigrationFixture';
 import { systemMigrations, type SystemMigrationLogger } from '@/migration/registry';
-
-const findState = async (migrationId: string) =>
-  (await getMigrationStates([migrationId]))[0] ?? null;
 import { createSystemMigrationRunner } from '@/migration/runner';
 import * as legacyEnv from '@/migration/tasks/4180/20261116_migrate_system_configs/env';
 import * as defaultConfig from '@/migration/tasks/4180/20261116_migrate_system_configs/defaultConfig';
@@ -558,9 +557,10 @@ describe('system configuration migration with the real runner', () => {
       vi.stubEnv('FILE_DOMAIN', 'https://files.example.test');
       vi.stubEnv('AGENT_SANDBOX_PROXY_URL', 'wss://changed.example.test');
       // 启动失败保留 lease；停止旧 owner 后模拟租约到期，由重启节点接管原任务。
-      await connectionMongo.connection
-        .collection('system_migration_states')
-        .updateOne({ _id: migration.id }, { $set: { leaseExpireAt: new Date(0) } });
+      await getSystemMigrationStateCollection().updateOne(
+        { _id: migration.id },
+        { $set: { leaseExpireAt: new Date(0) } }
+      );
       await retry.start();
       await waitForSuccess(retry);
 

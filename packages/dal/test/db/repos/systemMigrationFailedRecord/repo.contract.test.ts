@@ -1,15 +1,20 @@
 import type { Model } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbRuntimeNotConfiguredError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbRuntimeNotConfiguredError
+} from '@fastgpt/dal/db/errors';
 import { SystemMigrationFailedRecordRepoToken } from '@fastgpt/dal/db/repos/systemMigrationFailedRecord/repo';
 import {
   SystemMigrationFailedRecordCollectionName,
   systemMigrationFailedRecordMongoCollection,
   type SystemMigrationFailedRecordMongoDoc
 } from '../../../../db/repos/systemMigrationFailedRecord/mongo/schema';
+import { type SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   assertPhase1APureOceanBaseFailClosed,
@@ -50,20 +55,30 @@ describe('SystemMigrationFailedRecordRepository Phase 1A runtime boundaries', ()
 
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', async () => {
     const repo = injectRepo(SystemMigrationFailedRecordRepoToken);
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.findByMigrationId({ migrationId: 'mig-1' }),
-        () => repo.countByMigrationIdsAndStage({ migrationIds: [] }),
-        () =>
-          repo.replaceByMigrationId({
-            migrationId: 'mig-1',
-            runId: 'run-1',
-            failedRecords: []
-          }),
-        () => repo.deleteByMigrationId({ migrationId: 'mig-1' })
-      ],
-      expectedMessagePattern: /SystemMigrationFailedRecordRepository/
+    const managed = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
     });
+    try {
+      await assertPhase1APureOceanBaseFailClosed({
+        invocations: [
+          () => repo.findByMigrationId({ migrationId: 'mig-1' }),
+          () => repo.countByMigrationIdsAndStage({ migrationIds: [] }),
+          () =>
+            repo.replaceByMigrationId({
+              migrationId: 'mig-1',
+              runId: 'run-1',
+              failedRecords: [],
+              tx: managed.session
+            }),
+          () => repo.deleteByMigrationId({ migrationId: 'mig-1' })
+        ],
+        expectedMessagePattern: /SystemMigrationFailedRecordRepository/
+      });
+    } finally {
+      managed.dispose();
+    }
   });
 
   it('routes through fallbackMongo in Phase 1A hybrid oceanbase mode and rejects foreign OceanBase tx', async () => {
@@ -71,11 +86,16 @@ describe('SystemMigrationFailedRecordRepository Phase 1A runtime boundaries', ()
       collections: [systemMigrationFailedRecordMongoCollection],
       verify: async ({ assertRejectsOceanBaseTx }) => {
         const repo = injectRepo(SystemMigrationFailedRecordRepoToken);
-        await repo.replaceByMigrationId({
-          migrationId: 'hybrid_failed',
-          runId: 'run-hybrid',
-          failedRecords: [{ stageKey: 'scan', data: { id: '1' }, reason: { message: 'bad' } }]
-        });
+        await runInTransaction(
+          (tx) =>
+            repo.replaceByMigrationId({
+              migrationId: 'hybrid_failed',
+              runId: 'run-hybrid',
+              failedRecords: [{ stageKey: 'scan', data: { id: '1' }, reason: { message: 'bad' } }],
+              tx
+            }),
+          { repos: [SystemMigrationFailedRecordRepoToken] }
+        );
         expect(await repo.findByMigrationId({ migrationId: 'hybrid_failed' })).toHaveLength(1);
         expect(await repo.countByMigrationIdsAndStage({ migrationIds: ['hybrid_failed'] })).toEqual(
           [{ migrationId: 'hybrid_failed', stageKey: 'scan', count: 1 }]
@@ -127,20 +147,27 @@ describe('SystemMigrationFailedRecordRepository live contract (Phase 1A MongoDB)
       });
 
       it('hits IXSCAN on find & aggregate explain via migrationId_1_stageKey_1', async () => {
-        await repo.replaceByMigrationId({
-          migrationId: 'noise_mig',
-          runId: 'r0',
-          failedRecords: Array.from({ length: 30 }, (_, idx) => ({
-            stageKey: 'scan',
-            data: { row: idx },
-            reason: { message: 'noise' }
-          }))
-        });
-        await repo.replaceByMigrationId({
-          migrationId: 'explain_mig',
-          runId: 'r1',
-          failedRecords: [{ stageKey: 'scan', data: { row: 1 }, reason: { message: 'bad' } }]
-        });
+        await runInTransaction(
+          async (tx) => {
+            await repo.replaceByMigrationId({
+              migrationId: 'noise_mig',
+              runId: 'r0',
+              failedRecords: Array.from({ length: 30 }, (_, idx) => ({
+                stageKey: 'scan',
+                data: { row: idx },
+                reason: { message: 'noise' }
+              })),
+              tx
+            });
+            await repo.replaceByMigrationId({
+              migrationId: 'explain_mig',
+              runId: 'r1',
+              failedRecords: [{ stageKey: 'scan', data: { row: 1 }, reason: { message: 'bad' } }],
+              tx
+            });
+          },
+          { repos: [SystemMigrationFailedRecordRepoToken] }
+        );
 
         const collection = getDbRuntime('mongo').bindMongoModel<
           SystemMigrationFailedRecordMongoDoc,
@@ -179,16 +206,25 @@ describe('SystemMigrationFailedRecordRepository live contract (Phase 1A MongoDB)
           reason: { message: `error-${index}` }
         }));
 
-        await repo.replaceByMigrationId({
-          migrationId: 'batch_mig',
-          runId: 'run-1',
-          failedRecords: records
-        });
-        await repo.replaceByMigrationId({
-          migrationId: 'other_mig',
-          runId: 'run-2',
-          failedRecords: [{ stageKey: 'stage_even', data: { index: 0 }, reason: { message: 'e' } }]
-        });
+        await runInTransaction(
+          async (tx) => {
+            await repo.replaceByMigrationId({
+              migrationId: 'batch_mig',
+              runId: 'run-1',
+              failedRecords: records,
+              tx
+            });
+            await repo.replaceByMigrationId({
+              migrationId: 'other_mig',
+              runId: 'run-2',
+              failedRecords: [
+                { stageKey: 'stage_even', data: { index: 0 }, reason: { message: 'e' } }
+              ],
+              tx
+            });
+          },
+          { repos: [SystemMigrationFailedRecordRepoToken] }
+        );
 
         const all = await repo.findByMigrationId({ migrationId: 'batch_mig' });
         expect(all).toHaveLength(501);
@@ -246,6 +282,101 @@ describe('SystemMigrationFailedRecordRepository live contract (Phase 1A MongoDB)
 
         expect(await repo.deleteByMigrationId({ migrationId: 'batch_mig' })).toBe(501);
         expect(await repo.findByMigrationId({ migrationId: 'batch_mig' })).toEqual([]);
+      });
+
+      it('requires an active transaction before deleting and rolls back entire snapshot when second insert batch fails', async () => {
+        await runInTransaction(
+          (tx) =>
+            repo.replaceByMigrationId({
+              migrationId: 'atomic_replace_mig',
+              runId: 'run-old',
+              failedRecords: [
+                {
+                  stageKey: 'old_stage',
+                  data: { label: 'keep-me' },
+                  reason: { message: 'legacy snapshot' }
+                }
+              ],
+              tx
+            }),
+          { repos: [SystemMigrationFailedRecordRepoToken] }
+        );
+
+        const model = getDbRuntime('mongo').bindMongoModel<
+          SystemMigrationFailedRecordMongoDoc,
+          Model<SystemMigrationFailedRecordMongoDoc>
+        >(systemMigrationFailedRecordMongoCollection);
+        const clientSession = await model.db.startSession();
+        const inactiveTx = createManagedDbSession({
+          dialect: 'mongo',
+          datasource: 'main',
+          nativeTx: clientSession
+        });
+        try {
+          await expect(
+            repo.replaceByMigrationId({
+              migrationId: 'atomic_replace_mig',
+              runId: 'run-inactive',
+              failedRecords: [],
+              tx: inactiveTx.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
+        } finally {
+          inactiveTx.dispose();
+          await clientSession.endSession();
+        }
+        expect(await repo.findByMigrationId({ migrationId: 'atomic_replace_mig' })).toEqual([
+          expect.objectContaining({
+            stageKey: 'old_stage',
+            data: { label: 'keep-me' },
+            reason: { message: 'legacy snapshot' }
+          })
+        ]);
+
+        // 模拟第 501 条（第二批）插入被 MongoDB 集合校验器拒绝：整批替换必须回滚，旧快照完整保留
+        const db = model.db.db;
+        expect(db).toBeDefined();
+        await db!.command({
+          collMod: SystemMigrationFailedRecordCollectionName,
+          validator: { $nor: [{ 'data.poison': true }] }
+        });
+        try {
+          const replacement: SystemMigrationFailedRecord[] = Array.from(
+            { length: 501 },
+            (_, index): SystemMigrationFailedRecord => ({
+              stageKey: 'new_stage',
+              data: index === 500 ? { index, poison: true } : { index },
+              reason: { message: `new-${index}` }
+            })
+          );
+          await expect(
+            runInTransaction(
+              (tx) =>
+                repo.replaceByMigrationId({
+                  migrationId: 'atomic_replace_mig',
+                  runId: 'run-new',
+                  failedRecords: replacement,
+                  tx
+                }),
+              { repos: [SystemMigrationFailedRecordRepoToken] }
+            )
+          ).rejects.toThrow();
+        } finally {
+          await db!.command({
+            collMod: SystemMigrationFailedRecordCollectionName,
+            validator: {}
+          });
+        }
+
+        expect(await repo.findByMigrationId({ migrationId: 'atomic_replace_mig' })).toEqual([
+          expect.objectContaining({
+            migrationId: 'atomic_replace_mig',
+            runId: 'run-old',
+            stageKey: 'old_stage',
+            data: { label: 'keep-me' },
+            reason: { message: 'legacy snapshot' }
+          })
+        ]);
       });
     });
   }

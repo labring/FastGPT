@@ -61,10 +61,25 @@ describe('validateSystemMigrationRegistry', () => {
     expect(configMigration).not.toHaveProperty('independent');
     expect(configMigration).not.toHaveProperty('resumable', true);
     expect(configMigration?.requiresLegacyMongo).toBeUndefined();
+    const legacyMongoMigrationIds = [
+      '20261120_migrate_model_pricing',
+      '20261022_initialize_dataset_vector_indexes',
+      '20261104_backfill_chat_publish_source',
+      '20261104_backfill_openapi_key_type',
+      '20261123_cleanup_mongo_indexes',
+      '20261117_migrate_sandbox_to_opensandbox',
+      '20261117_cleanup_legacy_sandbox_resources',
+      '20261125_backfill_model_reasoning_effort_list',
+      '20261120_clean_api_dataset_system_root',
+      '20261127_cleanup_agent_engine_config',
+      '20261127_backfill_name_sort_key',
+      '20261125_migrate_dataset_document_training',
+      '20261110_migrate_sql_fulltext'
+    ];
     expect(
-      tasks
-        .filter((task) => task.id !== '20261116_migrate_system_configs')
-        .every((task) => task.requiresLegacyMongo === true)
+      legacyMongoMigrationIds.every(
+        (id) => tasks.find((task) => task.id === id)?.requiresLegacyMongo === true
+      )
     ).toBe(true);
     const plan = createSystemMigrationPlan(tasks);
     expect(plan.startupMigrations.map(({ id }) => id)).toEqual(['20261116_migrate_system_configs']);

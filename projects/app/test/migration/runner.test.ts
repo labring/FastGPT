@@ -6,41 +6,26 @@ import {
   systemMigrationLimits
 } from '@fastgpt/global/migration/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemMigrationFailedRecordRepoToken } from '@fastgpt/dal/db/repos/systemMigrationFailedRecord/repo';
 import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
 import type { SystemMigrationStateDTO } from '@fastgpt/dal/db/repos/systemMigrationState/repo.type';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import * as dialect from '@fastgpt/service/common/db/dialect';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
 import {
-  getMigrationFailedRecordCounts,
-  getMigrationFailedRecords,
-  resetFailedMigration,
-  enqueueManualMigration,
-  claimMigrationLease,
-  completeMigration,
-  ensureMigrationStates,
-  failMigration,
-  getMigrationStates,
-  isMigrationLeaseActive,
-  renewMigrationLease,
-  saveMigrationCheckpoint,
-  saveMigrationFailedRecords,
-  saveMigrationProgress
-} from '@/migration/entity';
-import { createSystemMigrationRunner, type SystemMigrationRunnerStore } from '@/migration/runner';
+  findSystemMigrationState as findState,
+  getSystemMigrationStateCollection as getStateCollection
+} from '@test/utils/systemMigrationFixture';
+import { completeMigration, getMigrationFailedRecords } from '@/migration/entity';
+import {
+  createSystemMigrationRunner,
+  defaultSystemMigrationRunnerStore,
+  type SystemMigrationRunnerStore
+} from '@/migration/runner';
 import type {
   SystemMigration,
   SystemMigrationContext,
   SystemMigrationLogger
 } from '@/migration/registry';
-
-const getStateCollection = () =>
-  connectionMongo.connection.collection<{ _id: string } & Record<string, unknown>>(
-    'system_migration_states'
-  );
-
-const findState = async (migrationId: string) =>
-  (await getMigrationStates([migrationId]))[0] ?? null;
 
 const logger: SystemMigrationLogger = {
   info: vi.fn(),
@@ -62,17 +47,7 @@ const createMigration = (id: string, run: SystemMigration['run']): SystemMigrati
 const createStore = (
   overrides: Partial<SystemMigrationRunnerStore>
 ): SystemMigrationRunnerStore => ({
-  ensureStates: ensureMigrationStates,
-  getStates: getMigrationStates,
-  getFailedRecords: getMigrationFailedRecords,
-  claimLease: claimMigrationLease,
-  renewLease: renewMigrationLease,
-  isLeaseActive: isMigrationLeaseActive,
-  saveCheckpoint: saveMigrationCheckpoint,
-  saveFailedRecords: saveMigrationFailedRecords,
-  saveProgress: saveMigrationProgress,
-  complete: completeMigration,
-  fail: failMigration,
+  ...defaultSystemMigrationRunnerStore,
   ...overrides
 });
 
@@ -497,7 +472,9 @@ describe('system migration runner', () => {
           },
           { timeout: 5_000 }
         );
-        const states = await getMigrationStates(migrations.map((migration) => migration.id));
+        const states = await injectRepo(SystemMigrationStateRepoToken).findByIds({
+          migrationIds: migrations.map((migration) => migration.id)
+        });
         expect(
           states.filter((state) => state.status === SystemMigrationStatusEnum.running)
         ).toHaveLength(3);
@@ -534,9 +511,11 @@ describe('system migration runner', () => {
       expect(concurrencyTokens.size).toBe(0);
       expect(finish.size).toBe(4);
       expect(
-        (await getMigrationStates(migrations.map((migration) => migration.id))).filter(
-          (state) => state.status === SystemMigrationStatusEnum.pending
-        ).length
+        (
+          await injectRepo(SystemMigrationStateRepoToken).findByIds({
+            migrationIds: migrations.map((migration) => migration.id)
+          })
+        ).filter((state) => state.status === SystemMigrationStatusEnum.pending).length
       ).toBe(4);
     }
   );
@@ -762,7 +741,9 @@ describe('system migration runner', () => {
       } finally {
         observer.stop();
       }
-      expect(await resetFailedMigration(failed.id)).toBe(true);
+      expect(
+        await injectRepo(SystemMigrationStateRepoToken).resetFailed({ migrationId: failed.id })
+      ).toBe(true);
       wakePromise = runner.wake();
       await vi.waitFor(async () => {
         expect(await findState(failed.id)).toMatchObject({
@@ -802,16 +783,17 @@ describe('system migration runner', () => {
     const runner = createSystemMigrationRunner({ migrations: [prerequisite, dependent], logger });
     try {
       await runner.start();
+      const stateRepo = injectRepo(SystemMigrationStateRepoToken);
       // 模拟旧节点已入队，不能仅依赖新启动接口的校验。
-      await enqueueManualMigration(dependent.id);
+      await stateRepo.enqueueManual({ migrationId: dependent.id });
       await runner.wake();
       expect(dependentRun).not.toHaveBeenCalled();
-      await enqueueManualMigration(prerequisite.id);
+      await stateRepo.enqueueManual({ migrationId: prerequisite.id });
       await runner.wake();
       expect(prerequisiteRun).toHaveBeenCalledTimes(1);
       expect(dependentRun).not.toHaveBeenCalled();
       expect((await findState(dependent.id))?.status).toBe(SystemMigrationStatusEnum.pending);
-      await resetFailedMigration(prerequisite.id);
+      await stateRepo.resetFailed({ migrationId: prerequisite.id });
       await runner.wake();
       expect(prerequisiteRun).toHaveBeenCalledTimes(2);
       expect(dependentRun).toHaveBeenCalledTimes(1);
@@ -901,13 +883,14 @@ describe('system migration runner', () => {
       });
 
       // 一个前置恢复成功还不够：其余前置未成功时，直接与间接依赖都保持等待。
-      expect(await resetFailedMigration(prerequisite.id)).toBe(true);
+      const stateRepo = injectRepo(SystemMigrationStateRepoToken);
+      expect(await stateRepo.resetFailed({ migrationId: prerequisite.id })).toBe(true);
       await runner.wake();
       expect(prerequisiteRun).toHaveBeenCalledTimes(2);
       expect(dependentRun).not.toHaveBeenCalled();
       expect(descendantRun).not.toHaveBeenCalled();
 
-      expect(await enqueueManualMigration(manual.id)).toBe(true);
+      expect(await stateRepo.enqueueManual({ migrationId: manual.id })).toBe(true);
       await runner.wake();
       expect(manualRun).toHaveBeenCalledTimes(1);
       expect(dependentRun).toHaveBeenCalledTimes(1);
@@ -932,17 +915,18 @@ describe('system migration runner', () => {
       await runner.tick();
       expect(manualRun).not.toHaveBeenCalled();
       expect(autoRun).toHaveBeenCalledTimes(1);
+      const stateRepo = injectRepo(SystemMigrationStateRepoToken);
       expect(
-        await claimMigrationLease({
+        await stateRepo.claimLease({
           migrationId: manual.id,
           runId: 'unauthorized',
           leaseDurationMs: 90_000
         })
       ).toBeNull();
-      expect(await enqueueManualMigration(manual.id)).toBe(true);
-      expect(await enqueueManualMigration(manual.id)).toBe(false);
+      expect(await stateRepo.enqueueManual({ migrationId: manual.id })).toBe(true);
+      expect(await stateRepo.enqueueManual({ migrationId: manual.id })).toBe(false);
       // 模拟入队后原节点领取并退出，新的 runner 无需再次手动触发。
-      await claimMigrationLease({
+      await stateRepo.claimLease({
         migrationId: manual.id,
         runId: 'crashed',
         leaseDurationMs: 90_000
@@ -1017,9 +1001,11 @@ describe('system migration runner', () => {
       await Promise.all([firstRunner.tick(), secondRunner.tick()]);
 
       expect(order).toEqual(['first:start', 'first:end', 'second', 'third']);
-      const states = (await getMigrationStates(migrations.map((migration) => migration.id))).sort(
-        (a, b) => a._id.localeCompare(b._id)
-      );
+      const states = (
+        await injectRepo(SystemMigrationStateRepoToken).findByIds({
+          migrationIds: migrations.map((migration) => migration.id)
+        })
+      ).sort((a, b) => a._id.localeCompare(b._id));
       expect(states).toHaveLength(3);
       expect(states.every((state) => state.status === SystemMigrationStatusEnum.succeeded)).toBe(
         true
@@ -1063,7 +1049,7 @@ describe('system migration runner', () => {
     });
 
     // 模拟上一轮启动已全部成功：注册表后来新增声明成员时，只有 resumable 需要再跑一轮补写
-    await ensureMigrationStates(migrations);
+    await injectRepo(SystemMigrationStateRepoToken).ensureStates({ entries: migrations });
     await getStateCollection().updateMany(
       { _id: { $in: migrations.map((migration) => migration.id) } },
       { $set: { status: SystemMigrationStatusEnum.succeeded, runId: 'previous-run' } }
@@ -1101,7 +1087,7 @@ describe('system migration runner', () => {
       resumable: true
     };
     // 残留成功态：只读门禁会立刻放行，因此 start 必须自己等本轮补跑结束
-    await ensureMigrationStates([resumableTask]);
+    await injectRepo(SystemMigrationStateRepoToken).ensureStates({ entries: [resumableTask] });
     await getStateCollection().updateOne(
       { _id: resumableTask.id },
       { $set: { status: SystemMigrationStatusEnum.succeeded, runId: 'previous-run' } }
@@ -1146,7 +1132,9 @@ describe('system migration runner', () => {
       try {
         await runner.start();
         await vi.waitFor(async () => {
-          const states = await getMigrationStates(migrations.map((migration) => migration.id));
+          const states = await injectRepo(SystemMigrationStateRepoToken).findByIds({
+            migrationIds: migrations.map((migration) => migration.id)
+          });
           expect(states.find((state) => state._id === migrations[0].id)?.status).toBe(
             SystemMigrationStatusEnum.failed
           );
@@ -1222,9 +1210,11 @@ describe('system migration runner', () => {
         // context.fail 的“删除旧快照 -> 插入新快照”已完成，必须等待实际执行结束。
         await runner.tick();
         expect((await findState(migration.id))?.status).toBe(SystemMigrationStatusEnum.failed);
-        await expect(getMigrationFailedRecordCounts([migration.id])).resolves.toEqual([
-          { migrationId: migration.id, stageKey: 'migrating', count: 1 }
-        ]);
+        await expect(
+          injectRepo(SystemMigrationFailedRecordRepoToken).countByMigrationIdsAndStage({
+            migrationIds: [migration.id]
+          })
+        ).resolves.toEqual([{ migrationId: migration.id, stageKey: 'migrating', count: 1 }]);
 
         const state = await findState(migration.id);
         expect(state?.lastError).toMatchObject({
@@ -1239,7 +1229,9 @@ describe('system migration runner', () => {
         expect(executions).toBe(1);
         expect((await findState(migration.id))?.status).toBe(SystemMigrationStatusEnum.failed);
 
-        await expect(resetFailedMigration(migration.id)).resolves.toBe(true);
+        await expect(
+          injectRepo(SystemMigrationStateRepoToken).resetFailed({ migrationId: migration.id })
+        ).resolves.toBe(true);
         retryRunner = createSystemMigrationRunner({
           migrations: [migration],
           timing: { scanIntervalMs: 10_000 },

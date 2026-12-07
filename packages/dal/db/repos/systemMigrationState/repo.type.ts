@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import {
   SystemMigrationDataSchema,
+  SystemMigrationErrorSchema,
   SystemMigrationFailureDetailSchema,
+  SystemMigrationProgressSchema,
   SystemMigrationResultDataSchema,
   SystemMigrationStageKeySchema,
   SystemMigrationStatusSchema,
@@ -17,17 +19,19 @@ export const SystemMigrationStateErrorReadSchema = SystemMigrationFailureDetailS
   stageKey: optionalNullToUndefined(SystemMigrationStageKeySchema),
   runId: z.string(),
   createdAt: PersistedDateSchema
-});
+}).pipe(SystemMigrationErrorSchema);
 
-export const SystemMigrationStateProgressReadSchema = z.object({
-  key: SystemMigrationStageKeySchema,
-  status: SystemMigrationStatusSchema,
-  params: optionalNullToUndefined(SystemMigrationDataSchema),
-  current: optionalNullToUndefined(z.number().int().nonnegative()),
-  total: optionalNullToUndefined(z.number().int().nonnegative()),
-  updatedAt: PersistedDateSchema,
-  error: optionalNullToUndefined(SystemMigrationStateErrorReadSchema)
-});
+export const SystemMigrationStateProgressReadSchema = z
+  .object({
+    key: SystemMigrationStageKeySchema,
+    status: SystemMigrationStatusSchema,
+    params: optionalNullToUndefined(SystemMigrationDataSchema),
+    current: optionalNullToUndefined(z.number().int().nonnegative()),
+    total: optionalNullToUndefined(z.number().int().nonnegative()),
+    updatedAt: PersistedDateSchema,
+    error: optionalNullToUndefined(SystemMigrationStateErrorReadSchema)
+  })
+  .pipe(SystemMigrationProgressSchema);
 
 /** 系统升级任务状态读取归一化契约（`_id` 为静态任务字符串 ID，兼容历史无时间戳夹具）。 */
 export const SystemMigrationStateReadSchema = z.object({
@@ -118,7 +122,8 @@ export type MarkSystemMigrationFailedInput = {
   lastError: SystemMigrationError;
   failedStageKeys?: readonly string[];
   now?: Date;
-} & DbWriteOptions;
+  tx: DbSession;
+};
 
 /** 持久化状态机终态/运行态查询与 CAS/fencing 租约仓储契约。 */
 export type SystemMigrationStateRepository = {
@@ -163,8 +168,8 @@ export type SystemMigrationStateRepository = {
   markSucceeded(params: MarkSystemMigrationSucceededInput): Promise<boolean>;
 
   /**
-   * 原子写入 failed 状态与 `lastError`，并同步标记 `stageKey` / `failedStageKeys` 对应阶段。
-   * 调用方若同时替换失败记录集合，应放在同一 `runInTransaction` 中以保证全有或全无。
+   * 在活跃事务内原子写入 failed 状态与 `lastError`，并同步标记 `stageKey` / `failedStageKeys` 对应阶段。
+   * 因内部需跨主状态与阶段列表分步更新，必须传入活跃事务以保证全有或全无。
    */
   markFailed(params: MarkSystemMigrationFailedInput): Promise<boolean>;
 

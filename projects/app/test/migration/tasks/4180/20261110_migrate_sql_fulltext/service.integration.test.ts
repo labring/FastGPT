@@ -30,7 +30,7 @@ vi.mock('@/migration/constants', async (importOriginal) => ({
   systemMigrationBatchSize: 2
 }));
 
-import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { PgVectorCtrl } from '@fastgpt/service/common/vectorDB/pg';
 import { initVectorStore } from '@fastgpt/service/common/vectorDB/controller';
@@ -48,16 +48,16 @@ import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
+import {
+  findSystemMigrationState,
+  getSystemMigrationStateCollection
+} from '@test/utils/systemMigrationFixture';
 import type { SystemMigrationContext } from '@/migration/registry';
 import { systemMigrations } from '@/migration/registry';
 import { createSystemMigrationRunner } from '@/migration/runner';
-import {
-  enqueueManualMigration,
-  ensureMigrationStates,
-  getMigrationFailedRecords,
-  getMigrationStates,
-  resetFailedMigration
-} from '@/migration/entity';
+import { getMigrationFailedRecords } from '@/migration/entity';
 import type {
   SystemMigrationFailedRecord,
   SystemMigrationFailureInput
@@ -243,16 +243,19 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     expect(await MongoDatasetDataText.countDocuments()).toBe(4);
 
     const migrations = systemMigrations.filter((m) => m.id === '20261110_migrate_sql_fulltext');
+    const stateRepo = injectRepo(SystemMigrationStateRepoToken);
     const runner = createSystemMigrationRunner({ migrations });
     try {
-      await ensureMigrationStates(migrations);
+      await stateRepo.ensureStates({ entries: migrations });
       await runner.tick();
-      expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
+      expect(await findSystemMigrationState('20261110_migrate_sql_fulltext')).toMatchObject({
         status: 'waiting'
       });
-      expect(await enqueueManualMigration('20261110_migrate_sql_fulltext')).toBe(true);
+      expect(await stateRepo.enqueueManual({ migrationId: '20261110_migrate_sql_fulltext' })).toBe(
+        true
+      );
       await runner.tick();
-      const [state] = await getMigrationStates(['20261110_migrate_sql_fulltext']);
+      const state = await findSystemMigrationState('20261110_migrate_sql_fulltext');
       expect(state).toMatchObject({
         status: 'succeeded',
         result: {
@@ -286,11 +289,12 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       .mockRejectedValue(new Error('no points'));
     const usage = vi.spyOn(vectorUsage, 'pushGenerateVectorUsage').mockImplementation(() => {});
     mockGetVectors.mockClear();
+    const stateRepo = injectRepo(SystemMigrationStateRepoToken);
     try {
-      await ensureMigrationStates(migrations);
-      await enqueueManualMigration('20261110_migrate_sql_fulltext');
+      await stateRepo.ensureStates({ entries: migrations });
+      await stateRepo.enqueueManual({ migrationId: '20261110_migrate_sql_fulltext' });
       await runner.tick();
-      expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
+      expect(await findSystemMigrationState('20261110_migrate_sql_fulltext')).toMatchObject({
         status: 'failed'
       });
       expect(await getMigrationFailedRecords('20261110_migrate_sql_fulltext')).toMatchObject([
@@ -316,9 +320,11 @@ describe.skipIf(!target)('PG full-text real migration', () => {
         name: 'Migration PG vector repair',
         vectorModel: 'text-embedding-ada-002'
       });
-      expect(await resetFailedMigration('20261110_migrate_sql_fulltext')).toBe(true);
+      expect(await stateRepo.resetFailed({ migrationId: '20261110_migrate_sql_fulltext' })).toBe(
+        true
+      );
       await runner.tick();
-      expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
+      expect(await findSystemMigrationState('20261110_migrate_sql_fulltext')).toMatchObject({
         status: 'succeeded',
         result: { scanned: 2, validated: 2 }
       });
@@ -771,8 +777,9 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     expect((await readIndex()).rows).toEqual([]);
     const inserted = await seed('线上数据库', { native: true });
     const migrations = systemMigrations.filter((m) => m.id === '20261110_migrate_sql_fulltext');
-    await ensureMigrationStates(migrations);
-    await enqueueManualMigration('20261110_migrate_sql_fulltext');
+    const stateRepo = injectRepo(SystemMigrationStateRepoToken);
+    await stateRepo.ensureStates({ entries: migrations });
+    await stateRepo.enqueueManual({ migrationId: '20261110_migrate_sql_fulltext' });
     const firstRunner = createSystemMigrationRunner({ migrations });
     const writer = await pool.connect();
     let running: ReturnType<typeof firstRunner.tick> | undefined;
@@ -806,7 +813,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       expect(
         (await pool.query('SELECT pid FROM pg_stat_activity WHERE pid = $1', [pid])).rows
       ).toEqual([]);
-      expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
+      expect(await findSystemMigrationState('20261110_migrate_sql_fulltext')).toMatchObject({
         status: 'running'
       });
     } finally {
@@ -817,16 +824,14 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     }
     expect((await readIndex()).rows).toEqual([{ indisvalid: false }]);
     // 推进旧 lease 的到期时间，模拟另一节点接管，无需测试实际等待完整 lease。
-    await connectionMongo.connection
-      .collection<{ _id: string }>('system_migration_states')
-      .updateOne(
-        { _id: '20261110_migrate_sql_fulltext', status: 'running' },
-        { $set: { leaseExpireAt: new Date(0) } }
-      );
+    await getSystemMigrationStateCollection().updateOne(
+      { _id: '20261110_migrate_sql_fulltext', status: 'running' },
+      { $set: { leaseExpireAt: new Date(0) } }
+    );
     const nextRunner = createSystemMigrationRunner({ migrations });
     try {
       await nextRunner.tick();
-      expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
+      expect(await findSystemMigrationState('20261110_migrate_sql_fulltext')).toMatchObject({
         status: 'succeeded',
         result: { scanned: 1, validated: 1 }
       });

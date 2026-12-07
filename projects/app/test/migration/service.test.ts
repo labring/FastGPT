@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { getMigrationStates } from '@/migration/entity';
+import {
+  findSystemMigrationState as findState,
+  getSystemMigrationFailedRecordCollection as getFailedRecordCollection,
+  getSystemMigrationStateCollection as getStateCollection
+} from '@test/utils/systemMigrationFixture';
 import type { SystemMigration } from '@/migration/registry';
 import {
   getSystemMigrationFailedRecords,
@@ -9,17 +12,6 @@ import {
   retrySystemMigration,
   startManualSystemMigration
 } from '@/migration/service';
-
-const getStateCollection = () =>
-  connectionMongo.connection.collection<{ _id: string } & Record<string, unknown>>(
-    'system_migration_states'
-  );
-
-const getFailedRecordCollection = () =>
-  connectionMongo.connection.collection<Record<string, unknown>>('system_migration_failed_records');
-
-const findState = async (migrationId: string) =>
-  (await getMigrationStates([migrationId]))[0] ?? null;
 
 const migrations: readonly SystemMigration[] = [
   {

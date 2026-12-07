@@ -60,14 +60,11 @@ import { getFullTextProvider } from '@fastgpt/service/common/vectorDB/fullText/c
 import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
 import { getFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/controller';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
+import { findSystemMigrationState } from '@test/utils/systemMigrationFixture';
 import { systemMigrations } from '@/migration/registry';
 import { createSystemMigrationRunner } from '@/migration/runner';
-import {
-  enqueueManualMigration,
-  ensureMigrationStates,
-  getMigrationStates,
-  resetFailedMigration
-} from '@/migration/entity';
 import { DatasetDataOperation } from '@/service/core/dataset/data/data';
 import { migrateSqlFullTextRecord } from '@/migration/tasks/4180/20261110_migrate_sql_fulltext/service';
 import type { EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schema';
@@ -244,11 +241,12 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
     const adapter = getFullTextAdapter();
     await initVectorStore();
 
-    await ensureMigrationStates(
-      systemMigrations.filter((m) => m.id === '20261110_migrate_sql_fulltext')
-    );
+    const stateRepo = injectRepo(SystemMigrationStateRepoToken);
+    await stateRepo.ensureStates({
+      entries: systemMigrations.filter((m) => m.id === '20261110_migrate_sql_fulltext')
+    });
     await runner.tick();
-    expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
+    expect(await findSystemMigrationState('20261110_migrate_sql_fulltext')).toMatchObject({
       status: 'waiting'
     });
     expect(await hits('legacyonlyproof')).toEqual(
@@ -269,7 +267,7 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
       const result = await search(input);
       return input.query === '数据库' ? [] : result;
     });
-    await enqueueManualMigration('20261110_migrate_sql_fulltext');
+    await stateRepo.enqueueManual({ migrationId: '20261110_migrate_sql_fulltext' });
     const running = runner.tick();
     let concurrentId: string;
     try {
@@ -279,7 +277,7 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
           throw new Error('Migration did not reach the scan gate');
         })
       ]);
-      expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
+      expect(await findSystemMigrationState('20261110_migrate_sql_fulltext')).toMatchObject({
         status: 'running',
         progress: expect.arrayContaining([
           expect.objectContaining({ key: 'scan', status: 'running' })
@@ -307,12 +305,14 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
       pause.mockRestore();
       probeFailure.mockRestore();
     }
-    expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
+    expect(await findSystemMigrationState('20261110_migrate_sql_fulltext')).toMatchObject({
       status: 'failed',
       lastError: { stageKey: 'validation', message: expect.stringContaining('smoke test failed') }
     });
     expect(await hits('concurrentproof')).toEqual([concurrentId]);
-    expect(await resetFailedMigration('20261110_migrate_sql_fulltext')).toBe(true);
+    expect(await stateRepo.resetFailed({ migrationId: '20261110_migrate_sql_fulltext' })).toBe(
+      true
+    );
     const retrying = runner.tick();
     try {
       await Promise.race([
@@ -328,7 +328,7 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
       continueCommit.release();
       await retrying;
     }
-    expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
+    expect(await findSystemMigrationState('20261110_migrate_sql_fulltext')).toMatchObject({
       status: 'succeeded',
       result: {
         applicable: true,

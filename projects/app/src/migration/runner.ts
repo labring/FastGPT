@@ -14,20 +14,24 @@ import {
   SystemMigrationResultDataSchema,
   type SystemMigrationResultData
 } from '@fastgpt/global/migration/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
+import type {
+  ActiveSystemMigrationRunInput,
+  ClaimSystemMigrationLeaseInput,
+  RenewSystemMigrationLeaseInput,
+  SaveSystemMigrationCheckpointInput,
+  SaveSystemMigrationStageProgressInput,
+  SystemMigrationStateDTO,
+  SystemMigrationStateEnsureEntry
+} from '@fastgpt/dal/db/repos/systemMigrationState/repo.type';
 import { hasLegacyMongoSource } from '@fastgpt/service/common/db/dialect';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import {
-  claimMigrationLease,
   completeMigration,
-  ensureMigrationStates,
   failMigration,
   getMigrationFailedRecords,
-  getMigrationStates,
-  isMigrationLeaseActive,
-  renewMigrationLease,
-  saveMigrationCheckpoint,
-  saveMigrationFailedRecords,
-  saveMigrationProgress
+  saveMigrationFailedRecords
 } from './entity';
 import {
   systemMigrations,
@@ -36,7 +40,6 @@ import {
   type SystemMigrationLogger
 } from './registry';
 import { createSystemMigrationPlan } from './plan';
-import type { SystemMigrationStateDTO } from '@fastgpt/dal/db/repos/systemMigrationState/repo.type';
 import { assertMigrationCheckpointSize, normalizeMigrationFailure } from './utils';
 
 type SystemMigrationTiming = {
@@ -46,30 +49,31 @@ type SystemMigrationTiming = {
 type SystemMigrationExecutionOutcome = 'succeeded' | 'failed' | 'interrupted';
 
 export type SystemMigrationRunnerStore = {
-  ensureStates: typeof ensureMigrationStates;
-  getStates: (migrationIds: string[]) => Promise<SystemMigrationStateDTO[]>;
+  ensureStates: (entries: readonly SystemMigrationStateEnsureEntry[]) => Promise<void>;
+  getStates: (migrationIds: readonly string[]) => Promise<SystemMigrationStateDTO[]>;
   getFailedRecords: typeof getMigrationFailedRecords;
-  claimLease: typeof claimMigrationLease;
-  renewLease: typeof renewMigrationLease;
-  isLeaseActive: typeof isMigrationLeaseActive;
-  saveCheckpoint: typeof saveMigrationCheckpoint;
+  claimLease: (params: ClaimSystemMigrationLeaseInput) => Promise<SystemMigrationStateDTO | null>;
+  renewLease: (params: RenewSystemMigrationLeaseInput) => Promise<boolean>;
+  isLeaseActive: (params: ActiveSystemMigrationRunInput) => Promise<boolean>;
+  saveCheckpoint: (params: SaveSystemMigrationCheckpointInput) => Promise<boolean>;
   saveFailedRecords: typeof saveMigrationFailedRecords;
-  saveProgress: typeof saveMigrationProgress;
+  saveProgress: (params: SaveSystemMigrationStageProgressInput) => Promise<boolean>;
   complete: typeof completeMigration;
   fail: typeof failMigration;
 };
 
-/** 默认生产存储；测试通过注入同形 store 精确模拟 lease 竞争和失权。 */
-const defaultStore: SystemMigrationRunnerStore = {
-  ensureStates: ensureMigrationStates,
-  getStates: getMigrationStates,
+/** 默认生产存储：单集合操作直接复用 DAL 状态仓储契约，跨集合事务协调委托 entity。 */
+export const defaultSystemMigrationRunnerStore: SystemMigrationRunnerStore = {
+  ensureStates: (entries) => injectRepo(SystemMigrationStateRepoToken).ensureStates({ entries }),
+  getStates: (migrationIds) =>
+    injectRepo(SystemMigrationStateRepoToken).findByIds({ migrationIds }),
   getFailedRecords: getMigrationFailedRecords,
-  claimLease: claimMigrationLease,
-  renewLease: renewMigrationLease,
-  isLeaseActive: isMigrationLeaseActive,
-  saveCheckpoint: saveMigrationCheckpoint,
+  claimLease: (params) => injectRepo(SystemMigrationStateRepoToken).claimLease(params),
+  renewLease: (params) => injectRepo(SystemMigrationStateRepoToken).renewLease(params),
+  isLeaseActive: (params) => injectRepo(SystemMigrationStateRepoToken).isLeaseActive(params),
+  saveCheckpoint: (params) => injectRepo(SystemMigrationStateRepoToken).saveCheckpoint(params),
   saveFailedRecords: saveMigrationFailedRecords,
-  saveProgress: saveMigrationProgress,
+  saveProgress: (params) => injectRepo(SystemMigrationStateRepoToken).saveStageProgress(params),
   complete: completeMigration,
   fail: failMigration
 };
@@ -145,7 +149,7 @@ export const createSystemMigrationRunner = ({
   migrations = systemMigrations,
   runnerId = `${hostname()}:${process.pid}:${randomUUID()}`,
   timing,
-  store = defaultStore,
+  store = defaultSystemMigrationRunnerStore,
   logger = getLogger(LogCategories.SYSTEM),
   createRunId = randomUUID
 }: {

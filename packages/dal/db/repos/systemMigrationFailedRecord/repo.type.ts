@@ -48,15 +48,17 @@ export type SystemMigrationFailedRecordRepository = {
     tx?: DbSession;
   }): Promise<SystemMigrationFailedRecordCountDTO[]>;
 
-  /** 替换指定迁移任务的完整失败数据快照（500 条分片写入，常由调用方事务包裹）。 */
-  replaceByMigrationId(
-    params: {
-      migrationId: string;
-      runId: string;
-      failedRecords: readonly SystemMigrationFailedRecord[];
-      createdAt?: Date;
-    } & DbWriteOptions
-  ): Promise<void>;
+  /**
+   * 替换指定迁移任务的完整失败数据快照（500 条分片写入）。
+   * 因内部先删后分批写，必须由调用方传入活跃事务以保证失败快照替换原子性。
+   */
+  replaceByMigrationId(params: {
+    migrationId: string;
+    runId: string;
+    failedRecords: readonly SystemMigrationFailedRecord[];
+    createdAt?: Date;
+    tx: DbSession;
+  }): Promise<void>;
 
   /** 清空指定迁移任务的全部失败记录，返回删除条数。 */
   deleteByMigrationId(params: { migrationId: string } & DbWriteOptions): Promise<number>;

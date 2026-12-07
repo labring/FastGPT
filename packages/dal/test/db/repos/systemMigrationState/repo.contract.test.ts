@@ -2,7 +2,11 @@ import type { Model } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbRuntimeNotConfiguredError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbRuntimeNotConfiguredError
+} from '@fastgpt/dal/db/errors';
 import { SystemMigrationFailedRecordRepoToken } from '@fastgpt/dal/db/repos/systemMigrationFailedRecord/repo';
 import { systemMigrationFailedRecordMongoCollection } from '../../../../db/repos/systemMigrationFailedRecord/mongo/schema';
 import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
@@ -13,7 +17,7 @@ import {
   type SystemMigrationStateMongoDoc
 } from '../../../../db/repos/systemMigrationState/mongo/schema';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   assertPhase1APureOceanBaseFailClosed,
@@ -54,35 +58,45 @@ describe('SystemMigrationStateRepository Phase 1A runtime boundaries', () => {
 
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', async () => {
     const repo = injectRepo(SystemMigrationStateRepoToken);
-    await assertPhase1APureOceanBaseFailClosed({
-      invocations: [
-        () => repo.ensureStates({ entries: [] }),
-        () => repo.findByIds({ migrationIds: [] }),
-        () => repo.isSucceeded({ migrationId: 'mig-1' }),
-        () => repo.getServerTime(),
-        () => repo.claimLease({ migrationId: 'mig-1', runId: 'r1', leaseDurationMs: 1000 }),
-        () => repo.renewLease({ migrationId: 'mig-1', runId: 'r1', leaseDurationMs: 1000 }),
-        () => repo.isLeaseActive({ migrationId: 'mig-1', runId: 'r1' }),
-        () => repo.saveCheckpoint({ migrationId: 'mig-1', runId: 'r1', checkpoint: { a: 1 } }),
-        () => repo.touchActiveRun({ migrationId: 'mig-1', runId: 'r1' }),
-        () =>
-          repo.saveStageProgress({
-            migrationId: 'mig-1',
-            runId: 'r1',
-            progress: { key: 'scan', status: SystemMigrationStatusEnum.running }
-          }),
-        () => repo.markSucceeded({ migrationId: 'mig-1', runId: 'r1' }),
-        () =>
-          repo.markFailed({
-            migrationId: 'mig-1',
-            runId: 'r1',
-            lastError: { message: 'boom', runId: 'r1', createdAt: new Date() }
-          }),
-        () => repo.resetFailed({ migrationId: 'mig-1' }),
-        () => repo.enqueueManual({ migrationId: 'mig-1' })
-      ],
-      expectedMessagePattern: /SystemMigrationStateRepository/
+    const managed = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
     });
+    try {
+      await assertPhase1APureOceanBaseFailClosed({
+        invocations: [
+          () => repo.ensureStates({ entries: [] }),
+          () => repo.findByIds({ migrationIds: [] }),
+          () => repo.isSucceeded({ migrationId: 'mig-1' }),
+          () => repo.getServerTime(),
+          () => repo.claimLease({ migrationId: 'mig-1', runId: 'r1', leaseDurationMs: 1000 }),
+          () => repo.renewLease({ migrationId: 'mig-1', runId: 'r1', leaseDurationMs: 1000 }),
+          () => repo.isLeaseActive({ migrationId: 'mig-1', runId: 'r1' }),
+          () => repo.saveCheckpoint({ migrationId: 'mig-1', runId: 'r1', checkpoint: { a: 1 } }),
+          () => repo.touchActiveRun({ migrationId: 'mig-1', runId: 'r1' }),
+          () =>
+            repo.saveStageProgress({
+              migrationId: 'mig-1',
+              runId: 'r1',
+              progress: { key: 'scan', status: SystemMigrationStatusEnum.running }
+            }),
+          () => repo.markSucceeded({ migrationId: 'mig-1', runId: 'r1' }),
+          () =>
+            repo.markFailed({
+              migrationId: 'mig-1',
+              runId: 'r1',
+              lastError: { message: 'boom', runId: 'r1', createdAt: new Date() },
+              tx: managed.session
+            }),
+          () => repo.resetFailed({ migrationId: 'mig-1' }),
+          () => repo.enqueueManual({ migrationId: 'mig-1' })
+        ],
+        expectedMessagePattern: /SystemMigrationStateRepository/
+      });
+    } finally {
+      managed.dispose();
+    }
   });
 
   it('routes through fallbackMongo in Phase 1A hybrid oceanbase mode and rejects foreign OceanBase tx', async () => {
@@ -361,11 +375,16 @@ describe('SystemMigrationStateRepository live contract (Phase 1A MongoDB)', () =
           runId: 'run-fail-1',
           leaseDurationMs: 30_000
         });
-        await repo.markFailed({
-          migrationId: 'failed_startup_lease',
-          runId: 'run-fail-1',
-          lastError: { message: 'startup err', runId: 'run-fail-1', createdAt: new Date() }
-        });
+        await runInTransaction(
+          (tx) =>
+            repo.markFailed({
+              migrationId: 'failed_startup_lease',
+              runId: 'run-fail-1',
+              lastError: { message: 'startup err', runId: 'run-fail-1', createdAt: new Date() },
+              tx
+            }),
+          { repos: [SystemMigrationStateRepoToken] }
+        );
         expect(
           await repo.renewLease({
             migrationId: 'failed_startup_lease',
@@ -586,23 +605,160 @@ describe('SystemMigrationStateRepository live contract (Phase 1A MongoDB)', () =
           { $set: { progress: null } }
         );
         expect(
-          await repo.markFailed({
-            migrationId: 'legacy_null_progress',
-            runId: 'run-null-progress',
-            stageKey: 'stage_a',
-            lastError: {
-              message: 'failed on null progress',
-              stageKey: 'stage_a',
-              runId: 'run-null-progress',
-              createdAt: new Date()
-            },
-            failedStageKeys: ['stage_a', 'stage_b']
-          })
+          await runInTransaction(
+            (tx) =>
+              repo.markFailed({
+                migrationId: 'legacy_null_progress',
+                runId: 'run-null-progress',
+                stageKey: 'stage_a',
+                lastError: {
+                  message: 'failed on null progress',
+                  stageKey: 'stage_a',
+                  runId: 'run-null-progress',
+                  createdAt: new Date()
+                },
+                failedStageKeys: ['stage_a', 'stage_b'],
+                tx
+              }),
+            { repos: [SystemMigrationStateRepoToken] }
+          )
         ).toBe(true);
 
         const [failedDoc] = await repo.findByIds({ migrationIds: ['legacy_null_progress'] });
         expect(failedDoc?.status).toBe(SystemMigrationStatusEnum.failed);
         expect(failedDoc?.progress).toHaveLength(2);
+      });
+
+      it('normalizes historical null progress fields via shared schema and rejects current > total in findByIds', async () => {
+        const now = new Date();
+        await getRawCollection().insertMany([
+          {
+            _id: 'legacy_null_stage_fields',
+            status: SystemMigrationStatusEnum.running,
+            progress: [
+              {
+                key: 'stage_ok',
+                status: SystemMigrationStatusEnum.running,
+                params: null,
+                current: null,
+                total: 2,
+                error: null,
+                updatedAt: now
+              }
+            ]
+          },
+          {
+            _id: 'corrupt_progress_range',
+            status: SystemMigrationStatusEnum.succeeded,
+            progress: [
+              {
+                key: 'stage_bad',
+                status: SystemMigrationStatusEnum.running,
+                current: 2,
+                total: 1,
+                updatedAt: now
+              }
+            ]
+          }
+        ]);
+
+        const [normalized] = await repo.findByIds({ migrationIds: ['legacy_null_stage_fields'] });
+        expect(normalized?.progress).toEqual([
+          {
+            key: 'stage_ok',
+            status: SystemMigrationStatusEnum.running,
+            updatedAt: now,
+            total: 2
+          }
+        ]);
+
+        // 权威读取 findByIds 复用共享进度契约拒绝 current > total；窄终态门禁 isSucceeded 仍容忍次要字段损坏
+        expect(await repo.isSucceeded({ migrationId: 'corrupt_progress_range' })).toBe(true);
+        await expect(repo.findByIds({ migrationIds: ['corrupt_progress_range'] })).rejects.toThrow(
+          DbRecordCorruptedError
+        );
+      });
+
+      it('requires an active transaction on markFailed before mutating state and rolls back partial stage failure', async () => {
+        await repo.ensureStates({ entries: [{ id: 'mark_failed_tx_guard' }] });
+        await repo.claimLease({
+          migrationId: 'mark_failed_tx_guard',
+          runId: 'run-guard',
+          leaseDurationMs: 60_000
+        });
+        await repo.saveStageProgress({
+          migrationId: 'mark_failed_tx_guard',
+          runId: 'run-guard',
+          progress: { key: 's1', status: SystemMigrationStatusEnum.running }
+        });
+
+        const clientSession = await getStateModel().db.startSession();
+        const inactiveTx = createManagedDbSession({
+          dialect: 'mongo',
+          datasource: 'main',
+          nativeTx: clientSession
+        });
+        try {
+          await expect(
+            repo.markFailed({
+              migrationId: 'mark_failed_tx_guard',
+              runId: 'run-guard',
+              stageKey: 's1',
+              lastError: {
+                message: 'should fail guard',
+                stageKey: 's1',
+                runId: 'run-guard',
+                createdAt: new Date()
+              },
+              tx: inactiveTx.session
+            })
+          ).rejects.toThrow(DbConfigurationError);
+        } finally {
+          inactiveTx.dispose();
+          await clientSession.endSession();
+        }
+
+        const [afterGuard] = await repo.findByIds({ migrationIds: ['mark_failed_tx_guard'] });
+        expect(afterGuard?.status).toBe(SystemMigrationStatusEnum.running);
+        expect(afterGuard?.lastError).toBeUndefined();
+
+        // 若第二阶段的 progress 更新被集合校验器拒绝，整个 markFailed 事务回滚，状态保持 running
+        const db = getStateModel().db.db;
+        expect(db).toBeDefined();
+        await db!.command({
+          collMod: SystemMigrationStateCollectionName,
+          validator: { $nor: [{ 'progress.error.message': 'poison-stage-error' }] }
+        });
+        try {
+          await expect(
+            runInTransaction(
+              (tx) =>
+                repo.markFailed({
+                  migrationId: 'mark_failed_tx_guard',
+                  runId: 'run-guard',
+                  stageKey: 's1',
+                  lastError: {
+                    message: 'poison-stage-error',
+                    stageKey: 's1',
+                    runId: 'run-guard',
+                    createdAt: new Date()
+                  },
+                  tx
+                }),
+              { repos: [SystemMigrationStateRepoToken] }
+            )
+          ).rejects.toThrow();
+        } finally {
+          await db!.command({
+            collMod: SystemMigrationStateCollectionName,
+            validator: {}
+          });
+        }
+
+        const [afterRollback] = await repo.findByIds({ migrationIds: ['mark_failed_tx_guard'] });
+        expect(afterRollback?.status).toBe(SystemMigrationStatusEnum.running);
+        expect(afterRollback?.lastError).toBeUndefined();
+        expect(afterRollback?.progress?.[0]?.status).toBe(SystemMigrationStatusEnum.running);
       });
 
       it('commits/rolls back markFailed/markSucceeded atomically with failed records inside runInTransaction and supports resetFailed/enqueueManual', async () => {

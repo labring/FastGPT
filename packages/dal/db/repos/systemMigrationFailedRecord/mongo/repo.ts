@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
+import { DbConfigurationError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -109,9 +110,15 @@ export class MongoSystemMigrationFailedRecordRepository
     runId: string;
     failedRecords: readonly SystemMigrationFailedRecord[];
     createdAt?: Date;
-    tx?: DbSession;
+    tx: DbSession;
   }): Promise<void> {
     const txOpts = this.txOpts(tx);
+    // 先删旧快照再分批插入，必须在活跃事务内执行以避免第二批失败时部分提交或丢失旧快照
+    if (!this.isInActiveTransaction(txOpts)) {
+      throw new DbConfigurationError(
+        'SystemMigrationFailedRecordRepository.replaceByMigrationId requires an active transaction'
+      );
+    }
     await this.deleteManyCount({ migrationId }, txOpts);
     if (failedRecords.length === 0) return;
 
