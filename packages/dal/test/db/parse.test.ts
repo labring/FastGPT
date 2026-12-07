@@ -3,7 +3,15 @@ import z from 'zod';
 import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
-import { parseRepoRow, parseRepoRows } from '@fastgpt/dal/db/parse';
+import {
+  PersistedBinarySchema,
+  PersistedDateSchema,
+  clampQueryLimit,
+  clampQueryOffset,
+  nullishToDefault,
+  parseRepoRow,
+  parseRepoRows
+} from '@fastgpt/dal/db/parse';
 
 const SampleReadSchema = z.object({
   _id: EntityIdSchema,
@@ -94,5 +102,81 @@ describe('@fastgpt/dal/db row parsers', () => {
         recordId: corruptedId
       })
     );
+  });
+
+  it('validates PersistedDateSchema strictly as valid Date instances without coercing primitives', () => {
+    const validDate = new Date('2026-11-30T10:00:00.000Z');
+    expect(PersistedDateSchema.parse(validDate)).toEqual(validDate);
+
+    for (const invalidValue of [
+      null,
+      undefined,
+      '',
+      '   ',
+      '2026-11-30T10:00:00.000Z',
+      'not-a-date',
+      0,
+      1700000000000,
+      false,
+      true,
+      Number.NaN,
+      new Date(Number.NaN)
+    ]) {
+      expect(PersistedDateSchema.safeParse(invalidValue).success).toBe(false);
+    }
+  });
+
+  it('normalizes PersistedBinarySchema payloads to exact-slice Buffer instances and rejects non-binary values', () => {
+    const rawBuffer = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+    const parsedBuffer = PersistedBinarySchema.parse(rawBuffer);
+    expect(parsedBuffer).toBe(rawBuffer);
+    expect(Object.getPrototypeOf(parsedBuffer)).toBe(Buffer.prototype);
+
+    const slab = new Uint8Array([0x00, 0xff, 0xd8, 0xff, 0x99]);
+    const sliced = slab.subarray(1, 4);
+    const parsedSlice = PersistedBinarySchema.parse(sliced);
+    expect(Buffer.isBuffer(parsedSlice)).toBe(true);
+    expect(Object.getPrototypeOf(parsedSlice)).toBe(Buffer.prototype);
+    expect(parsedSlice.equals(Buffer.from([0xff, 0xd8, 0xff]))).toBe(true);
+    expect(parsedSlice.byteLength).toBe(3);
+
+    for (const invalidValue of [
+      null,
+      undefined,
+      'binary',
+      123,
+      {},
+      [1, 2, 3],
+      new ArrayBuffer(4)
+    ]) {
+      expect(PersistedBinarySchema.safeParse(invalidValue).success).toBe(false);
+    }
+  });
+
+  it('normalizes nullish defaults and safely clamps query limits and offsets', () => {
+    const schema = z.object({
+      retries: nullishToDefault(z.number().int(), 3),
+      tags: nullishToDefault(z.array(z.string()), () => [])
+    });
+    expect(schema.parse({ retries: null, tags: undefined })).toEqual({ retries: 3, tags: [] });
+    expect(schema.parse({ retries: undefined, tags: null })).toEqual({ retries: 3, tags: [] });
+    expect(schema.parse({ retries: 5, tags: ['a'] })).toEqual({ retries: 5, tags: ['a'] });
+    // 工厂默认值避免多次解析共享可变引用
+    const first = schema.parse({});
+    const second = schema.parse({});
+    first.tags.push('mutated');
+    expect(second.tags).toEqual([]);
+
+    expect(clampQueryLimit(undefined, { defaultLimit: 50, maxLimit: 500 })).toBe(50);
+    expect(clampQueryLimit(-10, { defaultLimit: 50, maxLimit: 500, minLimit: 0 })).toBe(0);
+    expect(clampQueryLimit(0, { defaultLimit: 50, maxLimit: 500, minLimit: 1 })).toBe(1);
+    expect(clampQueryLimit(9999, { defaultLimit: 50, maxLimit: 500 })).toBe(500);
+    expect(clampQueryLimit(Number.NaN, { defaultLimit: 50, maxLimit: 500 })).toBe(50);
+    expect(clampQueryLimit(12.9, { defaultLimit: 50, maxLimit: 500 })).toBe(12);
+
+    expect(clampQueryOffset(undefined)).toBe(0);
+    expect(clampQueryOffset(-5)).toBe(0);
+    expect(clampQueryOffset(Number.NaN)).toBe(0);
+    expect(clampQueryOffset(14.7)).toBe(14);
   });
 });

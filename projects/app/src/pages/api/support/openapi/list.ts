@@ -3,7 +3,7 @@ import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { getOpenApiTagMap } from '@fastgpt/service/support/openapi/tag/service';
+import { openApiTagService } from '@fastgpt/service/support/openapi/tag/service';
 import {
   GetApiKeyListQuerySchema,
   GetApiKeyListResponseSchema,
@@ -137,7 +137,7 @@ async function handler(
 
   const openApis = filterOpenApiListByKeyword(findResponse as OpenApiSchema[], keyword);
   const [tagMap, members] = await Promise.all([
-    getOpenApiTagMap({
+    openApiTagService.getTagMap({
       teamId,
       tmbId,
       tagIds: type === ApiKeyTypeEnum.personal ? openApis.flatMap((item) => item.tagIds ?? []) : []

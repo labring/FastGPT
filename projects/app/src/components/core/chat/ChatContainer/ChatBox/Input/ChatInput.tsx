@@ -287,15 +287,21 @@ const ChatInput = ({
     },
     [inputValue, lastInteractive, canSendMessage, fileList, onSendMessage, resetCompletionContext]
   );
-  const { runAsync: handleStop, loading: isStopping } = useRequest(async () => {
+  const stoppingRef = useRef(false);
+  const [isStopping, setIsStopping] = useState(false);
+  const handleStop = useCallback(async () => {
+    if (stoppingRef.current || !isChatting) return;
+    stoppingRef.current = true;
+    setIsStopping(true);
     try {
-      if (isChatting) {
-        await onStopChat();
-      }
+      await onStopChat();
     } catch {
       return;
+    } finally {
+      stoppingRef.current = false;
+      setIsStopping(false);
     }
-  });
+  }, [isChatting, onStopChat]);
 
   const RenderTextarea = useMemo(
     () => (
@@ -661,7 +667,7 @@ const ChatInput = ({
                 isChatting ? 'primary.50' : canSendMessage ? 'primary.500' : 'rgba(17, 24, 36, 0.1)'
               }
               borderRadius={['md', 'lg']}
-              cursor={isChatting ? 'pointer' : canSendMessage ? 'pointer' : 'not-allowed'}
+              cursor={!isStopping && (isChatting || canSendMessage) ? 'pointer' : 'not-allowed'}
               onClick={(e) => {
                 e.stopPropagation();
                 if (isChatting) {

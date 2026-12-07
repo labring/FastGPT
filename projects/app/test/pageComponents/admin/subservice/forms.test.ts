@@ -15,11 +15,15 @@ import { isConfiguredSecret } from '@fastgpt/global/common/system/config/secret'
 
 const mocks = vi.hoisted(() => ({
   patch: vi.fn(),
+  post: vi.fn(),
   effectiveConfig: {} as Record<string, unknown>,
   save: undefined as undefined | (() => Promise<unknown>),
   toc: [] as { id: string }[],
   inputs: new Map<string, (value: unknown) => void>(),
   changeRuntime: undefined as undefined | ((value: string) => void)
+}));
+vi.mock('@/web/common/api/request', () => ({
+  POST: mocks.post
 }));
 vi.mock('@/web/common/system/useDomainConfig', () => ({
   useDomainConfig: () => {
@@ -60,7 +64,10 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
 }));
 vi.mock('@chakra-ui/react', () => ({
   Box: ({ children }: any) => React.createElement('div', null, children),
+  Button: ({ children, onClick, isDisabled }: any) =>
+    React.createElement('button', { type: 'button', onClick, disabled: isDisabled }, children),
   Flex: ({ children }: any) => React.createElement('div', null, children),
+  HStack: ({ children }: any) => React.createElement('div', null, children),
   Text: ({ children }: any) => React.createElement('span', null, children),
   Wrap: ({ children }: any) => React.createElement('div', null, children),
   Tag: ({ children }: any) => React.createElement('span', null, children),
@@ -78,6 +85,10 @@ vi.mock('@chakra-ui/react', () => ({
     mocks.inputs.set(name, onChange);
     return React.createElement('input', { ref, value, onChange, name, type, placeholder });
   })
+}));
+vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
+  default: ({ label, children }: any) =>
+    React.createElement('span', { 'data-tooltip': label }, children)
 }));
 vi.mock('@fastgpt/web/components/common/MySelect', () => ({
   default: ({
@@ -181,6 +192,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   mocks.patch.mockReset().mockResolvedValue(undefined);
+  mocks.post.mockReset();
   mocks.inputs.clear();
   mocks.changeRuntime = undefined;
 });
@@ -245,6 +257,67 @@ describe('agent sandbox Kubernetes settings', () => {
       }
     }
   );
+
+  it('runs the dynamic PVC resize test against saved config and disables on unsaved edits', async () => {
+    mocks.post
+      .mockResolvedValueOnce({
+        supported: true,
+        responseTimeMs: 3200,
+        initialBytes: 1_038_090_240,
+        resizedBytes: 2_095_054_848
+      })
+      .mockResolvedValueOnce({
+        supported: false,
+        responseTimeMs: 1500,
+        error: 'StorageClass does not allow volume expansion'
+      });
+    mocks.effectiveConfig = resolveDomainEffectiveConfig({
+      domain: 'subservice',
+      overrides: {
+        agentSandbox: {
+          enabled: true,
+          proxy: {
+            wsUrl: 'wss://proxy.test',
+            previewUrl: 'https://proxy.test',
+            secret: 'proxy_secret_32_characters_minimum'
+          },
+          opensandbox: {
+            baseUrl: 'https://sandbox.test',
+            apiKey: 'saved-opensandbox-key',
+            image: 'fastgpt-agent-sandbox:latest',
+            volumeManagerUrl: 'https://volume.test',
+            volumeManagerToken: 'saved-vm-token',
+            runtime: 'kubernetes'
+          }
+        }
+      }
+    });
+
+    await act(async () => root.render(React.createElement(AgentSandbox)));
+    const testBtn = () =>
+      [...container.querySelectorAll('button')].find((el) =>
+        el.textContent?.includes('admin:sandbox_pvc_resize_test_button')
+      );
+
+    expect(testBtn()?.disabled).toBe(false);
+    await act(async () => testBtn()?.click());
+    expect(mocks.post).toHaveBeenLastCalledWith(
+      '/admin/system/config/testSandboxPvcResize',
+      {},
+      { timeout: 180_000 }
+    );
+    expect(container.textContent).toContain('admin:sandbox_pvc_resize_test_supported');
+
+    await act(async () => testBtn()?.click());
+    expect(container.textContent).toContain('StorageClass does not allow volume expansion');
+
+    await act(async () =>
+      mocks.inputs.get('agentSandbox.opensandbox.apiKey')!({ target: { value: 'draft-key' } })
+    );
+    expect(testBtn()?.disabled).toBe(true);
+    expect(container.textContent).not.toContain('StorageClass does not allow volume expansion');
+    expect(mocks.post).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('agent sandbox hidden URL drafts', () => {

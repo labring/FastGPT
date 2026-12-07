@@ -85,7 +85,10 @@ export type S3DownloadAliasSignVersion = 'v1' | 'v2';
 export type CreateS3DownloadAccessUrlParams = {
   bucketName: string;
   objectKey: string;
-  expiredTime: Date;
+  /** 显式绝对过期时间；与 `ttlMs` 二选一，同时传入时取更晚截止时间。 */
+  expiredTime?: Date;
+  /** 相对当前权威时钟的有效时长（毫秒）；推荐相对租期场景传入，避免调用方时钟偏差。 */
+  ttlMs?: number;
   filename?: string;
   responseContentType?: string;
   /** filename 与 objectKey 均无法提取安全扩展名时的兜底扩展名（如由明确 MIME 推导）。 */

@@ -1,7 +1,7 @@
 /**
- * 在真实内存 Mongo 上验证 4 万条解析任务的事务耗时，并可选输出完整创建路径的分段耗时。
+ * 在真实内存 Mongo 上测量 API 文件集合和文档训练账单的批量创建耗时。
  *
- * 创建路径与 4 万条队列事务测量仅在 MEASURE_CREATE_PERF=1 时执行。
+ * 创建路径测量仅在 MEASURE_CREATE_PERF=1 时执行。
  * 被替换的**非测量对象**只有三类：
  * - provider（getApiDatasetRequest）：真实延迟不可控，遍历段只计 listFiles 调用次数
  * - 知识库模型解析（dataset/model）：纯内存查表，非 I/O
@@ -87,22 +87,20 @@ import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import { MongoTeamSub } from '@fastgpt/service/support/wallet/sub/schema';
+import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { createApiDatasetCollection } from '@fastgpt/service/core/dataset/apiDataset/service';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { pushDatasetToParseQueue } from '@fastgpt/service/core/dataset/training/controller';
 import { createRemoteTree, generateRemoteTree } from '@test/fixtures/apiDataset/tree';
 
 /**
  * 已知会被真实路径调用的落库算子，用来实证「每次写入带多少行」。
  * file 与 folder 路径都用 insertMany，并分别统计实际批次数。
  */
-const opCounts = { collectionCreate: 0, collectionInsertMany: 0, trainingInsertMany: 0 };
+const opCounts = { collectionCreate: 0, collectionInsertMany: 0, usageInsertMany: 0 };
 
 const originalCollectionCreate = MongoDatasetCollection.create.bind(MongoDatasetCollection);
 const originalCollectionInsertMany = MongoDatasetCollection.insertMany.bind(MongoDatasetCollection);
-const originalTrainingInsertMany = MongoDatasetTraining.insertMany.bind(MongoDatasetTraining);
+const originalUsageInsertMany = MongoUsage.insertMany.bind(MongoUsage);
 
 /** 4 层结构：根目录 -> L1 -> L2 -> L3 -> 文件 */
 type Shape = { l1: number; l2: number; l3: number; filesPerLeaf: number };
@@ -127,7 +125,7 @@ const runCreate = async (shape: Shape) => {
   mockState.logged.length = 0;
   opCounts.collectionCreate = 0;
   opCounts.collectionInsertMany = 0;
-  opCounts.trainingInsertMany = 0;
+  opCounts.usageInsertMany = 0;
   mockState.listFiles.mockImplementation(async ({ parentId }: any) => {
     mockState.listFilesCalls++;
     return (tree.children.get(parentId ?? 'ROOT') ?? []).map((node) =>
@@ -164,10 +162,10 @@ const runCreate = async (shape: Shape) => {
   const files = shape.l1 * shape.l2 * shape.l3 * shape.filesPerLeaf;
   const folders = tree.nodes.filter((node) => node.type === 'folder' && node.key !== 'ROOT').length;
 
-  // 耗时之外验证实际提交：所有目录/正文都落库，且解析任务逐一指向本轮正文。
+  // 耗时之外验证实际提交：正文和目录均落库，每篇正文绑定待解析轮次和独立账单。
   expect(result).toEqual({ successCount: files + folders, failedCount: 0 });
   const collections = await MongoDatasetCollection.find({ datasetId: dataset._id })
-    .select('_id type parentId apiFileId')
+    .select('_id type parentId apiFileId training')
     .lean();
   expect(collections).toHaveLength(files + folders);
   expect(new Set(collections.map((item) => item.apiFileId)).size).toBe(collections.length);
@@ -182,15 +180,21 @@ const runCreate = async (shape: Shape) => {
       expect(parent?.apiFileId).toBe(remoteParent);
     } else expect(remoteParent).toBe('ROOT');
   }
-  const tasks = await MongoDatasetTraining.find({ datasetId: dataset._id })
-    .select('collectionId billId mode')
+  const bills = await MongoUsage.find({ teamId, trainingCollectionId: { $exists: true } })
+    .select('_id trainingCollectionId')
     .lean();
-  expect(tasks).toHaveLength(files);
-  expect(tasks.every((item) => item.mode === 'parse')).toBe(true);
-  expect(tasks.map((item) => String(item.collectionId)).sort()).toEqual(
-    bodies.map((item) => String(item._id)).sort()
+  expect(bills).toHaveLength(files);
+  const billsByCollection = new Map(
+    bills.map((bill) => [String(bill.trainingCollectionId), String(bill._id)])
   );
-  if (files > 0) expect(new Set(tasks.map((item) => item.billId)).size).toBe(1);
+  for (const { _id, training } of bodies) {
+    expect(training).toMatchObject({
+      status: 'active',
+      usageId: expect.any(String),
+      parse: { status: 'active' }
+    });
+    expect(training?.usageId).toBe(billsByCollection.get(String(_id)));
+  }
   const permissions = await MongoResourcePermission.find({
     teamId,
     resourceType: PerResourceTypeEnum.collection
@@ -257,10 +261,10 @@ describe.runIf(process.env.MEASURE_CREATE_PERF === '1')('创建路径耗时测�
       opCounts.collectionInsertMany++;
       return (originalCollectionInsertMany as any)(...args);
     }) as any);
-    vi.spyOn(MongoDatasetTraining, 'insertMany').mockImplementation(((...args: any[]) => {
-      opCounts.trainingInsertMany++;
-      return (originalTrainingInsertMany as any)(...args);
-    }) as any);
+    vi.spyOn(MongoUsage, 'insertMany').mockImplementation((...args) => {
+      opCounts.usageInsertMany++;
+      return originalUsageInsertMany(...args);
+    });
   });
 
   it('输出分段耗时与算子数', async () => {
@@ -268,7 +272,7 @@ describe.runIf(process.env.MEASURE_CREATE_PERF === '1')('创建路径耗时测�
     const primitives = await measurePrimitives();
     const run = await runCreate(shape);
 
-    expect(run.opCounts.trainingInsertMany).toBe(run.files > 0 ? 1 : 0);
+    expect(run.opCounts.usageInsertMany > 0).toBe(run.files > 0);
 
     // 每次测量输出一行，便于对比不同规模
     console.log(
@@ -292,29 +296,4 @@ describe.runIf(process.env.MEASURE_CREATE_PERF === '1')('创建路径耗时测�
         )
     );
   }, 900000);
-});
-
-describe.runIf(process.env.MEASURE_CREATE_PERF === '1')('解析队列 4 万规模事务性能', () => {
-  it('在默认 60 秒事务期限内用一次 insertMany 写入 4 万条任务', async () => {
-    const teamId = String(new Types.ObjectId());
-    const datasetId = String(new Types.ObjectId());
-    const collectionIds = Array.from({ length: 40_000 }, () => String(new Types.ObjectId()));
-    const startedAt = Date.now();
-
-    await mongoSessionRun((session) =>
-      pushDatasetToParseQueue({
-        teamId,
-        tmbId: String(new Types.ObjectId()),
-        datasetId,
-        collectionId: collectionIds,
-        billId: String(new Types.ObjectId()),
-        session
-      })
-    );
-
-    const durationMs = Date.now() - startedAt;
-    expect(durationMs).toBeLessThan(60_000);
-    await expect(MongoDatasetTraining.countDocuments({ teamId, datasetId })).resolves.toBe(40_000);
-    console.log('[MEASURE_QUEUE] ' + JSON.stringify({ tasks: 40_000, durationMs }));
-  }, 70_000);
 });

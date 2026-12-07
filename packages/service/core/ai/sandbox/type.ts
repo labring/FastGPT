@@ -1,46 +1,27 @@
 /**
- * 沙盒模块共享类型。
+ * 沙盒模块服务端共享类型。
  *
  * 只定义 sandbox 实例、provider 和生命周期 operation，不访问服务端资源。
  */
 import z from 'zod';
-import { SandboxImageConfigSchema } from '@fastgpt/global/core/ai/sandbox/type';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
-  sandboxInstanceStatusList,
-  sandboxStableStatusList,
-  sandboxActiveStatusList,
-  sandboxOperationTypeList,
-  expectedOperationByStatus
-} from './constants';
+  SandboxInstanceStatusSchema,
+  SandboxLimitSchema,
+  SandboxOperationTypeSchema,
+  SandboxSourceTypeSchema,
+  SandboxStableStatusSchema,
+  type SandboxInstanceStatusType
+} from '@fastgpt/global/core/ai/sandbox/type';
+import { expectedOperationByStatus, sandboxActiveStatusList } from './constants';
 
 // ---- 沙盒实例 DB 类型 ----
 export const SANDBOX_PROVIDER = 'opensandbox' as const;
 const SandboxProviderSchema = z.literal(SANDBOX_PROVIDER);
 export type SandboxProviderType = z.infer<typeof SandboxProviderSchema>;
-export const SandboxInstanceStatusSchema = z.enum(sandboxInstanceStatusList);
-export type SandboxInstanceStatusType = z.infer<typeof SandboxInstanceStatusSchema>;
-const SandboxStableStatusSchema = z.enum(sandboxStableStatusList);
-export type SandboxStableStatusType = z.infer<typeof SandboxStableStatusSchema>;
 
 /** 判断实例是否处于计入 Quota 的活跃状态。 */
 export const isSandboxActiveStatus = (status: SandboxInstanceStatusType) =>
   sandboxActiveStatusList.some((activeStatus) => activeStatus === status);
-export const SandboxOperationTypeSchema = z.enum(sandboxOperationTypeList);
-export type SandboxOperationType = z.infer<typeof SandboxOperationTypeSchema>;
-export const SandboxSourceTypeSchema = z.enum([
-  ChatSourceTypeEnum.app,
-  ChatSourceTypeEnum.workflowBuilder,
-  ChatSourceTypeEnum.skillEdit
-]);
-export type SandboxSourceType = z.infer<typeof SandboxSourceTypeSchema>;
-
-const SandboxLimitSchema = z.object({
-  cpuCount: z.number().optional(),
-  memoryMiB: z.number().optional()
-});
-
-export type SandboxResourceLimitsType = z.infer<typeof SandboxLimitSchema>;
 
 const SandboxVolumeSchema = z.object({
   name: z.string(),
@@ -92,7 +73,7 @@ export const SandboxInstanceZodSchema = z
     instanceId: z.string().optional(),
     storage: SandboxStorageSchema.nullish(),
     teamId: z.string().optional(),
-    image: SandboxImageConfigSchema.optional(),
+    image: z.string().trim().min(1).optional(),
     versionId: z.string().optional(),
     operation: SandboxOperationSchema.optional()
   })
@@ -117,3 +98,6 @@ export const SandboxInstanceZodSchema = z
     }
   });
 export type SandboxInstanceSchemaType = z.infer<typeof SandboxInstanceZodSchema>;
+
+/** Mongo 中与单字符串镜像等价的存储形态（标准字符串或 4.18.0 早期落库的 `{ repository, tag? }` 对象）。 */
+export type SandboxImageStoredForm = string | { repository: string; tag?: string };

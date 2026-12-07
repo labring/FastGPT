@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import React, { useEffect, useLayoutEffect } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -394,4 +394,149 @@ describe('usePagination', () => {
       });
     }
   );
+
+  it('scrolls ancestor container back to scrollContainerRef top on page change without pulling viewport downward', async () => {
+    const { api, requests } = createDeferredApi();
+    let latestState: ReturnType<typeof usePagination<unknown, TestItem>> | undefined;
+    let ancestorEl: HTMLDivElement | null = null;
+    let sectionEl: HTMLDivElement | null = null;
+
+    const SectionHarness = () => {
+      const sectionRef = useRef<HTMLDivElement>(null);
+      const state = usePagination(api, {
+        type: 'button',
+        defaultPageSize: 1,
+        scrollContainerRef: sectionRef
+      });
+
+      useEffect(() => {
+        latestState = state;
+      }, [state]);
+
+      return React.createElement(
+        'div',
+        {
+          ref: (node: HTMLDivElement | null) => {
+            ancestorEl = node;
+          },
+          style: { overflowY: 'auto', paddingTop: '20px' }
+        },
+        React.createElement(
+          'div',
+          {
+            ref: (node: HTMLDivElement | null) => {
+              sectionEl = node;
+              (sectionRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
+            }
+          },
+          React.createElement(state.Pagination)
+        )
+      );
+    };
+
+    document.body.appendChild(container);
+    await act(async () => {
+      root.render(React.createElement(SectionHarness));
+      await Promise.resolve();
+    });
+
+    if (!ancestorEl || !sectionEl) throw new Error('Missing scroll harness elements');
+    const scroller: HTMLDivElement = ancestorEl;
+    const section: HTMLDivElement = sectionEl;
+
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 600 });
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 3000 });
+    Object.defineProperty(section, 'clientHeight', { configurable: true, value: 800 });
+    Object.defineProperty(section, 'scrollHeight', { configurable: true, value: 800 });
+
+    const sectionOffsetInScroller = 1920;
+    vi.spyOn(scroller, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 56, 0, 0));
+    vi.spyOn(section, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 56 + sectionOffsetInScroller - scroller.scrollTop, 0, 0)
+    );
+
+    await act(async () => requests[0].resolve({ list: ['p1'], total: 30 }));
+
+    // 1. 滚动到列表底部切换下一页：应回到该区块顶部（扣除容器 20px paddingTop -> 1900），而不是回页顶 0
+    scroller.scrollTop = 2400;
+    await act(async () => {
+      void latestState?.getData(2, undefined, true);
+    });
+    await act(async () => {
+      requests[1].resolve({ list: ['p2'], total: 30 });
+      await Promise.resolve();
+      vi.advanceTimersByTime(32);
+    });
+    expect(scroller.scrollTop).toBe(1900);
+
+    // 2. 用户在页面顶部触发刷新时，不得把视口向下拽到底部区块
+    scroller.scrollTop = 100;
+    await act(async () => {
+      void latestState?.getData(1, undefined, true);
+    });
+    await act(async () => {
+      requests[2].resolve({ list: ['p1-fresh'], total: 30 });
+      await Promise.resolve();
+      vi.advanceTimersByTime(32);
+    });
+    expect(scroller.scrollTop).toBe(100);
+
+    container.remove();
+  });
+
+  it('keeps scrolling scrollContainerRef itself to 0 when it is the scroll container', async () => {
+    const { api, requests } = createDeferredApi();
+    let latestState: ReturnType<typeof usePagination<unknown, TestItem>> | undefined;
+    let tableScrollEl: HTMLDivElement | null = null;
+
+    const OwnScrollerHarness = () => {
+      const tableRef = useRef<HTMLDivElement>(null);
+      const state = usePagination(api, {
+        type: 'button',
+        defaultPageSize: 1,
+        scrollContainerRef: tableRef
+      });
+
+      useEffect(() => {
+        latestState = state;
+      }, [state]);
+
+      return React.createElement(
+        'div',
+        {
+          ref: (node: HTMLDivElement | null) => {
+            tableScrollEl = node;
+            (tableRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
+          },
+          style: { overflowY: 'auto' }
+        },
+        React.createElement(state.Pagination)
+      );
+    };
+
+    document.body.appendChild(container);
+    await act(async () => {
+      root.render(React.createElement(OwnScrollerHarness));
+      await Promise.resolve();
+    });
+
+    if (!tableScrollEl) throw new Error('Missing table scroll element');
+    const scroller: HTMLDivElement = tableScrollEl;
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 300 });
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 1200 });
+
+    await act(async () => requests[0].resolve({ list: ['p1'], total: 30 }));
+    scroller.scrollTop = 500;
+    await act(async () => {
+      void latestState?.getData(2, undefined, true);
+    });
+    await act(async () => {
+      requests[1].resolve({ list: ['p2'], total: 30 });
+      await Promise.resolve();
+      vi.advanceTimersByTime(32);
+    });
+    expect(scroller.scrollTop).toBe(0);
+
+    container.remove();
+  });
 });

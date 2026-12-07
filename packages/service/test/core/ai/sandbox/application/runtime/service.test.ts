@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDefaultInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import {
@@ -23,6 +24,7 @@ import { buildVolumeConfig } from '@fastgpt/service/core/ai/sandbox/infrastructu
 const mocks = vi.hoisted(() => ({
   source: vi.fn(),
   active: vi.fn(),
+  ensureVolume: vi.fn(),
   volume: vi.fn(),
   deleteVolume: vi.fn(),
   runtimeConfig: vi.fn(),
@@ -59,12 +61,15 @@ vi.mock(
     ...(await importOriginal<
       typeof import('@fastgpt/service/core/ai/sandbox/infrastructure/volume/service')
     >()),
+    ensureSessionVolume: mocks.ensureVolume,
     getSessionVolumeConfig: mocks.volume,
     deleteSessionVolume: mocks.deleteVolume
   })
 );
-vi.mock('@fastgpt/service/core/ai/sandbox/config', () => ({
-  getAgentSandboxCommonConfig: () => ({ maxEditDebug: 100, maxPerTeam: 1 })
+vi.mock('@fastgpt/service/core/ai/sandbox/config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/ai/sandbox/config')>()),
+  getAgentSandboxCommonConfig: () => ({ maxEditDebug: 100, maxPerTeam: 1 }),
+  isAgentSandboxDynamicPvcResizeEnabled: () => false
 }));
 vi.mock('@fastgpt/service/common/s3/sources/sandbox', () => ({
   buildSandboxArchiveObjectKey: (sandboxId: string, generation: string) =>
@@ -117,7 +122,7 @@ const create = async (
   status: 'running' | 'stopped' | 'archived' | 'provisioning' | 'restoring',
   overrides: {
     instanceId?: string;
-    image?: { repository: string; tag: string };
+    image?: string;
     storage?: Record<string, unknown>;
     lastActiveAt?: Date;
   } = {}
@@ -130,7 +135,7 @@ const create = async (
     ...(overrides.instanceId !== undefined ? { instanceId: overrides.instanceId } : {}),
     status,
     storage: overrides.storage ?? defaultStorage,
-    image: overrides.image ?? { repository: 'target', tag: 'v2' },
+    image: overrides.image ?? 'target:v2',
     lastActiveAt: overrides.lastActiveAt ?? new Date(),
     ...(status === 'provisioning' || status === 'restoring'
       ? {
@@ -229,8 +234,8 @@ beforeEach(async () => {
       runtime: 'kubernetes',
       useServerProxy: true
     },
-    image: { repository: 'target', tag: 'v2' },
-    createConfig: { image: { repository: 'target', tag: 'v2' } }
+    image: 'target:v2',
+    createConfig: { image: 'target:v2' }
   });
   mocks.source.mockResolvedValue(teamId);
   mocks.active.mockResolvedValue(undefined);
@@ -241,6 +246,10 @@ beforeEach(async () => {
     } finally {
       leaseDepth--;
     }
+  });
+  mocks.ensureVolume.mockImplementation(async (claimName) => {
+    events.push(`volume:${claimName}`);
+    return claimName;
   });
   mocks.volume.mockImplementation(async (claimName) => {
     events.push(`volume:${claimName}`);
@@ -325,12 +334,33 @@ describe('ensureSandboxRuntime', () => {
 
   it('rejects invalid configuration before acquiring lease or mutating container', async () => {
     await create('running');
-    mocks.runtimeConfig.mockImplementation(() => {
+    mocks.runtimeConfig.mockImplementationOnce(() => {
       throw new Error('target credentials missing');
     });
     await expect(ensureSandboxRuntime({ query })).rejects.toThrow('target credentials missing');
     expect(mocks.lease).not.toHaveBeenCalled();
     expect((await read())?.status).toBe('running');
+
+    // 真实运行配置解析遇到缺少仓库名或残缺 digest 的非法镜像时必须在进入换镜像停机前报错。
+    const { buildOpenSandboxCreateConfig } =
+      await import('@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/runtimeProfile');
+    for (const invalidImage of [':v2', 'repo/img@sha256:']) {
+      mocks.runtimeConfig.mockImplementationOnce(() => {
+        const createConfig = buildOpenSandboxCreateConfig({
+          opensandboxConfig: {
+            ...createDefaultInstanceConfig().subservice.agentSandbox.opensandbox,
+            image: invalidImage
+          }
+        });
+        return { image: createConfig.image, createConfig };
+      });
+      await expect(ensureSandboxRuntime({ query })).rejects.toThrow(
+        `Invalid OpenSandbox image reference: ${invalidImage}`
+      );
+      expect(mocks.lease).not.toHaveBeenCalled();
+      expect(events).toEqual([]);
+      expect((await read())?.status).toBe('running');
+    }
   });
 
   it('throws 409 migration in progress error when v2 holds a pending legacy record and unblocks once migration succeeds or v2 is deleting', async () => {
@@ -371,7 +401,9 @@ describe('ensureSandboxRuntime', () => {
     });
     const recreated = await ensureSandboxRuntime({ query });
     expect(recreated.resource.status).toBe('running');
-    expect(mocks.volume).toHaveBeenCalledWith(expect.any(String));
+    expect(mocks.ensureVolume).toHaveBeenCalledWith(expect.any(String), {
+      storageSize: '1Gi'
+    });
 
     // 若 v2 记录处于 deleting 且无 migration succeeded 状态，同样不阻断新建
     await MongoSandboxInstance.deleteMany({ teamId });
@@ -384,7 +416,7 @@ describe('ensureSandboxRuntime', () => {
   });
 
   it('silently upgrades image on the same PVC when running image differs and triggers onUpgrade and onUpgradeComplete', async () => {
-    await create('running', { image: { repository: 'target', tag: 'v1' } });
+    await create('running', { image: 'target:v1' });
     remoteRunning = true;
     const eventsOrder: string[] = [];
     const onUpgrade = vi.fn(() => {
@@ -407,14 +439,47 @@ describe('ensureSandboxRuntime', () => {
       'volume:test-existing-generation',
       'create:opensandbox'
     ]);
-    expect(result.resource.image).toEqual({ repository: 'target', tag: 'v2' });
+    expect(result.resource.image).toBe('target:v2');
     expect(result.resource.storage?.volumes?.[0].claimName).toBe('test-existing-generation');
+  });
+
+  it('reuses legacy { repository, tag } matching records on fast path and overwrites them as string on upgrade', async () => {
+    await MongoSandboxInstance.collection.insertOne({
+      ...query,
+      teamId,
+      provider: 'opensandbox',
+      status: 'running',
+      storage,
+      image: { repository: 'target', tag: 'v2' },
+      createdAt: new Date(),
+      lastActiveAt: new Date()
+    });
+    remoteRunning = true;
+
+    const matched = await ensureSandboxRuntime({ query });
+    expect(matched.resource.status).toBe('running');
+    expect(mocks.lease).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+
+    await MongoSandboxInstance.collection.updateOne(
+      { sandboxId: query.sandboxId },
+      { $set: { image: { repository: 'target', tag: 'v1' } } }
+    );
+
+    const upgraded = await ensureSandboxRuntime({ query });
+    expect(events).toEqual([
+      'stop:opensandbox',
+      'volume:test-existing-generation',
+      'create:opensandbox'
+    ]);
+    expect(upgraded.resource.image).toBe('target:v2');
+    expect((await read())?.image).toBe('target:v2');
   });
 
   it('completes image upgrade stop inside the exclusive lease even when a concurrent keepalive refreshes lastActiveAt', async () => {
     const initialActiveAt = new Date('2026-07-01T00:00:00Z');
     await create('running', {
-      image: { repository: 'target', tag: 'v1' },
+      image: 'target:v1',
       lastActiveAt: initialActiveAt
     });
     remoteRunning = true;
@@ -439,7 +504,7 @@ describe('ensureSandboxRuntime', () => {
       'create:opensandbox'
     ]);
     expect(result.resource.status).toBe('running');
-    expect(result.resource.image).toEqual({ repository: 'target', tag: 'v2' });
+    expect(result.resource.image).toBe('target:v2');
   });
 
   it('completes unhealthy rebuild stop inside the exclusive lease even when a concurrent keepalive refreshes lastActiveAt', async () => {

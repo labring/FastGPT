@@ -1,7 +1,9 @@
 ---
 title: Team Mode
-description: "Configure FastGPT multi-team mode to manage team creation, member invitations, role permissions, and organization directory synchronization."
+description: 'Understand FastGPT single-team, multi-team, and sync modes, and configure team mode by version for V4.18.0+ and V4.17.x.'
 ---
+
+import { Alert } from '@/components/docs/Alert';
 
 ## Overview
 
@@ -9,7 +11,7 @@ Currently supported team modes:
 
 1. Single-team mode (default, one global team)
 2. Multi-team mode
-3. Member sync mode (all members synced from external systems; displayed when a Commercial Edition license and SSO service URL are configured)
+3. Member sync mode (all members synced from an external directory; requires a Commercial Edition license with SSO capabilities and an external user system service URL)
 
 <table className="table-hover table-striped-columns" style={{ textAlign: 'center' }}>
   <thead>
@@ -83,6 +85,39 @@ For specific sync methods and rules, see [SSO & External Member Sync](/en/guide/
 
 ## Configuration
 
-In the FastGPT frontend, go to `Admin` -> `System Configuration` -> `User Configuration` to configure the team mode.
+<Alert context="info">
 
-![Select a team mode in Member Configuration](/imgs/optimized/teammode.png.webp)
+Team mode configuration changed starting in **V4.18.0**:
+
+- **V4.18.0 and later**: Community Edition always runs in single-team mode. Commercial Edition controls team mode via the `TEAM_MODE` environment variable on the `fastgpt-pro` service; the Admin panel selector has been removed and database overrides no longer apply.
+- **V4.17.x and earlier**: Configure and save team mode directly in the Admin panel under **Admin → System Configuration → User Configuration**.
+
+</Alert>
+
+### V4.18.0 and later (environment variable)
+
+- **Community Edition**: Deployments without `fastgpt-pro` (`PRO_URL` unset) always use `single` (single-team mode) and cannot switch to multi-team or sync mode.
+- **Commercial Edition (`fastgpt-pro`)**: Set `TEAM_MODE` (required) in the `fastgpt-pro` container environment variables and **restart `fastgpt-pro`** for changes to take effect:
+  - `TEAM_MODE=single`: Single-team mode
+  - `TEAM_MODE=multi`: Multi-team mode
+  - `TEAM_MODE=sync`: Member sync mode (requires a Commercial Edition license with SSO support and **must** also set `EXTERNAL_USER_SYSTEM_BASE_URL`; `fastgpt-pro` fails startup validation if `TEAM_MODE=sync` without `EXTERNAL_USER_SYSTEM_BASE_URL`, and the main App falls back to `single` if the external user system is unavailable)
+
+```yaml
+# Example environment variables for fastgpt-pro
+environment:
+  - TEAM_MODE=single # Options: single | multi | sync; restart fastgpt-pro after changes
+  # Required when TEAM_MODE=sync:
+  # - EXTERNAL_USER_SYSTEM_BASE_URL=http://fastgpt-sso:3000
+```
+
+<Alert context="warning">
+
+When upgrading from **V4.17.x or earlier to V4.18.0+**, the legacy team mode stored in the database is no longer read, and the Admin UI/API no longer accepts team mode updates. Before starting V4.18.0+, explicitly set `TEAM_MODE` (`multi` or `sync`) on `fastgpt-pro` if your deployment did not use single-team mode. See [Environment variables (V4.18.0+)](/en/self-host/config/env4180) for details.
+
+</Alert>
+
+### V4.17.x and earlier (Admin panel)
+
+In **V4.17.x and earlier**, sign in as `root` and go to **Admin → System Configuration → User Configuration** to choose the mode under **Team mode settings** and save (selecting **Sync mode** requires a Commercial Edition license with SSO support and a configured external user system URL).
+
+![Legacy Admin panel team mode selector (V4.17.x and earlier)](/imgs/optimized/teammode.png.webp)

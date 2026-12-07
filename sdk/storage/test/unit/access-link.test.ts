@@ -953,6 +953,87 @@ describe('S3 access link SDK core', () => {
     });
   });
 
+  it('supports ttlMs, max(ttlMs, expiredTime), missing-expiry guard, and findByAliasKeysWithNow clock alignment', async () => {
+    const hostClock = new Date('2026-01-01T00:16:00.000Z'); // 宿主机快 2 分钟且跨 15 分钟分桶边界
+    const dbNow = new Date('2026-01-01T00:14:00.000Z');
+    const stores = createMemoryS3AccessLinkStores();
+    const createManySpy = vi.fn(stores.downloadAliasStore.createMany);
+    const touchLeasesSpy = vi.fn(stores.downloadAliasStore.touchLeases);
+    const findByAliasKeysWithNow = vi.fn(async (aliasKeys: string[]) => ({
+      records: await stores.downloadAliasStore.findByAliasKeys(aliasKeys),
+      now: dbNow
+    }));
+
+    const service = createS3AccessLinkService({
+      secret: 'test-secret',
+      routes: {
+        buildDownloadUrl: (signedAlias) => `https://file.example.com/d/${signedAlias}`,
+        buildUploadUrl: (token) => `https://file.example.com/u/${token}`
+      },
+      stores: {
+        downloadAlias: {
+          ...stores.downloadAliasStore,
+          findByAliasKeysWithNow,
+          createMany: createManySpy,
+          touchLeases: touchLeasesSpy
+        },
+        uploadSession: stores.uploadSessionStore
+      },
+      clock: () => hostClock
+    });
+
+    await expect(
+      service.createDownloadUrl({
+        bucketName: 'private',
+        objectKey: 'dataset/team-1/missing-expiry.png'
+      })
+    ).rejects.toMatchObject({ code: S3AccessLinkErrCode.invalidSignedAlias });
+
+    // 仅传 ttlMs：忽略偏快的 hostClock，统一按 dbNow 计算分桶与创建时间/续租时间
+    const ttlUrl = await service.createDownloadUrl({
+      bucketName: 'private',
+      objectKey: 'dataset/team-1/ttl-only.png',
+      ttlMs: 10 * 60_000
+    });
+    expect(findByAliasKeysWithNow).toHaveBeenCalledTimes(1);
+    const ttlParsed = parseSignedS3DownloadAlias(extractLastPathSegment(ttlUrl));
+    // dbNow (00:14:00) + 10m = 00:24:00，向上取 15m 桶应为 00:30:00（而非 hostClock 的 00:45:00）
+    expect(ttlParsed.expMinute36).toBe(encodeExpiresAtMinute(new Date('2026-01-01T00:30:00.000Z')));
+    expect(createManySpy.mock.calls[0]?.[0]?.[0]).toMatchObject({
+      createTime: dbNow,
+      updateTime: dbNow,
+      lastIssuedAt: dbNow,
+      purgeAt: new Date('2026-01-02T00:30:00.000Z')
+    });
+
+    // 同时传 ttlMs 与更晚的显式 expiredTime：取较晚者，并保持 lastIssuedAt/createTime 取自 dbNow
+    const explicitLater = new Date('2026-01-01T01:05:00.000Z');
+    await service.createDownloadUrl({
+      bucketName: 'private',
+      objectKey: 'dataset/team-1/max-expiry.png',
+      ttlMs: 10 * 60_000,
+      expiredTime: explicitLater
+    });
+    expect(createManySpy.mock.calls[1]?.[0]?.[0]).toMatchObject({
+      createTime: dbNow,
+      updateTime: dbNow,
+      lastIssuedAt: dbNow,
+      purgeAt: new Date('2026-01-02T01:15:00.000Z')
+    });
+
+    // 续租时同样使用 dbNow 作为 lastIssuedAt
+    await service.createDownloadUrl({
+      bucketName: 'private',
+      objectKey: 'dataset/team-1/ttl-only.png',
+      ttlMs: 48 * 60 * 60_000
+    });
+    expect(touchLeasesSpy).toHaveBeenCalledTimes(1);
+    expect(touchLeasesSpy.mock.calls[0]?.[0]?.[0]).toMatchObject({
+      lastIssuedAt: dbNow,
+      purgeAt: new Date('2026-01-05T00:00:00.000Z')
+    });
+  });
+
   it('can reject reused upload sessions when configured', async () => {
     const { service } = createDeterministicService({
       uploadSessionUsePolicy: 'reject-used'

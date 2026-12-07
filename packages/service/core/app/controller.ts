@@ -1,3 +1,4 @@
+import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { type AppSchemaType } from '@fastgpt/global/core/app/type';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -23,12 +24,12 @@ import { MongoChatSetting } from '../chat/setting/schema';
 import { resourcePermissionRepo } from '../../support/permission/repository/resourcePermissionRepo';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { removeImageByPath } from '../../common/file/image/controller';
-import { MongoAppLogKeys } from './logs/logkeysSchema';
+import { appLogKeysService } from './logs/logKeysService';
 import { MongoAppChatLog } from './logs/chatLogsSchema';
 import { appRegistrationService } from '../../support/appRegistration/service';
 import { MongoMcpKey } from '../../support/mcp/schema';
-import { MongoAppRecord } from './record/schema';
-import { mongoSessionRun } from '../../common/mongo/sessionRun';
+import { appRecordService } from './record/service';
+import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../common/mongo/sessionRun';
 import { type ClientSession } from '../../common/mongo';
 import { getLogger, LogCategories } from '../../common/logger';
 import { deleteAppSandboxes } from '../ai/sandbox/interface/resource/sourceCleanup';
@@ -221,7 +222,10 @@ export async function findAppAndAllChildren({
 
     return apps;
   };
-  const [app, childDatasets] = await Promise.all([MongoApp.findById(appId, fields), find(appId)]);
+  const [app, childDatasets] = await Promise.all([
+    MongoApp.findById(appId, fields).lean(),
+    find(appId)
+  ]);
 
   if (!app) {
     return Promise.reject('Dataset not found');
@@ -245,6 +249,32 @@ export const getAppBasicInfoByIds = async ({ teamId, ids }: { teamId: string; id
     avatar: item.avatar ?? undefined
   }));
 };
+
+/**
+ * 按应用 ID 批量查询名称与软删除标记（包含已软删除记录），返回以规范化应用 ID 为键的映射。
+ * 自动过滤非法 ID 并去重，使用主库窄投影读取以避免从库复制延迟误判缺失。
+ */
+export async function getAppNameAndDeletedMap(
+  ids: ReadonlyArray<string | null | undefined>
+): Promise<Map<string, { name: string; deleted: boolean }>> {
+  const uniqueIds = toUniqueEntityIds(ids);
+  if (uniqueIds.length === 0) return new Map();
+
+  const apps = await MongoApp.find(
+    { _id: { $in: uniqueIds } },
+    { _id: 1, name: 1, deleteTime: 1 }
+  ).lean<Array<{ _id: unknown; name?: string; deleteTime?: Date | null }>>();
+
+  return new Map(
+    apps.map((app) => [
+      String(app._id),
+      {
+        name: app.name ?? '',
+        deleted: app.deleteTime !== null && app.deleteTime !== undefined
+      }
+    ])
+  );
+}
 
 const cleanupWorkflowToolSystemToolAssociation = async (appIds: string[]) => {
   if (appIds.length === 0) return;
@@ -297,8 +327,8 @@ export const deleteAppDataProcessor = async ({
       teamId,
       resourceId: appId
     });
-    // 删除日志密钥
-    await MongoAppLogKeys.deleteMany({ appId });
+    // 删除日志列配置（覆盖应用所属团队与 root 跨团队管理写入的全部记录）
+    await appLogKeysService.deleteByAppId({ appId });
     // 删除应用注册记录
     await appRegistrationService.deleteAppRegistrations({ teamId, appId });
 
@@ -380,8 +410,12 @@ export const deleteAppsImmediate = async ({
 
   await cleanupWorkflowToolSystemToolAssociation(workflowToolApps.map((app) => String(app._id)));
 
-  // 立即清理应用访问记录
-  await MongoAppRecord.deleteMany({ teamId, appId: { $in: appIds } }, { session });
+  // 立即清理应用访问记录（归一化历史 Mongoose ObjectId，避免 DAL 实体 ID 契约过滤）
+  await appRecordService.deleteByTeamAndAppIds({
+    teamId: String(teamId),
+    appIds: appIds.map((id) => String(id)),
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
 
   // 立即清理外部引用与快捷入口（分享链接、精选应用、快捷应用、MCP Key 关联，避免 MQ 异步延迟导致仍可访问）
   await cleanupAppDirectRefs({ teamId, appIds, session });

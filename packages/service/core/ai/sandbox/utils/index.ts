@@ -4,11 +4,72 @@
  * 只放路径、hash、文件名清洗等无副作用工具，不访问数据库、provider 或业务状态。
  */
 import { createHash } from 'crypto';
+import { getErrorMessage } from '@fastgpt/global/common/error/utils';
+import { replaceSensitiveText } from '@fastgpt/global/common/string/tools';
+import { getAbortError } from '@fastgpt/global/common/system/utils';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { isAppSandboxSourceType } from '@fastgpt/global/common/chat/source';
+import { raceWithAbortSignal } from '../../../../common/system/abort';
 import { getRunningSandboxId } from './id';
 
 type HashContent = string | Buffer | Uint8Array;
+
+const MAX_SANDBOX_ERROR_LENGTH = 300;
+
+/**
+ * 脱敏沙盒探针与运维诊断错误文案：剥离传入凭据、Bearer Token、OpenSandbox API Key Header 及敏感内网信息，
+ * 归一化空白并截断至上限长度。
+ */
+export const sanitizeSandboxError = ({
+  error,
+  secrets = [],
+  fallback = 'Unknown error',
+  maxLength = MAX_SANDBOX_ERROR_LENGTH
+}: {
+  error: unknown;
+  secrets?: ReadonlyArray<string | undefined>;
+  fallback?: string;
+  maxLength?: number;
+}): string => {
+  let sanitized = getErrorMessage(error, '').replace(/\s+/g, ' ').trim();
+  if (!sanitized) return fallback;
+
+  for (const secret of secrets) {
+    const trimmed = secret?.trim();
+    if (trimmed && trimmed.length >= 4) {
+      sanitized = sanitized.replaceAll(trimmed, '***');
+    }
+  }
+  sanitized = replaceSensitiveText(sanitized)
+    .replace(/\bBearer\s+\S+/gi, 'Bearer ***')
+    .replace(/(OPEN-SANDBOX-API-KEY|X-FASTGPT-AGENT-TOKEN)\s*[:=]\s*\S+/gi, '$1: ***')
+    .trim();
+
+  if (!sanitized) return fallback;
+  return sanitized.length > maxLength ? `${sanitized.slice(0, maxLength - 3)}...` : sanitized;
+};
+
+/** 构造叠加调用方取消信号与超时上限的组合 AbortSignal，避免上游长超时拖死当前操作预算。 */
+export const withTimeoutSignal = (
+  signal: AbortSignal | undefined,
+  timeoutMs: number
+): AbortSignal => {
+  const timeout = AbortSignal.timeout(Math.max(1, timeoutMs));
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+};
+
+/** 复用公共 `raceWithAbortSignal`，在信号中止时按沙盒边界约定抛出 `AbortError` 并接管原 Promise 拒绝。 */
+export const raceSandboxWithAbortSignal = async <T>(
+  promise: Promise<T>,
+  signal?: AbortSignal
+): Promise<T> => {
+  if (!signal) return promise;
+  const result = await raceWithAbortSignal(promise, signal);
+  if (result.aborted) {
+    throw getAbortError(signal);
+  }
+  return result.value;
+};
 
 /** 去掉 sandbox 路径右侧斜杠，根路径保持可继续拼接的空前缀。 */
 export const trimSandboxPathRight = (value: string) =>

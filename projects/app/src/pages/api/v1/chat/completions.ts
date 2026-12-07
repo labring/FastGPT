@@ -32,10 +32,14 @@ import {
   updateInteractiveChat
 } from '@fastgpt/service/core/chat/saveChat';
 import { preChatRound, type PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
+import {
+  createGenerationLeaseReleaser,
+  finalizeChatStreamResponse
+} from '@fastgpt/service/core/chat/generationLease';
 import { createGeneratedChatTitleSender } from '@fastgpt/service/core/chat/title';
 import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 import { authOutLinkChatStart } from '@fastgpt/service/support/permission/publish/authChat';
-import { recordAppUsage } from '@fastgpt/service/core/app/record/utils';
+import { appRecordService } from '@fastgpt/service/core/app/record/service';
 import { pushResult2Remote, addOutLinkUsage } from '@fastgpt/service/support/outLink/tools';
 import { getUsageSourceByAuthType } from '@fastgpt/global/support/wallet/usage/tools';
 import {
@@ -82,6 +86,7 @@ import {
   shouldRetainWorkflowNodeResponses
 } from '@/service/core/workflow/nodeResponse';
 import { formatCompletionResponseContent } from '@/service/core/chat/utils';
+import { writeStoppedChatCompletionResponse } from '@fastgpt/service/core/chat/stoppedResponse';
 import {
   createModerationFilteredWorkflowResponse,
   createWorkflowStreamResponseContext,
@@ -124,6 +129,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     chatId: undefined as string | undefined,
     responseChatItemId
   };
+  const releaseGenerationLeaseOnce = createGenerationLeaseReleaser(
+    () => roundState.preparedRound?.releaseGenerationLease
+  );
 
   try {
     if (!Array.isArray(messages)) {
@@ -337,6 +345,23 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     roundState.chatId = saveChatId;
     roundState.responseChatItemId = finalResponseChatItemId;
 
+    if (preparedRound.stopped) {
+      await writeStoppedChatCompletionResponse({
+        req,
+        res,
+        stream,
+        detail,
+        teamId,
+        sourceId: runningAppId,
+        chatId: saveChatId,
+        showNodeStatus: showRunningStatus,
+        variablesConfig: chatConfig?.variables,
+        inputVariables: variables,
+        maxFileAmount
+      });
+      return;
+    }
+
     streamResponseContext = await createWorkflowStreamResponseContext({
       req,
       res,
@@ -379,7 +404,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       system_memories,
       customFeedbacks,
       workflowRuntimeSummary,
-      flatNodeResponses
+      flatNodeResponses,
+      stopped
     } = await dispatchWorkFlow({
       apiVersion: 'v1',
       req,
@@ -464,8 +490,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
     const isOwnerUse = !shareId;
     if (isOwnerUse && source === ChatSourceEnum.online) {
-      await recordAppUsage({
-        appId: app._id,
+      await appRecordService.recordUsage({
+        appId: runningAppId,
         tmbId,
         teamId
       });
@@ -492,7 +518,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       responseDetail: showCite
     });
     if (stream) {
-      await titleSender.send();
+      if (!stopped) {
+        await titleSender.send();
+      }
       titleSender.close();
 
       workflowResponseWrite(workflowSseEvent.answerStop());
@@ -510,13 +538,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         workflowSseEvent.done(detail ? SseResponseEventEnum.answer : undefined)
       );
     } else {
-      const generatedTitle = await titleSender.send();
+      const generatedTitle = stopped ? undefined : await titleSender.send();
+      titleSender.close();
       const formatResponseContent = removeAIResponseCite(assistantResponses, jsonRetainDatasetCite);
       const formattdResponse = formatCompletionResponseContent({
         responseContent: formatResponseContent,
         detail,
         includeLegacyType: true
       });
+      await releaseGenerationLeaseOnce();
 
       res.json({
         ...(detail ? { responseData: feResponseData, newVariables } : {}),
@@ -586,19 +616,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         sseErrRes(res, err);
       }
     } else {
+      await releaseGenerationLeaseOnce();
       jsonRes(res, {
         code: 500,
         error: err
       });
     }
   } finally {
-    try {
-      if (stream) {
-        res.end();
-      }
-    } finally {
-      await roundState.preparedRound?.releaseGenerationLease?.();
-    }
+    await finalizeChatStreamResponse({
+      stream,
+      releaseGenerationLease: releaseGenerationLeaseOnce,
+      res
+    });
   }
 }
 export default NextAPI(handler);

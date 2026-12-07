@@ -1,7 +1,7 @@
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
-import { MongoAppRecord } from '@fastgpt/service/core/app/record/schema';
+import { appRecordService } from '@fastgpt/service/core/app/record/service';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import type { GetRecentlyUsedAppsResponseType } from '@fastgpt/global/openapi/core/chat/api';
 
@@ -15,11 +15,10 @@ async function handler(
     authApiKey: true
   });
 
-  const recentRecords = await MongoAppRecord.find(
-    { tmbId },
-    { appId: 1 },
-    { sort: { lastUsedTime: -1 }, limit: 20 }
-  ).lean();
+  const recentRecords = await appRecordService.findRecentByMember({
+    tmbId,
+    limit: 20
+  });
 
   if (!recentRecords.length) return [];
 

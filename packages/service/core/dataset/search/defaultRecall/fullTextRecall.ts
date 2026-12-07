@@ -6,9 +6,12 @@ import type {
 } from '@fastgpt/global/core/dataset/type';
 import { readFromSecondary } from '../../../../common/mongo/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
+import { getFullTextProvider } from '../../../../common/vectorDB/fullText/config';
 import { MongoDatasetCollection } from '../../collection/schema';
 import { MongoDatasetData } from '../../data/schema';
-import { getFullTextStore, type FullTextSearchItem } from '../../data/textStore';
+import { getFullTextStore } from '../../data/textStore';
+import { searchVectorFullTextDocs } from '../../fullText/store';
+import type { FullTextSearchItem } from '../../../../common/vectorDB/type';
 import { datasetCollectionSelectField, datasetDataSelectField } from './constant';
 import { buildSearchResultItem, concatRecallLists } from './result';
 import { trackDatasetSearchStage } from '../../../../common/opsPerf/datasetSearch';
@@ -17,7 +20,11 @@ const logger = getLogger(LogCategories.MODULE.DATASET.DATA);
 
 type FullTextRecallSource = 'text' | 'imageCaption';
 
-type FullTextTaskItems = { source: FullTextRecallSource; items: FullTextSearchItem[] }[];
+type FullTextRecallHitItem = FullTextSearchItem & {
+  data?: DatasetDataSchemaType;
+};
+
+type FullTextTaskItems = { source: FullTextRecallSource; items: FullTextRecallHitItem[] }[];
 
 /** data/collection 反查结果的查找 map(供 buildItemFromFullTextSearch 消费)。 */
 type DataCollectionMaps = {
@@ -26,59 +33,69 @@ type DataCollectionMaps = {
 };
 
 /**
- * 反查 data/collection 并构建查找 map(ISSUE-011 共享 helper)。
- * full-text 表只保存 dataId/collectionId/score,展示字段仍回查主 data 与 collection。
+ * 反查缺失的 data 与 collection 并构建查找 map。
+ * 原生向量全文路径已在反查引用时单次带出 DatasetData，仅需补充 collection；
+ * 兼容旧 Mongo 全文路径只返回 dataId/collectionId/score，此处一并补查 data 与 collection。
  */
-const buildDataCollectionMaps = async (
-  dataIds: string[],
-  collectionIds: string[]
-): Promise<DataCollectionMaps> => {
+const buildDataCollectionMaps = async ({
+  preloadedDataMaps,
+  missingDataIds,
+  collectionIds
+}: {
+  preloadedDataMaps: Map<string, DatasetDataSchemaType>;
+  missingDataIds: string[];
+  collectionIds: string[];
+}): Promise<DataCollectionMaps> => {
   const [dataMaps, collectionMaps] = await Promise.all([
-    MongoDatasetData.find(
-      {
-        _id: { $in: dataIds }
-      },
-      datasetDataSelectField,
-      { ...readFromSecondary }
-    )
-      .lean()
-      .then((res) => {
-        const map = new Map<string, DatasetDataSchemaType>();
+    missingDataIds.length > 0
+      ? MongoDatasetData.find(
+          {
+            _id: { $in: missingDataIds }
+          },
+          datasetDataSelectField,
+          { ...readFromSecondary }
+        )
+          .lean()
+          .then((res) => {
+            const map = new Map<string, DatasetDataSchemaType>(preloadedDataMaps);
 
-        res.forEach((item) => {
-          map.set(String(item._id), item);
-        });
+            res.forEach((item) => {
+              map.set(String(item._id), item);
+            });
 
-        return map;
-      }),
-    MongoDatasetCollection.find(
-      {
-        _id: { $in: collectionIds }
-      },
-      datasetCollectionSelectField,
-      { ...readFromSecondary }
-    )
-      .lean()
-      .then((res) => {
-        const map = new Map<string, DatasetCollectionSchemaType>();
+            return map;
+          })
+      : Promise.resolve(preloadedDataMaps),
+    collectionIds.length > 0
+      ? MongoDatasetCollection.find(
+          {
+            _id: { $in: collectionIds }
+          },
+          datasetCollectionSelectField,
+          { ...readFromSecondary }
+        )
+          .lean()
+          .then((res) => {
+            const map = new Map<string, DatasetCollectionSchemaType>();
 
-        res.forEach((item) => {
-          map.set(String(item._id), item);
-        });
+            res.forEach((item) => {
+              map.set(String(item._id), item);
+            });
 
-        return map;
-      })
+            return map;
+          })
+      : Promise.resolve(new Map<string, DatasetCollectionSchemaType>())
   ]);
 
   return { dataMaps, collectionMaps };
 };
 
 /**
- * 单个 FullTextSearchItem 组装为搜索结果(ISSUE-011 局部函数)。
+ * 单个 FullTextSearchItem 组装为搜索结果。
  * data/collection 缺失时记 warn 并跳过该条命中。
  */
 const buildItemFromFullTextSearch = (
-  item: FullTextSearchItem,
+  item: FullTextRecallHitItem,
   index: number,
   { dataMaps, collectionMaps }: DataCollectionMaps
 ): SearchDataResponseItemType | undefined => {
@@ -91,7 +108,7 @@ const buildItemFromFullTextSearch = (
     return;
   }
 
-  const data = dataMaps.get(String(item.dataId));
+  const data = item.data ?? dataMaps.get(String(item.dataId));
   if (!data) {
     logger.warn('Dataset data not found during full-text recall', {
       dataId: item.dataId,
@@ -115,8 +132,7 @@ const buildItemFromFullTextSearch = (
 };
 
 /**
- * 统一结果组装:反查 data/collection、建 item、按 source 分组、concat。
- * 与 main 现状逻辑保持一致,仅召回来源替换为统一 store。
+ * 统一结果组装：按需补查 collection（兼容路径另补查 data）、建 item、按 source 分组、concat。
  */
 const buildResultsFromRecallItems = async ({
   taskItems,
@@ -128,16 +144,26 @@ const buildResultsFromRecallItems = async ({
   textFullTextRecallResults: SearchDataResponseItemType[];
   imageCaptionFullTextRecallResults: SearchDataResponseItemType[];
 }> => {
-  const dataIds = Array.from(
-    new Set(taskItems.flatMap((task) => task.items.map((item) => item.dataId)).filter(Boolean))
-  );
-  const collectionIds = Array.from(
-    new Set(
-      taskItems.flatMap((task) => task.items.map((item) => item.collectionId)).filter(Boolean)
-    )
-  );
+  const preloadedDataMaps = new Map<string, DatasetDataSchemaType>();
+  const missingDataIdSet = new Set<string>();
+  const collectionIdSet = new Set<string>();
 
-  const maps = await buildDataCollectionMaps(dataIds, collectionIds);
+  for (const task of taskItems) {
+    for (const item of task.items) {
+      if (item.collectionId) collectionIdSet.add(item.collectionId);
+      if (item.data) {
+        preloadedDataMaps.set(String(item.dataId), item.data);
+      } else if (item.dataId) {
+        missingDataIdSet.add(item.dataId);
+      }
+    }
+  }
+
+  const maps = await buildDataCollectionMaps({
+    preloadedDataMaps,
+    missingDataIds: Array.from(missingDataIdSet),
+    collectionIds: Array.from(collectionIdSet)
+  });
 
   const groupedRecallLists: Record<FullTextRecallSource, SearchDataResponseItemType[][]> = {
     text: [],
@@ -145,11 +171,8 @@ const buildResultsFromRecallItems = async ({
   };
 
   for (const task of taskItems) {
-    const list = (
-      await Promise.all(
-        task.items.map((item, index) => buildItemFromFullTextSearch(item, index, maps))
-      )
-    )
+    const list = task.items
+      .map((item, index) => buildItemFromFullTextSearch(item, index, maps))
       .filter((item): item is SearchDataResponseItemType => Boolean(item))
       .map((item, index) => {
         return {
@@ -169,8 +192,8 @@ const buildResultsFromRecallItems = async ({
 
 /**
  * 执行 full-text 召回并按 query 来源分组返回。
- * 底层引擎跟随实际向量库 provider(milvus -> BM25;其他向量库 -> Mongo $text),
- * 统一走 getFullTextStore().search,结果归一化为 { dataId, collectionId, score }。
+ * 全部 6 种向量库统一经 VectorControllerType.fullTextRecall 召回，业务层单次反查 MongoDatasetData 完成映射与去重（与 embeddingRecall 对称）；
+ * 兼容模式开启时回落旧 Mongo 全文集合。
  */
 export const fullTextRecall = async ({
   teamId,
@@ -178,7 +201,8 @@ export const fullTextRecall = async ({
   queryGroups,
   limit,
   filterCollectionIdList,
-  forbidCollectionIdList
+  forbidCollectionIdList,
+  stopSignal
 }: {
   teamId: string;
   datasetIds: string[];
@@ -189,6 +213,7 @@ export const fullTextRecall = async ({
   limit: number;
   filterCollectionIdList?: string[];
   forbidCollectionIdList: string[];
+  stopSignal?: AbortSignal;
 }): Promise<{
   textFullTextRecallResults: SearchDataResponseItemType[];
   imageCaptionFullTextRecallResults: SearchDataResponseItemType[];
@@ -200,29 +225,40 @@ export const fullTextRecall = async ({
       .map((query) => ({ source: group.source, query }))
   );
 
-  if (limit === 0 || queryTasks.length === 0) {
+  if (limit === 0 || queryTasks.length === 0 || stopSignal?.aborted) {
     return {
       textFullTextRecallResults: [],
       imageCaptionFullTextRecallResults: []
     };
   }
 
-  const store = getFullTextStore();
+  const useLegacyMongo = getFullTextProvider() === 'legacy-mongo';
+  const legacyStore = useLegacyMongo ? getFullTextStore() : undefined;
   const taskItems = await trackDatasetSearchStage('fullTextRecall', () =>
     Promise.all(
       queryTasks.map(async ({ source, query }) => {
-        const items = await store.search({
+        const searchProps = {
           teamId,
           datasetIds,
           query,
           limit,
           forbidCollectionIdList,
           filterCollectionIdList
-        });
+        };
+        const items: FullTextRecallHitItem[] = legacyStore
+          ? await legacyStore.search(searchProps)
+          : await searchVectorFullTextDocs(searchProps);
         return { source, items };
       })
     )
   );
+
+  if (stopSignal?.aborted) {
+    return {
+      textFullTextRecallResults: [],
+      imageCaptionFullTextRecallResults: []
+    };
+  }
 
   return trackDatasetSearchStage('fullTextHydrate', () =>
     buildResultsFromRecallItems({ taskItems, limit })

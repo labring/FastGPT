@@ -369,6 +369,90 @@ describe('jsonSchema2NodeInput', () => {
     });
   });
 
+  it('should map format: "modelId" string properties to selectLLMModel and deny agent generation', () => {
+    const schema: JSONSchemaInputType = {
+      type: 'object',
+      required: ['model'],
+      properties: {
+        model: {
+          type: 'string',
+          format: 'modelId',
+          title: 'Model',
+          description: 'Model for analysis',
+          default: 'default-model-id',
+          isToolParam: true,
+          'x-i18n': {
+            title: { en: 'Analysis Model', 'zh-CN': '分析模型' },
+            description: { en: 'Select LLM model', 'zh-CN': '选择对话模型' },
+            placeholder: { en: 'Choose a model', 'zh-CN': '请选择模型' }
+          }
+        },
+        nullableModel: {
+          anyOf: [{ type: 'string', format: 'modelId' }, { type: 'null' }]
+        },
+        nonStringModelFormat: {
+          type: 'number',
+          format: 'modelId'
+        }
+      }
+    };
+
+    const systemToolInputs = jsonSchema2NodeInput({
+      schemaType: 'systemTool',
+      lang: 'zh-CN',
+      jsonSchema: schema
+    });
+    expect(systemToolInputs[0]).toMatchObject({
+      key: 'model',
+      label: '分析模型',
+      description: '选择对话模型',
+      placeholder: '请选择模型',
+      valueType: WorkflowIOValueTypeEnum.string,
+      renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+      selectedType: FlowNodeInputTypeEnum.selectLLMModel,
+      required: true,
+      canAgentGenerated: false,
+      defaultToAgentGenerated: false
+    });
+    expect(systemToolInputs[0]).not.toHaveProperty('defaultValue');
+    expect(systemToolInputs[1]).toMatchObject({
+      key: 'nullableModel',
+      valueType: WorkflowIOValueTypeEnum.string,
+      renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+      selectedType: FlowNodeInputTypeEnum.selectLLMModel,
+      required: false,
+      canAgentGenerated: false,
+      defaultToAgentGenerated: false
+    });
+    expect(systemToolInputs[2]).toMatchObject({
+      key: 'nonStringModelFormat',
+      valueType: WorkflowIOValueTypeEnum.number,
+      renderTypeList: [FlowNodeInputTypeEnum.numberInput, FlowNodeInputTypeEnum.reference]
+    });
+
+    const mcpInputs = jsonSchema2NodeInput({
+      schemaType: 'mcp',
+      jsonSchema: {
+        type: 'object',
+        properties: {
+          model: {
+            type: ['string', 'null'],
+            format: 'modelId',
+            description: 'MCP model'
+          }
+        }
+      }
+    });
+    expect(mcpInputs[0]).toMatchObject({
+      key: 'model',
+      valueType: WorkflowIOValueTypeEnum.string,
+      renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+      selectedType: FlowNodeInputTypeEnum.selectLLMModel,
+      canAgentGenerated: false,
+      defaultToAgentGenerated: false
+    });
+  });
+
   it('should render integer schema fields as number input', () => {
     const result = jsonSchema2NodeInput({
       schemaType: 'mcp',
@@ -1600,7 +1684,8 @@ describe('nodeInputs2JsonSchema', () => {
       FlowNodeInputTypeEnum.switch,
       FlowNodeInputTypeEnum.timePointSelect,
       FlowNodeInputTypeEnum.timeRangeSelect,
-      FlowNodeInputTypeEnum.customVariable
+      FlowNodeInputTypeEnum.customVariable,
+      FlowNodeInputTypeEnum.selectLLMModel
     ];
     const supportedValueTypes = [
       WorkflowIOValueTypeEnum.string,
@@ -1612,11 +1697,11 @@ describe('nodeInputs2JsonSchema', () => {
       WorkflowIOValueTypeEnum.boolean,
       WorkflowIOValueTypeEnum.string,
       WorkflowIOValueTypeEnum.arrayString,
+      WorkflowIOValueTypeEnum.string,
       WorkflowIOValueTypeEnum.string
     ];
     const ignoredRenderTypes = [
       FlowNodeInputTypeEnum.fileSelect,
-      FlowNodeInputTypeEnum.selectLLMModel,
       FlowNodeInputTypeEnum.selectDataset,
       FlowNodeInputTypeEnum.addInputParam
     ];
@@ -2216,6 +2301,116 @@ paths:
     expect(result.pathData[0].name).toBe('getUsers');
   });
 
+  it('should read YAML booleans and numbers in Swagger 2.0 while keeping version strings', async () => {
+    const openApiYaml = [
+      'swagger: 2.0',
+      'info:',
+      '  title: Test API',
+      '  version: 1.0',
+      'paths:',
+      '  /users:',
+      '    get:',
+      '      operationId: getUsers',
+      '      deprecated: false',
+      '      parameters:',
+      '        - name: keyword',
+      '          in: query',
+      '          required: false',
+      '          type: string',
+      '          minLength: 2',
+      '        - name: limit',
+      '          in: query',
+      '          required: true',
+      '          type: integer',
+      '          minimum: 1',
+      '          maximum: 100',
+      '          default: 20',
+      '          enum: [10, 20, 50]',
+      '      responses:',
+      '        200:',
+      '          description: OK',
+      '    post:',
+      '      operationId: createUser',
+      '      deprecated: true',
+      '      responses:',
+      '        201:',
+      '          description: Created'
+    ].join('\n');
+
+    const result = await str2OpenApiSchema(openApiYaml);
+
+    expect(result.pathData.map((item) => item.name)).toEqual(['getUsers']);
+    expect(result.pathData[0].params).toEqual([
+      {
+        name: 'keyword',
+        in: 'query',
+        required: false,
+        type: 'string',
+        minLength: 2
+      },
+      {
+        name: 'limit',
+        in: 'query',
+        required: true,
+        type: 'integer',
+        minimum: 1,
+        maximum: 100,
+        default: 20,
+        enum: [10, 20, 50]
+      }
+    ]);
+    expect(result.pathData[0].response).toHaveProperty('200');
+  });
+
+  it('should resolve internal $refs to components named like YAML scalars', async () => {
+    const openApiYaml = [
+      'openapi: 3.0.0',
+      'info:',
+      '  title: Test API',
+      '  version: 1.0',
+      'paths:',
+      '  /flags:',
+      '    post:',
+      '      operationId: createFlag',
+      '      requestBody:',
+      '        required: true',
+      '        content:',
+      '          application/json:',
+      '            schema:',
+      "              $ref: '#/components/schemas/TRUE'",
+      '      responses:',
+      '        200:',
+      '          description: OK',
+      'components:',
+      '  schemas:',
+      '    TRUE:',
+      '      type: object',
+      '      additionalProperties: false',
+      '      properties:',
+      '        False:',
+      '          type: boolean',
+      '          nullable: true',
+      '          default: null',
+      '        2.0:',
+      '          type: number',
+      '        null:',
+      '          type: string'
+    ].join('\n');
+
+    const result = await str2OpenApiSchema(openApiYaml);
+
+    expect(result.pathData.map((item) => item.name)).toEqual(['createFlag']);
+    expect(result.pathData[0].request.content['application/json'].schema).toEqual({
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        False: { type: 'boolean', nullable: true, default: null },
+        '2.0': { type: 'number' },
+        null: { type: 'string' }
+      }
+    });
+  });
+
   it('should handle requestBody in OpenAPI 3.0', async () => {
     const openApiJson = JSON.stringify({
       openapi: '3.0.0',
@@ -2443,6 +2638,148 @@ describe('parseOpenAPISchemaString', () => {
       paths: {}
     });
   });
+
+  it('types YAML booleans, finite numbers, and null while keeping root version strings', () => {
+    expect(
+      parseOpenAPISchemaString(
+        [
+          'swagger: 2.0',
+          'x-info: &sharedInfo',
+          '  title: Test',
+          '  version: 1.0',
+          'info: *sharedInfo',
+          'paths:',
+          '  /a:',
+          '    get:',
+          '      deprecated: false',
+          '      description: null',
+          '      summary: ~',
+          '      x-empty:',
+          '      parameters:',
+          '        - name: flag',
+          '          in: query',
+          '          required: TRUE',
+          '          description: "true"',
+          '          schema:',
+          '            type: boolean',
+          '            default: yes',
+          '        - name: count',
+          '          in: query',
+          '          schema:',
+          '            type: number',
+          '            minimum: -0',
+          '            exclusiveMinimum: -0.0',
+          '            maximum: 1.5e2',
+          '            multipleOf: -.5',
+          '            x-radix: [0b101, -0o17, 0x1a, -0x0]',
+          '            x-quoted: "42"',
+          '            x-null-text: "null"',
+          '            x-nonfinite: [.inf, -.inf, .nan, 1e309]',
+          'components:',
+          '  schemas:',
+          '    info:',
+          '      version: 1.0'
+        ].join('\n')
+      )
+    ).toEqual({
+      swagger: '2.0',
+      'x-info': { title: 'Test', version: '1.0' },
+      info: { title: 'Test', version: '1.0' },
+      paths: {
+        '/a': {
+          get: {
+            deprecated: false,
+            description: null,
+            summary: null,
+            'x-empty': null,
+            parameters: [
+              {
+                name: 'flag',
+                in: 'query',
+                required: true,
+                description: 'true',
+                schema: { type: 'boolean', default: 'yes' }
+              },
+              {
+                name: 'count',
+                in: 'query',
+                schema: {
+                  type: 'number',
+                  minimum: 0,
+                  exclusiveMinimum: 0,
+                  maximum: 150,
+                  multipleOf: -0.5,
+                  'x-radix': [5, -15, 26, 0],
+                  'x-quoted': '42',
+                  'x-null-text': 'null',
+                  'x-nonfinite': ['.inf', '-.inf', '.nan', '1e309']
+                }
+              }
+            ]
+          }
+        }
+      },
+      components: {
+        schemas: {
+          info: {
+            version: 1
+          }
+        }
+      }
+    });
+  });
+
+  it('keeps YAML mapping keys as written and handles scalar aliases and cycles safely', () => {
+    const parsed = parseOpenAPISchemaString(
+      [
+        'x-ver: &v 1.0',
+        'openapi: 3.0',
+        'info:',
+        '  title: Alias Test',
+        '  version: *v',
+        'x-copied-ver: *v',
+        'TRUE: TRUE',
+        'False:',
+        '  true: &flag false',
+        '  list: [True, *flag]',
+        '  200: 200',
+        '  2.0: 2.0',
+        '  ~: ~',
+        '  null: null',
+        '"true": "true"',
+        'cycle: &self',
+        '  self: *self',
+        '  ok: true'
+      ].join('\n')
+    );
+
+    expect(parsed.openapi).toBe('3.0');
+    expect(parsed.info.version).toBe('1.0');
+    expect(parsed['x-copied-ver']).toBe(1);
+    expect(parsed.TRUE).toBe(true);
+    expect(parsed.False).toEqual({
+      true: false,
+      list: [true, false],
+      '200': 200,
+      '2.0': 2,
+      '~': null,
+      null: null
+    });
+    expect(parsed.true).toBe('true');
+    expect(parsed.cycle.ok).toBe(true);
+    expect(parsed.cycle.self).toBe(parsed.cycle);
+
+    const protoParsed = parseOpenAPISchemaString('__proto__: true\nnormal: 1');
+    expect(Object.getOwnPropertyDescriptor(protoParsed, '__proto__')?.value).toBe(true);
+    expect(protoParsed.normal).toBe(1);
+  });
+
+  it.each(['TRUE', '+42', '-.5', '~', '[TRUE, +1, ~]', 'a: !!bool', 'a: !!int', 'a: !!float'])(
+    'rejects non-object or malformed explicit YAML input: %s',
+    (input) => {
+      expect(() => parseOpenAPISchemaString(input)).toThrow(UserConfigError);
+    }
+  );
 
   it.each([
     '',

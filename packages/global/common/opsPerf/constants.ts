@@ -1,12 +1,13 @@
 /**
  * 运维性能分析（Ops Performance）通用常量与分桶定义。
  *
- * 按 `domain` 隔离不同性能分析业务域（首发覆盖知识库搜索及其伴生域 Rerank、问题优化），
+ * 按 `domain` 隔离不同性能分析业务域（首发覆盖知识库搜索及其伴生域 Embedding、Rerank、问题优化），
  * 后续新增工作流、模型推理、沙箱等域只需扩展 domain 枚举和对应 Zod 分支，无需改动存储集合。
  */
 
 export const OpsPerfDomainValues = [
   'dataset.search',
+  'dataset.embedding',
   'dataset.rerank',
   'dataset.queryExtension'
 ] as const;
@@ -62,7 +63,7 @@ export const DatasetSearchModeFilterValues = [
 
 export type DatasetSearchModeMetricValue = (typeof DatasetSearchModeFilterValues)[number];
 
-export const VectorEngineMetricValues = [
+export const SearchEngineMetricValues = [
   'pg',
   'milvus',
   'mongo',
@@ -72,7 +73,7 @@ export const VectorEngineMetricValues = [
   'unknown'
 ] as const;
 
-export type VectorEngineMetricValue = (typeof VectorEngineMetricValues)[number];
+export type SearchEngineMetricValue = (typeof SearchEngineMetricValues)[number];
 
 /**
  * 固定对数直方图上界（单位 ms）。

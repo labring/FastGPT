@@ -2,7 +2,7 @@ import { isProVersion } from '../../../common/system/constants';
 import { MongoDatasetCollection } from './schema';
 import { readChunkImagePrefixIdForRebuild } from './entity';
 import type { ClientSession } from '../../../common/mongo';
-import { MongoDatasetCollectionTags } from '../tag/schema';
+import { datasetCollectionTagService } from '../tag/service';
 import { MongoDatasetCollectionTagsV2 } from '../tag/schemaV2';
 import { readFromSecondary } from '../../../common/mongo/utils';
 import {
@@ -31,6 +31,7 @@ import {
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
 import { createCollectionAndInsertData, delCollection } from './controller';
+import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { collectionCanSync } from '@fastgpt/global/core/dataset/collection/utils';
 import { getCollectionCollaborators } from '../../../support/permission/collection/collaborator';
 import { carryOverCollectionPermission } from '../../../support/permission/collection/controller';
@@ -187,16 +188,11 @@ export async function ensureDatasetTagMigrationCarrier({
   const existing = await findDefaultTag();
   if (existing) return existing;
 
-  const legacyTags = await MongoDatasetCollectionTags.find({ teamId, datasetId }, 'tag', {
-    session
-  }).lean();
-  const initialOptions = [
-    ...new Set(
-      legacyTags
-        .map((t) => (typeof t.tag === 'string' ? t.tag.trim() : ''))
-        .filter((tag): tag is string => Boolean(tag))
-    )
-  ];
+  const initialOptions = await datasetCollectionTagService.listLegacyTagNames({
+    teamId,
+    datasetId,
+    tx: bridgeClientSessionToDbSession(session)
+  });
 
   try {
     const [created] = await MongoDatasetCollectionTagsV2.create(
@@ -474,7 +470,7 @@ export const syncCollection = async (
   // Check if the original text is the same: skip if same
   const hashRawText = hashStr(rawText);
   if (collection.hashRawText && hashRawText !== collection.hashRawText) {
-    await mongoSessionRun(async (session) => {
+    const result = await mongoSessionRun(async (session) => {
       const chunkImagePrefixId = await readChunkImagePrefixIdForRebuild({
         teamId: String(collection.teamId),
         datasetId: String(collection.datasetId),
@@ -497,7 +493,7 @@ export const syncCollection = async (
       });
 
       // Create new collection
-      const { collectionId } = await createCollectionAndInsertData({
+      const created = await createCollectionAndInsertData({
         session,
         dataset,
         rawText: rawText,
@@ -524,11 +520,19 @@ export const syncCollection = async (
 
       await carryOverCollectionPermission({
         teamId: collection.teamId,
-        collectionId,
+        collectionId: created.collectionId,
         collaborators,
         session
       });
+      return created;
     });
+
+    if (result.results.insertLen > 0) {
+      await enqueueDatasetTrainingBatch({
+        teamId: collection.teamId,
+        collectionIds: [result.collectionId]
+      });
+    }
 
     return DatasetCollectionSyncResultEnum.success;
   } else if (title && collection.name !== title) {

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import ts from 'typescript';
 import { afterEach, describe, expect, it } from 'vitest';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { coreMongoCollections, coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
@@ -7,6 +8,44 @@ import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createMongoTestHarness, createOceanBaseTestHarness } from '@fastgpt/dal/db/testing';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../../..');
+const DAL_REPOS_ROOT = path.join(REPO_ROOT, 'packages/dal/db/repos');
+
+/**
+ * 严格冻结的过渡期窄视图部分仓储白名单（禁止新增，只能随完整集合迁移逐个缩减）。
+ * 新集合必须以完整域仓储形式接入 `coreMongoCollections`；只读跨集合聚合必须进入 CQRS 只读视图白名单。
+ */
+const FROZEN_TRANSITIONAL_PARTIAL_REPOS = new Set([
+  'dataset',
+  'datasetCollection',
+  'memberGroup',
+  'org',
+  'teamMember',
+  'user'
+]);
+
+/** 独立跨集合只读 CQRS 视图仓储白名单（不拥有物理集合写契约与索引定义）。 */
+const CQRS_READ_VIEW_REPOS = new Set(['datasetTrainingError']);
+
+const discoverDalRepoDirs = (rootDir: string, prefix = ''): string[] => {
+  const dirs: string[] = [];
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    if (
+      !entry.isDirectory() ||
+      entry.name === '_catalog' ||
+      entry.name === 'mongo' ||
+      entry.name === 'oceanbase'
+    ) {
+      continue;
+    }
+    const domain = prefix.length > 0 ? `${prefix}/${entry.name}` : entry.name;
+    const fullDir = path.join(rootDir, entry.name);
+    if (fs.existsSync(path.join(fullDir, 'repo.ts'))) {
+      dirs.push(domain);
+    }
+    dirs.push(...discoverDalRepoDirs(fullDir, domain));
+  }
+  return dirs.sort();
+};
 
 const collectSchemaFiles = (rootDir: string): string[] => {
   const results: string[] = [];
@@ -117,5 +156,102 @@ describe('CI schema & index guardrails', () => {
     }
 
     expect(offenders).toEqual([]);
+  });
+
+  it('enforces whole-repo registration, frozen partial-repo allowlist, and OceanBase DDL completeness', () => {
+    const repoDomains = discoverDalRepoDirs(DAL_REPOS_ROOT);
+    const registrySource = fs.readFileSync(path.join(DAL_REPOS_ROOT, 'registry.ts'), 'utf8');
+
+    const fullMongoDomains: string[] = [];
+    const oceanBaseDdlDomains: string[] = [];
+
+    for (const domain of repoDomains) {
+      const mongoSchemaPath = path.join(DAL_REPOS_ROOT, domain, 'mongo/schema.ts');
+      if (fs.existsSync(mongoSchemaPath)) {
+        const schemaSource = fs.readFileSync(mongoSchemaPath, 'utf8');
+        const isFrozenPartial = FROZEN_TRANSITIONAL_PARTIAL_REPOS.has(domain);
+        const isCqrsReadView = CQRS_READ_VIEW_REPOS.has(domain);
+
+        if (isFrozenPartial || isCqrsReadView) {
+          // 过渡期窄视图与只读视图禁止抢占物理模型名、禁止声明索引、禁止破坏存量未声明字段
+          expect(
+            schemaSource,
+            `${domain}/mongo/schema.ts must declare isolated dal_* modelName`
+          ).toMatch(/modelName\s*:\s*['"]dal_/);
+          expect(
+            schemaSource,
+            `${domain}/mongo/schema.ts must not own physical indexes`
+          ).not.toMatch(/\bindexes\s*:/);
+          expect(schemaSource, `${domain}/mongo/schema.ts must keep strict: false`).toMatch(
+            /\bstrict\s*:\s*false\b/
+          );
+          expect(
+            registrySource,
+            `${domain} partial/read-view schema must not be registered into coreMongoCollections`
+          ).not.toContain(`./${domain}/mongo/schema`);
+        } else {
+          fullMongoDomains.push(domain);
+          expect(
+            registrySource,
+            `Full repo "${domain}" mongo/schema.ts must be registered in packages/dal/db/repos/registry.ts (new partial narrow-view repos are frozen)`
+          ).toContain(`./${domain}/mongo/schema`);
+        }
+      }
+
+      const oceanBaseTablePath = path.join(DAL_REPOS_ROOT, domain, 'oceanbase/table.ts');
+      if (fs.existsSync(oceanBaseTablePath)) {
+        oceanBaseDdlDomains.push(domain);
+        expect(
+          registrySource,
+          `Repo "${domain}" oceanbase/table.ts DDL must be registered in packages/dal/db/repos/registry.ts`
+        ).toContain(`./${domain}/oceanbase/table`);
+      }
+    }
+
+    // 冻结名单单调收缩校验：若某个过渡窄视图已被完整迁入，必须同步将其移出冻结白名单
+    for (const frozenDomain of FROZEN_TRANSITIONAL_PARTIAL_REPOS) {
+      expect(
+        repoDomains.includes(frozenDomain),
+        `Remove migrated domain "${frozenDomain}" from FROZEN_TRANSITIONAL_PARTIAL_REPOS`
+      ).toBe(true);
+    }
+
+    expect(coreMongoCollections.length).toBe(fullMongoDomains.length);
+    expect(coreOceanBaseDdls.length).toBe(oceanBaseDdlDomains.length);
+  });
+
+  it('enforces database-driver independence and forbids z.coerce.date() across every repo.type.ts', () => {
+    const repoDomains = discoverDalRepoDirs(DAL_REPOS_ROOT);
+    const driverLeakOffenders: string[] = [];
+    const coerceDateOffenders: string[] = [];
+
+    const printer = ts.createPrinter({ removeComments: true });
+    for (const domain of repoDomains) {
+      const repoTypePath = path.join(DAL_REPOS_ROOT, domain, 'repo.type.ts');
+      expect(fs.existsSync(repoTypePath), `Missing ${domain}/repo.type.ts`).toBe(true);
+      const rawSource = fs.readFileSync(repoTypePath, 'utf8');
+      const sourceFile = ts.createSourceFile(
+        repoTypePath,
+        rawSource,
+        ts.ScriptTarget.Latest,
+        false,
+        ts.ScriptKind.TS
+      );
+      const codeOnly = printer.printFile(sourceFile);
+
+      if (
+        /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i.test(
+          codeOnly
+        )
+      ) {
+        driverLeakOffenders.push(domain);
+      }
+      if (/\bz\.coerce\.date\s*\(/.test(codeOnly)) {
+        coerceDateOffenders.push(domain);
+      }
+    }
+
+    expect(driverLeakOffenders).toEqual([]);
+    expect(coerceDateOffenders).toEqual([]);
   });
 });

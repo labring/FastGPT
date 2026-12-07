@@ -23,6 +23,51 @@ const LeaseValueSchema = z.object({
 export const CHAT_GENERATION_LEASE_TTL_MS = 60 * 1000;
 export const CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS = 10 * 1000;
 
+/** 解析租约值中的结构化信息；兼容旧版纯字符串 token lease。 */
+const parseLeaseValue = (
+  rawValue: string | null | undefined
+): { token?: string; recovery?: z.infer<typeof LeaseValueSchema>['recovery'] } => {
+  if (!rawValue) return {};
+  try {
+    const parsed = LeaseValueSchema.safeParse(JSON.parse(rawValue));
+    if (parsed.success) return parsed.data;
+  } catch {
+    // 兼容旧版纯字符串 token lease
+  }
+  return { token: rawValue };
+};
+
+/**
+ * 读取单个会话的当前生成状态与轮次 token，供续流恢复接口核对镜像归属。
+ * 读取异常默认回退为空闲；fallbackOnError=false 时透传异常。
+ */
+export const getChatGenerationLeaseState = async ({
+  sourceType,
+  sourceId,
+  chatId,
+  fallbackOnError = true
+}: ChatGenerationLeaseParams & {
+  fallbackOnError?: boolean;
+}): Promise<{ status: ChatGenerateStatusEnum; token?: string }> => {
+  const tokens = await generationLeaseCache
+    .getTokens({ sourceType, sourceId, chatIds: [chatId] })
+    .catch((error) => {
+      if (!fallbackOnError) throw error;
+      logger.warn('Chat generation lease state read failed; treating chat as idle', {
+        sourceType,
+        sourceId,
+        chatId,
+        error
+      });
+      return [];
+    });
+  const { token } = parseLeaseValue(tokens[0]);
+  return {
+    status: token ? ChatGenerateStatusEnum.generating : ChatGenerateStatusEnum.done,
+    token
+  };
+};
+
 /**
  * 按 chatId 批量读取同一资源下的运行状态，供列表、轮询与恢复共用。
  * 去重后一次 MGET，空列表不访问 Redis；仅读到非空 lease 时为运行中，缺失为空闲。
@@ -71,7 +116,12 @@ export const getChatGenerationStatuses = async ({
  * token 比较仅保护续租和释放，不提供上述跨轮写入隔离，不能据此保证 Redis 故障期间的同会话互斥。
  */
 export const tryStartChatGenerationLease = async (
-  params: ChatGenerationLeaseParams & { responseChatItemId?: string; reusePreviousAi?: boolean }
+  params: ChatGenerationLeaseParams & {
+    responseChatItemId?: string;
+    reusePreviousAi?: boolean;
+    /** 可选传入本轮租约标识，供流恢复镜像绑定同一轮次。 */
+    leaseToken?: string;
+  }
 ): Promise<(() => Promise<void>) | undefined> => {
   // 普通新轮使用已有消息 ID；交互续跑的最终 ID 需在持锁后查询，恢复时应刷新并复用最新 AI。
   const recovery = params.reusePreviousAi
@@ -79,8 +129,9 @@ export const tryStartChatGenerationLease = async (
     : params.responseChatItemId
       ? { responseChatItemId: params.responseChatItemId }
       : undefined;
-  // 随机 token 仍只用于区分租约所有者和比较续租/释放，不作为业务恢复 ID。
-  const token = recovery ? JSON.stringify({ token: randomUUID(), recovery }) : randomUUID();
+  // 随机 token 用于区分租约所有者并绑定同轮恢复流，不写入业务持久化数据。
+  const leaseToken = params.leaseToken || randomUUID();
+  const token = recovery ? JSON.stringify({ token: leaseToken, recovery }) : leaseToken;
   const acquisition = await generationLeaseCache
     .tryAcquire({
       params,
@@ -100,15 +151,7 @@ export const tryStartChatGenerationLease = async (
   }
   if (!acquisition.acquired) {
     // 明确占用不能被上面的 Redis 异常降级吞掉；占用快照与获取在同一个 Lua 中读取。
-    const recovery = (() => {
-      try {
-        return LeaseValueSchema.safeParse(JSON.parse(acquisition.occupiedValue ?? 'null')).data
-          ?.recovery;
-      } catch {
-        // 兼容旧版本的纯 token lease，由调用方保留原来的无目标冲突响应。
-        return undefined;
-      }
-    })();
+    const { recovery } = parseLeaseValue(acquisition.occupiedValue);
     if (recovery) {
       throw new ChatGeneratingConflictError(recovery);
     }
@@ -118,6 +161,7 @@ export const tryStartChatGenerationLease = async (
 
   let released = false;
   let renewing = false;
+  let releasePromise: Promise<void> | undefined;
   const timer = setInterval(async () => {
     if (released || renewing) return;
     renewing = true;
@@ -139,13 +183,89 @@ export const tryStartChatGenerationLease = async (
   }, CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS);
   timer.unref?.();
 
-  return async () => {
-    if (released) return;
+  return () => {
+    if (releasePromise) return releasePromise;
     released = true;
     clearInterval(timer);
-    await generationLeaseCache.release({ params, token }).catch((error) => {
-      // 释放失败时由 TTL 回收，不覆盖已经保存的生成结果。
-      logger.warn('Chat generation lease release failed', { ...params, error });
-    });
+    const pendingRelease = generationLeaseCache
+      .release({ params, token })
+      .then(() => undefined)
+      .catch((error) => {
+        // 释放失败时由 TTL 回收，不覆盖已经保存的生成结果。
+        logger.warn('Chat generation lease release failed', { ...params, error });
+      });
+    releasePromise = pendingRelease;
+    return pendingRelease;
   };
+};
+
+/**
+ * 创建单飞、幂等且不抛错的生成租约释放器。
+ * 同一轮在正常收尾、错误处理与 finally 中复用同一 Promise，避免并发重复释放或释放异常掩盖流清理。
+ */
+export const createGenerationLeaseReleaser = (
+  getReleaseLease: () => (() => Promise<void>) | undefined
+) => {
+  let releasePromise: Promise<void> | undefined;
+
+  return () => {
+    const release = getReleaseLease();
+    if (!release) return Promise.resolve();
+
+    releasePromise ??= Promise.resolve()
+      .then(() => release())
+      .catch((error) => {
+        logger.warn('Chat generation lease release failed', { error });
+      });
+
+    return releasePromise;
+  };
+};
+
+/**
+ * 统一收尾聊天响应生命周期：先等待续流镜像刷盘并执行本地清理，再释放生成租约，最后关闭 HTTP 响应。
+ * 任一阶段异常都不会跳过后续租约释放与连接关闭，避免客户端追问撞上未释放的上一轮租约（409）。
+ */
+export const finalizeChatStreamResponse = async ({
+  stream = true,
+  flushResume,
+  cleanup,
+  releaseGenerationLease,
+  res,
+  onFlushError
+}: {
+  stream?: boolean;
+  flushResume?: () => Promise<void> | void;
+  cleanup?: () => void;
+  releaseGenerationLease?: () => Promise<void> | void;
+  res?: { destroyed?: boolean; writableEnded?: boolean; end: () => unknown };
+  onFlushError?: (error: unknown) => void;
+}) => {
+  try {
+    try {
+      if (stream) {
+        try {
+          await flushResume?.();
+        } catch (error) {
+          if (onFlushError) {
+            onFlushError(error);
+          } else {
+            throw error;
+          }
+        } finally {
+          cleanup?.();
+        }
+      }
+    } finally {
+      await Promise.resolve()
+        .then(() => releaseGenerationLease?.())
+        .catch((error) => {
+          logger.warn('Chat generation lease release failed', { error });
+        });
+    }
+  } finally {
+    if (stream && res && !res.destroyed && !res.writableEnded) {
+      res.end();
+    }
+  }
 };

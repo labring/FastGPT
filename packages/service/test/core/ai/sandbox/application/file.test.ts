@@ -10,6 +10,9 @@ import {
   resolveSandboxDownloadTarget,
   writeUrlFilesToSandbox
 } from '@fastgpt/service/core/ai/sandbox/application/file';
+import * as quotaModule from '@fastgpt/service/core/ai/sandbox/application/quota';
+import { OpenSandboxClient } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { resolveSandboxRuntimePath } from '@fastgpt/service/core/ai/sandbox/utils';
 import { SandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
 import type { PreparedSandboxRuntime } from '@fastgpt/service/core/ai/sandbox/application/runtime/type';
@@ -193,6 +196,35 @@ describe('writeUrlFilesToSandbox', () => {
       })
     ).rejects.toThrow('absolute HTTP(S)');
     expect(axiosMock.get).not.toHaveBeenCalled();
+  });
+
+  it('passes post-download incomingBytes under K8s dynamic resize and keeps Docker pre-check', async () => {
+    const order: string[] = [];
+    const chunk = Buffer.allocUnsafe(30 * 1024 * 1024);
+    const cfg = getTestInstanceConfig().subservice.agentSandbox.opensandbox;
+    const spy = vi.spyOn(quotaModule, 'assertSandboxWorkspaceWritable');
+    spy.mockImplementation(async (_s, opts) => void order.push(`w:${opts?.incomingBytes ?? 0}`));
+    const read = async () => {
+      order.push('r');
+      return chunk;
+    };
+    const sbx = new OpenSandboxClient({
+      baseUrl: 'http://127.0.0.1:8080',
+      apiKey: 'test-key',
+      sessionId: 'sbx-file-test'
+    });
+    vi.spyOn(sbx, 'createDirectories').mockResolvedValue(undefined);
+    vi.spyOn(sbx, 'writeFiles').mockResolvedValue([]);
+    const files = Array.from({ length: 8 }, (_, i) => ({ path: `/w/${i}`, url: `https://a/${i}` }));
+    try {
+      await writeUrlFilesToSandbox({ sandbox: sbx, files: [files[0]], readInputFile: read });
+      Object.assign(cfg, { runtime: 'kubernetes', enableDynamicPvcResize: true });
+      await writeUrlFilesToSandbox({ sandbox: sbx, files, readInputFile: read });
+      expect(order).toEqual(['w:0', 'r', ...Array(8).fill('r'), `w:${8 * chunk.byteLength}`]);
+    } finally {
+      spy.mockRestore();
+      Object.assign(cfg, { runtime: 'docker', enableDynamicPvcResize: false });
+    }
   });
 });
 

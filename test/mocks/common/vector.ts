@@ -5,11 +5,11 @@ import { vi } from 'vitest';
  * Mock Vector Controller for testing
  */
 
-export const mockVectorInsert = vi.fn().mockResolvedValue({
+export const mockVectorInsert = vi.fn(async () => ({
   insertIds: ['id_1', 'id_2', 'id_3']
-});
+}));
 
-export const mockVectorDelete = vi.fn().mockResolvedValue(undefined);
+export const mockVectorDelete = vi.fn(async () => undefined);
 export const mockVectorRefreshCreateTime = vi.fn().mockResolvedValue(undefined);
 
 export const mockVectorEmbRecall = vi.fn().mockResolvedValue({
@@ -17,6 +17,10 @@ export const mockVectorEmbRecall = vi.fn().mockResolvedValue({
     { id: '1', collectionId: 'col_1', score: 0.95 },
     { id: '2', collectionId: 'col_2', score: 0.85 }
   ]
+});
+
+export const mockVectorFullTextRecall = vi.fn().mockResolvedValue({
+  results: []
 });
 
 export const mockVectorInit = vi.fn().mockResolvedValue(undefined);
@@ -37,6 +41,7 @@ const MockVectorCtrl = vi.fn().mockImplementation(function () {
     delete: mockVectorDelete,
     refreshCreateTime: mockVectorRefreshCreateTime,
     embRecall: mockVectorEmbRecall,
+    fullTextRecall: mockVectorFullTextRecall,
     getVectorDataByTime: mockGetVectorDataByTime,
     getVectorCountByTeamId: mockGetVectorCountByTeamId,
     getVectorCount: mockGetVectorCount
@@ -85,6 +90,7 @@ export const resetVectorMocks = () => {
   mockVectorDelete.mockClear();
   mockVectorRefreshCreateTime.mockClear();
   mockVectorEmbRecall.mockClear();
+  mockVectorFullTextRecall.mockClear();
   mockVectorInit.mockClear();
   mockGetVectorDataByTime.mockClear();
   mockGetVectorCountByTeamId.mockClear();

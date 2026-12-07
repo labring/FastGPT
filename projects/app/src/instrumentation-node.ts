@@ -15,14 +15,15 @@ export async function registerNodeInstrumentation() {
     const [
       { connectMongo },
       { configureDalRuntime, registerDalRuntimeShutdown },
+      { DbConfigurationError },
+      { getConfiguredDbRuntime },
       { connectionMongo, connectionLogMongo, hasSeparateMongoLogUri, MONGO_URL, MONGO_LOG_URL },
       { systemStartCb },
       { initGlobalVariables, getInitConfig, initSystemPluginTags, initAppTemplateTypes },
       { initVectorStore },
       { initSystemUser },
-      { startSystemSync },
       { startCron },
-      { startTrainingQueue },
+      { reconcileDatasetTrainingDocuments },
       { preLoadWorker },
       { loadInstalledModels, loadSystemModels },
       { trackTimerProcess },
@@ -45,14 +46,15 @@ export async function registerNodeInstrumentation() {
     ] = await Promise.all([
       import('@fastgpt/service/common/mongo/init'),
       import('@fastgpt/service/common/db/dalRuntime'),
+      import('@fastgpt/dal/db/errors'),
+      import('@fastgpt/dal/db/runtime'),
       import('@fastgpt/service/common/mongo/index'),
       import('@fastgpt/service/common/system/tools'),
       import('@/service/common/system'),
       import('@fastgpt/service/common/vectorDB/controller'),
       import('@fastgpt/service/support/user/systemUser'),
-      import('@/service/common/system/sync'),
       import('@/service/common/system/cron'),
-      import('@/service/core/dataset/training/utils'),
+      import('@/service/core/dataset/training/documentReconcile'),
       import('@fastgpt/service/worker/preload'),
       import('@fastgpt/service/core/ai/model/catalog/service'),
       import('@fastgpt/service/common/middle/tracks/processor'),
@@ -97,6 +99,25 @@ export async function registerNodeInstrumentation() {
       logger
     });
 
+    // 先同步装配 DB Runtime 拓扑；Phase 1A 完整应用启动链仍包含依赖 MongoDB 的存量模块（如 systemInstanceConfig、启动迁移），
+    // 若配置 DB_DIALECT=oceanbase 但未显式配置伴生 MONGODB_URI，在此立即 fail-fast 给出明确配置提示，
+    // 避免跳过 connect-main-mongo 后在 get-init-config 阶段等待 Mongoose buffering 10s 超时
+    // （`@fastgpt/dal` 与 `configureDalRuntime()` 自身仍保持纯 OceanBase 独立运行能力）。
+    await runInitializationStep({
+      step: 'configure-db-runtime',
+      stage: InitialErrorEnum.MONGO_ERROR,
+      action: () => {
+        const runtime = configureDalRuntime();
+        if (getConfiguredDbRuntime('mongo') === undefined) {
+          throw new DbConfigurationError(
+            `Application startup in Phase 1A requires MONGODB_URI even when DB_DIALECT=${runtime.dialect} because legacy Mongo-backed startup modules are still active`
+          );
+        }
+      },
+      logger,
+      getErrText
+    });
+
     // 初始化 REDIS/DB/S3
     await Promise.all([
       runInitializationStep({
@@ -113,13 +134,6 @@ export async function registerNodeInstrumentation() {
       runInitializationStep({
         step: 'register-dal-shutdown',
         action: () => registerDalRuntimeShutdown({ logger }),
-        logger,
-        getErrText
-      }),
-      runInitializationStep({
-        step: 'configure-db-runtime',
-        stage: InitialErrorEnum.MONGO_ERROR,
-        action: () => configureDalRuntime(),
         logger,
         getErrText
       }),
@@ -254,31 +268,22 @@ export async function registerNodeInstrumentation() {
         getErrText
       });
 
-      await Promise.all([
-        runInitializationStep({
-          step: 'start-system-sync',
-          stage: InitialErrorEnum.REDIS_ERROR,
-          action: () => startSystemSync(),
-          logger,
-          getErrText
-        }),
-        runInitializationStep({
-          step: 'init-bullmq-workers',
-          stage: InitialErrorEnum.REDIS_ERROR,
-          action: () => initBullMQWorkers(),
-          logger,
-          getErrText
-        })
-      ]);
+      await runInitializationStep({
+        step: 'init-bullmq-workers',
+        stage: InitialErrorEnum.REDIS_ERROR,
+        action: () => initBullMQWorkers(),
+        logger,
+        getErrText
+      });
       await runInitializationStep({
         step: 'start-cron',
         action: () => startCron(),
         logger,
         getErrText
       });
-      await runInitializationStep({
-        step: 'start-training-queue',
-        action: () => startTrainingQueue(true),
+      runBackgroundInitializationStep({
+        step: 'reconcile-dataset-training',
+        action: reconcileDatasetTrainingDocuments,
         logger,
         getErrText
       });

@@ -55,6 +55,18 @@ Pro 启动及轮询始终按已有 scope 与 Schema 默认值合成完整快照�
 
 合并迁移优先保留新目标，其次读取开发期旧 `system_instance_configs` scope，最后读取旧 `systemconfigs`；诊断配置约束后，在同一事务中迁入、复验承接结果并删除四个开发期旧 scope，保留原始 `systemconfigs` 作为迁移来源。配置更新只轮询 `domain/_id/revision`，不保留配置 Change Stream 监听。
 
+## 手动触发任务
+
+需要管理员确认升级前提的任务可声明 `manual: true`。存在执行依赖时，通过 `dependsOn` 声明注册表中更早的前置任务 ID；启动、重试和 runner 执行均要求前置任务已成功。默认自动任务不受影响。
+
+- 首次原子初始化为 `waiting`，管理端显示“待手动执行”；runner 跳过该任务继续后续自动任务，不占用 lease、不阻塞 readiness。
+- 管理员确认任务说明中的前提后点击“执行迁移”，API 原子把 `waiting` 改为 `pending` 并唤醒 runner。重复点击不会重置执行中的任务。
+- 首次入队后复用标准 lease、checkpoint 和进度机制；进程中断自动接管，明确失败由管理员修复后使用“重试”。
+- `manual` 不得与 `independent` 或 `delay` 同时启用。后续自动任务不得依赖尚未手动执行的任务。
+- 手动触发不会自动检测集群升级完成，执行前需按任务说明确认升级前提。
+
+当前 4.18.0 包含手动任务 `20261110_migrate_sql_fulltext`：各原生全文向量库在 `init()` 启动初始化时统一补齐全文列并异步后台建索引（PG 启用内置 `btree_gin` 并使用 `CREATE INDEX CONCURRENTLY` 在线建联合 GIN 索引），不阻塞启动；待集群所有节点升级完毕、旧训练任务排空后由管理员手动触发迁移，统一完成列/索引就绪核验（含无效索引兜底重建）、逐记录校验与分批回填、最终完整性校验。各向量库的物理缺行使用知识库配置的 embedding 模型补建，CAS 只替换缺失项 ID，免 FastGPT 余额检查及扣费。最终验收核对目标和版本并运行固定查询。`TMP_MIGRATE_FULL_TEXT=true` 时保持读旧全文并双写。管理员确认迁移成功后移除变量并重启，才切到当前向量库的原生全文。未配置或关闭变量的节点直接读写原生全文。迁移成功前切换可能使纯全文和混合检索报错或漏掉历史全文命中。
+
 ## 前置依赖（沙盒手动迁移任务）
 
 `dependsOn` 是成功前提，不是额外的执行模式。当前 4.18.0 注册表中仅手动清理任务 `20261117_cleanup_legacy_sandbox_resources` 显式声明 `dependsOn: ['20261117_migrate_sandbox_to_opensandbox']`，确保仅在存量沙盒全部迁入 `.tar.zst` 后才允许执行历史资源清理；其余任务均未声明前置依赖。

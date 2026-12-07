@@ -405,6 +405,21 @@ describe('MilvusCtrl', () => {
     }
   );
 
+  it('TC-8.6b embRecall does not retry internally inside provider controller', async () => {
+    mockSearch.mockRejectedValueOnce(new Error('milvus rpc timeout'));
+    await expect(
+      new MilvusCtrl().embRecall({
+        teamId: 't',
+        datasetIds: ['d'],
+        vector: [0.1, 0.2],
+        limit: 10,
+        hnswEfSearch: 200,
+        forbidCollectionIdList: []
+      })
+    ).rejects.toThrow('milvus rpc timeout');
+    expect(mockSearch).toHaveBeenCalledOnce();
+  });
+
   // 被测函数: MilvusCtrl.getVectorDataByTime  等级: 3-High
   // (正常场景) 期望: client.query 的 output_fields 不含 dataId, 返回行不含 dataId, 目标集合 modeldata_v2
   it('TC-8.7 getVectorDataByTime reads v2 rows without dataId', async () => {

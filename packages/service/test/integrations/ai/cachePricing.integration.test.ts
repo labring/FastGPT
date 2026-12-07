@@ -7,7 +7,6 @@ import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import { createLLMResponse } from '@fastgpt/service/core/ai/llm/request/createLLMResponse';
 import { getAIApi } from '@fastgpt/service/core/ai/config';
-import { MongoLLMRequestRecord } from '@fastgpt/service/core/ai/record/schema';
 import * as recordController from '@fastgpt/service/core/ai/record/controller';
 import { runAgentLoop } from '@fastgpt/service/core/ai/llm/agentLoop/provider/fastAgent/loop/base';
 import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
@@ -131,7 +130,7 @@ describe('cache pricing with real HTTP/SSE and MongoDB', () => {
       });
       expect(formatModelChars2Points({ model, ...result.usage }).totalPoints).toBeCloseTo(15.9);
       await Promise.all(writes.mock.results.map(({ value }) => value));
-      const record = await MongoLLMRequestRecord.findOne({ requestId: result.requestId }).lean();
+      const record = await recordController.getLLMRequestRecord(result.requestId, teamId);
       expect(record?.response.usage).toMatchObject({
         cacheReadTokens: 7000,
         cacheCreationTokens: 1000

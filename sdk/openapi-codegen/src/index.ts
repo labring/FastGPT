@@ -5,6 +5,7 @@ import prettier from 'prettier';
 import { buildSdkIrDocument } from './buildIr';
 import { emitGoModelsFile, emitGoResourcesFile } from './goEmitter';
 import type { SdkIrDocument } from './irTypes';
+import { emitJavaFiles } from './javaEmitter';
 import { emitPythonModelsFile, emitPythonResourcesFile } from './pythonEmitter';
 import { emitTypeScriptResourcesFile, emitTypeScriptTypesFile } from './tsEmitter';
 
@@ -23,6 +24,8 @@ export type GeneratedArtifacts = {
   goModelsContent: string;
   goResourcesPath: string;
   goResourcesContent: string;
+  javaGeneratedDir: string;
+  javaFiles: Record<string, string>;
 };
 
 const resolveRepoPaths = () => {
@@ -39,12 +42,28 @@ const resolveRepoPaths = () => {
     pythonModelsPath: path.join(sdkRoot, 'python/src/fastgpt_sdk/generated/models.py'),
     pythonResourcesPath: path.join(sdkRoot, 'python/src/fastgpt_sdk/generated/resources.py'),
     goModelsPath: path.join(sdkRoot, 'go/models_gen.go'),
-    goResourcesPath: path.join(sdkRoot, 'go/resources_gen.go')
+    goResourcesPath: path.join(sdkRoot, 'go/resources_gen.go'),
+    javaGeneratedDir: path.join(sdkRoot, 'java/src/main/java/cn/fastgpt/sdk/generated')
   };
 };
 
+const listRelativeJavaFiles = async (dir: string, prefix = ''): Promise<string[]> => {
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+  const results: string[] = [];
+  for (const entry of entries) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...(await listRelativeJavaFiles(full, rel)));
+    } else if (entry.isFile() && entry.name.endsWith('.java')) {
+      results.push(rel);
+    }
+  }
+  return results.sort();
+};
+
 /**
- * 在内存中执行完整的 IR 编译与多语言（TypeScript / Python / Go）代码生成，并使用主仓 Prettier 配置统一格式化 TS/JSON 产物。
+ * 在内存中执行完整的 IR 编译与多语言（TypeScript / Python / Go / Java）代码生成，并使用主仓 Prettier 配置统一格式化 TS/JSON 产物。
  */
 export const compileSdkArtifacts = async (
   precomputedIr?: SdkIrDocument
@@ -64,6 +83,7 @@ export const compileSdkArtifacts = async (
   const pythonResourcesContent = emitPythonResourcesFile(ir);
   const goModelsContent = emitGoModelsFile(ir);
   const goResourcesContent = emitGoResourcesFile(ir);
+  const javaFiles = emitJavaFiles(ir);
 
   const [irContent, typesContent, resourcesContent] = await Promise.all([
     prettier.format(rawIrJson, { ...prettierConfig, filepath: paths.irPath }),
@@ -85,12 +105,14 @@ export const compileSdkArtifacts = async (
     goModelsPath: paths.goModelsPath,
     goModelsContent,
     goResourcesPath: paths.goResourcesPath,
-    goResourcesContent
+    goResourcesContent,
+    javaGeneratedDir: paths.javaGeneratedDir,
+    javaFiles
   };
 };
 
 /**
- * 将最新生成的 SDK IR、TypeScript、Python 与 Go 生成代码写入磁盘。
+ * 将最新生成的 SDK IR、TypeScript、Python、Go 与 Java 生成代码写入磁盘，并清理孤立的旧版 Java 生成文件。
  */
 export const writeSdkArtifacts = async (): Promise<GeneratedArtifacts> => {
   const artifacts = await compileSdkArtifacts();
@@ -98,8 +120,17 @@ export const writeSdkArtifacts = async (): Promise<GeneratedArtifacts> => {
     fs.mkdir(path.dirname(artifacts.irPath), { recursive: true }),
     fs.mkdir(path.dirname(artifacts.typesPath), { recursive: true }),
     fs.mkdir(path.dirname(artifacts.pythonModelsPath), { recursive: true }),
-    fs.mkdir(path.dirname(artifacts.goModelsPath), { recursive: true })
+    fs.mkdir(path.dirname(artifacts.goModelsPath), { recursive: true }),
+    fs.mkdir(path.join(artifacts.javaGeneratedDir, 'models'), { recursive: true }),
+    fs.mkdir(path.join(artifacts.javaGeneratedDir, 'resources'), { recursive: true })
   ]);
+
+  const existingJavaFiles = await listRelativeJavaFiles(artifacts.javaGeneratedDir);
+  const expectedJavaSet = new Set(Object.keys(artifacts.javaFiles));
+  const orphanJavaDeletes = existingJavaFiles
+    .filter((rel) => !expectedJavaSet.has(rel))
+    .map((rel) => fs.unlink(path.join(artifacts.javaGeneratedDir, rel)));
+
   await Promise.all([
     fs.writeFile(artifacts.irPath, artifacts.irContent, 'utf8'),
     fs.writeFile(artifacts.typesPath, artifacts.typesContent, 'utf8'),
@@ -107,7 +138,11 @@ export const writeSdkArtifacts = async (): Promise<GeneratedArtifacts> => {
     fs.writeFile(artifacts.pythonModelsPath, artifacts.pythonModelsContent, 'utf8'),
     fs.writeFile(artifacts.pythonResourcesPath, artifacts.pythonResourcesContent, 'utf8'),
     fs.writeFile(artifacts.goModelsPath, artifacts.goModelsContent, 'utf8'),
-    fs.writeFile(artifacts.goResourcesPath, artifacts.goResourcesContent, 'utf8')
+    fs.writeFile(artifacts.goResourcesPath, artifacts.goResourcesContent, 'utf8'),
+    ...Object.entries(artifacts.javaFiles).map(([rel, content]) =>
+      fs.writeFile(path.join(artifacts.javaGeneratedDir, rel), content, 'utf8')
+    ),
+    ...orphanJavaDeletes
   ]);
   return artifacts;
 };
@@ -126,7 +161,11 @@ export const checkSdkArtifactsDrift = async (
     [artifacts.pythonModelsPath, artifacts.pythonModelsContent],
     [artifacts.pythonResourcesPath, artifacts.pythonResourcesContent],
     [artifacts.goModelsPath, artifacts.goModelsContent],
-    [artifacts.goResourcesPath, artifacts.goResourcesContent]
+    [artifacts.goResourcesPath, artifacts.goResourcesContent],
+    ...Object.entries(artifacts.javaFiles).map(([rel, content]): [string, string] => [
+      path.join(artifacts.javaGeneratedDir, rel),
+      content
+    ])
   ];
 
   const driftedFiles: string[] = [];
@@ -134,6 +173,14 @@ export const checkSdkArtifactsDrift = async (
     const existing = await fs.readFile(filePath, 'utf8').catch(() => null);
     if (existing !== expectedContent) {
       driftedFiles.push(filePath);
+    }
+  }
+
+  const existingJavaFiles = await listRelativeJavaFiles(artifacts.javaGeneratedDir);
+  const expectedJavaSet = new Set(Object.keys(artifacts.javaFiles));
+  for (const rel of existingJavaFiles) {
+    if (!expectedJavaSet.has(rel)) {
+      driftedFiles.push(path.join(artifacts.javaGeneratedDir, rel));
     }
   }
 

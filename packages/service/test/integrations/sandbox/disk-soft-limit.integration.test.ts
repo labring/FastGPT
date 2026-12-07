@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'undici';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
+  MIB_BYTES,
   OPEN_SANDBOX_DEFAULT_HOME_PATH,
   SANDBOX_IDE_AGENT_WS_PORT
 } from '@fastgpt/global/core/ai/sandbox/constants';
+import * as sandboxConfig from '@fastgpt/service/core/ai/sandbox/config';
 import {
   SANDBOX_EDIT_FILE_TOOL_NAME,
   SANDBOX_SHELL_TOOL_NAME,
@@ -104,9 +106,10 @@ describe.skipIf(!integrationProvider)(
       if (config.opensandbox.runtime !== 'docker') return;
 
       // 使用 2 MiB 测试上限，在真实 Docker 容器中验证超限、自救与解锁闭环。
-      const testStorageSizeGi = 2 / 1024;
-      config.common.storageSizeGi = testStorageSizeGi;
-      const limitBytes = Math.round(testStorageSizeGi * 1024 * 1024 * 1024);
+      const limitBytes = 2 * MIB_BYTES;
+      const diskBytesSpy = vi
+        .spyOn(sandboxConfig, 'getAgentSandboxDiskBytes')
+        .mockReturnValue(limitBytes);
 
       const app = await MongoApp.create({
         name: 'Disk Soft Limit E2E',
@@ -337,6 +340,7 @@ describe.skipIf(!integrationProvider)(
           termWs.close();
         }
       } finally {
+        diskBytesSpy.mockRestore();
         config.opensandbox.runtime = originalRuntime;
         config.common.storageSizeGi = originalStorageSizeGi;
         if (sandbox) {

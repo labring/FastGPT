@@ -53,9 +53,11 @@ export const sandboxGrepTool = defineTool({
     // awk 在第 N 个 match 事件后停止，避免 rg 在大量匹配时撑满 provider 输出缓冲区。
     const awkScript = `{ print } /\"type\":\"match\"/ { count++; if (count >= ${limit}) exit }`;
     const command = `${rgArgs.map(shellQuote).join(' ')} | awk ${shellQuote(awkScript)}`;
-    const result = signal
-      ? await sandboxInstance.exec(command, { signal })
-      : await sandboxInstance.exec(command);
+    // rg 内容检索为纯只读查询，允许在未决瞬时超时自愈后安全重放。
+    const result = await sandboxInstance.exec(command, {
+      idempotent: true,
+      ...(signal ? { signal } : {})
+    });
 
     const outputLines: string[] = [];
     let matchCount = 0;

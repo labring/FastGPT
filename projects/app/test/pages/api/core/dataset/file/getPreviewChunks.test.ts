@@ -140,7 +140,7 @@ describe('getPreviewChunks', () => {
     );
     expect(mocks.replaceS3KeysToPreviewUrls).toHaveBeenCalledWith(
       ['hello', ''],
-      expect.any(Date),
+      { ttlMs: 24 * 60 * 60 * 1000 },
       expect.objectContaining({ filter: expect.any(Function) })
     );
   });

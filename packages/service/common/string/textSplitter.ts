@@ -5,6 +5,178 @@ import { getTextValidLength } from '@fastgpt/global/common/string/utils';
 import { countPromptTokensInWorker } from '../../worker/countGptMessagesTokens/count';
 
 export const CUSTOM_SPLIT_SIGN = '-----CUSTOM_SPLIT_SIGN-----';
+const CODE_BLOCK_LINE_MARKER = 'CODE_BLOCK_LINE_MARKER';
+const FENCE_OPEN_REGEX = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+
+class SingleCharExceedsTokenLimitError extends Error {
+  constructor() {
+    super('Text contains a character that exceeds the token length limit');
+  }
+}
+
+class TableHeaderBudgetExceededError extends Error {
+  constructor() {
+    super('Markdown table header exceeds reduced section token budget');
+  }
+}
+
+type InternalSplitContext = {
+  countLength?: TextLengthCounter;
+  /** 内部递归调用且文本已完成围栏掩码与换行规整时跳过重复预处理 */
+  skipPreprocess?: boolean;
+  /**
+   * 为重复拼接 Markdown 标题而缩减正文 token 预算时传入未缩减的完整预算。
+   * 若表头在完整预算下可保留却因标题挤占被迫丢弃，则抛出 TableHeaderBudgetExceededError，
+   * 由标题层回退为“只保留一次标题 + 完整预算切分正文/表格”。
+   */
+  fullTokenBudgetForTableHeader?: number;
+};
+
+type FenceInfo = {
+  fenceChar: '`' | '~';
+  fenceLen: number;
+};
+
+const stripTrailingCr = (line: string) => (line.endsWith('\r') ? line.slice(0, -1) : line);
+
+const isSingleLineFencedCodeBlock = (line: string) => {
+  const trimmed = line.trim();
+  const openMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+  if (!openMatch) return false;
+  const fence = openMatch[1];
+  return (
+    trimmed.length >= fence.length * 2 &&
+    trimmed.endsWith(fence) &&
+    trimmed.indexOf(fence, fence.length) === trimmed.length - fence.length
+  );
+};
+
+const parseOpeningFence = (line: string): FenceInfo | null => {
+  const clean = stripTrailingCr(line);
+  const openMatch = FENCE_OPEN_REGEX.exec(clean);
+  if (!openMatch || isSingleLineFencedCodeBlock(clean)) return null;
+
+  const fence = openMatch[1];
+  const fenceChar = fence[0] as '`' | '~';
+  if (fenceChar === '`' && openMatch[2].includes('`')) return null;
+
+  return { fenceChar, fenceLen: fence.length };
+};
+
+const parseClosingFence = (line: string): FenceInfo | null => {
+  const trimmed = line.trim();
+  if (trimmed.length < 3) return null;
+  const fenceChar = trimmed[0];
+  if (fenceChar !== '`' && fenceChar !== '~') return null;
+
+  for (let i = 1; i < trimmed.length; i++) {
+    if (trimmed[i] !== fenceChar) return null;
+  }
+  return { fenceChar, fenceLen: trimmed.length };
+};
+
+/**
+ * 按围栏行规则将多行代码块内部换行替换为 CODE_BLOCK_LINE_MARKER（兼容 LF/CRLF 与嵌套长度围栏）。
+ * 通过预收集闭合围栏行及其后缀最大长度 + 单调游标，在包含大量未闭合围栏时仍严格保持 O(N) 线性时间复杂度。
+ */
+const maskFencedCodeBlocks = (text: string): string => {
+  if (!text.includes('```') && !text.includes('~~~')) return text;
+
+  const lines = text.split('\n');
+  const closersByChar: Record<'`' | '~', { index: number; len: number }[]> = {
+    '`': [],
+    '~': []
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const closing = parseClosingFence(lines[i]);
+    if (closing) {
+      closersByChar[closing.fenceChar].push({ index: i, len: closing.fenceLen });
+    }
+  }
+
+  if (closersByChar['`'].length === 0 && closersByChar['~'].length === 0) return text;
+
+  const buildSuffixMaxLen = (closers: { index: number; len: number }[]) => {
+    const suffixMax = new Array<number>(closers.length);
+    for (let i = closers.length - 1; i >= 0; i--) {
+      suffixMax[i] =
+        i === closers.length - 1 ? closers[i].len : Math.max(closers[i].len, suffixMax[i + 1]);
+    }
+    return suffixMax;
+  };
+
+  const suffixMaxByChar: Record<'`' | '~', number[]> = {
+    '`': buildSuffixMaxLen(closersByChar['`']),
+    '~': buildSuffixMaxLen(closersByChar['~'])
+  };
+  const cursorByChar: Record<'`' | '~', number> = { '`': 0, '~': 0 };
+
+  const output: string[] = [];
+
+  for (let i = 0; i < lines.length; ) {
+    const line = lines[i];
+    const opening = parseOpeningFence(line);
+    if (!opening) {
+      output.push(line);
+      i++;
+      continue;
+    }
+
+    const closers = closersByChar[opening.fenceChar];
+    const suffixMax = suffixMaxByChar[opening.fenceChar];
+    let cursor = cursorByChar[opening.fenceChar];
+    while (cursor < closers.length && closers[cursor].index <= i) {
+      cursor++;
+    }
+    cursorByChar[opening.fenceChar] = cursor;
+
+    // 后缀中不存在长度足够的闭合行：O(1) 直接降级保留原文，不再重复扫描剩余后缀。
+    if (cursor >= closers.length || suffixMax[cursor] < opening.fenceLen) {
+      output.push(line);
+      i++;
+      continue;
+    }
+
+    let matchCursor = cursor;
+    while (closers[matchCursor].len < opening.fenceLen) {
+      matchCursor++;
+    }
+    const closeIndex = closers[matchCursor].index;
+    cursorByChar[opening.fenceChar] = matchCursor + 1;
+
+    output.push(lines.slice(i, closeIndex + 1).join(CODE_BLOCK_LINE_MARKER));
+    i = closeIndex + 1;
+  }
+
+  return output.join('\n');
+};
+
+/**
+ * 判断预掩码后的片段是否为单个完整围栏代码块。
+ * 多行代码块经 maskFencedCodeBlocks 处理后必为不含 \n 的单行且首尾围栏匹配，可 O(1) 判定。
+ */
+const strIsCodeBlock = (str: string): boolean => {
+  const trimmed = str.trim();
+  if (!trimmed || trimmed.includes('\n')) return false;
+  const firstChar = trimmed[0];
+  if (firstChar !== '`' && firstChar !== '~') return false;
+
+  if (!trimmed.includes(CODE_BLOCK_LINE_MARKER)) {
+    return isSingleLineFencedCodeBlock(trimmed);
+  }
+
+  const fence = firstChar.repeat(3);
+  return trimmed.startsWith(fence) && trimmed.endsWith(fence);
+};
+
+/**
+ * 计算前缀拼接到正文前面时的真实 token 开销。
+ * countPromptTokensInWorker 会对入参做 trim()，直接统计以换行结尾的标题或表头会漏算尾随换行 token，
+ * 导致后续每个正文块拼接前缀后系统性超 1 token 触发重切。
+ */
+const getPrefixTokenOverhead = (prefix: string, countLength: TextLengthCounter) =>
+  prefix.endsWith('\n') ? countLength(`${prefix}a`) - countLength('a') : countLength(prefix);
 
 export type SplitProps = {
   text: string;
@@ -247,7 +419,7 @@ const splitTextByCounterLengthLimit: SplitTextByLengthLimit = ({
     });
     const safeText = textChars.slice(start, end).join('');
     if (!safeText) {
-      throw new Error('Text contains a character that exceeds the token length limit');
+      throw new SingleCharExceedsTokenLimitError();
     }
 
     pushChunks(chunks, [safeText], maxChunks);
@@ -269,6 +441,52 @@ const splitTextByCounterLengthLimit: SplitTextByLengthLimit = ({
   }
 
   return chunks;
+};
+
+/**
+ * 给文本拼上固定前缀（Markdown 标题链或表头），并按拼接后的实际长度控制每片上限。
+ *
+ * 超出 maxLength 时按 Unicode code point 做指数探测与二分切分；若前缀加上单个 code point
+ * 仍超过 maxLength，返回 undefined 交由调用方执行降级切分，保证循环收敛且不丢失正文。
+ */
+const splitTextWithPrefixLimit = ({
+  text,
+  prefix,
+  maxLength,
+  countLength,
+  maxChunks
+}: {
+  text: string;
+  prefix: string;
+  maxLength: number;
+  countLength: TextLengthCounter;
+  maxChunks?: number;
+}): string[] | undefined => {
+  if (!text) return [];
+  const combined = `${prefix}${text}`;
+  if (countLength(combined) <= maxLength) {
+    return [combined];
+  }
+
+  const textChars = Array.from(text);
+  const countWithPrefix: TextLengthCounter = (piece) => countLength(`${prefix}${piece}`);
+  const result: string[] = [];
+
+  for (let start = 0; start < textChars.length; ) {
+    const end = getMaxPrefixEndByLength({
+      textChars,
+      start,
+      maxLength,
+      countLength: countWithPrefix
+    });
+    if (end <= start) return undefined;
+
+    const piece = textChars.slice(start, end).join('');
+    pushChunks(result, [`${prefix}${piece}`], maxChunks);
+    start = end;
+  }
+
+  return result;
 };
 
 /**
@@ -344,9 +562,9 @@ const strIsMdTable = (str: string) => {
 
   return true;
 };
-const markdownTableSplit = (props: SplitProps): SplitResponse => {
+const markdownTableSplit = (props: SplitProps, context?: InternalSplitContext): SplitResponse => {
   const { text = '', chunkSize, maxSize = defaultMaxChunkSize, maxChunks } = props;
-  const countLength = getTextLengthCounter(props);
+  const countLength = context?.countLength ?? getTextLengthCounter(props);
   const splitTextByLengthLimit = getSplitTextByLengthLimit(props);
 
   // split by rows
@@ -385,67 +603,72 @@ ${mdSplitString}
       maxChunks
     });
 
-  /**
-   * token 模式下表格行拆分后还要补回表头；这里按“表头 + 内容”的最终文本
-   * 做二分兜底，避免只按行内容拆分后，拼回表头又超过 embedding 上限。
-   */
-  const splitTextWithHeaderLimit = (text: string) => {
-    const result: string[] = [];
-    let restText = text;
+  const defaultChunkLength =
+    props.lengthUnit === 'token'
+      ? getPrefixTokenOverhead(defaultChunk, countLength)
+      : countLength(defaultChunk);
 
-    while (restText) {
-      const restChars = Array.from(restText);
-      let left = 1;
-      let right = restChars.length;
-      let bestEnd = 0;
+  const fullTableBudget = context?.fullTokenBudgetForTableHeader;
+  const canPreserveHeaderUnderFullBudget =
+    props.lengthUnit === 'token' &&
+    fullTableBudget !== undefined &&
+    fullTableBudget > chunkSize &&
+    defaultChunkLength < fullTableBudget;
 
-      while (left <= right) {
-        const mid = Math.floor((left + right) / 2);
-        const candidate = restChars.slice(0, mid).join('');
-
-        if (countLength(`${defaultChunk}${candidate}`) <= chunkSize) {
-          bestEnd = mid;
-          left = mid + 1;
-        } else {
-          right = mid - 1;
-        }
-      }
-
-      // 防御性分支：当前唯一调用方是 splitTableLineWithHeader，它已保证 contentChunkSize >= 1，
-      // 且传入文本来自受该预算约束的 commonSplit，故二分必有解（bestEnd >= 1）而不会走到这里。
-      // 保留是为了循环收敛：若 bestEnd 为 0 又直接切片，restText 不会推进会死循环。
-      if (bestEnd === 0) {
-        pushChunks(result, splitWithoutHeader(restText), maxChunks);
-        break;
-      }
-
-      const safeText = restChars.slice(0, bestEnd).join('');
-      pushChunks(result, [`${defaultChunk}${safeText}`], maxChunks);
-      restText = restText.slice(safeText.length);
+  const fallbackWithoutHeader = (line: string) => {
+    if (canPreserveHeaderUnderFullBudget) {
+      throw new TableHeaderBudgetExceededError();
     }
-
-    return result;
+    return splitWithoutHeader(line);
   };
 
+  /**
+   * token 模式下表格行拆分后还要补回表头；复用前缀长度二分兜底，
+   * 避免只按行内容拆分后拼回表头超出 embedding 上限。
+   */
+  const splitTextWithHeaderLimit = (text: string) =>
+    splitTextWithPrefixLimit({
+      text,
+      prefix: defaultChunk,
+      maxLength: chunkSize,
+      countLength,
+      maxChunks
+    }) ?? fallbackWithoutHeader(text);
+
   const splitTableLineWithHeader = (line: string) => {
-    const contentChunkSize = chunkSize - countLength(defaultChunk);
+    const contentChunkSize = chunkSize - defaultChunkLength;
     // 表头（含分隔行）本身就超出 chunk 预算：无法再拼回表头，退化为按长度安全切分该行内容。
     if (contentChunkSize <= 0) {
-      return splitWithoutHeader(line);
+      return fallbackWithoutHeader(line);
     }
 
-    return commonSplit({
-      ...props,
-      text: line,
-      chunkSize: contentChunkSize,
-      maxSize: Math.min(maxSize, contentChunkSize)
-    }).chunks.flatMap(splitTextWithHeaderLimit);
+    let lineChunks: string[];
+    try {
+      lineChunks = splitCommonChunks(
+        {
+          ...props,
+          text: line,
+          chunkSize: contentChunkSize,
+          maxSize: Math.min(maxSize, contentChunkSize)
+        },
+        { countLength }
+      )
+        .map((item) => item.replaceAll(CODE_BLOCK_LINE_MARKER, '\n').trim())
+        .filter(Boolean);
+    } catch (err) {
+      // 表头占满几乎全部预算导致剩余预算小于单字符 token 数时，退化为不带表头按完整预算切分。
+      if (err instanceof SingleCharExceedsTokenLimitError) {
+        return fallbackWithoutHeader(line);
+      }
+      throw err;
+    }
+
+    return lineChunks.flatMap(splitTextWithHeaderLimit);
   };
 
   for (let i = 2; i < splitText2Lines.length; i++) {
     const chunkLength = countLength(chunk);
     const nextLineLength = countLength(splitText2Lines[i]);
-    const defaultChunkLength = countLength(defaultChunk);
 
     if (props.lengthUnit === 'token' && defaultChunkLength + nextLineLength > chunkSize) {
       if (chunk !== defaultChunk) {
@@ -494,7 +717,7 @@ ${mdSplitString}
   4. 段落：尽可能保证它是一个完整的段落。
   5. 标点分割：重叠
 */
-const commonSplit = (props: SplitProps): SplitResponse => {
+const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): string[] => {
   const {
     text: rawText = '',
     chunkSize,
@@ -526,27 +749,28 @@ const commonSplit = (props: SplitProps): SplitResponse => {
       throw new Error('Custom split separators cannot be empty');
     }
   });
-  const countLength = getTextLengthCounter(props);
+  const countLength = context?.countLength ?? getTextLengthCounter(props);
   const splitTextByLengthLimit = getSplitTextByLengthLimit(props);
+  const isTokenMode = props.lengthUnit === 'token';
+  const tokenHardLimit = maxSize;
+  const tokenTargetLimit = Math.min(chunkSize, maxSize);
   let text = rawText;
 
   const splitMarker = 'SPLIT_HERE_SPLIT_HERE';
-  const codeBlockMarker = 'CODE_BLOCK_LINE_MARKER';
+  const codeBlockMarker = CODE_BLOCK_LINE_MARKER;
   const overlapLen = Math.round(chunkSize * overlapRatio);
   // 代码块需要尽量保留完整性，但不能直接使用模型 maxSize，否则大段正文包在 ```json/markdown``` 中会绕过 chunkSize 形成超大分块。
   const maxCodeBlockChunks = 4;
   const codeBlockMaxLen = Math.min(maxSize, chunkSize * maxCodeBlockChunks);
-  const strIsCodeBlock = (str: string) => /^(```[\s\S]*```|~~~[\s\S]*~~~)$/.test(str.trim());
 
-  // 特殊模块处理
-  // 1. 代码块处理 - 去除空字符
-  // replace code block all \n to codeBlockMarker
-  text = text.replace(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g, function (match) {
-    return match.replace(/\n/g, codeBlockMarker);
-  });
+  if (!context?.skipPreprocess) {
+    // 特殊模块处理
+    // 1. 代码块处理 - 按围栏行规则将代码块内部换行替换为 codeBlockMarker
+    text = maskFencedCodeBlocks(text);
 
-  // replace invalid \n
-  text = text.replace(/(\r?\n|\r){3,}/g, '\n\n\n');
+    // replace invalid \n
+    text = text.replace(/(\r?\n|\r){3,}/g, '\n\n\n');
+  }
 
   // The larger maxLen is, the next sentence is less likely to trigger splitting
   const customRegLen = customReg.length;
@@ -570,7 +794,7 @@ const commonSplit = (props: SplitProps): SplitResponse => {
     return rules;
   })(paragraphChunkDeep);
 
-  const stepReges: { reg: RegExp | string; maxLen: number; splitAround?: boolean }[] = [
+  const stepReges: { reg: RegExp | string; maxLen: number; isCodeBlockStep?: boolean }[] = [
     ...customReg.map((text) => ({
       reg: text.replace(/\\n/g, '\n'),
       maxLen: maxSize
@@ -578,10 +802,10 @@ const commonSplit = (props: SplitProps): SplitResponse => {
     ...markdownHeaderRules,
 
     // 代码块需要独立成段，避免吞掉前面大段正文；短代码块仍尽量保持完整。
-    { reg: /(^|\n)(```[\s\S]*?```|~~~[\s\S]*?~~~)/g, maxLen: codeBlockMaxLen, splitAround: true },
+    { reg: '', maxLen: codeBlockMaxLen, isCodeBlockStep: true },
     // HTML Table tag 尽可能保障完整
     {
-      reg: /(\n\|(?:[^\n|]*\|)+\n\|(?:[:\-\s]*\|)+\n(?:\|(?:[^\n|]*\|)*\n)*)/g,
+      reg: /(\n\|(?:[^\n|]*\|)+\n\|(?:[:\-\s]*\|)+\n(?:\|(?:[^\n|]*\|)*(?:\n|$))*)/g,
       maxLen: chunkSize
     }, // Markdown Table 尽可能保证完整性
     { reg: /(\n{2,})/g, maxLen: chunkSize },
@@ -599,6 +823,55 @@ const commonSplit = (props: SplitProps): SplitResponse => {
     step >= customRegLen && step <= markdownIndex + customRegLen;
   const checkForbidOverlap = (step: number) => step <= forbidOverlapIndex;
 
+  /**
+   * 代码块步骤：复用与预处理、单块判定一致的 strIsCodeBlock 围栏行规则按行拆分，
+   * 避免行内 ``` / ~~~ 字面量截断代码块，同时按真实非空片段数执行 maxChunks 校验。
+   */
+  const splitByCodeBlocks = (input: string, maxLen: number) => {
+    if (!input.includes('```') && !input.includes('~~~')) {
+      return input.trim() ? [{ text: input, title: '', chunkMaxSize: chunkSize }] : [];
+    }
+
+    const lines = input.split('\n');
+    const items: { text: string; title: string; chunkMaxSize: number }[] = [];
+    let bufferLines: string[] = [];
+
+    const flushBuffer = () => {
+      if (bufferLines.length === 0) return;
+      const chunkText = bufferLines.join('\n');
+      bufferLines = [];
+      if (chunkText.trim()) {
+        items.push({ text: chunkText, title: '', chunkMaxSize: chunkSize });
+        assertChunkLimit(items.length, maxChunks);
+      }
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!strIsCodeBlock(line)) {
+        bufferLines.push(line);
+        continue;
+      }
+
+      const prefix = (() => {
+        if (bufferLines.length === 0) return i > 0 ? '\n' : '';
+        const bufText = bufferLines.join('\n');
+        if (!bufText.trim()) {
+          bufferLines = [];
+          return `${bufText}\n`;
+        }
+        flushBuffer();
+        return '\n';
+      })();
+
+      items.push({ text: `${prefix}${line}`, title: '', chunkMaxSize: maxLen });
+      assertChunkLimit(items.length, maxChunks);
+    }
+
+    flushBuffer();
+    return items;
+  };
+
   // if use markdown title split, Separate record title
   const getSplitTexts = ({ text, step }: { text: string; step: number }) => {
     if (step >= stepReges.length) {
@@ -614,7 +887,10 @@ const commonSplit = (props: SplitProps): SplitResponse => {
     const isCustomStep = checkIsCustomStep(step);
     const isMarkdownSplit = checkIsMarkdownSplit(step);
 
-    const { reg, maxLen, splitAround } = stepReges[step];
+    const { reg, maxLen, isCodeBlockStep } = stepReges[step];
+    if (isCodeBlockStep) {
+      return splitByCodeBlocks(text, maxLen);
+    }
 
     const replaceText = (() => {
       if (typeof reg === 'string') {
@@ -638,9 +914,8 @@ const commonSplit = (props: SplitProps): SplitResponse => {
       }
 
       if (maxChunks !== undefined) {
-        const markersPerMatch = splitAround ? 2 : 1;
-        const matchCount = countRegexMatchesUpTo(text, reg, Math.ceil(maxChunks / markersPerMatch));
-        assertChunkLimit(matchCount * markersPerMatch + 1, maxChunks);
+        const matchCount = countRegexMatchesUpTo(text, reg, maxChunks);
+        assertChunkLimit(matchCount + 1, maxChunks);
       }
 
       return text.replace(
@@ -648,7 +923,6 @@ const commonSplit = (props: SplitProps): SplitResponse => {
         (() => {
           if (isCustomStep) return splitMarker;
           if (isMarkdownSplit) return `${splitMarker}$1`;
-          if (splitAround) return `${splitMarker}$&${splitMarker}`;
           return `$1${splitMarker}`;
         })()
       );
@@ -708,6 +982,139 @@ const commonSplit = (props: SplitProps): SplitResponse => {
     return overlayText;
   };
 
+  const splitSingleTitleChunks = (title: string, remainingMaxChunks?: number): string[] => {
+    if (!isTokenMode || countLength(title) <= tokenHardLimit) {
+      return [title];
+    }
+    return splitTextByLengthLimit({
+      text: title,
+      maxLength: tokenTargetLimit,
+      stepLength: tokenTargetLimit,
+      countLength,
+      maxChunks: remainingMaxChunks
+    });
+  };
+
+  /**
+   * token 模式下在最深标题层统一拼回标题链并控制每片不超过 maxSize。
+   * 标题链可重复时先扣减标题预算切正文，再用前缀二分兜底 BPE 拼接边界；
+   * 标题链占满预算、挤掉原本可保留的表头或导致剩余预算容不下单个字符时，
+   * 降级为只保留一次标题并与正文按完整预算切分。
+   */
+  const splitTitledSectionInTokenMode = ({
+    bodyText,
+    fullTitle,
+    remainingMaxChunks
+  }: {
+    bodyText: string;
+    fullTitle: string;
+    remainingMaxChunks?: number;
+  }): string[] => {
+    const trimmedBody = bodyText.trim();
+    if (!trimmedBody) {
+      return splitSingleTitleChunks(fullTitle, remainingMaxChunks);
+    }
+
+    // 表格小节（无论标题与表格间是否有空行）去除前导空行以便进入 markdownTableSplit 保留表头。
+    const normalizedBody = strIsMdTable(trimmedBody) ? bodyText.trimStart() : bodyText;
+    const titleLen = getPrefixTokenOverhead(fullTitle, countLength);
+    const bodyChunkBudget = tokenTargetLimit - titleLen;
+    const bodyMaxBudget = tokenHardLimit - titleLen;
+
+    const titledChunks = (() => {
+      if (bodyChunkBudget <= 0 || bodyMaxBudget <= 0) return undefined;
+
+      let bodyChunks: string[];
+      try {
+        bodyChunks = splitCommonChunks(
+          {
+            ...props,
+            text: normalizedBody,
+            chunkSize: bodyChunkBudget,
+            maxSize: bodyMaxBudget,
+            paragraphChunkDeep: 0,
+            customReg: [],
+            maxChunks: remainingMaxChunks
+          },
+          {
+            countLength,
+            skipPreprocess: true,
+            fullTokenBudgetForTableHeader: tokenTargetLimit
+          }
+        );
+      } catch (err) {
+        if (
+          err instanceof SingleCharExceedsTokenLimitError ||
+          err instanceof TableHeaderBudgetExceededError
+        ) {
+          return undefined;
+        }
+        throw err;
+      }
+
+      if (bodyChunks.length === 0) {
+        return splitSingleTitleChunks(fullTitle, remainingMaxChunks);
+      }
+
+      const result: string[] = [];
+      for (const chunk of bodyChunks) {
+        const restoredChunk = chunk.replaceAll(codeBlockMarker, '\n');
+        // 未超限时保留原 chunk（含未还原的 codeBlockMarker），避免外层 customReg 回传时把代码内 # 注释误判为标题。
+        if (countLength(`${fullTitle}${restoredChunk}`) <= tokenHardLimit) {
+          pushChunks(result, [`${fullTitle}${chunk}`], remainingMaxChunks);
+          continue;
+        }
+
+        const fitted = splitTextWithPrefixLimit({
+          text: restoredChunk,
+          prefix: fullTitle,
+          maxLength: tokenHardLimit,
+          countLength,
+          maxChunks:
+            remainingMaxChunks !== undefined
+              ? Math.max(1, remainingMaxChunks - result.length)
+              : undefined
+        });
+        if (!fitted) return undefined;
+        pushChunks(result, fitted, remainingMaxChunks);
+      }
+
+      return result;
+    })();
+
+    if (titledChunks) return titledChunks;
+
+    const titleChunks = splitSingleTitleChunks(fullTitle, remainingMaxChunks);
+    const bodyRemainingMaxChunks =
+      remainingMaxChunks !== undefined
+        ? Math.max(1, remainingMaxChunks - titleChunks.length)
+        : undefined;
+    const bodyChunks = splitCommonChunks(
+      {
+        ...props,
+        text: normalizedBody,
+        chunkSize: tokenTargetLimit,
+        maxSize: tokenHardLimit,
+        paragraphChunkDeep: 0,
+        customReg: [],
+        maxChunks: bodyRemainingMaxChunks
+      },
+      { countLength, skipPreprocess: true }
+    );
+    if (bodyChunks.length === 0) {
+      return titleChunks;
+    }
+    if (
+      titleChunks.length === 1 &&
+      !strIsCodeBlock(bodyChunks[0]) &&
+      countLength(`${titleChunks[0]}${bodyChunks[0].replaceAll(codeBlockMarker, '\n')}`) <=
+        tokenHardLimit
+    ) {
+      return [`${titleChunks[0]}${bodyChunks[0]}`, ...bodyChunks.slice(1)];
+    }
+    return [...titleChunks, ...bodyChunks];
+  };
+
   const splitTextRecursively = ({
     text = '',
     step,
@@ -751,13 +1158,58 @@ const commonSplit = (props: SplitProps): SplitResponse => {
       const item = splitTexts[i];
 
       const maxLen = item.chunkMaxSize; // 当前块最大长度
-
-      const lastTextLen = countLength(lastText);
       const currentText = item.text;
       const newText = lastText + currentText;
-      const newTextLen = countLength(newText);
 
-      // 代码块独立处理，避免“前面正文 + 代码块”被 maxSize 合成超大分块。
+      // Markdown 标题步骤属于容器级结构划分，必须优先于代码块/表格等叶子分支执行：
+      // 先完成各级标题切分与 parentTitle 累积，再由最深标题层作为唯一出口拼回标题并控制 token 预算。
+      if (isMarkdownStep) {
+        const fullTitle = `${parentTitle}${item.title}`;
+        const isDeepestMarkdownStep = step === markdownIndex + customRegLen;
+        const remainingMaxChunks =
+          maxChunks !== undefined ? Math.max(1, maxChunks - chunks.length) : undefined;
+
+        if (isDeepestMarkdownStep && isTokenMode && fullTitle) {
+          pushChunks(
+            chunks,
+            splitTitledSectionInTokenMode({
+              bodyText: newText,
+              fullTitle,
+              remainingMaxChunks
+            }),
+            maxChunks
+          );
+          continue;
+        }
+
+        const innerChunks = splitTextRecursively({
+          text: newText,
+          step: step + 1,
+          lastText: '',
+          parentTitle: fullTitle
+        });
+
+        if (innerChunks.length === 0) {
+          if (fullTitle) {
+            pushChunks(chunks, splitSingleTitleChunks(fullTitle, remainingMaxChunks), maxChunks);
+          }
+          continue;
+        }
+
+        pushChunks(
+          chunks,
+          isDeepestMarkdownStep && fullTitle
+            ? innerChunks.map((chunk) => `${fullTitle}${chunk}`)
+            : innerChunks,
+          maxChunks
+        );
+        continue;
+      }
+
+      const lastTextLen = countLength(lastText);
+
+      // 代码块独立处理，避免“前面正文 + 代码块”被 maxSize 合成超大分块；
+      // 放在 countLength(newText) 之前，避免先对含 codeBlockMarker 的整段大代码块做无效分词。
       if (strIsCodeBlock(currentText)) {
         if (lastTextLen > 0) {
           pushChunks(chunks, [lastText], maxChunks);
@@ -765,9 +1217,9 @@ const commonSplit = (props: SplitProps): SplitResponse => {
           lastTextIsOverlap = false;
         }
 
-        if (countLength(currentText) > maxLen) {
-          const restoredCodeBlock = currentText.replaceAll(codeBlockMarker, '\n');
-
+        // 基于还原换行后的真实代码块长度判断上限，避免 codeBlockMarker 造成换行数虚高。
+        const restoredCodeBlock = currentText.replaceAll(codeBlockMarker, '\n');
+        if (countLength(restoredCodeBlock) > maxLen) {
           pushChunks(
             chunks,
             splitTextByLengthLimit({
@@ -785,6 +1237,8 @@ const commonSplit = (props: SplitProps): SplitResponse => {
         continue;
       }
 
+      const newTextLen = countLength(newText);
+
       // split the current table if it will exceed after adding
       if (strIsMdTable(currentText) && newTextLen > maxLen) {
         if (lastTextLen > 0) {
@@ -793,43 +1247,21 @@ const commonSplit = (props: SplitProps): SplitResponse => {
           lastTextIsOverlap = false;
         }
 
-        const { chunks: tableChunks } = markdownTableSplit({
-          text: currentText,
-          chunkSize: props.lengthUnit === 'token' ? chunkSize : chunkSize * 1.2,
-          maxSize,
-          lengthUnit: props.lengthUnit,
-          maxChunks
-        });
-
-        pushChunks(chunks, tableChunks, maxChunks);
-        continue;
-      }
-      // Markdown 模式下，会强制向下拆分最小块，并再最后一个标题深度，给小块都补充上所有标题（包含父级标题）
-      if (isMarkdownStep) {
-        // split new Text, split chunks must will greater 1 (small lastText)
-        const innerChunks = splitTextRecursively({
-          text: newText,
-          step: step + 1,
-          lastText: '',
-          parentTitle: parentTitle + item.title
-        });
-
-        // 只有标题，没有内容。
-        if (innerChunks.length === 0) {
-          pushChunks(chunks, [`${parentTitle}${item.title}`], maxChunks);
-          continue;
-        }
-
-        // 在合并最深级标题时，需要补充标题
-        pushChunks(
-          chunks,
-          innerChunks.map(
-            (chunk) =>
-              step === markdownIndex + customRegLen ? `${parentTitle}${item.title}${chunk}` : chunk // 合并进 Markdown 分块时，需要补标题
-          ),
-          maxChunks
+        const { chunks: tableChunks } = markdownTableSplit(
+          {
+            text: currentText,
+            chunkSize: isTokenMode ? chunkSize : chunkSize * 1.2,
+            maxSize,
+            lengthUnit: props.lengthUnit,
+            maxChunks
+          },
+          {
+            countLength,
+            fullTokenBudgetForTableHeader: context?.fullTokenBudgetForTableHeader
+          }
         );
 
+        pushChunks(chunks, tableChunks, maxChunks);
         continue;
       }
 
@@ -839,7 +1271,7 @@ const commonSplit = (props: SplitProps): SplitResponse => {
         const maxChunkLen = maxLen * 1.2; // 当前块最大长度
 
         // 新文本没有非常大，直接认为它是一个新的块
-        if (newTextLen < maxChunkLen && (props.lengthUnit !== 'token' || newTextLen <= maxSize)) {
+        if (newTextLen < maxChunkLen && (!isTokenMode || newTextLen <= maxSize)) {
           pushChunks(chunks, [newText], maxChunks);
           lastText = getOneTextOverlapText({ text: newText, step }); // next chunk will start with overlayText
           lastTextIsOverlap = true;
@@ -925,13 +1357,19 @@ const commonSplit = (props: SplitProps): SplitResponse => {
     return chunks;
   };
 
+  return splitTextRecursively({
+    text,
+    step: 0,
+    lastText: '',
+    parentTitle: ''
+  });
+};
+
+const commonSplit = (props: SplitProps): SplitResponse => {
   try {
-    const chunks = splitTextRecursively({
-      text,
-      step: 0,
-      lastText: '',
-      parentTitle: ''
-    }).map((chunk) => chunk?.replaceAll(codeBlockMarker, '\n')?.trim() || ''); // restore code block
+    const chunks = splitCommonChunks(props).map(
+      (chunk) => chunk?.replaceAll(CODE_BLOCK_LINE_MARKER, '\n')?.trim() || ''
+    ); // restore code block
 
     const chars = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
 

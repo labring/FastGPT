@@ -1,7 +1,10 @@
 import { vi, describe, expect, it } from 'vitest';
 import { ZodError } from 'zod';
 import { AuthConfigSchema } from '@fastgpt/global/common/system/config/schemas/auth';
-import { clampLlmTraceRetentionHours } from '@fastgpt/global/common/system/config/schemas/performance';
+import {
+  clampLlmTraceRetentionHours,
+  PerformanceConfigSchema
+} from '@fastgpt/global/common/system/config/schemas/performance';
 import {
   getSomarkRegionPreset,
   resolveSomarkBaseUrl,
@@ -27,6 +30,13 @@ describe('Domain default config and overrides validation', () => {
     const defaults = getDomainDefaultConfig('subservice').agentSandbox.opensandbox;
     expect(defaults.cpuOvercommitFactor).toBe(1);
     expect(defaults.memoryOvercommitFactor).toBe(1);
+    expect(defaults.enableDynamicPvcResize).toBe(false);
+    expect(
+      resolveDomainEffectiveConfig({
+        domain: 'subservice',
+        overrides: { agentSandbox: { opensandbox: { enableDynamicPvcResize: true } } }
+      }).agentSandbox.opensandbox.enableDynamicPvcResize
+    ).toBe(true);
     for (const key of ['cpuOvercommitFactor', 'memoryOvercommitFactor'] as const) {
       for (const value of [1, 1.5, 10]) {
         expect(
@@ -204,12 +214,33 @@ describe('Domain default config and overrides validation', () => {
 
   it('ignores the retired retrieval log limit while preserving dataset concurrency', () => {
     const overrides = { dataset: { retrievalResultsLimit: 20, vectorMaxProcess: 3 } };
+    expect(PerformanceConfigSchema.parse(overrides).dataset).toEqual({
+      ...getDomainDefaultConfig('performance').dataset,
+      vectorMaxProcess: 3
+    });
     expect(
       parseDomainOverrides({ domain: 'performance', overrides, options: { strict: false } })
     ).toEqual({
       dataset: { vectorMaxProcess: 3 }
     });
     expect(() => parseDomainOverrides({ domain: 'performance', overrides })).toThrow();
+  });
+
+  it('resolves document and per-document chunk concurrency independently', () => {
+    expect(getDomainDefaultConfig('performance').dataset).toMatchObject({
+      documentMaxProcess: 10,
+      documentChunkMaxProcess: 2
+    });
+    const overrides = { dataset: { documentMaxProcess: 4, documentChunkMaxProcess: 3 } };
+    expect(
+      resolveDomainEffectiveConfig({ domain: 'performance', overrides }).dataset
+    ).toMatchObject(overrides.dataset);
+    expect(() =>
+      parseDomainOverrides({
+        domain: 'performance',
+        overrides: { dataset: { documentChunkMaxProcess: 0 } }
+      })
+    ).toThrow();
   });
 
   it('ignores retired stream resume settings and rejects configuring them again', () => {
@@ -830,6 +861,48 @@ describe('systemInstanceConfigRegistry', () => {
         })
       ).toThrow();
     }
+    for (const invalidImage of [
+      ':v2',
+      '@sha256:abcdef',
+      'repo/img:',
+      'repo/img@sha256:',
+      'repo img:v1'
+    ]) {
+      expect(() =>
+        resolveDomainEffectiveConfig({
+          domain: 'subservice',
+          overrides: {
+            agentSandbox: {
+              ...baseEnabled,
+              opensandbox: { ...baseEnabled.opensandbox, image: invalidImage }
+            }
+          }
+        })
+      ).toThrow();
+    }
+    expect(() =>
+      resolveDomainEffectiveConfig({
+        domain: 'subservice',
+        overrides: {
+          agentSandbox: {
+            ...baseEnabled,
+            opensandbox: { ...baseEnabled.opensandbox, image: '  fastgpt/agent-sandbox:v0.5.0  ' }
+          }
+        }
+      })
+    ).not.toThrow();
+    expect(() =>
+      resolveDomainEffectiveConfig({
+        domain: 'subservice',
+        overrides: {
+          agentSandbox: {
+            ...baseEnabled,
+            enabled: false,
+            opensandbox: { ...baseEnabled.opensandbox, image: ':v2' }
+          }
+        }
+      })
+    ).not.toThrow();
   });
 });
 
@@ -867,22 +940,30 @@ describe('agentSandbox.opensandbox.volumeNamePrefix validation', () => {
   });
 });
 
-describe('agentSandbox.common.storageSizeGi validation', () => {
-  const withStorageSize = (storageSizeGi: number) => ({
-    agentSandbox: { common: { storageSizeGi } }
-  });
-
-  it('rejects less than 1 Gi and keeps valid fractional sizes', () => {
-    expect(() =>
-      resolveDomainEffectiveConfig({ domain: 'subservice', overrides: withStorageSize(0.1) })
-    ).toThrow();
-    for (const size of [1, 1.5]) {
-      expect(
-        resolveDomainEffectiveConfig({ domain: 'subservice', overrides: withStorageSize(size) })
-          .agentSandbox.common.storageSizeGi
-      ).toBe(size);
+describe('agentSandbox.common storage size validation', () => {
+  it.each(['storageSizeGi', 'devStorageSizeGi'] as const)(
+    'requires positive integer Gi values for %s',
+    (field) => {
+      const defaults = getDomainDefaultConfig('subservice').agentSandbox.common;
+      expect(defaults[field]).toBe(1);
+      for (const invalid of [0, 0.1, 1.5, -2]) {
+        expect(() =>
+          resolveDomainEffectiveConfig({
+            domain: 'subservice',
+            overrides: { agentSandbox: { common: { [field]: invalid } } }
+          })
+        ).toThrow();
+      }
+      for (const size of [1, 2, 10]) {
+        expect(
+          resolveDomainEffectiveConfig({
+            domain: 'subservice',
+            overrides: { agentSandbox: { common: { [field]: size } } }
+          }).agentSandbox.common[field]
+        ).toBe(size);
+      }
     }
-  });
+  );
 });
 
 describe('agentSandbox.common outbound proxy validation', () => {

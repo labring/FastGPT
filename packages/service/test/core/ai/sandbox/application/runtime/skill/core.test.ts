@@ -15,6 +15,7 @@ const ideAgentMocks = vi.hoisted(() => ({
         ) => Promise<Array<{ error?: Error | null }>>;
       };
       targetDirectory: string;
+      signal?: AbortSignal;
       openBody: () => Promise<Readable>;
     }) => {
       const { readTarZstEntries } = await import('@test/utils/tarZst');
@@ -41,6 +42,7 @@ import {
   getAgentSkillInfos,
   injectAgentSkillFilesToSandbox
 } from '@fastgpt/service/core/ai/sandbox/application/runtime/skill/core';
+import * as pvcResizeService from '@fastgpt/service/core/ai/sandbox/application/pvcResize/service';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { MongoAgentSkillsVersion } from '@fastgpt/service/core/ai/skill/version/schema';
 import { uploadSkillPackage } from '@fastgpt/service/core/ai/skill/package/storage';
@@ -877,7 +879,7 @@ description: Read webpages
         sandbox: emptySandbox as any
       })
     ).resolves.toEqual([]);
-    expect(emptySandbox.execute).toHaveBeenCalledWith('true');
+    expect(emptySandbox.execute).toHaveBeenCalledWith('true', { idempotent: true });
 
     const dashSandbox = {
       execute: vi.fn(async () => ({ stdout: '', stderr: '', exitCode: 0 })),
@@ -957,5 +959,72 @@ describe('getAgentSkillInfos recursive scan', () => {
         skillMdPath: `${root}/skills/writer/helpers/review/SKILL.md`
       }
     ]);
+  });
+  it('cleans temp dirs and retries sequentially on ENOSPC via runWithSandboxPvcMaxCapacityRetry', async () => {
+    const user = await getUser(`runtime-skill-enospc-${getNanoid(6)}`);
+    const { teamId, tmbId } = user;
+    const versionId = new Types.ObjectId();
+    const skill = await MongoAgentSkills.create({
+      name: 'LargeSkill',
+      description: '',
+      teamId,
+      tmbId,
+      source: AgentSkillSourceEnum.personal,
+      currentVersionId: versionId
+    });
+    await MongoAgentSkillsVersion.create({
+      _id: versionId,
+      skillId: skill._id,
+      tmbId,
+      storageKey: 'skills/large.tar.zst'
+    });
+
+    const events: string[] = [];
+    const defaultExtractImpl = ideAgentMocks.extractToSandboxDirectory.getMockImplementation();
+    const retrySpy = vi
+      .spyOn(pvcResizeService, 'runWithSandboxPvcMaxCapacityRetry')
+      .mockImplementationOnce(async ({ beforeRetry, run }) => {
+        try {
+          return await run();
+        } catch (error) {
+          expect((error as Error).message).toContain('No space left on device');
+          events.push('resize');
+          await beforeRetry?.();
+          return await run();
+        }
+      });
+
+    let attempts = 0;
+    ideAgentMocks.extractToSandboxDirectory.mockImplementation(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        events.push('extract-1-enospc');
+        throw new Error('No space left on device (os error 28)');
+      }
+      events.push('extract-2-ok');
+    });
+
+    const sandbox = {
+      ...createSkillFilesystemMocks(),
+      deleteDirectories: vi.fn(async () => {
+        events.push('cleanup');
+      })
+    };
+
+    try {
+      await injectAgentSkillFilesToSandbox({
+        sandbox: sandbox as any,
+        workDirectory: '/workspace',
+        skills: [skill.toObject()]
+      });
+      expect(retrySpy).toHaveBeenCalledTimes(1);
+      expect(events).toEqual(['extract-1-enospc', 'resize', 'cleanup', 'extract-2-ok']);
+      expect(sandbox.moveFiles).toHaveBeenCalledTimes(1);
+    } finally {
+      retrySpy.mockRestore();
+      if (defaultExtractImpl) {
+        ideAgentMocks.extractToSandboxDirectory.mockImplementation(defaultExtractImpl);
+      }
+    }
   });
 });

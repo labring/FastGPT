@@ -133,7 +133,7 @@ export const buildSystemFrontendConfig = (
       Boolean(instanceConfig.subservice.codeSandbox.token.trim()),
     limit: {
       skillSandboxMaxBytes: storageSizeGiToBytes(
-        instanceConfig?.subservice?.agentSandbox?.common?.storageSizeGi ?? 0
+        instanceConfig?.subservice?.agentSandbox?.common?.devStorageSizeGi ?? 0
       ),
 
       uploadFileMaxSize: instanceConfig?.resource?.uploadFileMaxSize,

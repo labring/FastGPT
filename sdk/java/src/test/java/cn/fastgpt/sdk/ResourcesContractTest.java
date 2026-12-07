@@ -1,0 +1,115 @@
+package cn.fastgpt.sdk;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import cn.fastgpt.sdk.generated.models.ChatMessage;
+import cn.fastgpt.sdk.generated.models.ChatRecordsListByAnchorRes;
+import cn.fastgpt.sdk.generated.models.DatasetTagInput;
+import cn.fastgpt.sdk.generated.models.DatasetsCollectionsDeleteParams;
+import cn.fastgpt.sdk.generated.models.DatasetsCollectionsUpdateParams;
+import cn.fastgpt.sdk.generated.resources.OperationSpecs;
+import cn.fastgpt.sdk.transport.JsonCodec;
+import cn.fastgpt.sdk.transport.OperationSpec;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class ResourcesContractTest {
+
+  @Test
+  void operationSpecsCoverAllEndpointsAndPreserveNonRetryable() throws Exception {
+    List<OperationSpec> specs = new ArrayList<>();
+    for (Field field : OperationSpecs.class.getDeclaredFields()) {
+      if (Modifier.isStatic(field.getModifiers()) && field.getType() == OperationSpec.class) {
+        specs.add((OperationSpec) field.get(null));
+      }
+    }
+    assertEquals(47, specs.size());
+    assertFalse(OperationSpecs.DATASETS_COLLECTIONS_BATCH_DOWNLOAD.retryable());
+    assertEquals(
+        OperationSpec.ResponseMode.BINARY,
+        OperationSpecs.DATASETS_COLLECTIONS_BATCH_DOWNLOAD.responseMode());
+    assertEquals(
+        OperationSpec.RequestContentType.MULTIPART,
+        OperationSpecs.DATASETS_COLLECTIONS_CREATE_BY_LOCAL_FILE.contentType());
+  }
+
+  @Test
+  void sealedRequestUnionsSerializeCleanlyAndClientWiresAllServices() throws Exception {
+    String delById =
+        JsonCodec.writeValueAsString(DatasetsCollectionsDeleteParams.byId("col_123"));
+    assertEquals("{\"id\":\"col_123\"}", delById);
+
+    String delByApi =
+        JsonCodec.writeValueAsString(
+            DatasetsCollectionsDeleteParams.byApiFiles("ds_1", List.of("f1", "f2")));
+    assertTrue(delByApi.contains("\"datasetId\":\"ds_1\""));
+    assertTrue(delByApi.contains("\"apiFileIds\":[\"f1\",\"f2\"]"));
+
+    String updateExternal =
+        JsonCodec.writeValueAsString(
+            DatasetsCollectionsUpdateParams.byExternalFileBuilder()
+                .datasetId("ds_1")
+                .externalFileId("ext_1")
+                .name("Renamed")
+                .tags(List.of(DatasetTagInput.ofName("kb"), DatasetTagInput.ofKeyValue("env", "prod")))
+                .build());
+    assertTrue(updateExternal.contains("\"externalFileId\":\"ext_1\""));
+    assertTrue(updateExternal.contains("\"kb\""));
+
+    String userMsg = JsonCodec.writeValueAsString(ChatMessage.user("Hello"));
+    assertTrue(userMsg.contains("\"role\":\"user\""));
+    assertTrue(userMsg.contains("\"content\":\"Hello\""));
+
+    try (FastGPTClient client = FastGPTClient.builder().apiKey("fastgpt-contract-key-12345").build()) {
+      assertNotNull(client.apps());
+      assertNotNull(client.apps().logs());
+      assertNotNull(client.chat());
+      assertNotNull(client.chat().histories());
+      assertNotNull(client.chat().records());
+      assertNotNull(client.chat().feedbacks());
+      assertNotNull(client.chat().interactive());
+      assertNotNull(client.datasets());
+      assertNotNull(client.datasets().collections());
+      assertNotNull(client.datasets().data());
+      assertNotNull(client.models());
+
+      try (FastGPTClient copy = client.withOptions(b -> b.defaultAppId("app_2"))) {
+        assertEquals("app_2", copy.options().defaultAppId());
+        assertNull(client.options().defaultAppId());
+      }
+      try (FastGPTAsyncClient async = client.async()) {
+        assertNotNull(async.apps().logs());
+        assertNotNull(async.chat().interactive());
+        assertNotNull(async.datasets().collections());
+        assertNotNull(async.models());
+      }
+    }
+  }
+
+  @Test
+  void outputUnionsGateAsBranchWithSharedLiteralAndActionPredicates() throws Exception {
+    var textPart =
+        JsonCodec.treeToValue(
+            JsonCodec.readTree("{\"type\":\"text\",\"text\":\"hello\"}"),
+            ChatRecordsListByAnchorRes
+                .ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItem.class);
+    assertTrue(textPart.isText());
+    assertTrue(textPart.asText().isPresent());
+    assertFalse(textPart.isImageUrl());
+    assertTrue(textPart.asImageUrl().isEmpty());
+
+    var cancelSelect =
+        JsonCodec.treeToValue(
+            JsonCodec.readTree("{\"type\":\"workflowBuilderPreview\",\"action\":\"cancel\"}"),
+            ChatRecordsListByAnchorRes.ChatRecordsListByAnchorResListItemHumanValueItemSelect.class);
+    assertFalse(cancelSelect.isWorkflowBuilderPreviewConfirm());
+    assertTrue(cancelSelect.asWorkflowBuilderPreviewConfirm().isEmpty());
+    assertTrue(cancelSelect.isWorkflowBuilderPreviewCancel());
+    assertTrue(cancelSelect.asWorkflowBuilderPreviewCancel().isPresent());
+    assertFalse(cancelSelect.isWorkflowBuilderPreviewRevise());
+    assertTrue(cancelSelect.asWorkflowBuilderPreviewRevise().isEmpty());
+  }
+}

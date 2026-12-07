@@ -1,0 +1,442 @@
+---
+title: TypeScript SDK
+description: 使用 FastGPT 官方 TypeScript / JavaScript SDK（@fastgpt/sdk）调用 System OpenAPI，支持零运行时依赖、SSE 流式对话、交互续跑与自动分页。
+---
+
+import { ApiReferenceNotice } from '@/components/docs/ApiReferenceNotice';
+import { Alert } from '@/components/docs/Alert';
+
+<ApiReferenceNotice />
+
+**版本适配：Node.js 20.0.0 及以上（同步支持 Bun、Deno 与 Edge Runtime），对应 FastGPT System OpenAPI。**
+
+`@fastgpt/sdk` 是 FastGPT 官方维护的 TypeScript / JavaScript SDK，**零运行时第三方依赖**，完全基于标准 Web `fetch`、`FormData`、`Blob` 与 `ReadableStream` 构建，同时提供 ESM 与 CJS 双产物及完整的 `.d.mts` / `.d.cts` 类型声明。全套接口由 System OpenAPI IR 确定性生成，覆盖**对话补全、SSE 流式响应、工作流交互续跑、知识库与集合管理、应用日志及模型目录**共 47 个接口。
+
+<Alert context="info">
+
+如果只需要以 OpenAI 兼容协议接入基础对话接口，可直接使用 OpenAI JS/TS SDK，参见 [API 快速入门](/zh-CN/openapi/intro)；在 TypeScript / JavaScript 后端或 Edge 服务中集成工作流交互节点、聊天记录管理、知识库文档上传、批量归档下载、应用日志游标检索或统一错误体系时，推荐使用本官方 SDK。
+
+</Alert>
+
+## 安装与环境要求
+
+- 运行环境：**Node.js >= 20.0.0**、Bun、Deno 或 Edge Runtime（内置标准 Web `fetch`、`FormData`、`Blob`、`ReadableStream`）
+- 第三方运行时依赖：无（Zero runtime dependencies）
+- 包名与版本：`@fastgpt/sdk`（当前对齐 System OpenAPI 的版本为 `0.1.0-beta.2`）
+
+```bash
+# 在已安装依赖的 FastGPT 仓库根目录构建并打包 0.1.0-beta.2
+pnpm --filter @fastgpt/sdk build
+npm pack ./sdk/client --pack-destination /tmp
+
+# 在你的业务项目中安装生成的本地 tarball
+npm install /tmp/fastgpt-sdk-0.1.0-beta.2.tgz
+# 或使用 pnpm
+pnpm add /tmp/fastgpt-sdk-0.1.0-beta.2.tgz
+```
+
+<Alert context="info">
+
+本文档说明的是对齐全量 System OpenAPI 的 **`0.1.0-beta.2`** 接口面（包含 47 个标准接口及 `./errors`、`./sse`、`./options`、`./interactive`、`./pagination`、`./types` 子路径导出）。当前 npm 上默认标签暂为早期预览版 `0.1.0-beta.1`（仅导出 `.`、`./errors`、`./server`，不包含 `./options`、`./types` 等子路径）；因此当前请先按上方命令从源码打包并在业务项目安装 `.tgz` 包，待 `0.1.0-beta.2` 正式推送至 npm 后即可直接执行 `npm install @fastgpt/sdk@0.1.0-beta.2`（或 `pnpm add @fastgpt/sdk@0.1.0-beta.2`）。
+
+</Alert>
+
+### 子路径导出规范
+
+`@fastgpt/sdk` 主入口仅导出核心客户端类 `FastGPT`，其余异常类、流解析器、配置类型、交互助手与分页工具按子路径拆分导出：
+
+| 导入路径                  | 导出内容                                                                                                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `@fastgpt/sdk`            | `FastGPT`                                                                                                                                                          |
+| `@fastgpt/sdk/errors`     | `FastGptError` 及 8 个具体子类、`redactSecrets`、`createMappedApiError`、`FastGptErrorDetails`                                                                     |
+| `@fastgpt/sdk/sse`        | `ChatStream`、`parseChatSseFrame`、`iterateRawSseFrames`、`ChatSseEvent`、`ChatStreamFinalResult`、`ChatStreamTerminalState`、`RawSseFrame`                        |
+| `@fastgpt/sdk/options`    | `FastGptClientOptions`、`RequestOptions`、`CredentialProvider`、`FastGptIdentity`、`AuthProxyIdentity`、`FastGptHooks`、`FastGptLogger`、`Uploadable`、`WithRawResponseResult` 等 |
+| `@fastgpt/sdk/interactive`| `ChatInteractiveHelper`、`extractInteractive`、`isInteractivePending`、`unwrapInteractive`、`buildUserSelectMessage`、`buildUserFormMessage`、`InteractivePayload` 等 |
+| `@fastgpt/sdk/pagination` | `createOffsetPaginator`、`createPageNumPaginator`、`createCursorPaginator`、`AsyncPageIterable`、`AutoPagingOptions`、`CursorAutoPagingOptions`                    |
+| `@fastgpt/sdk/types`      | 全量由 System OpenAPI 生成的 `*Req` / `*Res` 契约类型                                                                                                             |
+
+### 环境变量支持
+
+| 环境变量           | 说明                                                  | 默认值 / 行为                                                             |
+| ------------------ | ----------------------------------------------------- | ------------------------------------------------------------------------- |
+| `FASTGPT_BASE_URL` | FastGPT 服务地址（可带或不带 `/api`，SDK 自动归一化） | 未传入 `baseUrl` 时自动读取，回退为 `https://cloud.fastgpt.cn`            |
+| `FASTGPT_API_KEY`  | 个人 API Key 或应用 API Key                           | 未传入 `apiKey` 且未通过 `RequestOptions` 指定时自动读取                  |
+| `FASTGPT_APP_ID`   | 默认应用 ID                                           | SDK 不自动读取，调用方可通过 `process.env.FASTGPT_APP_ID` 传给 `defaultAppId` |
+
+## 快速开始与鉴权
+
+### 基础对话示例
+
+不传 `baseUrl` 与 `apiKey` 时，客户端自动从环境变量 `FASTGPT_BASE_URL` 与 `FASTGPT_API_KEY` 读取配置（自部署实例请设置 `FASTGPT_BASE_URL`）：
+
+```ts
+import { FastGPT } from '@fastgpt/sdk';
+
+const client = new FastGPT({
+  defaultAppId: process.env.FASTGPT_APP_ID // 使用应用 API Key 时可省略
+});
+
+const completion = await client.chat.completionsV2({
+  chatId: 'chat_quickstart_001',
+  messages: [{ role: 'user', content: '请总结今天的发布说明。' }]
+});
+
+console.log(completion.choices[0]?.message.content);
+```
+
+<Alert context="info">
+
+出于前端凭据安全保护，在浏览器环境（检测到 `window.document`）中直接执行 `new FastGPT(...)` 会被默认拦截并抛出 `FastGptError`。仅当你明确了解并将风险可控范围限定在可信内部工具时，才应显式传入 `{ dangerouslyAllowBrowser: true }`。
+
+</Alert>
+
+### 个人密钥与应用 Key
+
+- **应用 API Key（v4.18.0+）**：在服务端固定绑定单个应用，调用对话、对话管理与应用日志（`apps.logs`）接口时可省略 `defaultAppId`；`datasets` 与 `models.catalog` 仅接受个人密钥。
+- **个人 API Key**：可访问创建成员有权限的全部 System OpenAPI 资源（含 `datasets`、`apps.logs` 与 `models.catalog`）；调用特定应用的对话与日志接口时，可通过 `defaultAppId` 设置默认应用，或在单次请求参数的 `appId` 字段（或 `client.withOptions({ defaultAppId })`）切换目标应用；`models.list()` 返回公开系统模型列表，无需提供 API Key。
+- **动态密钥轮转**：`apiKey` 支持传入同步或异步回调 `() => string | Promise<string>`，每次发请求时实时解析最新凭据。
+
+```ts
+import { FastGPT } from '@fastgpt/sdk';
+
+const rotatingClient = new FastGPT({
+  apiKey: async () => await tokenStore.getLatestApiKey()
+});
+```
+
+### 客户端主要配置参数（`FastGptClientOptions`）
+
+| 配置项                    | 类型                                  | 默认值                                            | 说明                                                                                              |
+| ------------------------- | ------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `baseUrl`                 | `string`                              | `FASTGPT_BASE_URL` 或 `https://cloud.fastgpt.cn`  | FastGPT 服务基址，自动兼容是否携带 `/api` 后缀                                                    |
+| `apiKey`                  | `string \| () => string \| Promise<string>` | `FASTGPT_API_KEY`                           | 静态 API Key 或异步密钥提供函数                                                                   |
+| `defaultAppId`            | `string`                              | `undefined`                                       | 个人密钥调用应用级接口时自动补齐请求中的 `appId`                                                  |
+| `identity`                | `FastGptIdentity`                     | `undefined`                                       | 默认调用者身份（`{ customUid }` 或 `{ authProxy }`，二选一互斥）                                  |
+| `timeoutMs`               | `number`                              | `60_000`                                          | 单次请求超时毫秒数；普通与二进制请求覆盖至响应体读取完成，SSE 仅限制握手阶段，设为 `0` 可关闭超时 |
+| `maxRetries`              | `number`                              | 幂等 `GET` 为 `2`，其余为 `0`                     | 仅对 `GET`（不含 `batchDownload`）在 `408` / `429` / `502` / `503` / `504` 或网络错误时指数退避重试       |
+| `defaultHeaders`          | `Record<string, string>`              | `undefined`                                       | 附加到所有请求的默认 HTTP 头                                                                      |
+| `fetch`                   | `typeof globalThis.fetch`             | `globalThis.fetch`                                | 自定义底层 `fetch` 实现，便于接入代理或单元测试桩                                                 |
+| `dangerouslyAllowBrowser` | `boolean`                             | `false`                                           | 显式放行浏览器环境实例化                                                                          |
+| `hooks`                   | `FastGptHooks`                        | `undefined`                                       | 请求前、响应后与异常观测回调，所有敏感头与密钥自动脱敏                                            |
+| `logger`                  | `FastGptLogger \| FastGptLogLevel`    | `undefined`（静默）                               | 内置日志级别（`debug` / `info` / `warn` / `error` / `silent`）或自定义日志器                      |
+
+## 身份隔离、派生客户端与单次请求覆盖
+
+### 派生隔离客户端（`withIdentity` / `withOptions`）
+
+在多租户后端中，建议全局维护一个基础 `FastGPT` 单例，按需用 `client.withIdentity(...)` 或 `client.withOptions(...)` 轻量派生新实例（复用配置且不修改原实例）。`customUid`（终端用户隔离）与 `authProxy`（仅开启代理权限的个人密钥可用）互斥，同时传入会立即抛出 `FastGptBadRequestError`。
+
+<Alert context="info">
+
+SDK 仅会在 OpenAPI 契约声明了身份载体的接口（`chat.*` 及其子资源下的对话与对话管理接口，不含 `chat.histories.batchDelete`）上按契约位置（`query` 或 `body`）注入 `customUid` / `authProxy`；调用 `datasets.*` 或 `apps.logs.*` 时不会携带身份字段。
+
+</Alert>
+
+```ts
+// 外部终端用户隔离
+const userClient = client.withIdentity({ customUid: 'customer_42' });
+const histories = await userClient.chat.histories.list({ pageSize: 20 });
+
+// 团队成员身份代理（仅限开启代理权限的个人 API Key）
+const proxyClient = client.withIdentity({ authProxy: { username: 'alice' } });
+
+// 派生覆盖配置的新实例（如临时切换应用或超时）
+const appBClient = client.withOptions({
+  defaultAppId: '68ad85a7463006c963799a09',
+  timeoutMs: 30_000
+});
+```
+
+### 单次请求覆盖（`RequestOptions`）
+
+带业务入参的接口方法均接收第二个可选参数 `options?: RequestOptions`；无业务入参的接口（当前为 `client.models.list(options?)`）则直接把 `RequestOptions` 作为第一个参数传入（切勿误传在第二位，否则 TypeScript 会报错且 JavaScript 运行时会静默忽略）。同一 `chatId` 会由服务端校验历史归属，不同 `customUid` 或默认身份需使用独立会话 ID：
+
+```ts
+// 在不依赖身份上下文的接口（如 datasets.detail）上按请求覆盖个人 Key 与超时
+const detail = await client.datasets.detail(
+  { id: '68ad85a7463006c963799a05' },
+  {
+    apiKey: process.env.FASTGPT_PERSONAL_KEY,
+    timeoutMs: 10_000,
+    maxRetries: 0,
+    signal: AbortSignal.timeout(10_000),
+    headers: { 'x-trace-id': 'req_001' }
+  }
+);
+console.log(detail.name);
+
+// 无业务入参的接口（如 models.list）直接将 RequestOptions 作为第一参传入
+const publicModels = await client.models.list({
+  signal: AbortSignal.timeout(5_000),
+  headers: { 'x-trace-id': 'req_002' }
+});
+console.log(publicModels.models.length);
+
+// 在支持身份的对话接口中单次覆盖 customUid（使用独立会话 ID）；个人 Key 也可在首参中切换 appId
+const reply = await client.chat.completionsV2(
+  {
+    appId: '68ad85a7463006c963799a01', // 仅个人 API Key 可切换应用；应用 Key 请省略
+    chatId: 'chat_override_001',
+    messages: [{ role: 'user', content: 'Hello' }]
+  },
+  {
+    customUid: 'tenant-01:user-42'
+  }
+);
+```
+
+- `signal` 覆盖普通请求的完整响应体读取阶段，以及 SSE 流式请求的**完整消费生命周期**；若流传输中途触发外部 `AbortSignal`，流读取会立即终止并释放连接。
+
+## 字段序列化与资源目录
+
+### 缺省（`undefined`）与显式 `null` 行为
+
+TypeScript SDK 直接基于原生对象序列化区分“未传字段（`undefined`）”与“显式 `null`”：
+
+- **JSON 请求体与 Multipart `data` JSON**：键值为 `undefined` 时从序列化结果中移除；显式传入 `null`（例如 `{ parentId: null }`）或零值（`false`、`0`、`""`）时会原样保留。
+- **Query 参数与扁平 Multipart 表单**：`undefined` 与 `null` 均会被跳过而不写入请求；嵌套对象在 Query 中按 JSON 字符串序列化，数组按重复同名 Query 键追加。
+
+### 资源目录
+
+| 服务入口          | 覆盖能力                                                                                                               |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `client.chat`     | `completionsV2`、`completionsV2Stream`、`init`、`stop`、交互续跑 `interactive`，以及 `histories`、`records`、`feedbacks` |
+| `client.datasets` | 知识库管理、`search` 检索、`collections`（本地文件、链接、文本、批量归档下载等）与 `data` 分块管理                     |
+| `client.apps`     | `apps.logs` 应用对话日志游标搜索（`search` / `searchAutoPaging`）、图表、汇总统计与用户分页列表                        |
+| `client.models`   | 公开系统模型 `list`（无需密钥）、模型目录 `catalog`（需个人密钥）与 `summary` 摘要                                     |
+
+## 对话补全与 SSE 流式响应
+
+`/v2/chat/completions` 在 SDK 中拆分为非流式 `completionsV2` 与流式 `completionsV2Stream`。流式调用返回 `ChatStream`（实现 `AsyncIterable<ChatSseEvent>`），支持按判别联合字段 `event.type` 消费增量事件：
+
+```ts
+const stream = await userClient.chat.completionsV2Stream({
+  chatId: 'chat_stream_001',
+  messages: [{ role: 'user', content: '请总结今天的工作流运行状态。' }],
+  detail: true
+});
+
+for await (const event of stream) {
+  switch (event.type) {
+    case 'answer':
+      process.stdout.write(event.textDelta);
+      break;
+    case 'flowNodeStatus':
+      console.log(`\n[节点] ${event.name} (${event.status})`);
+      break;
+    case 'interactive':
+      console.log('\n[等待人工交互]', event.interactive);
+      break;
+  }
+}
+
+// 可在 `for await` 完成后读取完整聚合快照，也可直接不遍历流直接 await stream.finalResult()
+const summary = await stream.finalResult();
+console.log('\n标题:', summary.chatTitle, '引用数:', summary.quotes.length);
+// 若仅需最终回答文本，可直接调用：await stream.finalText()
+```
+
+### 流消费生命周期与异常保证
+
+- **单次消费约束**：每个 `ChatStream` 实例只能通过 `for await`（或直接 `finalResult()` / `finalText()`）消费一次，重复迭代会抛出 `FastGptError`。
+- **完整聚合字段**：`ChatStreamFinalResult` 包含 `text`、`reasoningText`、`chatTitle`、`durationSeconds`、`interactive`、`variables`、`nodeResponses` 与 `quotes`。
+- **终态机（`stream.state`）**：支持 `pending`、`completed`、`closed`、`aborted`、`failed` 五种状态。仅当收到协议结束帧 `[DONE]` / `event: done` 时才结算为 `completed`；未收到结束帧即意外断开会抛出 `FastGptNetworkError`；循环内提前 `break` 会立即取消底层 `ReadableStream` 并结算为 `closed`，随后仍可调用 `finalResult()` 获取已接收到的部分快照；调用 `stream.abort(reason?)` 或触发外部 `AbortSignal` 会立即终止流并结算为 `aborted`。
+
+## 工作流交互节点续跑
+
+当工作流运行至交互节点（如 `userSelect` 选项确认或 `userInput` 表单填写）并暂停时，可通过 `client.chat.interactive` 统一检测并恢复执行（同时兼容非流式 `completionsV2` 结果与流式 `stream.finalResult()`）：
+
+```ts
+const interactiveChatId = 'chat_interactive_001';
+
+const reply = await userClient.chat.completionsV2({
+  chatId: interactiveChatId,
+  messages: [{ role: 'user', content: '申请临时发布权限' }],
+  detail: true
+});
+
+const rawInteractive = userClient.chat.interactive.extract(reply);
+if (rawInteractive !== null) {
+  // 自动展开多层子流程 / 循环包装，定位最内层待响应交互节点
+  const prompt = userClient.chat.interactive.unwrap(rawInteractive);
+
+  if (prompt.type === 'userSelect') {
+    const selected = prompt.params.userSelectOptions[0]?.value;
+    if (selected !== undefined) {
+      const next = await userClient.chat.interactive.replyUserSelect({
+        chatId: interactiveChatId,
+        value: selected
+      });
+      console.log('选择已提交，后续输出:', next.choices[0]?.message.content);
+    }
+  } else if (prompt.type === 'userInput') {
+    const nextStream = await userClient.chat.interactive.replyUserFormStream({
+      chatId: interactiveChatId,
+      values: { env: 'staging', reason: '预发布回归验证' }
+    });
+    console.log('表单提交结果:', await nextStream.finalText());
+  }
+}
+```
+
+## 知识库上传、归档下载与自动分页
+
+### 本地文件上传（Multipart）
+
+`datasets.collections.createByLocalFile` 会自动按服务端契约封装 `file` 二进制字段与 `data` JSON 字段，`file` 参数（`Uploadable` 类型）原生支持标准 `File`、`Blob`、`ArrayBuffer`、`Uint8Array`（Node.js `Buffer` 继承自 `Uint8Array`，可直接传入），以及带自定义文件名和 MIME 类型的 `{ data, filename, contentType }` 对象：
+
+```ts
+import { readFileSync } from 'node:fs';
+
+// 个人 API Key 权限调用
+const uploadRes = await client.datasets.collections.createByLocalFile({
+  datasetId: '68ad85a7463006c963799a05',
+  trainingType: 'chunk',
+  file: {
+    data: readFileSync('./docs/release-notes.pdf'),
+    filename: 'release-notes.pdf',
+    contentType: 'application/pdf'
+  }
+});
+
+console.log('集合 ID:', uploadRes.collectionId, '插入条数:', uploadRes.results.insertLen);
+```
+
+### 集合批量归档下载
+
+集合批量下载分为**申请短效一次性凭证**与**拉取二进制归档流**两步：
+
+```ts
+import { writeFileSync } from 'node:fs';
+
+// 1. 申请一次性下载 ticket
+const ticketRes = await client.datasets.collections.getDownloadTicket({
+  datasetId: '68ad85a7463006c963799a05',
+  collectionIds: ['68ad85a7463006c963799a10']
+});
+
+// 2. 下载二进制归档（batchDownload 默认禁用自动重试，避免消费一次性 ticket 后重试失效）
+const archiveBuffer = await client.datasets.collections.batchDownload({
+  ticket: ticketRes.ticket
+});
+
+writeFileSync('./collections-archive.zip', Buffer.from(archiveBuffer));
+```
+
+### 自动分页遍历（`*AutoPaging`）
+
+SDK 为全部分页列表接口提供了异步迭代器，覆盖 6 个偏移量分页接口与 1 个游标分页接口：
+
+- **偏移量分页（支持 `AutoPagingOptions`：`pageSize`、`maxItems`、`maxPages` 及 `RequestOptions`）**：
+  - `client.chat.histories.listAutoPaging`
+  - `client.chat.records.listAutoPaging`
+  - `client.datasets.listAutoPaging`
+  - `client.datasets.collections.listAutoPaging`
+  - `client.datasets.data.listAutoPaging`
+  - `client.apps.logs.listUsersAutoPaging`
+- **游标分页（支持 `CursorAutoPagingOptions`：`maxItems`、`maxPages` 及 `RequestOptions`）**：
+  - `client.apps.logs.searchAutoPaging`
+
+```ts
+// 1. 逐条异步迭代（建议按需设置 maxItems / pageSize）
+for await (const item of client.datasets.listAutoPaging({}, { pageSize: 20, maxItems: 100 })) {
+  console.log(item._id, item.name);
+}
+
+// 2. 按页批量迭代
+for await (const page of client.apps.logs.searchAutoPaging(
+  {
+    appId: '68ad85a7463006c963799a05',
+    dateStart: '2026-01-01T00:00:00.000Z',
+    dateEnd: '2026-01-31T23:59:59.999Z'
+  },
+  { maxPages: 5 }
+).pages()) {
+  console.log('本页日志数:', page.length);
+}
+
+// 3. 一次性收集全部结果（建议配合 maxItems 控制内存上限）
+const chunks = await client.datasets.data
+  .listAutoPaging({ collectionId: '68ad85a7463006c963799a10' }, { maxItems: 200 })
+  .toArray();
+console.log('累计分块:', chunks.length);
+```
+
+## 原始响应、可观测性与异常体系
+
+### 读取原始 HTTP 响应元信息（`.withRawResponse()`）
+
+每个普通 API 方法返回增强版 Promise，直接 `await` 返回解包后的业务数据 `T`，调用 `.withRawResponse()` 则返回 `{ data, response }`（`WithRawResponseResult<T>`，类型可从 `@fastgpt/sdk/options` 导入），用于读取状态码、响应头与 `requestId`：
+
+```ts
+import type { WithRawResponseResult } from '@fastgpt/sdk/options';
+import type { DatasetsListRes } from '@fastgpt/sdk/types';
+
+const rawResult: WithRawResponseResult<DatasetsListRes> = await client.datasets
+  .list({ pageSize: 10 })
+  .withRawResponse();
+
+console.log(
+  'HTTP Status:',
+  rawResult.response.status,
+  'Request ID:',
+  rawResult.response.requestId,
+  'Total:',
+  rawResult.data.total
+);
+```
+
+### Hooks、日志与自动脱敏
+
+通过 `FastGptClientOptions.hooks` 与 `logger` 可接入全局请求观测；钩子内部抛出的异常会被安全捕获并降级记录，不会中断正常请求。SDK 会自动对 `authorization`、`proxy-authorization`、`x-api-key`、`cookie`、`set-cookie`、URL 查询凭据以及当前生效的 `apiKey`（含自定义 OEM 密钥前缀）进行脱敏后再传递给钩子、日志器与错误消息。
+
+```ts
+import { FastGPT } from '@fastgpt/sdk';
+
+const observedClient = new FastGPT({
+  logger: 'info',
+  hooks: {
+    onRequest: (ctx) => {
+      console.log('-> Request', ctx.operationId, ctx.method, ctx.url, 'attempt=', ctx.attempt);
+    },
+    onResponse: (ctx) => {
+      console.log('<- Response', ctx.operationId, ctx.status, `${ctx.durationMs}ms`, ctx.requestId);
+    },
+    onError: (ctx) => {
+      console.error('!! Error', ctx.operationId, ctx.error.name, ctx.error.message);
+    }
+  }
+});
+```
+
+### 异常继承层次（`@fastgpt/sdk/errors`）
+
+所有异常均继承自 `FastGptError`（携带 `httpStatus`、`serverCode`、`statusText`、`requestId`、`url`、`cause` 等上下文属性）：
+
+| 异常类                    | 触发条件（HTTP / 业务状态）                                  |
+| ------------------------- | ------------------------------------------------------------ |
+| `FastGptError`            | SDK 所有异常的统一基类                                       |
+| `FastGptAuthError`        | 缺少密钥、`HTTP 401/403`，或业务 `code 401/403/514`、`unAuth` / `unPermission` |
+| `FastGptBadRequestError`  | 其他 `HTTP 4xx`、业务参数错误或客户端本地参数校验失败        |
+| `FastGptNotFoundError`    | `HTTP 404/410` 或资源不存在相关业务状态                      |
+| `FastGptConflictError`    | `HTTP 409` 或并发生成冲突（如 `chatIsGenerating`）           |
+| `FastGptRateLimitError`   | `HTTP 429` 或限流状态（`tooManyRequest`、`uploadFileIntervalLimit`） |
+| `FastGptServerError`      | `HTTP 5xx` 或服务端内部异常                                  |
+| `FastGptTimeoutError`     | 请求或响应体读取超时                                         |
+| `FastGptNetworkError`     | 网络传输异常或 SSE 未收到结束帧提前中断                      |
+
+```ts
+import { FastGptAuthError, FastGptError, FastGptRateLimitError } from '@fastgpt/sdk/errors';
+
+try {
+  await client.models.catalog();
+} catch (err) {
+  if (err instanceof FastGptAuthError) {
+    console.error('鉴权失败（请检查是否使用个人 API Key）:', err.requestId);
+  } else if (err instanceof FastGptRateLimitError) {
+    console.warn('触发限流，请稍后重试:', err.httpStatus, err.message);
+  } else if (err instanceof FastGptError) {
+    console.error('API 异常:', err.httpStatus, err.serverCode, err.requestId, err.message);
+  }
+}
+```

@@ -5,37 +5,23 @@ import type {
   SandboxId,
   Volume
 } from '@alibaba-group/opensandbox';
-import type { SandboxResourceLimitsType } from '../../type';
-
-export type SandboxState =
-  | 'UnExist'
-  | 'Running'
-  | 'Creating'
-  | 'Starting'
-  | 'Stopping'
-  | 'Stopped'
-  | 'Deleting'
-  | 'Error';
+import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import type {
+  SandboxRemoteState,
+  SandboxResourceLimitsType
+} from '@fastgpt/global/core/ai/sandbox/type';
 
 export type SandboxStatus = {
-  state: SandboxState;
+  state: SandboxRemoteState;
   reason?: string;
   message?: string;
 };
-
-export type ImageSpec = {
-  repository: string;
-  tag?: string;
-  digest?: string;
-};
-
-export type OpenSandboxRuntime = 'docker' | 'kubernetes';
 
 export type ResourceLimits = SandboxResourceLimitsType;
 
 export type SandboxInfo = {
   id: SandboxId;
-  image?: ImageSpec;
+  image?: string;
   entrypoint: string[];
   metadata?: Record<string, string>;
   status: SandboxStatus;
@@ -52,7 +38,7 @@ export type Endpoint = {
 };
 
 export type SandboxCreateSpec = {
-  image?: string | ImageSpec;
+  image?: string;
   entrypoint?: string[];
   timeoutSeconds?: number | null;
   resourceLimits?: ResourceLimits;
@@ -74,6 +60,8 @@ export type ExecuteOptions = {
   env?: Record<string, string>;
   signal?: AbortSignal;
   maxOutputBytes?: number;
+  /** 声明命令可安全重放（默认 `false`）；非幂等命令在首包前遇未决瞬时超时、无终态 EOF 或首包后断流时将抛 `SandboxOutcomeUnknownError` 阻断重放。 */
+  idempotent?: boolean;
 };
 
 export type FileWriteResult = {
@@ -115,6 +103,7 @@ export type FileInfo = Omit<SdkFileInfo, 'type'> & {
 export type OpenSandboxConnectionConfig = {
   sessionId: string;
   remoteSandboxId?: SandboxId;
+  sourceType?: ChatSourceTypeEnum;
   baseUrl: string;
   apiKey?: string;
   useServerProxy?: boolean;

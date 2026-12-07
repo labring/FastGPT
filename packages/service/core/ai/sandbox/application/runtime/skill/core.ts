@@ -5,7 +5,6 @@
  */
 import type { OpenSandboxClient } from '../../../infrastructure/opensandbox/opensandbox';
 import { shellQuote } from '@fastgpt/global/common/string/utils';
-import { batchRun } from '@fastgpt/global/common/system/utils';
 import { isRedisLeaseError } from '@fastgpt/dal/redis/caches';
 import { MongoAgentSkillsVersion } from '../../../../skill/version/schema';
 import {
@@ -24,6 +23,7 @@ import {
   writeSandboxRuntimeState
 } from '../state';
 import { extractToSandboxDirectory } from '../../ideAgent';
+import { runWithSandboxPvcMaxCapacityRetry } from '../../pvcResize/service';
 import { openSkillPackageTarZstStream } from '../../../../skill/package/storage';
 
 const logger = getLogger(LogCategories.MODULE.AI.AGENT);
@@ -54,8 +54,6 @@ const buildSkillInfoFindCommand = (dirs: string[]) => {
   ].join('; ');
 };
 
-const MAX_SKILL_EXTRACT_CONCURRENCY = 3;
-
 type GetAgentSkillInfosParams = {
   workDirectory?: string;
   skillDirectories?: string[];
@@ -80,8 +78,10 @@ export const getAgentSkillInfos = async ({
     deployedSkillVersions?.map((version) => [normalizeSandboxDir(version.targetDir), version]) || []
   );
 
+  // SKILL.md 扫描为只读命令，允许在首包前遇未决瞬时超时自愈后安全重放。
   const { exitCode, stdout, stderr } = await sandbox.execute(
-    buildSkillInfoFindCommand(scanDirectories)
+    buildSkillInfoFindCommand(scanDirectories),
+    { idempotent: true }
   );
   if (exitCode !== 0) {
     logger.warn('[Agent Skills] Find command failed for directories', {
@@ -245,17 +245,23 @@ export const injectAgentSkillFilesToSandbox = async ({
     const cleanupTempDirs = () => sandbox.deleteDirectories(tempDirs).catch(() => undefined);
 
     try {
-      await batchRun(
-        results,
-        (current) =>
-          extractToSandboxDirectory({
-            sandbox,
-            targetDirectory: current.tempDir,
-            signal,
-            openBody: () => openSkillPackageTarZstStream({ storageKey: current.storageKey })
-          }),
-        MAX_SKILL_EXTRACT_CONCURRENCY
-      );
+      // 逐包流式解压并在首次 ENOSPC 时清理临时目录、在线扩容至上限后重试一次，避免并发写盘与目录清理争用。
+      await runWithSandboxPvcMaxCapacityRetry({
+        sandbox,
+        signal,
+        beforeRetry: cleanupTempDirs,
+        run: async () => {
+          for (const current of results) {
+            signal?.throwIfAborted();
+            await extractToSandboxDirectory({
+              sandbox,
+              targetDirectory: current.tempDir,
+              signal,
+              openBody: () => openSkillPackageTarZstStream({ storageKey: current.storageKey })
+            });
+          }
+        }
+      });
     } catch (error) {
       if (!isRedisLeaseError(error) && !signal?.aborted) {
         await cleanupTempDirs();

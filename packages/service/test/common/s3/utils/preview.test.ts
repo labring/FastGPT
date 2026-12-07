@@ -827,4 +827,33 @@ describe('批量 S3 预览 URL 格式化', () => {
       )
     ).toBe('<img ismap src="https://preview.test/ismap" alt="ok">');
   });
+
+  it('传入相对 ttlMs 时应透传 ttlMs 且不附带宿主机计算的 expiredTime', async () => {
+    const dayTtlMs = 24 * 60 * 60 * 1000;
+    const [replaced] = await replaceS3KeysToPreviewUrls(['![img](dataset/team/ttl.png)'], {
+      ttlMs: dayTtlMs
+    });
+    expect(replaced).toBe(
+      '![img](https://example.com/api/system/file/d/mock-short-link-dataset/team/ttl.png)'
+    );
+    expect(mockCreateS3DownloadAccessUrls).toHaveBeenCalledWith([
+      {
+        objectKey: 'dataset/team/ttl.png',
+        bucketName: expect.any(String),
+        ttlMs: dayTtlMs
+      }
+    ]);
+
+    mockCreateS3DownloadAccessUrls.mockClear();
+    await replaceS3KeyToPreviewUrl('![img](dataset/team/single-ttl.png)', {
+      ttlMs: 60 * 60 * 1000
+    });
+    expect(mockCreateS3DownloadAccessUrls).toHaveBeenCalledWith([
+      {
+        objectKey: 'dataset/team/single-ttl.png',
+        bucketName: expect.any(String),
+        ttlMs: 60 * 60 * 1000
+      }
+    ]);
+  });
 });

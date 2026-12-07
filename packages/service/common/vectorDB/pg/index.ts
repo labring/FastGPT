@@ -6,6 +6,11 @@ import dayjs from 'dayjs';
 import { getLogger, LogCategories } from '../../logger';
 import { recordDatasetPgRoutePerf } from '../../opsPerf/datasetSearch';
 import { buildPgVectorRecallQuery } from './utils';
+import {
+  ensurePgFullTextColumnSql,
+  insertPgVectorFullTextRows,
+  searchPgFullText
+} from './fullText';
 
 const logger = getLogger(LogCategories.INFRA.POSTGRES);
 
@@ -19,6 +24,7 @@ export class PgVectorCtrl implements VectorControllerType {
 
     try {
       await connectPg();
+      // 创建基础向量表与全文列；GIN 联合全文索引由顶层 initVectorStore 在表列就绪后异步在线构建，避免阻塞启动。
       await PgClient.query(`
         CREATE EXTENSION IF NOT EXISTS vector;
         CREATE TABLE IF NOT EXISTS ${DatasetVectorTableName} (
@@ -27,9 +33,12 @@ export class PgVectorCtrl implements VectorControllerType {
             team_id VARCHAR(50) NOT NULL,
             dataset_id VARCHAR(50) NOT NULL,
             collection_id VARCHAR(50) NOT NULL,
+            fulltext_tsv TSVECTOR,
+            fulltext_len INTEGER,
             createtime TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
       `);
+      await PgClient.query(ensurePgFullTextColumnSql);
 
       await PgClient.query(
         `CREATE INDEX CONCURRENTLY IF NOT EXISTS team_dataset_collection_index ON ${DatasetVectorTableName} USING btree(team_id, dataset_id, collection_id);`
@@ -60,32 +69,13 @@ export class PgVectorCtrl implements VectorControllerType {
       // );`)
 
       logger.info('Postgres vector initialization completed');
+      return true;
     } catch (error) {
       logger.error('Postgres vector initialization failed', { error });
+      return false;
     }
   };
-  insert: VectorControllerType['insert'] = async (props) => {
-    const { teamId, datasetId, collectionId, vectors } = props;
-
-    const values = vectors.map((vector) => [
-      { key: 'vector', value: `[${vector}]` },
-      { key: 'team_id', value: String(teamId) },
-      { key: 'dataset_id', value: String(datasetId) },
-      { key: 'collection_id', value: String(collectionId) }
-    ]);
-
-    const { rowCount, rows } = await PgClient.insert(DatasetVectorTableName, {
-      values
-    });
-
-    if (rowCount === 0) {
-      return Promise.reject('insertDatasetData: no insert');
-    }
-
-    return {
-      insertIds: rows.map((row) => row.id)
-    };
-  };
+  insert: VectorControllerType['insert'] = (props) => insertPgVectorFullTextRows(props);
   /** 仅刷新当前团队指定的旧向量，保留内容；缺失 ID 视为已经清理。 */
   refreshCreateTime: VectorControllerType['refreshCreateTime'] = async ({ teamId, idList }) => {
     if (idList.length === 0) return;
@@ -177,6 +167,9 @@ export class PgVectorCtrl implements VectorControllerType {
       }))
     };
   };
+  fullTextRecall: VectorControllerType['fullTextRecall'] = async (props) => ({
+    results: await searchPgFullText(props)
+  });
 
   getVectorDataByTime: VectorControllerType['getVectorDataByTime'] = async (start, end) => {
     const { rows } = await PgClient.query<{

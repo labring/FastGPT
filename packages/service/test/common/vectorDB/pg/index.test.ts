@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
 import { Client, type Pool } from 'pg';
 import { PgClient } from '@fastgpt/service/common/vectorDB/pg/controller';
 import { PgVectorCtrl } from '@fastgpt/service/common/vectorDB/pg';
@@ -26,16 +27,31 @@ describe('PgVectorCtrl.init', () => {
         .mockReset()
         .mockResolvedValue({ rows: [], rowCount: 0, command: 'CREATE', oid: 0, fields: [] });
 
-      await new PgVectorCtrl().init();
+      expect(await new PgVectorCtrl().init()).toBe(true);
 
       const statements = vi.mocked(PgClient.query).mock.calls.map(([sql]) => String(sql));
       expect(statements[0]).toContain(
         `vector ${vectorVQ === 16 ? 'HALFVEC' : 'VECTOR'}(1536) NOT NULL`
       );
+      expect(statements[0]).toContain('fulltext_tsv TSVECTOR');
+      expect(statements[0]).toContain('fulltext_len INTEGER');
+      expect(statements[0]).not.toContain('fulltext_tokens');
+      expect(statements.join('\n')).not.toMatch(/USING gin|CREATE TRIGGER/i);
+      expect(statements[1]).toMatch(
+        /pg_attribute[\s\S]*ALTER TABLE[\s\S]*fulltext_tsv TSVECTOR[\s\S]*fulltext_len INTEGER/i
+      );
       expect(statements.some((sql) => /USING hnsw/i.test(sql))).toBe(false);
-      expect(statements).toHaveLength(3);
+      expect(statements).toHaveLength(4);
     }
   );
+
+  it('returns false when base DDL fails so callers skip background full-text preparation', async () => {
+    vi.mocked(PgClient.query)
+      .mockReset()
+      .mockRejectedValueOnce(Object.assign(new Error('permission denied'), { code: '42501' }));
+
+    expect(await new PgVectorCtrl().init()).toBe(false);
+  });
 });
 
 describe('PgVectorCtrl.embRecall', () => {

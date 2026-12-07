@@ -1,8 +1,9 @@
-import type { Mongoose } from 'mongoose';
+import { mongo, type Mongoose } from 'mongoose';
 import { DbConfigurationError } from '../errors';
 import type { DbDatasource, DbLogger } from '../types';
 import {
   deriveMongoIndexName,
+  validateMongoCollectionIndexes,
   type MongoCollectionDefinition,
   type MongoCollectionIndexDef
 } from './collection';
@@ -72,20 +73,45 @@ export type MongoIndexRequirement = {
 export type DropMongoIndexResult = {
   collection: string;
   indexName: string;
-  status: 'dropped' | 'missing' | 'skipped_mismatch';
+  status: 'dropped' | 'missing' | 'skipped_mismatch' | 'skipped_prerequisite_not_ready';
   reason?: string;
 };
 
-const normalizeValue = (value: unknown): unknown => {
-  if (Array.isArray(value)) {
-    return value.map(normalizeValue);
+const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
   }
-  if (value !== null && typeof value === 'object') {
+  if (
+    value instanceof Date ||
+    value instanceof RegExp ||
+    Buffer.isBuffer(value) ||
+    ArrayBuffer.isView(value)
+  ) {
+    return false;
+  }
+  if ('_bsontype' in value && typeof value._bsontype === 'string') {
+    return false;
+  }
+  if ('toBSON' in value && typeof value.toBSON === 'function') {
+    return false;
+  }
+  return true;
+};
+
+/**
+ * 递归规范化普通对象的键序并剔除 `undefined` 字段，同时原样保留所有 BSON/Buffer/toBSON/Date/RegExp 实例，
+ * 确保后续交由 MongoDB 驱动官方 `BSON.serialize` 生成与实际写入库内完全一致的线缆字节。
+ */
+const canonicalizeForBson = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeForBson);
+  }
+  if (isPlainRecord(value)) {
     const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      const entry = (value as Record<string, unknown>)[key];
+    for (const key of Object.keys(value).sort()) {
+      const entry = value[key];
       if (entry !== undefined) {
-        sorted[key] = normalizeValue(entry);
+        sorted[key] = canonicalizeForBson(entry);
       }
     }
     return sorted;
@@ -93,8 +119,17 @@ const normalizeValue = (value: unknown): unknown => {
   return value;
 };
 
-const deepEqualNormalized = (a: unknown, b: unknown): boolean =>
-  JSON.stringify(normalizeValue(a)) === JSON.stringify(normalizeValue(b));
+const deepEqualNormalized = (a: unknown, b: unknown): boolean => {
+  if (a === undefined || b === undefined) {
+    return a === b;
+  }
+  return (
+    Buffer.compare(
+      mongo.BSON.serialize({ v: canonicalizeForBson(a) }),
+      mongo.BSON.serialize({ v: canonicalizeForBson(b) })
+    ) === 0
+  );
+};
 
 const isTextIndexSpec = ({
   key,
@@ -126,7 +161,7 @@ const normalizeCollation = (collation: unknown): Record<string, unknown> | undef
   }
 
   const { version: _ignoredVersion, ...rest } = raw;
-  return normalizeValue({
+  return canonicalizeForBson({
     caseLevel: false,
     caseFirst: 'off',
     strength: 3,
@@ -169,7 +204,7 @@ const normalizeTextWeights = ({
     }
   }
 
-  return normalizeValue(normalized) as Record<string, number>;
+  return canonicalizeForBson(normalized) as Record<string, number>;
 };
 
 /**
@@ -228,14 +263,20 @@ const buildNormalizedMongoKeySignature = ({
  */
 const detectNonTtlOptionDrift = ({
   declared,
-  live
+  live,
+  ignoreHidden = false
 }: {
   declared: MongoCollectionIndexDef;
   live: LiveMongoIndexSpec;
+  ignoreHidden?: boolean;
 }): string | undefined => {
   const opts = declared.options as ExpectedMongoIndexOptions | undefined;
   const declaredKey = declared.key as Record<string, unknown>;
   const liveKey = live.key ?? {};
+
+  if (!ignoreHidden && Boolean(live.hidden)) {
+    return 'live index is hidden';
+  }
 
   const declaredUnique = Boolean(opts?.unique);
   const liveUnique = Boolean(live.unique);
@@ -310,12 +351,14 @@ const detectNonTtlOptionDrift = ({
  */
 const detectCriticalOptionDrift = ({
   declared,
-  live
+  live,
+  ignoreHidden = false
 }: {
   declared: MongoCollectionIndexDef;
   live: LiveMongoIndexSpec;
+  ignoreHidden?: boolean;
 }): string | undefined => {
-  const nonTtlDrift = detectNonTtlOptionDrift({ declared, live });
+  const nonTtlDrift = detectNonTtlOptionDrift({ declared, live, ignoreHidden });
   if (nonTtlDrift !== undefined) {
     return nonTtlDrift;
   }
@@ -441,12 +484,72 @@ const pickPreferredCandidate = ({
   return matching.find((candidate) => candidate.name === preferredName) ?? matching[0];
 };
 
+const unwrapBsonNumber = (value: unknown): unknown => {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (
+    '_bsontype' in value &&
+    (value._bsontype === 'Int32' || value._bsontype === 'Double') &&
+    'value' in value &&
+    typeof value.value === 'number'
+  ) {
+    return value.value;
+  }
+  if (
+    '_bsontype' in value &&
+    value._bsontype === 'Long' &&
+    'toNumber' in value &&
+    typeof value.toNumber === 'function'
+  ) {
+    const num: unknown = value.toNumber();
+    return typeof num === 'number' ? num : value;
+  }
+  return value;
+};
+
 const getMongoErrorCode = (error: unknown): number | undefined => {
-  if (error === null || error === undefined || typeof error !== 'object') {
+  if (error === null || typeof error !== 'object' || !('code' in error)) {
     return undefined;
   }
-  const code = (error as { code?: unknown }).code;
+  const code = unwrapBsonNumber(error.code);
   return typeof code === 'number' ? code : undefined;
+};
+
+const unwrapBsonNumberRecord = (value: unknown): Record<string, unknown> | undefined => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = unwrapBsonNumber(v);
+  }
+  return out;
+};
+
+/**
+ * 还原 `Collection.indexes({ promoteValues: false, promoteLongs: false, promoteBuffers: false })` 返回的顶层索引标量元数据
+ * （`key`、`expireAfterSeconds`、`textIndexVersion`、`weights`、`collation`），同时完整保留 `partialFilterExpression`
+ * 内的原始 BSON 类型（`Int32`/`Double`/`Long`/`Binary` 子类型等），确保按驱动实际写入的 BSON 表示精确比对。
+ */
+const normalizeRawLiveIndexSpec = (raw: Record<string, unknown>): LiveMongoIndexSpec => {
+  const normalized: Record<string, unknown> = { ...raw };
+  if (raw.key !== undefined) {
+    normalized.key = unwrapBsonNumberRecord(raw.key) ?? raw.key;
+  }
+  if (raw.expireAfterSeconds !== undefined) {
+    normalized.expireAfterSeconds = unwrapBsonNumber(raw.expireAfterSeconds);
+  }
+  if (raw.textIndexVersion !== undefined) {
+    normalized.textIndexVersion = unwrapBsonNumber(raw.textIndexVersion);
+  }
+  if (raw.weights !== undefined) {
+    normalized.weights = unwrapBsonNumberRecord(raw.weights) ?? raw.weights;
+  }
+  if (raw.collation !== undefined) {
+    normalized.collation = unwrapBsonNumberRecord(raw.collation) ?? raw.collation;
+  }
+  return normalized as LiveMongoIndexSpec;
 };
 
 const listCollectionIndexesSafe = async (
@@ -458,8 +561,12 @@ const listCollectionIndexesSafe = async (
     throw new DbConfigurationError('MongoDB connection is not established');
   }
   try {
-    const indexes = await db.collection(collectionName).indexes();
-    return indexes as LiveMongoIndexSpec[];
+    const rawIndexes = await db.collection(collectionName).indexes({
+      promoteValues: false,
+      promoteLongs: false,
+      promoteBuffers: false
+    });
+    return rawIndexes.map((item) => normalizeRawLiveIndexSpec(item));
   } catch (error) {
     // 集合尚未建库时（NamespaceNotFound = 26）视为零索引
     if (getMongoErrorCode(error) === 26) {
@@ -473,7 +580,14 @@ const resolveDesiredIndexes = (
   collection: MongoCollectionDefinition<any>
 ): readonly MongoCollectionIndexDef[] => {
   const dynamic = collection.resolveDynamicIndexes?.() ?? [];
-  return [...collection.indexes, ...dynamic];
+  const combined = [...collection.indexes, ...dynamic];
+  if (dynamic.length > 0) {
+    validateMongoCollectionIndexes({
+      collectionName: collection.name,
+      indexes: combined
+    });
+  }
+  return combined;
 };
 
 const sleepMs = (ms: number): Promise<void> =>
@@ -526,12 +640,24 @@ export const syncMongoCollectionIndexes = async ({
   };
 
   for (const collection of targetCollections) {
-    const desiredIndexes = resolveDesiredIndexes(collection);
-    if (desiredIndexes.length === 0) {
+    let desiredIndexes: readonly MongoCollectionIndexDef[];
+    let liveIndexes: LiveMongoIndexSpec[];
+    try {
+      desiredIndexes = resolveDesiredIndexes(collection);
+      if (desiredIndexes.length === 0) {
+        continue;
+      }
+      liveIndexes = await listCollectionIndexesSafe(client, collection.name);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      report.errors.push({ collection: collection.name, indexName: '*', error: message });
+      logger.error('Failed to inspect Mongo collection indexes during startup sync', {
+        collection: collection.name,
+        error
+      });
       continue;
     }
 
-    const liveIndexes = await listCollectionIndexesSafe(client, collection.name);
     const { liveBySignature, liveByName } = indexLiveSpecs(liveIndexes);
     const nativeCollection = db.collection(collection.name);
 
@@ -545,7 +671,7 @@ export const syncMongoCollectionIndexes = async ({
       const sameKeyCandidates = liveBySignature.get(desiredSig) ?? [];
       const sameNameLive = liveByName.get(indexName);
 
-      // 1. 仅当同 key 候选中存在定义完全等价的现网索引时，才视为已满足并跳过创建。
+      // 1. 仅当同 key 候选中存在定义完全等价且非隐藏的现网索引时，才视为已满足并跳过创建。
       const exactMatch = pickPreferredCandidate({
         candidates: sameKeyCandidates,
         preferredName: indexName,
@@ -560,7 +686,7 @@ export const syncMongoCollectionIndexes = async ({
         continue;
       }
 
-      // 2. 允许原地更新 TTL 时，优先匹配仅 expireAfterSeconds 不同的候选索引。
+      // 2. 允许原地更新 TTL 时，优先匹配仅 expireAfterSeconds 不同的非隐藏候选索引。
       if (allowCollModTtl) {
         const ttlCandidate = pickPreferredCandidate({
           candidates: sameKeyCandidates,
@@ -570,21 +696,36 @@ export const syncMongoCollectionIndexes = async ({
         if (ttlCandidate !== undefined) {
           const liveName = ttlCandidate.name ?? indexName;
           const desiredTtl = declared.options!.expireAfterSeconds!;
-          await db.command({
-            collMod: collection.name,
-            index: { name: liveName, expireAfterSeconds: desiredTtl }
-          });
-          ttlCandidate.expireAfterSeconds = desiredTtl;
-          report.ttlUpdated.push({
-            collection: collection.name,
-            indexName: liveName,
-            expireAfterSeconds: desiredTtl
-          });
-          logger.info('Updated Mongo TTL index via collMod', {
-            collection: collection.name,
-            indexName: liveName,
-            expireAfterSeconds: desiredTtl
-          });
+          try {
+            await db.command({
+              collMod: collection.name,
+              index: { name: liveName, expireAfterSeconds: desiredTtl }
+            });
+            ttlCandidate.expireAfterSeconds = desiredTtl;
+            report.ttlUpdated.push({
+              collection: collection.name,
+              indexName: liveName,
+              expireAfterSeconds: desiredTtl
+            });
+            logger.info('Updated Mongo TTL index via collMod', {
+              collection: collection.name,
+              indexName: liveName,
+              expireAfterSeconds: desiredTtl
+            });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            report.errors.push({
+              collection: collection.name,
+              indexName: liveName,
+              error: message
+            });
+            logger.error('Failed to update Mongo TTL index via collMod', {
+              collection: collection.name,
+              indexName: liveName,
+              expireAfterSeconds: desiredTtl,
+              error
+            });
+          }
           continue;
         }
       }
@@ -703,6 +844,7 @@ export const dropManagedMongoIndexIfExists = async ({
   indexName,
   expectedKey,
   expectedOptions,
+  requiredIndexes,
   apply = true
 }: {
   client: Mongoose;
@@ -710,6 +852,8 @@ export const dropManagedMongoIndexIfExists = async ({
   indexName: string;
   expectedKey?: Record<string, unknown>;
   expectedOptions?: ExpectedMongoIndexOptions;
+  /** 可选前置替代索引声明：若旧索引命中删除条件但任一前置替代索引尚未就绪，则拒绝删除并返回 `skipped_prerequisite_not_ready`。 */
+  requiredIndexes?: readonly MongoIndexRequirement[];
   apply?: boolean;
 }): Promise<DropMongoIndexResult> => {
   if (indexName === '_id_') {
@@ -778,12 +922,14 @@ export const dropManagedMongoIndexIfExists = async ({
     return live.key ?? {};
   })();
 
+  // 删除阶段允许清理已被 DBA 先行 hidden 隐藏的旧索引（只要 key 与其余关键选项精确一致）。
   const drift = detectCriticalOptionDrift({
     declared: {
       key: effectiveDeclaredKey as any,
       options: (expectedOptions ?? {}) as any
     },
-    live
+    live,
+    ignoreHidden: true
   });
   if (drift !== undefined) {
     return {
@@ -792,6 +938,26 @@ export const dropManagedMongoIndexIfExists = async ({
       status: 'skipped_mismatch',
       reason: drift
     };
+  }
+
+  // 若声明了前置替代索引，必须在删除（或 dry-run 判定可删）前确认全部替代索引已构建完成且可供查询规划器使用。
+  if (requiredIndexes !== undefined && requiredIndexes.length > 0) {
+    for (const requirement of requiredIndexes) {
+      const ready = await hasMatchingMongoIndex({
+        client,
+        collectionName,
+        key: requirement.key,
+        options: requirement.options
+      });
+      if (!ready) {
+        return {
+          collection: collectionName,
+          indexName,
+          status: 'skipped_prerequisite_not_ready',
+          reason: `required replacement index ${JSON.stringify(requirement.key)} is not ready`
+        };
+      }
+    }
   }
 
   if (!apply) {
@@ -1032,7 +1198,17 @@ const isIndexUsableByQueryPlanner = async (
           .find(buildTextExplainFilter(candidate.key ?? {}))
           .limit(1)
           .explain('queryPlanner')
-      : await collection.find({}).hint(candidate.name).limit(1).explain('queryPlanner');
+      : await (() => {
+          // 对 partial / collation 索引附带对应过滤谓词与 collation，避免空查询 `{}` 被规划器误拒导致误判未就绪。
+          const probeFilter = isRecord(candidate.partialFilterExpression)
+            ? candidate.partialFilterExpression
+            : {};
+          const cursor = collection.find(probeFilter).hint(candidate.name).limit(1);
+          if (isRecord(candidate.collation)) {
+            cursor.collation(candidate.collation as any);
+          }
+          return cursor.explain('queryPlanner');
+        })();
 
     return explainUsesIndex(explainResult, candidate.name);
   } catch (error) {

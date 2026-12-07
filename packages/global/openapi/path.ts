@@ -150,6 +150,10 @@ export const openAPITagGroups = [
     tags: [DevApiTagsMap.adminDashboard]
   },
   {
+    name: '运维看板',
+    tags: [DevApiTagsMap.adminOpsPerformance, DevApiTagsMap.adminOpsAgentSandbox]
+  },
+  {
     name: '用户管理',
     tags: [DevApiTagsMap.adminUsers, DevApiTagsMap.adminTeams, DevApiTagsMap.adminPlans]
   },

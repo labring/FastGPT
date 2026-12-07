@@ -1,4 +1,8 @@
 import { SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  HNSW_EF_SEARCH_MIN,
+  HNSW_EF_SEARCH_MAX
+} from '@fastgpt/global/core/dataset/vectorData/constants';
 import type {
   DatasetCollectionSchemaType,
   DatasetDataSchemaType,
@@ -49,16 +53,25 @@ const buildVectorRecallTasks = async ({
   model,
   textQueries,
   imageCaptionQueries,
-  imageQueries
+  imageQueries,
+  stopSignal
 }: {
   model: EmbeddingModelDataType;
   textQueries: string[];
   imageCaptionQueries: string[];
   imageQueries: string[];
+  stopSignal?: AbortSignal;
 }): Promise<{
   tasks: VectorRecallTask[];
   tokens: number;
 }> => {
+  if (stopSignal?.aborted) {
+    return {
+      tasks: [],
+      tokens: 0
+    };
+  }
+
   const embeddingModel = model;
   const textTasks = [
     ...textQueries.map((query) => ({ source: 'text' as const, query })),
@@ -114,27 +127,38 @@ const buildVectorRecallTasks = async ({
     vectorInputs.push(...imageInputs);
   }
 
-  if (vectorInputs.length === 0) {
+  if (vectorInputs.length === 0 || stopSignal?.aborted) {
     return {
       tasks: [],
       tokens: 0
     };
   }
 
-  const { tokens, vectors } = await getVectors({
-    model: embeddingModel,
-    inputs: vectorInputs.map((item) => item.input),
-    type: 'query'
-  });
-  const tasks = vectors.map((vector, index) => ({
-    source: vectorInputs[index].source,
-    vector
-  }));
+  try {
+    const { tokens, vectors } = await getVectors({
+      model: embeddingModel,
+      inputs: vectorInputs.map((item) => item.input),
+      type: 'query',
+      signal: stopSignal
+    });
+    const tasks = vectors.map((vector, index) => ({
+      source: vectorInputs[index].source,
+      vector
+    }));
 
-  return {
-    tasks,
-    tokens
-  };
+    return {
+      tasks,
+      tokens
+    };
+  } catch (error) {
+    if (stopSignal?.aborted) {
+      return {
+        tasks: [],
+        tokens: 0
+      };
+    }
+    throw error;
+  }
 };
 
 /**
@@ -152,7 +176,8 @@ export const embeddingRecall = async ({
   imageCaptionQueries,
   limit,
   forbidCollectionIdList,
-  filterCollectionIdList
+  filterCollectionIdList,
+  stopSignal
 }: {
   teamId: string;
   datasetIds: string[];
@@ -163,12 +188,13 @@ export const embeddingRecall = async ({
   limit: number;
   forbidCollectionIdList: string[];
   filterCollectionIdList?: string[];
+  stopSignal?: AbortSignal;
 }): Promise<
   ReturnType<typeof emptyEmbeddingRecallResult> & {
     tokens: number;
   }
 > => {
-  if (limit === 0) {
+  if (limit === 0 || stopSignal?.aborted) {
     return {
       ...emptyEmbeddingRecallResult(),
       tokens: 0
@@ -180,11 +206,12 @@ export const embeddingRecall = async ({
       model,
       textQueries,
       imageCaptionQueries,
-      imageQueries
+      imageQueries,
+      stopSignal
     })
   );
 
-  if (tasks.length === 0) {
+  if (tasks.length === 0 || stopSignal?.aborted) {
     return {
       ...emptyEmbeddingRecallResult(),
       tokens
@@ -193,7 +220,10 @@ export const embeddingRecall = async ({
 
   // 同一轮多 query 召回共用配置值，统一限制在 100～1000，provider 直接使用，不再按 limit 调整。
   const { hnswEfSearch: configuredHnswEfSearch } = getSystemInstanceConfig().vector;
-  const hnswEfSearch = Math.min(1000, Math.max(100, configuredHnswEfSearch));
+  const hnswEfSearch = Math.min(
+    HNSW_EF_SEARCH_MAX,
+    Math.max(HNSW_EF_SEARCH_MIN, configuredHnswEfSearch)
+  );
   logInstanceConfigRead({
     callsite: 'runtime.core.dataset.search.embeddingRecall',
     fields: [{ path: 'vector.hnswEfSearch', value: configuredHnswEfSearch }]
@@ -204,6 +234,12 @@ export const embeddingRecall = async ({
     getDatasetVectorSearchData({ teamId, datasetIds })
   );
   recordDatasetVectorRoutePerf({ datasetVectorData, hnswEfSearch });
+  if (stopSignal?.aborted) {
+    return {
+      ...emptyEmbeddingRecallResult(),
+      tokens
+    };
+  }
   const recallResults = await Promise.all(
     tasks.map(async ({ vector }) => {
       return await recallFromVectorStore({
@@ -218,6 +254,12 @@ export const embeddingRecall = async ({
       });
     })
   );
+  if (stopSignal?.aborted) {
+    return {
+      ...emptyEmbeddingRecallResult(),
+      tokens
+    };
+  }
 
   const collectionIdList = Array.from(
     new Set(recallResults.map((item) => item.results.map((item) => item.collectionId)).flat())

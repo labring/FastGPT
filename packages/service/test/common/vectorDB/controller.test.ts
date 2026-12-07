@@ -9,6 +9,7 @@ import {
   mockVectorDelete,
   mockVectorRefreshCreateTime,
   mockVectorEmbRecall,
+  mockVectorFullTextRecall,
   mockVectorInit,
   mockGetVectorDataByTime,
   mockGetVectorCount,
@@ -28,7 +29,19 @@ import {
 import { withPerfContext } from '@fastgpt/service/common/opsPerf/context';
 import { trackDatasetSearchStage } from '@fastgpt/service/common/opsPerf/datasetSearch';
 
-const { withConcurrency } = vi.hoisted(() => ({ withConcurrency: vi.fn() }));
+const { withConcurrency, mockFullTextPrepare, mockGetFullTextAdapter } = vi.hoisted(() => {
+  const mockFullTextPrepare = vi.fn().mockResolvedValue(undefined);
+  return {
+    withConcurrency: vi.fn(),
+    mockFullTextPrepare,
+    mockGetFullTextAdapter: vi.fn(() => ({
+      prepare: mockFullTextPrepare
+    }))
+  };
+});
+vi.mock('@fastgpt/service/common/vectorDB/fullText/controller', () => ({
+  getFullTextAdapter: mockGetFullTextAdapter
+}));
 vi.mock('@fastgpt/dal/redis/caches/lease', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/redis/caches/lease')>();
   return {
@@ -43,6 +56,7 @@ vi.mock('@fastgpt/dal/redis/caches/lease', async (importOriginal) => {
 import {
   initVectorStore,
   recallFromVectorStore,
+  recallFullTextFromVectorStore,
   getVectorDataByTime,
   getVectorCountByTeamId,
   getVectorCount,
@@ -99,8 +113,13 @@ describe('VectorDB Controller', () => {
     withConcurrency.mockReset().mockImplementation(({ fn }) => fn());
     mockVectorInsert.mockReset().mockResolvedValue({ insertIds: ['id_1', 'id_2', 'id_3'] });
     mockVectorDelete.mockReset().mockResolvedValue(undefined);
+    mockVectorFullTextRecall.mockReset().mockResolvedValue({ results: [] });
     mockGetVectorCount.mockReset().mockResolvedValue(50);
     mockVectorRefreshCreateTime.mockReset().mockResolvedValue(undefined);
+    mockFullTextPrepare.mockReset().mockResolvedValue(undefined);
+    mockGetFullTextAdapter.mockReset().mockImplementation(() => ({
+      prepare: mockFullTextPrepare
+    }));
     mockRedisStringGet.mockReset();
     mockRedisStringSet.mockReset();
     mockRedisStringDelete.mockReset();
@@ -139,9 +158,106 @@ describe('VectorDB Controller', () => {
   });
 
   describe('initVectorStore', () => {
-    it('should call Vector.init', async () => {
-      await initVectorStore();
-      expect(mockVectorInit).toHaveBeenCalled();
+    it.each(['pg', 'opengauss', 'oceanbase', 'seekdb', 'mongo'] as const)(
+      'initializes %s vector controller and starts non-blocking background full-text index build',
+      async (provider) => {
+        vi.resetModules();
+        vi.doMock('@fastgpt/service/common/vectorDB/constants', () => ({
+          ...vectorConstants,
+          getVectorType: () => provider
+        }));
+        vi.doMock('@fastgpt/service/common/vectorDB/opengauss', () => ({
+          OpenGaussVectorCtrl: class {
+            init = mockVectorInit;
+          }
+        }));
+        let resolvePrepare!: () => void;
+        mockFullTextPrepare.mockReturnValueOnce(
+          new Promise<void>((resolve) => {
+            resolvePrepare = resolve;
+          })
+        );
+        try {
+          const { initVectorStore: init } =
+            await import('@fastgpt/service/common/vectorDB/controller');
+          await init();
+          expect(mockVectorInit).toHaveBeenCalledOnce();
+          expect(mockGetFullTextAdapter).toHaveBeenCalledExactlyOnceWith(provider);
+          expect(mockFullTextPrepare).toHaveBeenCalledOnce();
+          expect(mockLoggerWarn).not.toHaveBeenCalled();
+          resolvePrepare();
+          await Promise.resolve();
+        } finally {
+          vi.doUnmock('@fastgpt/service/common/vectorDB/constants');
+          vi.doUnmock('@fastgpt/service/common/vectorDB/opengauss');
+        }
+      }
+    );
+
+    it('skips background full-text adapter build for milvus', async () => {
+      vi.resetModules();
+      vi.doMock('@fastgpt/service/common/vectorDB/constants', () => ({
+        ...vectorConstants,
+        getVectorType: () => 'milvus'
+      }));
+      try {
+        const { initVectorStore: init } =
+          await import('@fastgpt/service/common/vectorDB/controller');
+        await init();
+        expect(mockVectorInit).toHaveBeenCalledOnce();
+        expect(mockGetFullTextAdapter).not.toHaveBeenCalled();
+      } finally {
+        vi.doUnmock('@fastgpt/service/common/vectorDB/constants');
+      }
+    });
+
+    it('logs background full-text index build errors without failing startup', async () => {
+      const error = new Error('extension unavailable');
+      mockFullTextPrepare.mockRejectedValueOnce(error);
+      await expect(initVectorStore()).resolves.toBeUndefined();
+      await vi.waitFor(() =>
+        expect(mockLoggerWarn).toHaveBeenCalledWith('Full-text background index build failed', {
+          provider: 'pg',
+          error
+        })
+      );
+    });
+
+    it('skips background full-text index build when base vector init fails or returns false', async () => {
+      mockVectorInit.mockResolvedValueOnce(false);
+      await expect(initVectorStore()).resolves.toBeUndefined();
+      expect(mockGetFullTextAdapter).not.toHaveBeenCalled();
+      expect(mockFullTextPrepare).not.toHaveBeenCalled();
+
+      mockVectorInit.mockRejectedValueOnce(new Error('base init failed'));
+      await expect(initVectorStore()).rejects.toThrow('base init failed');
+      expect(mockGetFullTextAdapter).not.toHaveBeenCalled();
+      expect(mockFullTextPrepare).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('recallFullTextFromVectorStore', () => {
+    const props = {
+      teamId: 'team',
+      datasetIds: ['dataset'],
+      query: 'search term',
+      limit: 10,
+      forbidCollectionIdList: []
+    };
+
+    it('retries transient failures uniformly at controller layer and propagates terminal errors', async () => {
+      const hits = { results: [{ id: '1', collectionId: 'col_1', score: 1.5 }] };
+      mockVectorFullTextRecall
+        .mockRejectedValueOnce(new Error('transient'))
+        .mockResolvedValueOnce(hits);
+
+      await expect(recallFullTextFromVectorStore(props)).resolves.toEqual(hits);
+      expect(mockVectorFullTextRecall).toHaveBeenCalledTimes(2);
+      expect(mockVectorFullTextRecall).toHaveBeenLastCalledWith(props);
+
+      mockVectorFullTextRecall.mockReset().mockRejectedValue(new Error('offline'));
+      await expect(recallFullTextFromVectorStore(props)).rejects.toThrow('offline');
+      expect(mockVectorFullTextRecall).toHaveBeenCalledTimes(4);
     });
   });
 
@@ -250,7 +366,7 @@ describe('VectorDB Controller', () => {
         indexScale: 's_10k' as const,
         usingReRank: false,
         usingExtension: false,
-        vectorEngine: 'pg' as const
+        searchEngine: 'pg' as const
       };
 
       // 1. Wait timeout before entering provider -> vectorLeaseWait failed + VECTOR_LEASE_TIMEOUT
@@ -325,7 +441,7 @@ describe('VectorDB Controller', () => {
         indexScale: 's_10k' as const,
         usingReRank: false,
         usingExtension: false,
-        vectorEngine: 'pg' as const
+        searchEngine: 'pg' as const
       };
 
       // Case A: vector lease acquire fails BEFORE withPerfContext settles, while fullTextRecall's error is what

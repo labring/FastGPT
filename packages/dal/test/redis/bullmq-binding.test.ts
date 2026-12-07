@@ -61,7 +61,7 @@ describe('DAL BullMQ binding', () => {
     });
   });
 
-  it('keeps service worker defaults while delegating worker lifecycle to DAL', () => {
+  it('applies worker defaults and allows queue-specific overrides', () => {
     const processor = vi.fn();
     bullMQ.bullMQ.getWorker(bullMQ.QueueNames.datasetSync, processor, { concurrency: 2 });
 
@@ -70,12 +70,19 @@ describe('DAL BullMQ binding', () => {
       processor,
       expect.objectContaining({
         concurrency: 2,
-        lockDuration: 600000,
+        lockDuration: 30_000,
         stalledInterval: 30000,
         maxStalledCount: 3,
         removeOnComplete: { count: 0 },
-        removeOnFail: { count: 0 }
+        removeOnFail: { count: 10000 }
       })
+    );
+
+    bullMQ.bullMQ.getWorker(bullMQ.QueueNames.wechatPoll, processor, { lockDuration: 120_000 });
+    expect(bullMQMocks.runtime.getWorker).toHaveBeenLastCalledWith(
+      'wechatPoll',
+      processor,
+      expect.objectContaining({ lockDuration: 120_000 })
     );
   });
 });

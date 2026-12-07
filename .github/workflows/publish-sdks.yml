@@ -1,0 +1,324 @@
+name: Publish SDKs
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'sdk/go/**'
+    tags:
+      - 'sdk-go-v*'
+      - 'sdk-java-v*'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'SDK target to run'
+        required: true
+        default: 'java'
+        type: choice
+        options:
+          - go
+          - java
+          - all
+      tag:
+        description: 'Optional release version/tag (e.g. 0.1.0-beta.1 or v0.1.0-beta.1). Leave empty to sync Go main or use Java VERSION_NAME.'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: publish-sdks
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Go SDK (Mirror & pkg.go.dev)
+    if: |
+      github.repository == 'labring/FastGPT' && (
+        (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/sdk-go-v'))) ||
+        (github.event_name == 'workflow_dispatch' && (inputs.target == 'go' || inputs.target == 'all'))
+      )
+    runs-on: ubuntu-24.04
+    env:
+      TARGET_REPO: fastgpt-apps/fastgpt-go
+      TARGET_BRANCH: main
+      TARGET_MODULE: github.com/fastgpt-apps/fastgpt-go
+    steps:
+      - name: Checkout source repository
+        uses: actions/checkout@v4
+        with:
+          path: source
+          fetch-depth: 1
+
+      - name: Validate trigger, release tag, and mirror secret
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          SYNC_TOKEN: ${{ secrets.FASTGPT_GO_SYNC_TOKEN }}
+          SOURCE_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$SYNC_TOKEN" ]]; then
+            echo "::error::Missing secret FASTGPT_GO_SYNC_TOKEN. Create a fine-grained PAT with Contents: Read and write on ${TARGET_REPO} and store it in ${SOURCE_REPO} secrets."
+            exit 1
+          fi
+
+          RELEASE_TAG=""
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ "$REF" != "refs/heads/main" ]]; then
+              echo "::error::workflow_dispatch must be run from main branch (current: ${REF})."
+              exit 1
+            fi
+            INPUT_TRIMMED="$(echo "$INPUT_TAG" | xargs)"
+            if [[ -n "$INPUT_TRIMMED" ]]; then
+              RELEASE_TAG="v${INPUT_TRIMMED#v}"
+            fi
+          elif [[ "$REF_TYPE" == "tag" ]]; then
+            RELEASE_TAG="${REF_NAME#sdk-go-}"
+            git -C source fetch --depth 1 origin main
+            if ! git -C source diff --quiet HEAD FETCH_HEAD -- sdk/go; then
+              echo "::error::Tag ${REF_NAME} sdk/go differs from main. Cut sdk-go-v* tags from main to avoid reverting mirror main."
+              exit 1
+            fi
+          fi
+
+          MODULE_PATH="$(awk '/^module[[:space:]]+/ { print $2; exit }' source/sdk/go/go.mod)"
+          if [[ "$MODULE_PATH" != "$TARGET_MODULE" && ! "$MODULE_PATH" =~ ^${TARGET_MODULE}/v[2-9][0-9]*$ ]]; then
+            echo "::error::source/sdk/go/go.mod module path (${MODULE_PATH}) does not match ${TARGET_MODULE}."
+            exit 1
+          fi
+
+          if [[ ! -f source/sdk/go/LICENSE ]]; then
+            echo "::error::source/sdk/go/LICENSE is required for pkg.go.dev license detection."
+            exit 1
+          fi
+
+          if [[ -n "$RELEASE_TAG" ]]; then
+            if [[ ! "$RELEASE_TAG" =~ ^v([0-9]+)\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid Go module semver tag: ${RELEASE_TAG} (expected vX.Y.Z or vX.Y.Z-prerelease)."
+              exit 1
+            fi
+            MAJOR="${BASH_REMATCH[1]}"
+            if (( MAJOR >= 2 )); then
+              EXPECTED_MODULE="${TARGET_MODULE}/v${MAJOR}"
+            else
+              EXPECTED_MODULE="${TARGET_MODULE}"
+            fi
+            if [[ "$MODULE_PATH" != "$EXPECTED_MODULE" ]]; then
+              echo "::error::Major version v${MAJOR} requires go.mod module ${EXPECTED_MODULE}, got ${MODULE_PATH}."
+              exit 1
+            fi
+
+            SDK_VERSION="$(sed -nE 's/^[[:space:]]*const[[:space:]]+Version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' source/sdk/go/version.go)"
+            if [[ -z "$SDK_VERSION" ]]; then
+              echo "::error::Failed to parse const Version from source/sdk/go/version.go."
+              exit 1
+            fi
+            if [[ "v${SDK_VERSION}" != "$RELEASE_TAG" ]]; then
+              echo "::error::Release tag (${RELEASE_TAG}) does not match source/sdk/go/version.go Version (v${SDK_VERSION})."
+              exit 1
+            fi
+          fi
+
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "module_path=${MODULE_PATH}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: source/sdk/go/go.mod
+          cache: false
+
+      - name: Verify Go SDK
+        working-directory: source/sdk/go
+        run: |
+          go vet ./...
+          go test -count=1 -race ./...
+
+      - name: Checkout mirror repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TARGET_REPO }}
+          ref: ${{ env.TARGET_BRANCH }}
+          token: ${{ secrets.FASTGPT_GO_SYNC_TOKEN }}
+          path: mirror
+          fetch-depth: 1
+
+      - name: Sync sdk/go and push mirror repository
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          SOURCE_SHA: ${{ github.sha }}
+          SOURCE_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          rsync -a --delete --exclude='.git' source/sdk/go/ mirror/
+
+          cd mirror
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          SHORT_SHA="${SOURCE_SHA:0:10}"
+          if [[ -n "$(git status --porcelain)" ]]; then
+            git add -A
+            git commit -m "chore(sync): sync sdk/go from ${SOURCE_REPO}@${SHORT_SHA}" \
+              -m "Source: https://github.com/${SOURCE_REPO}/commit/${SOURCE_SHA}"
+            git push origin "HEAD:${TARGET_BRANCH}"
+          else
+            echo "No changes detected in sdk/go; skipping mirror commit."
+          fi
+
+          if [[ -n "$RELEASE_TAG" ]]; then
+            HEAD_SHA="$(git rev-parse HEAD)"
+            EXISTING_LINE="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")"
+            if [[ -n "$EXISTING_LINE" ]]; then
+              EXISTING_SHA="$(printf '%s\n' "$EXISTING_LINE" | tail -n 1 | awk '{print $1}')"
+              if [[ "$EXISTING_SHA" == "$HEAD_SHA" ]]; then
+                echo "Tag ${RELEASE_TAG} already points to ${HEAD_SHA}; continuing."
+              else
+                echo "::error::Tag ${RELEASE_TAG} already exists on ${TARGET_REPO} at ${EXISTING_SHA} (current HEAD: ${HEAD_SHA}). Published Go module tags must not be moved."
+                exit 1
+              fi
+            else
+              git tag -a "$RELEASE_TAG" -m "Release ${RELEASE_TAG} (from ${SOURCE_REPO}@${SHORT_SHA})"
+              git push origin "refs/tags/${RELEASE_TAG}"
+            fi
+          fi
+
+      - name: Warm Go module proxy and pkg.go.dev
+        if: steps.meta.outputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          MODULE_PATH: ${{ steps.meta.outputs.module_path }}
+        run: |
+          set -euo pipefail
+
+          for attempt in 1 2 3 4 5; do
+            if GOPROXY=https://proxy.golang.org go list -m "${MODULE_PATH}@${RELEASE_TAG}"; then
+              break
+            fi
+            if [[ "$attempt" -eq 5 ]]; then
+              echo "::error::Failed to fetch ${MODULE_PATH}@${RELEASE_TAG} from proxy.golang.org after 5 attempts."
+              exit 1
+            fi
+            sleep 5
+          done
+
+          curl -fsS -X POST "https://pkg.go.dev/fetch/${MODULE_PATH}@${RELEASE_TAG}" >/dev/null || true
+
+  java:
+    name: Java SDK (Maven Central)
+    if: |
+      github.repository == 'labring/FastGPT' && (
+        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/sdk-java-v')) ||
+        (github.event_name == 'workflow_dispatch' && (inputs.target == 'java' || inputs.target == 'all'))
+      )
+    runs-on: ubuntu-24.04
+    env:
+      EXPECTED_GROUP: io.github.fastgpt-apps
+      EXPECTED_ARTIFACT_ID: fastgpt-sdk
+    steps:
+      - name: Checkout source repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Validate trigger, release version, and Maven Central secrets
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          SOURCE_REPO: ${{ github.repository }}
+          MC_USER: ${{ secrets.ORG_GRADLE_PROJECT_mavenCentralUsername }}
+          MC_PASS: ${{ secrets.ORG_GRADLE_PROJECT_mavenCentralPassword }}
+          SIGN_KEY: ${{ secrets.ORG_GRADLE_PROJECT_signingInMemoryKey }}
+          SIGN_PASS: ${{ secrets.ORG_GRADLE_PROJECT_signingInMemoryKeyPassword }}
+        run: |
+          set -euo pipefail
+
+          for var_name in MC_USER MC_PASS SIGN_KEY SIGN_PASS; do
+            if [[ -z "${!var_name}" ]]; then
+              echo "::error::Missing required Maven Central / GPG signing secret in ${SOURCE_REPO}."
+              exit 1
+            fi
+          done
+
+          GROUP_ID="$(sed -nE 's/^GROUP=([^[:space:]]+)[[:space:]]*$/\1/p' sdk/java/gradle.properties)"
+          ARTIFACT_ID="$(sed -nE 's/^POM_ARTIFACT_ID=([^[:space:]]+)[[:space:]]*$/\1/p' sdk/java/gradle.properties)"
+          VERSION_NAME="$(sed -nE 's/^VERSION_NAME=([^[:space:]]+)[[:space:]]*$/\1/p' sdk/java/gradle.properties)"
+          JAVA_VERSION="$(sed -nE 's/^[[:space:]]*public static final String VERSION = "([^"]+)";/\1/p' sdk/java/src/main/java/cn/fastgpt/sdk/FastGPTVersion.java)"
+
+          if [[ "$GROUP_ID" != "$EXPECTED_GROUP" ]]; then
+            echo "::error::sdk/java/gradle.properties GROUP (${GROUP_ID}) must be ${EXPECTED_GROUP}."
+            exit 1
+          fi
+          if [[ "$ARTIFACT_ID" != "$EXPECTED_ARTIFACT_ID" ]]; then
+            echo "::error::sdk/java/gradle.properties POM_ARTIFACT_ID (${ARTIFACT_ID}) must be ${EXPECTED_ARTIFACT_ID}."
+            exit 1
+          fi
+          if [[ -z "$VERSION_NAME" || -z "$JAVA_VERSION" ]]; then
+            echo "::error::Failed to parse VERSION_NAME (${VERSION_NAME}) or FastGPTVersion.VERSION (${JAVA_VERSION})."
+            exit 1
+          fi
+          if [[ "$VERSION_NAME" != "$JAVA_VERSION" ]]; then
+            echo "::error::gradle.properties VERSION_NAME (${VERSION_NAME}) does not match FastGPTVersion.VERSION (${JAVA_VERSION})."
+            exit 1
+          fi
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ "$REF" != "refs/heads/main" ]]; then
+              echo "::error::workflow_dispatch must be run from main branch (current: ${REF})."
+              exit 1
+            fi
+            REQUESTED="$(echo "$INPUT_TAG" | xargs)"
+            REQUESTED="${REQUESTED#v}"
+            if [[ -n "$REQUESTED" && "$REQUESTED" != "$VERSION_NAME" ]]; then
+              echo "::error::Input version (${REQUESTED}) does not match VERSION_NAME (${VERSION_NAME})."
+              exit 1
+            fi
+          elif [[ "$REF_TYPE" == "tag" ]]; then
+            TAG_VERSION="${REF_NAME#sdk-java-v}"
+            if [[ "$TAG_VERSION" != "$VERSION_NAME" ]]; then
+              echo "::error::Tag ${REF_NAME} version (${TAG_VERSION}) does not match VERSION_NAME (${VERSION_NAME})."
+              exit 1
+            fi
+            git fetch --depth 1 origin main
+            if ! git diff --quiet HEAD FETCH_HEAD -- sdk/java; then
+              echo "::error::Tag ${REF_NAME} sdk/java differs from main. Cut sdk-java-v* tags from main."
+              exit 1
+            fi
+          fi
+
+          echo "coordinate=${GROUP_ID}:${ARTIFACT_ID}:${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: sdk/java/**
+
+      - name: Verify Java SDK
+        working-directory: sdk/java
+        run: ./gradlew --no-daemon clean check javadoc
+
+      - name: Publish to Maven Central Portal
+        working-directory: sdk/java
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.ORG_GRADLE_PROJECT_mavenCentralUsername }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.ORG_GRADLE_PROJECT_mavenCentralPassword }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.ORG_GRADLE_PROJECT_signingInMemoryKey }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.ORG_GRADLE_PROJECT_signingInMemoryKeyPassword }}
+        run: ./gradlew --no-daemon publishAllPublicationsToMavenCentralRepository

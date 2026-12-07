@@ -39,7 +39,7 @@ export const useKeyboard = () => {
   const cancelPendingViewport = useWorkflowCanvasValue((v) => v.cancelPendingViewport);
 
   const { copyData } = useCopyData();
-  const { computedNewNodeName } = useWorkflowUtils();
+  const { createNodeNameAllocator } = useWorkflowUtils();
   // 复制只碰 renderer 交互状态（选中、位置），直接读 reactflow store；
   // 清选中走 select 变更漏斗，不用 useReactFlow().setNodes（受控模式下会转成整份 reset 变更）。
   const { screenToFlowPosition, getNodes, zoomIn, zoomOut } = useReactFlow();
@@ -112,6 +112,7 @@ export const useKeyboard = () => {
       const originalCenterX = (minX + maxX) / 2;
       const originalCenterY = (minY + maxY) / 2;
 
+      const allocateNodeName = createNodeNameAllocator();
       const newNodes = filteredData.map((item) => {
         const nodeId = getNanoid();
         return {
@@ -120,11 +121,7 @@ export const useKeyboard = () => {
           id: nodeId,
           data: {
             ...item.data,
-            name: computedNewNodeName({
-              templateName: item.data?.name || '',
-              flowNodeType: item.data?.flowNodeType || '',
-              pluginId: item.data?.pluginId
-            }),
+            name: allocateNodeName(item.data?.name ?? ''),
             nodeId,
             parentNodeId: undefined
           },
@@ -149,7 +146,7 @@ export const useKeyboard = () => {
   }, [
     actions,
     clearCanvasSelection,
-    computedNewNodeName,
+    createNodeNameAllocator,
     getMousePosition,
     hasInputtingElement,
     mouseInCanvas,

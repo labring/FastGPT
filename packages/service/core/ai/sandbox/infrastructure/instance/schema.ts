@@ -5,14 +5,13 @@
  */
 import { connectionMongo, defineIndex, getMongoModel } from '../../../../../common/mongo';
 const { Schema } = connectionMongo;
-import { SandboxImageConfigSchema } from '@fastgpt/global/core/ai/sandbox/type';
-import type { SandboxInstanceSchemaType } from '../../type';
 import {
-  SANDBOX_PROVIDER,
   SandboxInstanceStatusSchema,
   SandboxOperationTypeSchema,
   SandboxSourceTypeSchema
-} from '../../type';
+} from '@fastgpt/global/core/ai/sandbox/type';
+import type { SandboxInstanceSchemaType } from '../../type';
+import { SANDBOX_PROVIDER } from '../../type';
 import { expectedOperationByStatus } from '../../constants';
 
 /**
@@ -36,14 +35,6 @@ const SandboxOperationMongoSchema = new Schema(
     failedAt: Date,
     retryAfter: Date,
     error: String
-  },
-  { _id: false, strict: 'throw' }
-);
-
-const SandboxImageMongoSchema = new Schema(
-  {
-    repository: { type: String, required: true },
-    tag: String
   },
   { _id: false, strict: 'throw' }
 );
@@ -108,8 +99,8 @@ const SandboxInstanceSchema = new Schema(
     },
     teamId: String,
     image: {
-      type: SandboxImageMongoSchema,
-      set: (value: unknown) => SandboxImageConfigSchema.parse(value)
+      type: String,
+      trim: true
     },
     versionId: String,
     operation: SandboxOperationMongoSchema
@@ -152,6 +143,10 @@ defineIndex(SandboxInstanceSchema, {
 defineIndex(SandboxInstanceSchema, {
   key: { 'storage.volumes.claimName': 1 },
   options: { name: 'fg_sandbox_inst_claim_name' }
+});
+defineIndex(SandboxInstanceSchema, {
+  key: { lastActiveAt: -1, _id: -1 },
+  options: { name: 'fg_sandbox_inst_last_active' }
 });
 
 /**

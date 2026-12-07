@@ -16,6 +16,7 @@
     "../guide/admin/platform-console",
     "../guide/admin/sso",
     "../guide/admin/teamMode",
+    "config/root-password",
     "---运维与排障---",
     "...troubleshooting",
     "---迁移与备份---",

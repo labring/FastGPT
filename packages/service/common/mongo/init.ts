@@ -22,7 +22,13 @@ const inFlightDalIndexSyncs = new Map<string, Promise<MongoIndexSyncReport | und
 const completedDalIndexSyncs = new Set<string>();
 
 const ensureDefaultMongoDalRuntime = (db: Mongoose, url: string) => {
-  if (db === connectionMongo && getConfiguredDbRuntime() === undefined && url.trim().length > 0) {
+  // 当主方言配置为 oceanbase 时，严禁由 connectMongo 抢先将进程默认 Runtime 注册为 mongo。
+  if (
+    serviceEnv.DB_DIALECT !== 'oceanbase' &&
+    db === connectionMongo &&
+    getConfiguredDbRuntime() === undefined &&
+    url.trim().length > 0
+  ) {
     configureDalRuntime({ dialect: 'mongo', mainWriteUrl: url });
   }
 };
@@ -61,12 +67,14 @@ export type SyncDalMongoIndexesOptions = {
   allowCollModTtl?: boolean;
   /** 跳过进程级已完成去重缓存，显式重新触发同步（用于运维命令或隔离单测）。 */
   force?: boolean;
+  /** 可选分布式互斥包装器（如注入 Redis `LeaseCache`），用于多副本 Pod 启动期防惊群。 */
+  withLock?: <T>(key: string, fn: () => Promise<T>) => Promise<T>;
 };
 
 /**
  * 使用独立无 `socketTimeoutMS` 超时限制的 DDL 连接异步执行 `@fastgpt/dal` Mongo 集合只增补建索引同步。
  *
- * - 按 `(url, dbName, datasources)` 进行进程级进行中/已完成去重，避免重复建连；
+ * - 按 `(url, dbName, datasources, collectionNames)` 进行进程级进行中/已完成去重（同时覆盖主仓与 Pro 集合）；
  * - 目标数据源无声明集合时直接短路，不打开空 DDL 连接；
  * - 若本次同步存在错误，不写入已完成缓存，允许后续重连或显式重试。
  */
@@ -76,7 +84,8 @@ export const syncDalMongoIndexesWithDdl = async ({
   datasources,
   collections = coreMongoCollections,
   allowCollModTtl = false,
-  force = false
+  force = false,
+  withLock
 }: SyncDalMongoIndexesOptions): Promise<MongoIndexSyncReport | undefined> => {
   const trimmedUrl = url.trim();
   if (trimmedUrl.length === 0) {
@@ -91,10 +100,14 @@ export const syncDalMongoIndexesWithDdl = async ({
     return undefined;
   }
 
-  const useProcessDedupe = !force && collections === coreMongoCollections;
+  const useProcessDedupe = !force;
   const dsKey = datasources === undefined ? 'all' : [...datasources].sort().join(',');
   const normalizedDbName = dbName?.trim() ?? '';
-  const dedupeKey = `${trimmedUrl}::${normalizedDbName}::${dsKey}`;
+  const collectionsKey = targetCollections
+    .map((col) => col.name)
+    .sort()
+    .join(',');
+  const dedupeKey = `${trimmedUrl}::${normalizedDbName}::${dsKey}::${collectionsKey}`;
 
   if (useProcessDedupe) {
     if (completedDalIndexSyncs.has(dedupeKey)) {
@@ -106,17 +119,20 @@ export const syncDalMongoIndexesWithDdl = async ({
     }
   }
 
-  const task = withMongoDdlConnection({
-    url: trimmedUrl,
-    ...(normalizedDbName.length > 0 ? { dbName: normalizedDbName } : {}),
-    execute: (ddlDb) =>
-      syncMongoCollectionIndexes({
-        client: ddlDb,
-        collections: targetCollections,
-        allowCollModTtl,
-        logger
-      })
-  }).then((report) => {
+  const runSync = () =>
+    withMongoDdlConnection({
+      url: trimmedUrl,
+      ...(normalizedDbName.length > 0 ? { dbName: normalizedDbName } : {}),
+      execute: (ddlDb) =>
+        syncMongoCollectionIndexes({
+          client: ddlDb,
+          collections: targetCollections,
+          allowCollModTtl,
+          logger
+        })
+    });
+
+  const task = (withLock ? withLock(dedupeKey, runSync) : runSync()).then((report) => {
     if (report.created.length > 0 || report.ttlUpdated.length > 0) {
       logger.info('DAL MongoDB collection indexes synchronized', {
         datasources: dsKey,
@@ -215,6 +231,7 @@ export async function connectMongo(props: {
 
   const removeListeners = () => {
     db.connection.removeAllListeners('error');
+    db.connection.removeAllListeners('connected');
     db.connection.removeAllListeners('disconnected');
   };
 

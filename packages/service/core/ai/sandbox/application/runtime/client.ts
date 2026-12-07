@@ -4,7 +4,12 @@ import { isAppSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../../common/logger';
-import { isRecoverableSandboxError } from '../../infrastructure/opensandbox/errors';
+import { raceWithAbortSignal } from '../../../../../common/system/abort';
+import {
+  isRecoverableSandboxError,
+  SandboxOutcomeUnknownError,
+  toSafeSandboxErrorLog
+} from '../../infrastructure/opensandbox/errors';
 import { disconnectSandbox } from '../../infrastructure/opensandbox/opensandbox';
 import { getSandboxStaticRuntimePaths } from '../../infrastructure/opensandbox/runtimeProfile';
 import type { OpenSandboxClient } from '../../infrastructure/opensandbox/opensandbox';
@@ -77,32 +82,66 @@ export class SandboxClient {
   }
 
   /**
-   * 仅对已准备好的客户端执行一次失败自愈重试（不重复调用 `ensureAvailable`）；
-   * 若调用方已主动中止，则直接上抛避免无意义的容器恢复。
+   * 在不取消底层共享 Promise（如 ensureAvailable/prepareWorkDirectory）的前提下，
+   * 让当前调用方响应取消信号提前脱身，并在共享任务完成后复核信号，阻断迟到副作用。
+   */
+  private async waitForSharedPromiseWithSignal(
+    sharedPromise: Promise<void>,
+    signal?: AbortSignal
+  ): Promise<void> {
+    // 交由 raceWithAbortSignal 先挂好 .catch() 再判断 signal.aborted，避免共享任务迟到拒绝变成未捕获异常。
+    await raceWithAbortSignal(sharedPromise, signal);
+    throwIfAborted(signal);
+  }
+
+  /**
+   * 仅对已准备好的客户端执行一次失败自愈（不重复调用 `ensureAvailable`）：
+   * - 可恢复异常在首次尝试后 `recover()` 并重放一次；
+   * - `SandboxOutcomeUnknownError` 在首次尝试且底层原因可恢复时尽力 `recover()` 修复连接，但绝不重放并原样上抛；
+   * - 若调用方已主动中止，则直接上抛避免无意义的容器恢复。
    */
   async retryOnRecoverableError<T>(
     fn: () => Promise<T>,
     options?: { signal?: AbortSignal }
   ): Promise<T> {
-    try {
-      return await fn();
-    } catch (error) {
-      if (options?.signal?.aborted || !isRecoverableSandboxError(error)) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await fn();
+      } catch (error) {
+        if (options?.signal?.aborted) throw error;
+        if (error instanceof SandboxOutcomeUnknownError) {
+          // 非幂等原语回报结果未知：仅首次尝试且根因可恢复时尽力修复连接供后续调用使用，绝不重放 fn。
+          if (attempt === 0 && isRecoverableSandboxError(error.cause)) {
+            await this.waitForSharedPromiseWithSignal(this.recover(), options?.signal).catch(
+              (recoverError) => {
+                if (options?.signal?.aborted) throw recoverError;
+                logger.warn('Failed to recover sandbox after uncertain transient error', {
+                  sandboxId: this.query.sandboxId,
+                  error: recoverError
+                });
+              }
+            );
+          }
+          throw error;
+        }
+        if (attempt === 0 && isRecoverableSandboxError(error)) {
+          await this.waitForSharedPromiseWithSignal(this.recover(), options?.signal);
+          continue;
+        }
         throw error;
       }
-      await this.recover();
-      return await fn();
     }
+    throw new Error('Unreachable');
   }
 
-  /** 确保运行时可用后执行业务操作，遇到可恢复的容器/连接异常时自动自愈重试一次。 */
+  /** 确保运行时可用后执行业务操作，遇到可恢复的容器/连接异常时自动自愈重试一次（结果未知错误只修复连接不重放）。 */
   async runWithRecovery<T>(
     fn: () => Promise<T>,
     options?: { skipEnsureAvailable?: boolean; signal?: AbortSignal }
   ): Promise<T> {
     throwIfAborted(options?.signal);
     if (!options?.skipEnsureAvailable) {
-      await this.ensureAvailable();
+      await this.waitForSharedPromiseWithSignal(this.ensureAvailable(), options?.signal);
     }
     return this.retryOnRecoverableError(fn, options);
   }
@@ -150,22 +189,22 @@ export class SandboxClient {
   }
 
   /**
-   * 在可用 sandbox 中执行命令。
-   *
-   * 执行前会先 ensureAvailable；若乐观直连遇到容器丢失或挂载断连则自愈重连后重试 1 次。
-   * 失败时返回标准 ExecuteResult，让 workflow 能把错误当作工具输出处理。
+   * 在可用 sandbox 中执行命令；先幂等准备会话目录，命令本体默认非幂等（仅确认容器失效时重放，未决超时仅修复连接并回报结果未知）。
    */
   async exec(
     command: string,
-    options?: { timeout?: number; signal?: AbortSignal }
+    options?: { timeout?: number; signal?: AbortSignal; idempotent?: boolean }
   ): Promise<ExecuteResult> {
     if (options?.signal?.aborted) {
       return { stdout: '', stderr: 'Command execution aborted', exitCode: -1 };
     }
 
     try {
-      await this.ensureAvailable();
+      await this.waitForSharedPromiseWithSignal(this.ensureAvailable(), options?.signal);
     } catch (err) {
+      if (options?.signal?.aborted) {
+        return { stdout: '', stderr: 'Command execution aborted', exitCode: -1 };
+      }
       logger.error('Failed to ensure sandbox available', {
         sandboxId: this.query.sandboxId,
         error: err
@@ -177,11 +216,16 @@ export class SandboxClient {
       };
     }
 
+    const ensureWorkDirectory = () =>
+      this.waitForSharedPromiseWithSignal(this.prepareWorkDirectory(), options?.signal);
+
     const runCommand = async () => {
-      await this.prepareWorkDirectory();
+      // 确认容器不可用触发 recover() 后 preparedWorkDirectory 会被清空，重放前需补建会话目录。
+      await ensureWorkDirectory();
       return this.opensandbox.execute(command, {
         timeoutMs: options?.timeout ? options.timeout * 1000 : undefined,
         ...(options?.signal ? { signal: options.signal } : {}),
+        ...(options?.idempotent ? { idempotent: true } : {}),
         ...(isAppSandboxSourceType(this.query.sourceType)
           ? { workingDirectory: this.runtimePaths.sessionWorkDirectory }
           : {})
@@ -189,15 +233,36 @@ export class SandboxClient {
     };
 
     try {
-      return await this.retryOnRecoverableError(runCommand, options);
+      // 1. 幂等准备会话工作目录，避免目录创建遇 SDK 超时占用命令执行重试机会。
+      await this.retryOnRecoverableError(ensureWorkDirectory, { signal: options?.signal });
+      // 2. 执行命令本体：由 OpenSandboxClient.execute 按幂等性决定是否抛 SandboxOutcomeUnknownError。
+      return await this.retryOnRecoverableError(runCommand, { signal: options?.signal });
     } catch (err: unknown) {
       if (options?.signal?.aborted) {
         return { stdout: '', stderr: 'Command execution aborted', exitCode: -1 };
       }
-      logger.error('Failed to execute sandbox', { sandboxId: this.query.sandboxId, error: err });
+      if (err instanceof SandboxOutcomeUnknownError) {
+        // 仅记录脱敏后的结构化诊断字段，避免经 err.cause(CommandExecutionError) 把原始命令或堆栈写入日志/OTel。
+        logger.warn('Sandbox command execution outcome is unknown after transient error', {
+          sandboxId: this.query.sandboxId,
+          ...toSafeSandboxErrorLog(err)
+        });
+        return {
+          stdout: '',
+          stderr:
+            `Command execution outcome is unknown (${err.reason}). ` +
+            'The command may have already started or taken effect; verify the current workspace state before retrying.',
+          exitCode: -1
+        };
+      }
+      const safeError = toSafeSandboxErrorLog(err);
+      logger.error('Failed to execute sandbox', {
+        sandboxId: this.query.sandboxId,
+        ...safeError
+      });
       return {
         stdout: '',
-        stderr: `Failed to execute sandbox: ${getErrText(err)}`,
+        stderr: `Failed to execute sandbox: ${safeError.reason}`,
         exitCode: -1
       };
     }

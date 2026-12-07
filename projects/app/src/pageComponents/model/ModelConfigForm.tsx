@@ -898,7 +898,7 @@ const ModelConfigForm = ({
       )}
 
       {priceUnit && feConfigs?.isPlus && !isTeamModel && (
-        <Section title={t('config_model:model.price_config_section')} vertical>
+        <Section title={t('config_model:model.price_config_section')} vertical={isLLMModel}>
           {isLLMModel ? (
             <ModelPriceTiersTable
               control={control}

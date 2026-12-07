@@ -8,6 +8,12 @@ import type {
 } from '@fastgpt/global/core/ai/model/schema';
 import { EmbeddingTypeEnm, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withPerfContext } from '@fastgpt/service/common/opsPerf/context';
+import {
+  getOpsPerfBufferSnapshotForTest,
+  resetOpsPerfBufferForTest
+} from '@fastgpt/service/common/opsPerf/collector';
+import * as systemConstants from '@fastgpt/service/common/system/constants';
 
 // Mock the AI API client factory so tests don't hit the real network.
 // We control the embeddings.create implementation per-test via `mockCreate`.
@@ -970,6 +976,63 @@ describe('getVectors function test', () => {
         apiErr
       );
       expect(mockCreate).toHaveBeenCalledTimes(3);
+    });
+
+    it('should record dataset.embedding perf metrics only inside an active dataset.search context', async () => {
+      const proSpy = vi.spyOn(systemConstants, 'isProVersion').mockReturnValue(true);
+      resetOpsPerfBufferForTest();
+
+      try {
+        mockCreate.mockImplementation(async ({ input }: { input: unknown[] }) =>
+          makeResponse(
+            input.map(() => [0.1, 0.2, 0.3, 0.4]),
+            { usage: { total_tokens: 15 } }
+          )
+        );
+
+        // 非搜索链路调用不记录 dataset.embedding
+        await getVectors({ model: buildModel(), inputs: [textInput('ingest')] });
+        expect(getOpsPerfBufferSnapshotForTest().buckets).toHaveLength(0);
+
+        // 活跃 dataset.search 上下文内记录成功与失败
+        await withPerfContext(
+          {
+            domain: 'dataset.search',
+            teamId: '507f1f77bcf86cd799439011',
+            dims: {
+              searchMode: 'embedding',
+              indexScale: 's_10k',
+              usingReRank: false,
+              usingExtension: true,
+              searchEngine: 'pg'
+            },
+            recordEvent: false
+          },
+          async () => {
+            await getVectors({ model: buildModel(), inputs: [textInput('q1'), textInput('q2')] });
+
+            const failErr = Object.assign(new Error('upstream rejected'), {
+              headers: { 'x-should-retry': 'false' }
+            });
+            mockCreate.mockRejectedValueOnce(failErr);
+            await expect(
+              getVectors({ model: buildModel(), inputs: [textInput('q3')] })
+            ).rejects.toBe(failErr);
+          }
+        );
+
+        const bucket = getOpsPerfBufferSnapshotForTest().buckets.find(
+          (b) => b.domain === 'dataset.embedding'
+        );
+        expect(bucket).toBeDefined();
+        expect(bucket?.dims).toEqual({ model: 'text-embedding-3-small' });
+        expect(bucket?.total.count).toBe(2);
+        expect(bucket?.total.errorCount).toBe(1);
+        expect(bucket?.metrics).toMatchObject({ totalInputs: 3 });
+      } finally {
+        proSpy.mockRestore();
+        resetOpsPerfBufferForTest();
+      }
     });
   });
 });

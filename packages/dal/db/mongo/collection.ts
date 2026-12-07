@@ -49,12 +49,46 @@ const assertNoInlineFieldIndexes = (collectionName: string, schema: Schema): voi
   }
 };
 
+export const validateMongoCollectionIndexes = ({
+  collectionName,
+  indexes
+}: {
+  collectionName: string;
+  indexes: readonly MongoCollectionIndexDef[];
+}): void => {
+  const seenNames = new Set<string>();
+  for (const idx of indexes) {
+    if (Object.keys(idx.key as Record<string, unknown>).length === 0) {
+      throw new DbConfigurationError(
+        `Mongo collection "${collectionName}" has an index with an empty key`
+      );
+    }
+    const derivedName = deriveMongoIndexName(idx);
+    if (derivedName.startsWith('fg_')) {
+      if (
+        !VALID_FG_MONGO_INDEX_NAME_REGEX.test(derivedName) ||
+        Buffer.byteLength(derivedName, 'ascii') > 63
+      ) {
+        throw new DbConfigurationError(
+          `Managed Mongo index "${derivedName}" on "${collectionName}" must match fg_<snake_case> and be <= 63 ASCII bytes`
+        );
+      }
+    }
+    if (seenNames.has(derivedName)) {
+      throw new DbConfigurationError(
+        `Duplicate Mongo index "${derivedName}" declared on collection "${collectionName}"`
+      );
+    }
+    seenNames.add(derivedName);
+  }
+};
+
 /**
  * 声明一个纯内存、零副作用的 MongoDB 集合描述符。
  *
  * - 直接接收原生 Mongoose `Schema`，完整保留 `.virtual()` / `.pre()` 等表达力；
  * - 模块导入阶段不触发数据库连接、不注册全局 Model、不发建索引命令；
- * - 定义期强制拦截字段级隐式索引（`index/unique/sparse/text/expires`）与重名索引；
+ * - 定义期强制拦截字段级隐式索引（含嵌套子文档 `childSchemas`）、手工 `schema.index()` 与重名索引；
  * - 实际 `Model` 由 `MongoRepositoryBase` 在 `constructor` 内按当前 `DbRuntime` 生命周期幂等绑定。
  */
 export const defineMongoCollection = <TDoc = Record<string, unknown>>({
@@ -84,31 +118,15 @@ export const defineMongoCollection = <TDoc = Record<string, unknown>>({
 
   assertNoInlineFieldIndexes(normalizedName, schema);
 
-  const seenNames = new Set<string>();
-  for (const idx of indexes) {
-    if (Object.keys(idx.key as Record<string, unknown>).length === 0) {
-      throw new DbConfigurationError(
-        `Mongo collection "${normalizedName}" has an index with an empty key`
-      );
-    }
-    const derivedName = deriveMongoIndexName(idx);
-    if (derivedName.startsWith('fg_')) {
-      if (
-        !VALID_FG_MONGO_INDEX_NAME_REGEX.test(derivedName) ||
-        Buffer.byteLength(derivedName, 'ascii') > 63
-      ) {
-        throw new DbConfigurationError(
-          `Managed Mongo index "${derivedName}" on "${normalizedName}" must match fg_<snake_case> and be <= 63 ASCII bytes`
-        );
-      }
-    }
-    if (seenNames.has(derivedName)) {
-      throw new DbConfigurationError(
-        `Duplicate Mongo index "${derivedName}" declared on collection "${normalizedName}"`
-      );
-    }
-    seenNames.add(derivedName);
+  // 未经 defineMongoCollection 处理前若 schema 已携带索引（手工 schema.index() 或嵌套子文档字段级索引），
+  // 生产态 syncMongoCollectionIndexes 无法感知，必须在此 fail-closed 阻断测试与生产漂移。
+  if (!appliedSchemas.has(schema) && schema.indexes().length > 0) {
+    throw new DbConfigurationError(
+      `Mongo collection "${normalizedName}" must declare all indexes via defineMongoCollection({ indexes }), not direct schema.index() or nested inline field indexes`
+    );
   }
+
+  validateMongoCollectionIndexes({ collectionName: normalizedName, indexes });
 
   if (!appliedSchemas.has(schema)) {
     for (const idx of indexes) {

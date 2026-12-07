@@ -7,7 +7,7 @@
     "object-storage",
     "env4180",
     "env",
-    "root-password",
+    "!root-password",
     "signoz",
     "remote-debug-suite"
   ]

@@ -12,6 +12,24 @@ import {
 } from '../repo.type';
 import { datasetApiSyncMongoCollection, type DatasetApiSyncMongoDoc } from './schema';
 
+const PERMISSION_SYNC_CONTEXT_PROJECTION = {
+  _id: 0,
+  tmbId: 1,
+  collectionPermissionEnabled: 1,
+  apiDatasetServer: 1
+} as const;
+
+const PERMISSION_LOCK_PROJECTION = {
+  _id: 0,
+  apiDatasetServer: 1
+} as const;
+
+const LEGACY_SYSTEM_ROOT_META_PROJECTION = {
+  _id: 1,
+  teamId: 1,
+  collectionPermissionEnabled: 1
+} as const;
+
 /**
  * datasets 的 MongoDB 仓储实现（API 知识库同步范围与权限托管）。
  * 统一收口裸 Model 访问、`ObjectId` 转换与 `DbSession` 解包，出口经窄 Read Schema 归一化为 DTO。
@@ -40,10 +58,15 @@ export class MongoDatasetApiSyncRepository
     teamId: string;
     tx?: DbSession;
   }): Promise<DatasetPermissionSyncContextDTO | null> {
+    const readOpts = this.readOpts({ tx });
+    const datasetOid = this.tryOid(datasetId);
+    const teamOid = this.tryOid(teamId);
+    if (datasetOid === null || teamOid === null) {
+      return null;
+    }
+
     const doc = await this.model
-      .findOne({ _id: datasetId, teamId })
-      .select('tmbId collectionPermissionEnabled apiDatasetServer')
-      .setOptions(this.txOpts(tx))
+      .findOne({ _id: datasetOid, teamId: teamOid }, PERMISSION_SYNC_CONTEXT_PROJECTION, readOpts)
       .lean();
     return this.parseNullable(doc, DatasetPermissionSyncContextReadSchema);
   }
@@ -61,13 +84,23 @@ export class MongoDatasetApiSyncRepository
     teamId: string;
     tx?: DbSession;
   }): Promise<DatasetPermissionLockDTO | null> {
+    const txOpts = this.txOpts(tx);
+    const datasetOid = this.tryOid(datasetId);
+    const teamOid = this.tryOid(teamId);
+    if (datasetOid === null || teamOid === null) {
+      return null;
+    }
+
     const doc = await this.model
       .findOneAndUpdate(
-        { _id: datasetId, teamId },
+        { _id: datasetOid, teamId: teamOid },
         { $inc: { collectionPermissionVersion: 1 } },
-        { ...this.txOpts(tx), new: true }
+        {
+          ...txOpts,
+          returnDocument: 'after',
+          projection: PERMISSION_LOCK_PROJECTION
+        }
       )
-      .select('apiDatasetServer')
       .lean();
     return this.parseNullable(doc, DatasetPermissionLockReadSchema);
   }
@@ -87,13 +120,20 @@ export class MongoDatasetApiSyncRepository
     syncAll?: boolean;
     tx?: DbSession;
   }): Promise<void> {
+    const txOpts = this.txOpts(tx);
+    const datasetOid = this.tryOid(datasetId);
+    const teamOid = this.tryOid(teamId);
+    if (datasetOid === null || teamOid === null) {
+      return;
+    }
+
     await this.model.updateOne(
-      { _id: datasetId, teamId },
+      { _id: datasetOid, teamId: teamOid },
       {
         ...(syncAll !== undefined ? { $set: { syncAll } } : {}),
         $inc: { syncScopeVersion: 1 }
       },
-      this.txOpts(tx)
+      txOpts
     );
   }
 
@@ -105,8 +145,14 @@ export class MongoDatasetApiSyncRepository
     datasetId: string;
     tx?: DbSession;
   }): Promise<DatasetLegacySystemRootMetaDTO | null> {
+    const readOpts = this.readOpts({ tx });
+    const datasetOid = this.tryOid(datasetId);
+    if (datasetOid === null) {
+      return null;
+    }
+
     const doc = await this.model
-      .findById(this.oid(datasetId), '_id teamId collectionPermissionEnabled', this.txOpts(tx))
+      .findById(datasetOid, LEGACY_SYSTEM_ROOT_META_PROJECTION, readOpts)
       .lean();
     return this.parseNullable(doc);
   }
@@ -119,10 +165,12 @@ export class MongoDatasetApiSyncRepository
     datasetId: string;
     tx?: DbSession;
   }): Promise<void> {
-    await this.model.updateOne(
-      { _id: this.oid(datasetId) },
-      { $set: { syncAll: true } },
-      this.txOpts(tx)
-    );
+    const txOpts = this.txOpts(tx);
+    const datasetOid = this.tryOid(datasetId);
+    if (datasetOid === null) {
+      return;
+    }
+
+    await this.model.updateOne({ _id: datasetOid }, { $set: { syncAll: true } }, txOpts);
   }
 }

@@ -525,4 +525,51 @@ describe('mongoSessionRun', () => {
     );
     expect(logRoundTripEvents).toEqual(['log-roundtrip-tx', 'log-roundtrip-legacy']);
   });
+
+  it('throws synchronously and rolls back writes when bridged tx.afterCommit is used on an unmanaged active ClientSession', async () => {
+    const colName = `fg_unmanaged_tx_hook_${Date.now()}`;
+    const col = connectionMongo.connection.db!.collection(colName);
+    await col.deleteMany({});
+    // 预建集合避免在事务内隐式建集合触发测试副本集写入冲突
+    await col.insertOne({ seed: true });
+
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+
+    const unmanagedSession = await connectionMongo.startSession();
+    const callback = vi.fn();
+    try {
+      await expect(
+        unmanagedSession.withTransaction(async () => {
+          await col.insertOne({ tag: 'unmanaged-should-rollback' }, { session: unmanagedSession });
+          const bridgedTx = bridgeClientSessionToDbSession(unmanagedSession);
+          // 必须在事务回调返回前同步抛出 DbConfigurationError，触发回滚而不是提交后静默丢回调
+          bridgedTx!.afterCommit(callback);
+        })
+      ).rejects.toThrow(DbConfigurationError);
+
+      // 等待一轮微任务确认不会泄露 unhandledRejection
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandledRejections).toEqual([]);
+      expect(callback).not.toHaveBeenCalled();
+      expect(await col.countDocuments({ tag: 'unmanaged-should-rollback' })).toBe(0);
+
+      // 对照：经 mongoSessionRun 托管的会话可正常提交并在提交后执行一次回调
+      await mongoSessionRun(async (managedSession) => {
+        await col.insertOne({ tag: 'managed-committed' }, { session: managedSession });
+        const bridgedTx = bridgeClientSessionToDbSession(managedSession);
+        bridgedTx!.afterCommit(callback);
+        expect(callback).not.toHaveBeenCalled();
+      });
+      expect(callback).toHaveBeenCalledTimes(1);
+      expect(await col.countDocuments({ tag: 'managed-committed' })).toBe(1);
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+      await unmanagedSession.endSession();
+      await col.drop().catch(() => undefined);
+    }
+  });
 });

@@ -257,6 +257,7 @@ dependencies = [
  "mime-infer",
  "notify-debouncer-full",
  "pty-process",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

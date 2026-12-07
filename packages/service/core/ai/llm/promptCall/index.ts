@@ -1,5 +1,6 @@
 import { getNanoid, sliceJsonStr } from '@fastgpt/global/common/string/tools';
 import json5 from 'json5';
+import z from 'zod';
 import type {
   ChatCompletionMessageParam,
   ChatCompletionMessageToolCall,
@@ -131,6 +132,15 @@ const ERROR_TEXT = 'Tool call error';
 const PROMPT_TOOL_ANSWER_PREFIX_REG = /0(:|：)/;
 const PROMPT_TOOL_CALL_PREFIX_REG = /1(:|：)/;
 
+/** 模型在 1: 之后输出的工具调用载荷；arguments 可省略（无参工具）。 */
+const PromptToolCallPayloadSchema = z.object({
+  name: z.string(),
+  arguments: z.unknown().optional()
+});
+
+// 协议头只出现在输出开头的少量字符内（兼容 "- 0:"、"Pre 1:" 等前缀）。
+const PROMPT_TOOL_PREFIX_WINDOW = 6;
+
 const detectPromptToolProtocol = (trimmedStr: string) => {
   const answerPrefixIndex = trimmedStr.search(PROMPT_TOOL_ANSWER_PREFIX_REG);
   const toolPrefixIndex = trimmedStr.search(PROMPT_TOOL_CALL_PREFIX_REG);
@@ -138,14 +148,20 @@ const detectPromptToolProtocol = (trimmedStr: string) => {
   // 协议头窗口内优先确认最先出现的 0:/0：，避免正文中的 "20:00"、"11:30" 覆盖或误判已声明的答复头。
   if (
     answerPrefixIndex > -1 &&
-    answerPrefixIndex < 6 &&
+    answerPrefixIndex < PROMPT_TOOL_PREFIX_WINDOW &&
     (toolPrefixIndex === -1 || answerPrefixIndex < toolPrefixIndex)
   ) {
     return { type: 'answer' as const, body: trimmedStr.substring(answerPrefixIndex + 2) };
   }
 
   if (toolPrefixIndex !== -1) {
-    return { type: 'tool' as const };
+    // 窗口之后的 1: 可能只是未带 0: 的正文（如 "The meeting starts at 11:30"），只有解析出工具调用才算数。
+    // 载荷只取标记之后的文本：标记之前的 JSON（如 {"name":"周会","time":"11:30"}）是正文，不能当作工具调用。
+    return {
+      type: 'tool' as const,
+      declared: toolPrefixIndex < PROMPT_TOOL_PREFIX_WINDOW,
+      payload: trimmedStr.substring(toolPrefixIndex + 2)
+    };
   }
 
   return { type: 'plain' as const };
@@ -165,12 +181,16 @@ export const matchPromptToolStreamPrefix = (
     return visibleText ? { type: 'answer', text: visibleText } : { type: 'pending' };
   }
 
-  if (protocol.type === 'tool') {
+  // 未声明的 1: 多半是正文，按普通文本流出；是否为工具调用由结束时的完整解析决定。
+  if (protocol.type === 'tool' && protocol.declared) {
     return { type: 'tool' };
   }
 
   // 等待足够的非空白字符；协议头窗口内以 0/1 结尾时（如 "- 1"）继续等待后续冒号。
-  if (trimmed.length < 3 || (trimmed.length <= 6 && /[01]$/.test(trimmed))) {
+  if (
+    trimmed.length < 3 ||
+    (trimmed.length <= PROMPT_TOOL_PREFIX_WINDOW && /[01]$/.test(trimmed))
+  ) {
     return { type: 'pending' };
   }
 
@@ -192,11 +212,16 @@ export const parsePromptToolCall = (
   }
 
   if (protocol.type === 'tool') {
-    const toolString = sliceJsonStr(str);
+    const toolCall = (() => {
+      try {
+        return PromptToolCallPayloadSchema.safeParse(json5.parse(sliceJsonStr(protocol.payload)))
+          .data;
+      } catch {
+        return undefined;
+      }
+    })();
 
-    try {
-      const toolCall = json5.parse(toolString) as { name: string; arguments: object };
-
+    if (toolCall) {
       return {
         answer: '',
         toolCalls: [
@@ -210,7 +235,9 @@ export const parsePromptToolCall = (
           }
         ]
       };
-    } catch {
+    }
+
+    if (protocol.declared) {
       return {
         answer: `${ERROR_TEXT}: ${str}`,
         streamAnswer: `${ERROR_TEXT}: ${str}`

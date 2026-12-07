@@ -3,10 +3,12 @@ import {
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
 vi.mock('@fastgpt/service/core/ai/sandbox/config', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/ai/sandbox/config')>()),
-  getAgentSandboxDiskBytes: () => 10 * 1024 * 1024
+  getAgentSandboxDiskBytes: (sourceType?: ChatSourceTypeEnum) =>
+    sourceType === ChatSourceTypeEnum.skillEdit ? 20 * 1024 * 1024 : 10 * 1024 * 1024
 }));
 
 import {
@@ -65,23 +67,35 @@ describe('opensandbox config', () => {
       }
     });
 
-    expect(result.image).toEqual({
-      repository: 'custom.io/org/sandbox',
-      tag: 'v2'
-    });
+    expect(result.image).toBe('custom.io/org/sandbox:v2');
     expect(result.createConfig.volumes).toHaveLength(1);
     // base env 的完整内容由 runtimeProfile.test 覆盖，这里只验证调用方 env 与 base env 合并。
     expect(result.createConfig.env).toMatchObject({
       CUSTOM_FLAG: 'yes',
-      HOME: '/home/sandbox'
+      HOME: '/home/sandbox',
+      FASTGPT_IDE_MAX_FILE_BYTES: String(10 * 1024 * 1024)
+    });
+
+    const devResult = getOpenSandboxRuntimeConfig({
+      sourceType: ChatSourceTypeEnum.skillEdit
+    });
+    expect(devResult.createConfig.env).toMatchObject({
+      FASTGPT_IDE_MAX_FILE_BYTES: String(20 * 1024 * 1024)
     });
   });
 
-  it('throws when neither default image nor createConfig image is configured', () => {
+  it('throws when image is missing or lacks a valid repository name', () => {
     getTestInstanceConfig().subservice.agentSandbox.opensandbox.image = '';
 
     expect(() => getOpenSandboxRuntimeConfig()).toThrow(
       'OpenSandbox image is required when Agent Sandbox is enabled'
     );
+
+    for (const invalidImage of [':v2', '@sha256:abcdef', 'repo/img:', 'repo/img@sha256:']) {
+      getTestInstanceConfig().subservice.agentSandbox.opensandbox.image = invalidImage;
+      expect(() => getOpenSandboxRuntimeConfig()).toThrow(
+        `Invalid OpenSandbox image reference: ${invalidImage}`
+      );
+    }
   });
 });

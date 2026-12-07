@@ -1,6 +1,6 @@
 ---
 title: Environment variables (V4.18.0+)
-description: Environment variables for FastGPT App, Code Sandbox, Volume Manager, and Agent Sandbox Proxy in V4.18.0 and later.
+description: Environment variables for FastGPT App, Pro, Code Sandbox, Volume Manager, and Agent Sandbox Proxy in V4.18.0 and later.
 ---
 
 Starting with V4.18.0, environment configuration is simpler, with business settings managed in Admin. This page lists the remaining environment variables. Set them in the relevant service and restart that service after changes.
@@ -25,17 +25,22 @@ Configure the Secure attribute for login cookies under Admin → Security, and t
 
 ### Service connections
 
-| Variable                        | Default                 | Description                                                                                                                                           |
-| ------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PLUGIN_BASE_URL`               | `http://localhost:3004` | FastGPT Plugin service URL. Provided at runtime by this environment variable; restart the service after changing it.                                  |
-| `PLUGIN_TOKEN`                  | `token`                 | Authentication token for calling the Plugin service. Provided at runtime by this environment variable and must match the plugin service `AUTH_TOKEN`. |
-| `AIPROXY_API_ENDPOINT`          | Empty                   | AI Proxy service root URL, such as `http://aiproxy:3000`. Do not append `/v1`.                                                                        |
-| `AIPROXY_API_TOKEN`             | Empty                   | AI Proxy administrator token. When using the proxy, it must be nonempty and match the server configuration.                                           |
-| `CRM_API_URL`                   | Empty                   | Lead attribution CRM API base URL (including `/api/v1`). Empty disables identity reporting.                                                           |
-| `CRM_API_KEY`                   | Empty                   | CRM admin API key used to bind a FastGPT user to `visitor_id` after registration or login.                                                            |
-| `SANGFOR_CHUNK_URL`             | Unset                   | Sangfor intelligent chunking service URL. Used by intelligent chunking requests.                                                                      |
-| `SANGFOR_CHUNK_KEY`             | Unset                   | Bearer token for the Sangfor intelligent chunking service.                                                                                            |
-| `SANGFOR_CHUNK_TIMEOUT_MINUTES` | `60`                    | Intelligent chunking request timeout, in minutes.                                                                                                     |
+| Variable                        | Default                             | Description                                                                                                                                           |
+| ------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PLUGIN_BASE_URL`               | `http://localhost:3004`             | FastGPT Plugin service URL. Provided at runtime by this environment variable; restart the service after changing it.                                  |
+| `PLUGIN_TOKEN`                  | `token`                             | Authentication token for calling the Plugin service. Provided at runtime by this environment variable and must match the plugin service `AUTH_TOKEN`. |
+| `MARKETPLACE_URL`               | `https://v3.marketplace.fastgpt.cn` | Plugin and template marketplace URL; usually unset because the default tracks FastGPT releases.                                                       |
+| `FEISHU_BASE_URL`               | `https://open.feishu.cn`            | Lark Open Platform base URL. Override for self-hosted deployments; defaults to the official endpoint.                                                 |
+| `DINGTALK_BASE_URL`             | `https://api.dingtalk.com`          | DingTalk API base URL. Defaults to the official endpoint.                                                                                             |
+| `DINGTALK_OAPI_BASE_URL`        | `https://oapi.dingtalk.com`         | DingTalk OAPI base URL. Defaults to the official endpoint.                                                                                            |
+| `YUQUE_DATASET_BASE_URL`        | `https://www.yuque.com`             | Yuque data source base URL. Defaults to the official endpoint.                                                                                        |
+| `AIPROXY_API_ENDPOINT`          | Empty                               | AI Proxy service root URL, such as `http://aiproxy:3000`. Do not append `/v1`.                                                                        |
+| `AIPROXY_API_TOKEN`             | Empty                               | AI Proxy administrator token. When using the proxy, it must be nonempty and match the server configuration.                                           |
+| `CRM_API_URL`                   | Empty                               | Lead attribution CRM API base URL (including `/api/v1`). Empty disables identity reporting.                                                           |
+| `CRM_API_KEY`                   | Empty                               | CRM admin API key used to bind a FastGPT user to `visitor_id` after registration or login.                                                            |
+| `SANGFOR_CHUNK_URL`             | Unset                               | Sangfor intelligent chunking service URL. Used by intelligent chunking requests.                                                                      |
+| `SANGFOR_CHUNK_KEY`             | Unset                               | Bearer token for the Sangfor intelligent chunking service.                                                                                            |
+| `SANGFOR_CHUNK_TIMEOUT_MINUTES` | `60`                                | Intelligent chunking request timeout, in minutes.                                                                                                     |
 
 ### Agent Sandbox
 
@@ -45,19 +50,21 @@ Configure the Secure attribute for login cookies under Admin → Security, and t
 
 ### Databases, cache, and vector stores
 
-| Variable                     | Default                                     | Description                                                                                                                                                                                                    |
-| ---------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `REDIS_URL`                  | `redis://default:mypassword@localhost:6379` | Redis connection URL.                                                                                                                                                                                          |
-| `MONGODB_URI`                | Local MongoDB example URL                   | Main business MongoDB connection URL.                                                                                                                                                                          |
-| `MONGODB_LOG_URI`            | Same example as `MONGODB_URI`               | MongoDB connection URL for logs. If unset, it can reuse the main database.                                                                                                                                     |
-| `VECTOR_VQ_LEVEL`            | `32`                                        | Vector quantization level. Supported ranges depend on the vector store.                                                                                                                                        |
-| `PG_URL`                     | Empty                                       | PostgreSQL/pgvector connection URL.                                                                                                                                                                            |
-| `OCEANBASE_URL`              | Empty                                       | OceanBase vector store connection URL.                                                                                                                                                                         |
-| `SEEKDB_URL`                 | Empty                                       | SeekDB vector store connection URL.                                                                                                                                                                            |
-| `MILVUS_ADDRESS`             | Empty                                       | Milvus/Zilliz address.                                                                                                                                                                                         |
-| `MILVUS_TOKEN`               | Empty                                       | Milvus/Zilliz access token.                                                                                                                                                                                    |
-| `MILVUS_LANGUAGE_IDENTIFIER` | `lingua`                                    | Language-identifier for Milvus BM25 full-text search: `lingua` (default) \| `whatlang`. When the vector store is Milvus, full-text uses BM25 (single `modeldata_v2`); other vector stores use MongoDB `$text`. |
-| `OPENGAUSS_URL`              | Empty                                       | openGauss vector store connection URL.                                                                                                                                                                         |
+| Variable                     | Default                                     | Description                                                                                                                                                                                                                                             |
+| ---------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `REDIS_URL`                  | `redis://default:mypassword@localhost:6379` | Redis connection URL.                                                                                                                                                                                                                                   |
+| `MONGODB_URI`                | Local MongoDB example URL                   | Main business MongoDB connection URL.                                                                                                                                                                                                                   |
+| `MONGODB_LOG_URI`            | Same example as `MONGODB_URI`               | MongoDB connection URL for logs. If unset, it can reuse the main database.                                                                                                                                                                              |
+| `MONGO_DEPRECATE_INDEX`      | `true`                                      | **New in V4.18.0**: Whether deprecated legacy MongoDB indexes are dropped during the index cleanup migration task. Set to `false` or `0` to inspect and log without dropping.                                                                           |
+| `SEARCH_MONGO_URL`           | Unset                                       | **New in V4.18.0**: Dedicated MongoDB 8.3+ search database URL (requires `mongot`, default database `fastgpt_search`). Applies only to newly stored vectors (no automatic migration) and takes precedence without reusing the main database connection. |
+| `VECTOR_VQ_LEVEL`            | `32`                                        | Vector quantization level. Supported ranges depend on the vector store.                                                                                                                                                                                 |
+| `PG_URL`                     | Empty                                       | PostgreSQL/pgvector connection URL.                                                                                                                                                                                                                     |
+| `OCEANBASE_URL`              | Empty                                       | OceanBase vector store connection URL.                                                                                                                                                                                                                  |
+| `SEEKDB_URL`                 | Empty                                       | SeekDB vector store connection URL.                                                                                                                                                                                                                     |
+| `MILVUS_ADDRESS`             | Empty                                       | Milvus/Zilliz address.                                                                                                                                                                                                                                  |
+| `MILVUS_TOKEN`               | Empty                                       | Milvus/Zilliz access token.                                                                                                                                                                                                                             |
+| `MILVUS_LANGUAGE_IDENTIFIER` | `lingua`                                    | Language-identifier for Milvus BM25 full-text search: `lingua` (default) \| `whatlang`. When the vector store is Milvus, full-text uses BM25 (single `modeldata_v2`); other vector stores use MongoDB `$text`.                                          |
+| `OPENGAUSS_URL`              | Empty                                       | openGauss vector store connection URL.                                                                                                                                                                                                                  |
 
 ### Object storage
 
@@ -114,9 +121,10 @@ Configure the **File service domain** in **Admin → Core settings → Download 
 
 ### Runtime
 
-| Variable | Default | Description                                                    |
-| -------- | ------- | -------------------------------------------------------------- |
-| `PORT`   | `3000`  | Next.js listening port. Also used for local-address detection. |
+| Variable               | Default | Description                                                                                       |
+| ---------------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `PORT`                 | `3000`  | Next.js listening port. Also used for local-address detection.                                    |
+| `NEXT_PUBLIC_BASE_URL` | Empty   | Next.js sub-path deployment prefix, such as `/fastgpt`. It must be fixed when building the image. |
 
 ### Network security and proxies
 
@@ -142,16 +150,46 @@ The WeChat Personal channel allows HTTPS requests only to `ilinkai.weixin.qq.com
 | `SYSTEM_MIGRATION_DELAY_SECONDS`         | `0`     | Delay before deferred system upgrade tasks, in seconds. `0` means no delay.                                                                                                                                                                                                                      |
 | `AUXILIARY_GENERATION_SHOW_RUN_DETAIL`   | `false` | Show run details for Skill, Agent, and Workflow generation.                                                                                                                                                                                                                                      |
 | `DATASET_SYNONYM_ENABLED`                | `false` | Enable synonym-based Dataset retrieval.                                                                                                                                                                                                                                                          |
+| `DISABLE_APIDATASET_SUPER_ADMIN`         | `false` | **New in V4.18.0**: Require `root` and team owners to follow file-level ACLs when managing API Datasets (`apiDatasetServer`). Does not affect regular Datasets or retrieval.                                                                                                                     |
 
 ## App environment variables
 
-| Variable                   | Default | Description                                                                                                                                                                                     |
-| -------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CHINESE_IP_REDIRECT_URL`  | Unset   | Destination for the China Mainland IP redirect prompt. Users click to navigate. Leave empty to hide the prompt.                                                                                 |
-| `SHOW_GIT`                 | `false` | Set this variable in App only. When `PRO_URL` is set, it controls Git information visibility regardless of License activation. Community deployments ignore it and always show Git information. |
-| `SHOW_OUTLINK_BRAND`       | `false` | Set this variable in App only. When `PRO_URL` is set, it controls branding on public share links regardless of License activation. Community deployments ignore it and always enable branding.  |
-| `DISABLE_MARKETPLACE`      | `false` | Hides the plugin marketplace installation entry when `true`; local file installation remains available.                                                                                         |
-| `ENABLE_SAAS_ADMIN_CONFIG` | `false` | Show SaaS-specific settings in Admin. Set this only in App.                                                                                                                                     |
+| Variable                      | Default | Description                                                                                                                                                                                     |
+| ----------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CHINESE_IP_REDIRECT_URL`     | Unset   | Destination for the China Mainland IP redirect prompt. Users click to navigate. Leave empty to hide the prompt.                                                                                 |
+| `SHOW_GIT`                    | `false` | Set this variable in App only. When `PRO_URL` is set, it controls Git information visibility regardless of License activation. Community deployments ignore it and always show Git information. |
+| `SHOW_OUTLINK_BRAND`          | `false` | Set this variable in App only. When `PRO_URL` is set, it controls branding on public share links regardless of License activation. Community deployments ignore it and always enable branding.  |
+| `DISABLE_MARKETPLACE`         | `false` | Hides the plugin marketplace installation entry when `true`; local file installation remains available.                                                                                         |
+| `WECOM_LOGIN_AUTO_REDIRECT`   | `false` | Automatically redirect to WeCom OAuth login when opening the login page inside WeCom.                                                                                                           |
+| `ENABLE_SAAS_ADMIN_CONFIG`    | `false` | Show SaaS-specific settings in Admin. Set this only in App.                                                                                                                                     |
+| `ENABLE_SANGFOR_ADMIN_CONFIG` | `false` | Show Sangfor-specific settings in Admin; hidden by default.                                                                                                                                     |
+
+## Pro environment variables
+
+The following variables are read only by the Commercial Edition `fastgpt-pro` service; restart `fastgpt-pro` after changes. `fastgpt-pro` also reuses `PRO_TOKEN` and the **Shared App / Pro environment variables** above.
+
+| Variable                              | Default                | Description                                                                                                                                                                                                        |
+| ------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `TEAM_MODE`                           | None, **required**     | **New in V4.18.0**: Commercial Edition team mode (`single`, `multi`, or `sync`). From V4.18.0 onward, team mode is no longer configured in the Admin panel or database; see [Team Mode](/en/guide/admin/teamMode). |
+| `EXTERNAL_USER_SYSTEM_BASE_URL`       | Unset                  | External user system API URL for SSO and member sync. **Required** when `TEAM_MODE=sync` (`fastgpt-pro` fails startup without it); see [SSO & External Member Sync](/en/guide/admin/sso).                          |
+| `EXTERNAL_USER_SYSTEM_AUTH_TOKEN`     | Unset                  | Authentication token for external user system API requests.                                                                                                                                                        |
+| `SYNC_MEMBER_CRON`                    | Unset                  | UTC cron expression for scheduled external member and organization sync. Runs only when `TEAM_MODE=sync`; leave empty to disable scheduled sync.                                                                   |
+| `TRANSFER_RESOURCE_ON_MEMBER_LEAVE`   | `true`                 | Whether to transfer a member's resources to `root` when external member sync detects departure.                                                                                                                    |
+| `LOGIN_2FA_ENABLED`                   | `false`                | Whether email or SMS two-factor verification is enabled after password sign-in. Configured only on Pro and propagated to App.                                                                                      |
+| `MAX_CRAWL_PAGE`                      | `2000`                 | Default maximum number of pages crawled per website Dataset sync.                                                                                                                                                  |
+| `CRAWL_MAX_HTML_SIZE`                 | `10`                   | Estimated maximum HTML size per page for the web crawler, in MB.                                                                                                                                                   |
+| `CRAWL_EXCLUDE_LIST`                  | Unset                  | Comma-separated domain or path exclusion rules for the web crawler.                                                                                                                                                |
+| `SMS_PROXY`                           | Unset                  | Proxy service URL for outbound SMS delivery.                                                                                                                                                                       |
+| `SHOW_WECOM_CONFIG`                   | `false`                | Whether WeCom configuration entries are displayed in the UI.                                                                                                                                                       |
+| `CLEAR_FREE_ACCOUNT`                  | `false`                | Whether the cleanup job for free accounts' resources is enabled.                                                                                                                                                   |
+| `WORKORDER_BASE_URL`                  | Unset                  | Work-order system URL. When set, exposes the work-order entry in the UI.                                                                                                                                           |
+| `WORKORDER_JWT_SECRET`                | Unset                  | JWT signing secret for work-order system SSO handoff.                                                                                                                                                              |
+| `INVOICE_FEISHU_WEBHOOK_URL`          | Unset                  | Lark webhook URL for invoice request notifications.                                                                                                                                                                |
+| `INVOICE_FEISHU_WEBHOOK_CALLBACK_URL` | Unset                  | Callback URL for action buttons in Lark invoice notifications.                                                                                                                                                     |
+| `WECHAT_AUTH_TOKEN`                   | `THEAIDATASETPLATFORM` | Callback signature token for WeChat Official Account integration.                                                                                                                                                  |
+| `BATCH_UPDATE_TIME`                   | `3000`                 | Batch balance update interval for teams, in milliseconds.                                                                                                                                                          |
+| `LICENSE_PUBLIC_KEY`                  | Unset                  | Optional License verification public key content overriding the built-in `data/public_key.pem`.                                                                                                                    |
+| `LICENSE_PUBLIC_KEY_PATH`             | Unset                  | Optional License verification public key file path overriding the built-in key.                                                                                                                                    |
 
 ## Code Sandbox environment variables
 

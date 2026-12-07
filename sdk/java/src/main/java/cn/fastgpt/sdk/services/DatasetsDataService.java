@@ -1,0 +1,45 @@
+package cn.fastgpt.sdk.services;
+
+import cn.fastgpt.sdk.RequestOptions;
+import cn.fastgpt.sdk.generated.models.DatasetsDataListParams;
+import cn.fastgpt.sdk.generated.models.DatasetsDataListRes;
+import cn.fastgpt.sdk.generated.resources.DatasetsDataResource;
+import cn.fastgpt.sdk.pagination.AutoPager;
+import cn.fastgpt.sdk.pagination.PagerOptions;
+import cn.fastgpt.sdk.transport.FastGPTTransport;
+
+/** Synchronous dataset data chunks service adding offset auto-pagination. */
+public final class DatasetsDataService extends DatasetsDataResource {
+  public DatasetsDataService(FastGPTTransport transport) {
+    super(transport);
+  }
+
+  public AutoPager<DatasetsDataListRes.DatasetsDataListResListItem> listAutoPaging(
+      DatasetsDataListParams params) {
+    return listAutoPaging(params, PagerOptions.defaults());
+  }
+
+  public AutoPager<DatasetsDataListRes.DatasetsDataListResListItem> listAutoPaging(
+      DatasetsDataListParams params, PagerOptions options) {
+    PagerOptions cfg = PaginationSupport.safeOptions(options);
+    RequestOptions reqOpts = PaginationSupport.requestOptionsOrNone(cfg);
+
+    return PaginationSupport.offsetOrPageNum(
+        params.offset(),
+        params.pageNum(),
+        params.pageSize(),
+        cfg,
+        (offset, pageSize) -> {
+          DatasetsDataListParams pageParams =
+              params.toBuilder().omitPageNum().offset(offset).pageSize(pageSize).build();
+          DatasetsDataListRes res = list(pageParams, reqOpts);
+          return new AutoPager.PageSlice<>(res.list(), PaginationSupport.toTotalInt(res.total()));
+        },
+        (pageNum, pageSize) -> {
+          DatasetsDataListParams pageParams =
+              params.toBuilder().omitOffset().pageNum(pageNum).pageSize(pageSize).build();
+          DatasetsDataListRes res = list(pageParams, reqOpts);
+          return new AutoPager.PageSlice<>(res.list(), PaginationSupport.toTotalInt(res.total()));
+        });
+  }
+}

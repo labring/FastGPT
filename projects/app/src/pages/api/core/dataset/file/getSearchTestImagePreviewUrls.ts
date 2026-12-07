@@ -2,7 +2,6 @@ import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { addHours } from 'date-fns';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { isAuthorizedTempFileS3Key } from '@fastgpt/service/common/s3/sources/temp/key';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
@@ -36,7 +35,7 @@ async function handler(
     authorizedKeys.map((key) => ({
       objectKey: key,
       bucketName: S3Buckets.private,
-      expiredTime: addHours(new Date(), 1)
+      ttlMs: 60 * 60 * 1000
     }))
   );
   const result = authorizedKeys.map((key, index) => ({

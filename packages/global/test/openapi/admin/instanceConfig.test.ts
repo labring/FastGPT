@@ -8,6 +8,8 @@ import {
   ProbeConnectionBodySchema,
   ProbeConnectionResponseSchema
 } from '../../../openapi/admin/system/instanceConfig/probe';
+import { TestSandboxPvcResizeResponseSchema } from '../../../openapi/admin/system/instanceConfig/testSandboxPvcResize';
+import { openAPIDocument } from '../../../openapi/provider/devapi';
 
 describe('Instance config OpenAPI schemas', () => {
   it('validates GetDomainConfigQuerySchema', () => {
@@ -162,5 +164,38 @@ describe('Instance config OpenAPI schemas', () => {
     });
     expect(validRes.connected).toBe(true);
     expect(validRes.responseTimeMs).toBe(35);
+  });
+
+  it('registers bodyless testSandboxPvcResize path and validates its simplified response schema', () => {
+    const operation =
+      openAPIDocument.paths?.['/api/admin/system/config/testSandboxPvcResize']?.post;
+    expect(operation).toBeDefined();
+    expect(operation?.requestBody).toBeUndefined();
+
+    expect(
+      TestSandboxPvcResizeResponseSchema.parse({
+        supported: true,
+        responseTimeMs: 4200,
+        initialBytes: 1_038_090_240,
+        resizedBytes: 2_095_054_848
+      })
+    ).toEqual({
+      supported: true,
+      responseTimeMs: 4200,
+      initialBytes: 1_038_090_240,
+      resizedBytes: 2_095_054_848
+    });
+
+    const failure = TestSandboxPvcResizeResponseSchema.parse({
+      supported: false,
+      responseTimeMs: 1200,
+      error: 'StorageClass does not allow volume expansion',
+      errorCode: 'expansion_not_allowed'
+    });
+    expect(failure).toEqual({
+      supported: false,
+      responseTimeMs: 1200,
+      error: 'StorageClass does not allow volume expansion'
+    });
   });
 });

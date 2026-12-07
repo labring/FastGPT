@@ -1,4 +1,6 @@
 import z from 'zod';
+import { SANDBOX_IMAGE_REFERENCE_RE } from '../../../../core/ai/sandbox/constants';
+import { OpenSandboxRuntimeSchema } from '../../../../core/ai/sandbox/type';
 import { SANDBOX_VOLUME_NAME_RE } from '../../../../core/ai/sandbox/volume';
 import { isValidHttpUrl, isValidServiceBaseUrl } from '../../../string/url';
 import { nonNegativeInteger, positiveInteger, positiveNumber, textWithDefault } from './primitives';
@@ -58,7 +60,8 @@ const AgentSandboxSubserviceConfigSchema = z.strictObject({
     .strictObject({
       cpuCount: positiveNumber(1),
       memoryMiB: positiveInteger(2048),
-      storageSizeGi: z.number().min(1).default(1),
+      storageSizeGi: positiveInteger(1),
+      devStorageSizeGi: positiveInteger(1),
       suspendMinutes: positiveInteger(60),
       archiveInactiveDays: positiveInteger(7),
       maxEditDebug: nonNegativeInteger(100),
@@ -76,9 +79,10 @@ const AgentSandboxSubserviceConfigSchema = z.strictObject({
     .strictObject({
       baseUrl: serviceBaseUrl,
       apiKey: textWithDefault(),
-      runtime: z.enum(['docker', 'kubernetes']).default('docker'),
+      runtime: OpenSandboxRuntimeSchema.default('docker'),
       cpuOvercommitFactor: z.number().min(1).default(1),
       memoryOvercommitFactor: z.number().min(1).default(1),
+      enableDynamicPvcResize: z.boolean().default(false),
       image: textWithDefault(),
       useServerProxy: z.boolean().default(true),
       enableUpstreamProxy: z.boolean().default(false),
@@ -126,6 +130,15 @@ export const SubserviceConfigSchema = SubserviceConfigBaseSchema.superRefine((su
           message: `${key} is required when Agent Sandbox is enabled`
         });
       }
+    }
+
+    const trimmedImage = agentSandbox.opensandbox.image.trim();
+    if (trimmedImage && !SANDBOX_IMAGE_REFERENCE_RE.test(trimmedImage)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['agentSandbox', 'opensandbox', 'image'],
+        message: 'Expected a valid container image reference with a repository name'
+      });
     }
   }
 

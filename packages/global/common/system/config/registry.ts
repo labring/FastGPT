@@ -361,6 +361,8 @@ export const systemInstanceConfigRegistry: readonly SystemInstanceConfigRegistry
       'parse.xlsxMaxCells',
       'parse.xlsxMaxMergedCells',
       'parse.maxHtmlTransformChars',
+      'dataset.documentMaxProcess',
+      'dataset.documentChunkMaxProcess',
       'dataset.parseMaxProcess',
       'dataset.vectorMaxProcess',
       'dataset.qaMaxProcess',
@@ -434,7 +436,8 @@ export const systemInstanceConfigRegistry: readonly SystemInstanceConfigRegistry
     section: 'subservice',
     keys: [
       'agentSandbox.opensandbox.cpuOvercommitFactor',
-      'agentSandbox.opensandbox.memoryOvercommitFactor'
+      'agentSandbox.opensandbox.memoryOvercommitFactor',
+      'agentSandbox.opensandbox.enableDynamicPvcResize'
     ],
     options: { edition: 'all', secret: false, applyMode: 'live' }
   }),
@@ -454,6 +457,7 @@ export const systemInstanceConfigRegistry: readonly SystemInstanceConfigRegistry
       'agentSandbox.common.cpuCount',
       'agentSandbox.common.memoryMiB',
       'agentSandbox.common.storageSizeGi',
+      'agentSandbox.common.devStorageSizeGi',
       'agentSandbox.common.suspendMinutes',
       'agentSandbox.common.archiveInactiveDays',
       'agentSandbox.common.maxEditDebug',

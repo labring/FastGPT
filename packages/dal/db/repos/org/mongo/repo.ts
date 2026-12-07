@@ -1,9 +1,10 @@
-import { Types } from 'mongoose';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import { OrgIdReadSchema, type OrgLookupRepository } from '../repo.type';
 import { orgLookupMongoCollection, type OrgLookupMongoDoc } from './schema';
+
+const ORG_ID_PROJECTION = { _id: 1 } as const;
 
 /** team_orgs 的 MongoDB 主体解析仓储实现。 */
 export class MongoOrgLookupRepository
@@ -28,13 +29,13 @@ export class MongoOrgLookupRepository
     orgIds: string[];
     tx?: DbSession;
   }): Promise<Set<string>> {
-    const validObjectIds = orgIds
-      .filter((id) => Types.ObjectId.isValid(id))
-      .map((id) => this.oid(id));
-    if (validObjectIds.length === 0) return new Set();
+    const readOpts = this.readOpts({ tx });
+    const teamOid = this.tryOid(teamId);
+    const validObjectIds = this.validUniqueOids(orgIds);
+    if (teamOid === null || validObjectIds.length === 0) return new Set();
 
     const orgs = await this.model
-      .find({ teamId, _id: { $in: validObjectIds } }, '_id', this.txOpts(tx))
+      .find({ teamId: teamOid, _id: { $in: validObjectIds } }, ORG_ID_PROJECTION, readOpts)
       .lean();
 
     const parsed = this.parseList(orgs);

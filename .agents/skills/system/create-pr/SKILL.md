@@ -86,6 +86,7 @@ git rebase upstream/main
 - 禁止只罗列修改文件名而不说明行为变化和实现思路。
 - 禁止跳过“边界情况”，更禁止只写“已处理常见边界”而不具体说明**哪些已考虑、哪些明确不考虑**。
 - 禁止虚报验证：不能把代码推理或未执行的测试写成“已测试通过”。
+- 禁止在 PR 正文中引用未跟踪或尚未合入目标基线的本地文档路径（避免 GitHub 404 链接导致审查直接判 `rejected`）。
 
 ### 必填结构与模板
 
@@ -136,6 +137,7 @@ git rebase upstream/main
      ```
    - **已存在 open PR**：使用 `gh pr edit <number> --repo labring/FastGPT --title ... --body-file ...` 按最新完整 diff 刷新标题与正文，避免重复建 PR。
    - **不存在 open PR**：使用 `gh pr create --repo labring/FastGPT --base <base-branch> --head "<head-owner>:<branch>" --title ... --body-file ...` 创建 PR。
+   - 自动化流水线或尚需等待远端 CI / Pro 子模块指针联调时，可先通过 `gh pr create --draft` 创建 Draft PR，待 CI 全绿且 `pro` 指针一致后再执行 `gh pr ready` 转正；目标 remote/base 明确且净 diff 干净无额外改动时可直接无交互完成创建或更新。
    - 若同时创建/更新了 Pro PR，在拿到双方链接后及时补全互相引用。
 3. **交付汇报**：
    - 输出主仓库 PR 链接（及 Pro PR 链接如有）、目标分支与 rebase 基线 SHA、验证结果，以及需 Reviewer 重点关注的风险或待确认事项。

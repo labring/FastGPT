@@ -10,7 +10,10 @@ import {
   MAX_ENTRYPOINT_OUTPUT_BYTES,
   SANDBOX_LEASE_WAIT_TIMEOUT_MS
 } from '../../constants';
-import { isRecoverableSandboxError } from '../../infrastructure/opensandbox/errors';
+import {
+  isRecoverableSandboxError,
+  toSafeSandboxErrorLog
+} from '../../infrastructure/opensandbox/errors';
 import type { OpenSandboxClient } from '../../infrastructure/opensandbox/opensandbox';
 import { shellQuote } from '@fastgpt/global/common/string/utils';
 import { isRedisLeaseError, type RedisLeaseContext } from '@fastgpt/dal/redis/caches';
@@ -21,6 +24,8 @@ import type { SandboxPrepareContext, SandboxPrepareStep } from './prepare';
 import { buildRuntimeHash } from '../../utils';
 import {
   getRuntimeStateValue,
+  isRuntimeEntrypointAttempted,
+  markRuntimeEntrypointAttempted,
   readSandboxRuntimeState,
   runWithSandboxRuntimeStateScope,
   setRuntimeStateValue,
@@ -147,6 +152,9 @@ export const executeEntrypointCommand = async ({
   label: string;
   workingDirectory?: string;
 }): Promise<boolean> => {
+  const attemptKey = `${label}\0${workingDirectory ?? ''}\0${command}`;
+  if (isRuntimeEntrypointAttempted(sandbox, attemptKey)) return false;
+
   const result = await sandbox
     .execute(command, {
       timeoutMs: SANDBOX_ENTRYPOINT_TIMEOUT_SECONDS * 1000,
@@ -155,12 +163,14 @@ export const executeEntrypointCommand = async ({
     })
     .catch((error) => {
       if (isRecoverableSandboxError(error)) throw error;
+      // 仅记录脱敏后的结构化诊断字段，避免经 CommandExecutionError 及其 cause/stack 泄露完整用户初始化脚本。
       logger.warn('[Agent Skills] Entrypoint execution threw', {
         label,
-        error
+        ...toSafeSandboxErrorLog(error)
       });
       return undefined;
     });
+  markRuntimeEntrypointAttempted(sandbox, attemptKey);
 
   if (!result) return false;
 

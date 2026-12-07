@@ -858,6 +858,7 @@ describe('migration env wiring', () => {
       ['subservice.agentSandbox.common.cpuCount', legacyEnv.AGENT_SANDBOX_CPU_COUNT],
       ['subservice.agentSandbox.common.memoryMiB', legacyEnv.AGENT_SANDBOX_MEMORY_MIB],
       ['subservice.agentSandbox.common.storageSizeGi', legacyEnv.AGENT_SANDBOX_STORAGE_SIZE_GI],
+      ['subservice.agentSandbox.common.devStorageSizeGi', legacyEnv.AGENT_SANDBOX_STORAGE_SIZE_GI],
       ['subservice.agentSandbox.common.suspendMinutes', legacyEnv.AGENT_SANDBOX_SUSPEND_MINUTES],
       [
         'subservice.agentSandbox.common.archiveInactiveDays',

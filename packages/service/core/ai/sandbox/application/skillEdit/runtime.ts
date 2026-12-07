@@ -34,7 +34,6 @@ import { EDIT_DEBUG_SANDBOX_CHAT_ID, getEditDebugSandboxId } from '../../../skil
 import { getOpenSandboxRuntimeConfig } from '../../infrastructure/opensandbox/config';
 import { getSandboxStaticRuntimePaths } from '../../infrastructure/opensandbox/runtimeProfile';
 import type { AgentSkillsVersionSchemaType } from '@fastgpt/global/core/ai/skill/type';
-import type { SandboxImageConfigType } from '@fastgpt/global/core/ai/sandbox/type';
 import { SandboxStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
@@ -52,7 +51,7 @@ import {
   type SandboxResourceDoc
 } from '../../infrastructure/instance/repository';
 import { getLogger, LogCategories } from '../../../../../common/logger';
-import { getAgentSandboxDiskBytes } from '../../config';
+import { getSkillPackageMaxBytes } from '../../config';
 import type { SandboxStatusItemType } from '@fastgpt/global/core/chat/type';
 import { assertSandboxAvailable } from '../availability';
 import {
@@ -66,7 +65,6 @@ import { deploySkillPackage } from '../runtime/skill/prepare';
 import { withAgentSandboxLease } from '../runtime/entrypoint';
 import { isRedisLeaseError, type RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { normalizeSandboxImage } from '../runtime/image';
 import { createAgentSandboxMigrationInProgressError } from '../../error';
 
 const addLog = getLogger(LogCategories.MODULE.AI.AGENT);
@@ -76,7 +74,7 @@ export type SkillEditRuntimeContext = {
   skillId: string;
   teamId: string;
   createConfig: SandboxCreateSpec;
-  runtimeImage?: SandboxImageConfigType;
+  runtimeImage?: string;
   currentVersion: AgentSkillsVersionSchemaType;
   sessionId: string;
   targetVersionId: string;
@@ -133,13 +131,13 @@ export async function getSkillEditRuntimeContext(params: {
     scenario: EDIT_DEBUG_SANDBOX_SCENARIO
   };
 
-  const { image: resolvedImage, createConfig } = getOpenSandboxRuntimeConfig({
+  const { image: runtimeImage, createConfig } = getOpenSandboxRuntimeConfig({
+    sourceType: ChatSourceTypeEnum.skillEdit,
     createConfig: {
       metadata: runtimeMetadata
     }
   });
 
-  const runtimeImage = normalizeSandboxImage(resolvedImage);
   const existingInstance = await findSandboxInstanceBySource({
     sourceType: ChatSourceTypeEnum.skillEdit,
     sourceId: skillId,
@@ -430,7 +428,7 @@ export async function packageAndUploadSkillTarZstInSandbox(params: {
   instanceId?: string;
   signal?: AbortSignal;
 }): Promise<{ storageInfo: SkillStorageInfo; runtimeSkills: RuntimeSkillMetadataType[] }> {
-  const maxBytes = getAgentSandboxDiskBytes();
+  const maxBytes = getSkillPackageMaxBytes();
   let sandbox: OpenSandboxClient | null = null;
   let stream: Readable | null = null;
 
@@ -597,7 +595,7 @@ export async function streamSkillEditWorkspaceZip(params: {
   createArchive: () => SkillExportZipArchive;
   onHeadersReady: () => void;
 }): Promise<void> {
-  const maxTotalBytes = getAgentSandboxDiskBytes();
+  const maxTotalBytes = getSkillPackageMaxBytes();
   const sessionId = getEditDebugSandboxId(params.skillId);
 
   await withAgentSandboxLease({

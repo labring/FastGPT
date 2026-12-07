@@ -7,6 +7,11 @@ import type {
 
 export type S3DownloadAliasStore = {
   findByAliasKeys: (aliasKeys: string[]) => Promise<S3DownloadAliasRecord[]>;
+  /** 单次往返查询别名并返回存储权威当前时刻，供签发与续租统一时钟。 */
+  findByAliasKeysWithNow?: (aliasKeys: string[]) => Promise<{
+    records: S3DownloadAliasRecord[];
+    now: Date;
+  }>;
   findByAliasId: (aliasId: string) => Promise<S3DownloadAliasRecord | null>;
   createMany: (records: CreateS3DownloadAliasRecord[]) => Promise<S3DownloadAliasRecord[]>;
   touchLeases: (params: { aliasId: string; purgeAt: Date; lastIssuedAt: Date }[]) => Promise<void>;

@@ -37,8 +37,11 @@ import { MongoUser } from '../../../support/user/schema';
 import { getUserDefaultTeam } from '../../../support/user/team/controller';
 import { getSystemModelHandle } from '../model/catalog/service';
 import { MODEL_TEST_TIMEOUT_MS, testModelConnection } from '../model/test';
-import { MongoModelStatusProbeRecord } from './schema';
-import type { ModelStatusProbeRecordType } from './type';
+import type { ModelStatusProbeRecordDomainDTO } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo.type';
+import { modelStatusProbeRecordService } from './recordService';
+
+/** 单次模型探测产出的未落库记录结构，直接派生自 DAL 领域契约（不含持久层 `_id`）。 */
+export type ModelStatusProbeResult = Omit<ModelStatusProbeRecordDomainDTO, '_id'>;
 
 /** 模型探测单次调用的超时时间（复用模型测试统一超时常量） */
 const MODEL_STATUS_REQUEST_TIMEOUT_MS = MODEL_TEST_TIMEOUT_MS;
@@ -157,7 +160,7 @@ const getRootTeamId = async () => {
 /**
  * 将数据库探测记录转换为对齐 OpenAPI 契约的响应对象，时间格式化为 ISO 8601 字符串。
  */
-const toRecordResponse = (record: ModelStatusProbeRecordType): ModelStatusProbeRecord => ({
+const toRecordResponse = (record: ModelStatusProbeResult): ModelStatusProbeRecord => ({
   modelId: record.modelId,
   name: record.name,
   model: record.model,
@@ -185,12 +188,12 @@ export const aggregateRecordsToTimelinePoints = ({
   records,
   bucketStepMs = MODEL_STATUS_BUCKET_STEP_MS
 }: {
-  records: ModelStatusProbeRecordType[];
+  records: ModelStatusProbeResult[];
   bucketStepMs?: number;
 }): ModelStatusProbeTimelinePoint[] => {
   if (records.length === 0) return [];
 
-  const buckets = new Map<number, ModelStatusProbeRecordType[]>();
+  const buckets = new Map<number, ModelStatusProbeResult[]>();
   for (const record of records) {
     const time = record.requestEndedAt.getTime();
     const bucketKey = Math.floor(time / bucketStepMs) * bucketStepMs;
@@ -239,7 +242,7 @@ const getModelStatusItem = ({
   records
 }: {
   model: AIModelDataType;
-  records: ModelStatusProbeRecordType[];
+  records: ModelStatusProbeRecordDomainDTO[];
 }): ModelStatusProbeModel => {
   const latest = records.at(-1);
   const successfulCount = records.filter(
@@ -275,15 +278,13 @@ export const getModelStatus = async (): Promise<GetModelStatusResponse> => {
   const modelIds = models.map((model) => model.modelId);
   const since = new Date(Date.now() - MODEL_STATUS_WINDOW_MS);
   const records = modelIds.length
-    ? await MongoModelStatusProbeRecord.find({
-        modelId: { $in: modelIds },
-        requestEndedAt: { $gte: since }
+    ? await modelStatusProbeRecordService.findRecentByModelIds({
+        modelIds,
+        since
       })
-        .sort({ requestEndedAt: 1 })
-        .lean()
     : [];
 
-  const recordsByModelId = new Map<string, ModelStatusProbeRecordType[]>();
+  const recordsByModelId = new Map<string, ModelStatusProbeRecordDomainDTO[]>();
   for (const record of records) {
     const modelRecords = recordsByModelId.get(record.modelId) ?? [];
     modelRecords.push(record);
@@ -354,7 +355,7 @@ export const probeModelStatus = async ({
   teamId?: string;
   signal?: AbortSignal;
   test?: typeof testModelConnection;
-}): Promise<ModelStatusProbeRecordType> => {
+}): Promise<ModelStatusProbeResult> => {
   let lastError: unknown;
   const startedAt = new Date();
   let requestStartedAt = startedAt;
@@ -474,7 +475,7 @@ const sendModelWebhook = async ({
   previousStatus
 }: {
   config: ModelStatusProbeConfig;
-  record: ModelStatusProbeRecordType;
+  record: ModelStatusProbeRecordDomainDTO;
   previousStatus?: ModelStatusProbeStatus;
 }) => {
   if (!config.webhookUrl) return;
@@ -529,20 +530,25 @@ const saveProbeRecord = async ({
   record
 }: {
   config: ModelStatusProbeConfig;
-  record: ModelStatusProbeRecordType;
+  record: ModelStatusProbeResult;
 }) => {
-  const previous = await MongoModelStatusProbeRecord.findOne({ modelId: record.modelId })
-    .sort({ requestEndedAt: -1 })
-    .lean();
+  // 未配置告警 Webhook 时无需比对历史状态，直接写入本轮探测结果，避免无效回表与无关脏行阻断写入。
+  if (!config.webhookUrl) {
+    return modelStatusProbeRecordService.createRecord({ data: record });
+  }
 
-  await MongoModelStatusProbeRecord.create(record);
+  const previous = await modelStatusProbeRecordService.findLatestStatusByModelId({
+    modelId: record.modelId
+  });
+
+  const created = await modelStatusProbeRecordService.createRecord({ data: record });
   await sendModelWebhook({
     config,
-    record,
+    record: created,
     previousStatus: previous?.status
   });
 
-  return record;
+  return created;
 };
 
 /** 执行一轮探测；可选 lease 上下文用于让手动探测在失去租约时中止请求。 */

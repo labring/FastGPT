@@ -5,7 +5,7 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import {
   clearTeamModelCatalogCache,
@@ -25,7 +25,7 @@ import {
   updateModelOrder,
   updateModelStatus
 } from '@fastgpt/service/core/ai/model/service';
-import { MongoModelStatusProbeRecord } from '@fastgpt/service/core/ai/modelStatus/schema';
+import { modelStatusProbeRecordService } from '@fastgpt/service/core/ai/modelStatus/recordService';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -59,7 +59,7 @@ beforeEach(async () => {
     MongoAIModel.deleteMany({}),
     MongoAIModelCatalog.deleteMany({}),
     MongoResourcePermission.deleteMany({}),
-    MongoModelStatusProbeRecord.deleteMany({})
+    connectionMongo.connection.collection('model_status_probe_records').deleteMany({})
   ]);
   publishSystemModelHandle(undefined);
   proxy.append.mockReset().mockResolvedValue(undefined);
@@ -353,23 +353,33 @@ describe('model lifecycle', () => {
           permission: ReadPermissionVal
         });
       }
-      await MongoModelStatusProbeRecord.create({
-        modelId,
-        model: 'probe',
-        name: 'Probe',
-        provider: 'OpenAI',
-        type: 'llm',
-        status: 'green',
-        attempts: 1,
-        requestStartedAt: new Date(),
-        requestEndedAt: new Date()
+      await modelStatusProbeRecordService.createRecord({
+        data: {
+          modelId,
+          model: 'probe',
+          name: 'Probe',
+          provider: 'OpenAI',
+          type: 'llm',
+          status: 'green',
+          attempts: 1,
+          requestStartedAt: new Date(),
+          requestEndedAt: new Date()
+        }
       });
     }
     await deleteModels({ ...owner, modelIds: [removed.modelId] });
     expect(await MongoResourcePermission.countDocuments({ resourceId: removed.modelId })).toBe(0);
-    expect(await MongoModelStatusProbeRecord.countDocuments({ modelId: removed.modelId })).toBe(0);
+    expect(
+      await connectionMongo.connection
+        .collection('model_status_probe_records')
+        .countDocuments({ modelId: removed.modelId })
+    ).toBe(0);
     expect(await MongoResourcePermission.countDocuments({ resourceId: retained.modelId })).toBe(2);
-    expect(await MongoModelStatusProbeRecord.countDocuments({ modelId: retained.modelId })).toBe(1);
+    expect(
+      await connectionMongo.connection
+        .collection('model_status_probe_records')
+        .countDocuments({ modelId: retained.modelId })
+    ).toBe(1);
     expect(await MongoAIModel.exists({ _id: retained.modelId })).toBeTruthy();
     expect(
       getCachedSystemModelHandle()

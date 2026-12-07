@@ -918,6 +918,43 @@ describe('createStreamResponse', () => {
       }
     );
 
+    it.each([
+      {
+        label: '1: in the first chunk',
+        parts: ['The meeting starts at 11:30', ' today'],
+        streamed: ['The meeting starts at 11:30', ' today']
+      },
+      {
+        label: '1: in a later chunk',
+        parts: ['The meeting ', 'starts at 11', ':30 today'],
+        streamed: ['The meeting ', 'starts at 11', ':30 today']
+      },
+      {
+        label: '1: inside a JSON object that has a name',
+        parts: ['{"name":"周会",', '"time":"11:30"}'],
+        streamed: ['{"name":"周会",', '"time":"11:30"}']
+      },
+      {
+        label: '1: right after the header window',
+        parts: ['Open 1', '1:30 today'],
+        streamed: ['Open 11:30 today']
+      }
+    ])(
+      'should stream an unprefixed answer once when the body contains $label',
+      async ({ parts, streamed }) => {
+        const callbacks = createCallbacks();
+        const { response } = createStream([
+          ...parts.map((content) => chunk({ content })),
+          chunk({}, 'stop')
+        ]);
+        const result = await createStreamResponse({ body: promptBody, response, ...callbacks });
+
+        expect(result.answerText).toBe(parts.join(''));
+        expect(result.toolCalls).toBeUndefined();
+        expect(callbacks.onStreaming.mock.calls.map(([event]) => event.text)).toEqual(streamed);
+      }
+    );
+
     it.each([true, false])(
       'should return malformed protocol as a visible error with callbacks=%s',
       async (observe) => {
@@ -1067,6 +1104,40 @@ describe('createStreamResponse', () => {
         );
       }
     );
+
+    it('preserves reasoning and partial text when AbortSignal aborts mid-stream', async () => {
+      const callbacks = createCallbacks();
+      const abortController = new AbortController();
+      callbacks.onStreaming.mockImplementation(({ text }) => {
+        if (text === 'hello') {
+          abortController.abort(new Error('Chat stopped'));
+        }
+      });
+      const { response, abort } = createStream(
+        [
+          chunk({ reasoning_content: 'step 1' }),
+          chunk({ content: 'hello' }),
+          chunk({ content: ' world' }),
+          chunk({}, 'stop')
+        ],
+        { withController: true, error: new Error('must not read past signal abort') }
+      );
+
+      const result = await createStreamResponse({
+        body: createBody(),
+        response,
+        signal: abortController.signal,
+        ...callbacks
+      });
+
+      expect(result).toMatchObject({
+        reasoningText: 'step 1',
+        answerText: 'hello',
+        finish_reason: 'close',
+        error: undefined
+      });
+      expect(abort).toHaveBeenCalledTimes(1);
+    });
 
     it.each(
       modes.flatMap((mode) => [

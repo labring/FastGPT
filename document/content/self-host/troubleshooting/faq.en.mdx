@@ -90,6 +90,14 @@ Compare the app, identity, request body, and `stream` value in both calls. Test 
 
 ---
 
+### Does QA extraction index the images in my document?
+
+No. QA generates questions and answers from the text in each chunk. An answer may keep an image link from the source, but that does not index the image itself.
+
+In v4.15.0 through v4.17.6, first configure a vision-language model to search by image description, or an image-capable embedding model to search by image similarity. Then select **Chunk** and enable **Automatic image indexing**. Self-hosted deployments need the commercial edition for this feature.
+
+---
+
 ### Connection error
 
 From the FastGPT service network, check the AI Proxy address, port, DNS, TLS, and proxy configuration. Then check AI Proxy connectivity to the model upstream. For containers on a shared network, use service names and container ports; for host services, use a host address reachable from the container.

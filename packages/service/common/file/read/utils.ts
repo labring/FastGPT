@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { ReadFileResponse } from '../../../worker/readFile/type';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import type { IultmzhFileParseConfigType } from '@fastgpt/global/core/dataset/type';
 import { parseMarkdownBase64Images } from '@fastgpt/global/common/string/markdown';
@@ -90,7 +91,8 @@ export const readFileContentBySource = async ({
   getFormatText = true,
   imageKeyOptions,
   onPdfParseUsage,
-  forceSystemParse
+  forceSystemParse,
+  signal
 }: {
   teamId: string;
   tmbId: string;
@@ -106,6 +108,7 @@ export const readFileContentBySource = async ({
   onPdfParseUsage?: (usage: ChatNodeUsageType) => void;
   /** 置 true 时忽略 sangfor 外部解析路由（结构化导入等需要内置解析产物的链路使用）。 */
   forceSystemParse?: boolean;
+  signal?: AbortSignal;
 }): Promise<Pick<ReadFileResponse, 'rawText' | 'tableInfo' | 'sourceMetadata'>> =>
   readFileContent({
     teamId,
@@ -119,7 +122,8 @@ export const readFileContentBySource = async ({
     getFormatText,
     imageKeyOptions,
     onPdfParseUsage,
-    forceSystemParse
+    forceSystemParse,
+    signal
   });
 
 const readFileContent = async ({
@@ -135,7 +139,8 @@ const readFileContent = async ({
   getFormatText,
   imageKeyOptions,
   onPdfParseUsage,
-  forceSystemParse
+  forceSystemParse,
+  signal
 }: {
   teamId: string;
   tmbId: string;
@@ -153,10 +158,12 @@ const readFileContent = async ({
   };
   onPdfParseUsage?: (usage: ChatNodeUsageType) => void;
   forceSystemParse?: boolean;
+  signal?: AbortSignal;
 }): Promise<Pick<ReadFileResponse, 'rawText' | 'tableInfo' | 'sourceMetadata'>> => {
   if (!initialBuffer && !source) {
     throw new Error('File content or source is required');
   }
+  throwIfAborted(signal);
 
   // 归一化扩展名为小写，避免大写/混合大小写后缀（如 .PDF）无法匹配解析器（#6996）
   const extension = rawExtension.toLowerCase();
@@ -172,14 +179,14 @@ const readFileContent = async ({
     if (!materializedPromise) {
       materializedPromise = initialBuffer
         ? Promise.resolve({ buffer: initialBuffer, extension, encoding: initialEncoding })
-        : materializeFileSource(source!, { signal: new AbortController().signal }).then(
-            (materialized) => ({
-              buffer: materialized.buffer,
-              extension: resolveFileSourceExtension(materialized),
-              encoding: resolveFileSourceEncoding(materialized),
-              metadata: materialized.metadata
-            })
-          );
+        : materializeFileSource(source!, {
+            signal: signal ?? new AbortController().signal
+          }).then((materialized) => ({
+            buffer: materialized.buffer,
+            extension: resolveFileSourceExtension(materialized),
+            encoding: resolveFileSourceEncoding(materialized),
+            metadata: materialized.metadata
+          }));
     }
     return materializedPromise;
   };
@@ -216,7 +223,7 @@ const readFileContent = async ({
 
   const systemParse = () =>
     source
-      ? readRawContentFromSource({ source, imageKeyOptions })
+      ? readRawContentFromSource({ source, imageKeyOptions, signal })
       : readRawContentFromBuffer({
           extension,
           encoding: initialEncoding,
@@ -267,7 +274,8 @@ const readFileContent = async ({
       fileBuffer: buffer,
       filename,
       timeoutMs: getPdfEnhancedParseTimeoutMs(),
-      sangforFileParseConfig
+      sangforFileParseConfig,
+      signal
     });
 
     logger.info('External file parsing completed', {

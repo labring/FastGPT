@@ -1,0 +1,108 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { PersistedDateSchema } from '@fastgpt/dal/db/parse';
+import { ModelStatusProbeRecordRepoToken } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo';
+import {
+  MODEL_STATUS_PROBE_RECORD_TTL_MS,
+  type CreateModelStatusProbeRecordWriteInput,
+  type ModelStatusProbeRecordDomainDTO,
+  type ModelStatusProbeRecordRepository,
+  type ModelStatusProbeRecordStatusDTO
+} from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo.type';
+import type { DbSession } from '@fastgpt/dal/db/types';
+
+export type ModelStatusProbeRecordServiceDeps = {
+  probeRecordRepo?: ModelStatusProbeRecordRepository;
+  now?: () => Date;
+};
+
+/** 模型状态探测记录领域服务，封装 30 天内联 TTL 边界与仓储调用并通过构造函数注入依赖。 */
+export class ModelStatusProbeRecordService {
+  private readonly probeRecordRepo: ModelStatusProbeRecordRepository;
+  private readonly now: () => Date;
+
+  constructor(deps: ModelStatusProbeRecordServiceDeps = {}) {
+    this.probeRecordRepo = deps.probeRecordRepo ?? injectRepo(ModelStatusProbeRecordRepoToken);
+    this.now = deps.now ?? (() => new Date());
+  }
+
+  /** 插入单条探测记录（`startedAt` 缺省时使用注入时钟；`requestEndedAt` 必须由调用方显式传入）。 */
+  async createRecord({
+    data,
+    tx
+  }: {
+    data: CreateModelStatusProbeRecordWriteInput;
+    tx?: DbSession;
+  }): Promise<ModelStatusProbeRecordDomainDTO> {
+    return this.probeRecordRepo.create({
+      data: {
+        ...data,
+        startedAt: data.startedAt ?? this.now()
+      },
+      tx
+    });
+  }
+
+  /**
+   * 按模型 ID 列表查询最近探测历史，并将查询下界钳制在 `max(since, now - TTL)`，
+   * 确保 TTL 后台清理尚未执行时也不会回流已过期记录。
+   */
+  async findRecentByModelIds({
+    modelIds,
+    since,
+    tx,
+    useReadReplica
+  }: {
+    modelIds: readonly string[];
+    since: Date;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<ModelStatusProbeRecordDomainDTO[]> {
+    const validSince = PersistedDateSchema.parse(since);
+
+    const ttlLowerBound = new Date(this.now().getTime() - MODEL_STATUS_PROBE_RECORD_TTL_MS);
+    const effectiveSince =
+      validSince.getTime() >= ttlLowerBound.getTime() ? validSince : ttlLowerBound;
+
+    return this.probeRecordRepo.findByModelIdsSince({
+      modelIds,
+      since: effectiveSince,
+      tx,
+      useReadReplica
+    });
+  }
+
+  /** 查询单个模型最近一条未过期（`requestEndedAt > now - TTL`）的探测状态，用于告警边沿判断。 */
+  async findLatestStatusByModelId({
+    modelId,
+    tx,
+    useReadReplica
+  }: {
+    modelId: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<ModelStatusProbeRecordStatusDTO | null> {
+    const minRequestEndedAt = new Date(this.now().getTime() - MODEL_STATUS_PROBE_RECORD_TTL_MS);
+    return this.probeRecordRepo.findLatestStatusByModelId({
+      modelId,
+      minRequestEndedAt,
+      tx,
+      useReadReplica
+    });
+  }
+
+  /** 按模型 ID 列表批量删除探测记录（支持事务透传，用于模型删除/替换级联清理）。 */
+  async deleteByModelIds({
+    modelIds,
+    tx
+  }: {
+    modelIds: readonly string[];
+    tx?: DbSession;
+  }): Promise<number> {
+    return this.probeRecordRepo.deleteByModelIds({
+      modelIds,
+      tx
+    });
+  }
+}
+
+export const modelStatusProbeRecordService = new ModelStatusProbeRecordService();

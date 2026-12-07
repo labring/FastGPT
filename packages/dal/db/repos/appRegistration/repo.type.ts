@@ -1,6 +1,7 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
 /**
@@ -11,7 +12,7 @@ export const AppRegistrationDomainReadSchema = z.object({
   teamId: EntityIdSchema,
   tmbId: EntityIdSchema,
   appId: optionalNullToUndefined(EntityIdSchema),
-  createdAt: optionalNullToUndefined(z.coerce.date())
+  createdAt: optionalNullToUndefined(PersistedDateSchema)
 });
 export type AppRegistrationDomainDTO = z.infer<typeof AppRegistrationDomainReadSchema>;
 
@@ -20,7 +21,7 @@ export const CreateAppRegistrationWriteSchema = z.object({
   teamId: EntityIdStringSchema,
   tmbId: EntityIdStringSchema,
   appId: EntityIdStringSchema,
-  createdAt: z.date().optional()
+  createdAt: PersistedDateSchema.optional()
 });
 export type CreateAppRegistrationWriteInput = z.input<typeof CreateAppRegistrationWriteSchema>;
 
@@ -29,14 +30,24 @@ export type AppRegistrationRepository = {
     id: string;
     teamId: string;
     tx?: DbSession;
+    useReadReplica?: boolean;
   }) => Promise<AppRegistrationDomainDTO | null>;
   findByTeamAndApp: (params: {
     teamId: string;
     appId: string;
     tx?: DbSession;
+    useReadReplica?: boolean;
   }) => Promise<AppRegistrationDomainDTO | null>;
-  listByTeam: (params: { teamId: string; tx?: DbSession }) => Promise<AppRegistrationDomainDTO[]>;
-  countByTeam: (params: { teamId: string; tx?: DbSession }) => Promise<number>;
+  listByTeam: (params: {
+    teamId: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }) => Promise<AppRegistrationDomainDTO[]>;
+  countByTeam: (params: {
+    teamId: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }) => Promise<number>;
   create: (params: {
     data: CreateAppRegistrationWriteInput;
     tx?: DbSession;

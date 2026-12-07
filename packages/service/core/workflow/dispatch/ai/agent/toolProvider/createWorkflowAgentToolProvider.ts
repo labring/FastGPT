@@ -13,7 +13,7 @@ import { dispatchWorkflowReadFiles } from '../../readFiles';
 import { getAgentDatasetParams, getExecuteTool } from '../sub/utils';
 import type { WorkflowAgentToolProvider, WorkflowAgentToolProviderContext } from './type';
 import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
-import { getWorkflowContext, runWithContext } from '../../../context';
+import { getWorkflowContext, runWithContext, WorkflowContext } from '../../../context';
 
 /**
  * 创建 Workflow Agent 节点的工具 provider。
@@ -57,7 +57,8 @@ export const createWorkflowAgentToolProvider = ({
           tmbId: context.runningUserInfo.tmbId,
           llmModel: context.modelData,
           userKey: context.externalProvider.openaiAccount,
-          userQuery: userRawQuery
+          userQuery: userRawQuery,
+          stopSignal: workflowContext.stopSignal
         });
         onToolResult?.({ response: result.response, nodeSummary: result.nodeSummary });
         const usages = result.usages ?? [];
@@ -87,9 +88,27 @@ export const createWorkflowAgentToolProvider = ({
         tmbId: context.runningUserInfo.tmbId,
         customPdfParse: context.chatConfig?.fileSelectConfig?.customPdfParse,
         usageId: context.usageId,
-        maxFileAmount: readFileMaxFileAmount
+        maxFileAmount: readFileMaxFileAmount,
+        signal: workflowContext.stopSignal
       })
   });
+
+  const runExecuteToolWithCurrentScope = async (
+    params: Parameters<typeof executeTool>[0]
+  ): Promise<AgentLoopCoreToolRunResult<WorkflowInteractiveResponseType>> => {
+    const currentChildTracker = WorkflowContext.getStore()?.childSchedulerTracker;
+    const executionContext = currentChildTracker
+      ? workflowContext.getChildContext({ childSchedulerTracker: currentChildTracker })
+      : workflowContext;
+    const result = await runWithContext(executionContext, () => executeTool(params));
+    return {
+      ...result,
+      interactive: createWorkflowToolInteractive({
+        interactive: result.interactive,
+        toolCallId: params.callId
+      })
+    };
+  };
 
   return {
     buildRuntimeTools: () => context.completionTools,
@@ -104,44 +123,19 @@ export const createWorkflowAgentToolProvider = ({
         rawData: subApp
       };
     },
-    executeTool: async ({
-      call
-    }): Promise<AgentLoopCoreToolRunResult<WorkflowInteractiveResponseType>> => {
-      const result = await runWithContext(workflowContext, () =>
-        executeTool({
-          callId: call.id,
-          toolId: call.function.name,
-          args: call.function.arguments ?? ''
-        })
-      );
-      return {
-        ...result,
-        interactive: createWorkflowToolInteractive({
-          interactive: result.interactive,
-          toolCallId: call.id
-        })
-      };
-    },
-    executeInteractiveTool: async ({
-      call,
-      childrenResponse
-    }): Promise<AgentLoopCoreToolRunResult<WorkflowInteractiveResponseType>> => {
-      const result = await runWithContext(workflowContext, () =>
-        executeTool({
-          callId: call.id,
-          toolId: call.function.name,
-          args: call.function.arguments ?? '',
-          lastInteractive: childrenResponse
-        })
-      );
-      return {
-        ...result,
-        interactive: createWorkflowToolInteractive({
-          interactive: result.interactive,
-          toolCallId: call.id
-        })
-      };
-    },
+    executeTool: ({ call }) =>
+      runExecuteToolWithCurrentScope({
+        callId: call.id,
+        toolId: call.function.name,
+        args: call.function.arguments ?? ''
+      }),
+    executeInteractiveTool: ({ call, childrenResponse }) =>
+      runExecuteToolWithCurrentScope({
+        callId: call.id,
+        toolId: call.function.name,
+        args: call.function.arguments ?? '',
+        lastInteractive: childrenResponse
+      }),
     readFileExecutor,
     readFileMaxFileAmount,
     datasetSearchExecutor,

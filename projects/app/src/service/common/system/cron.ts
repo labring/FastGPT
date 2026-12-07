@@ -1,8 +1,10 @@
 import { setCron } from '@fastgpt/service/common/system/cron';
-import { startTrainingQueue } from '@/service/core/dataset/training/utils';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
+import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
 import { clearTmpUploadFiles } from '@fastgpt/service/common/file/utils';
 import { checkInvalidDatasetData, checkInvalidVector } from './cronTask';
-import { checkTimerLock, deleteTimerLock } from '@fastgpt/service/common/system/timerLock/utils';
+import { checkTimerLock } from '@fastgpt/service/common/system/timerLock/utils';
+import { timerLockService } from '@fastgpt/service/common/system/timerLock/service';
 import { TimerIdEnum } from '@fastgpt/service/common/system/timerLock/constants';
 import { addHours } from 'date-fns';
 import { getScheduleTriggerApp } from '@/service/core/app/utils';
@@ -11,10 +13,14 @@ import { clearExpiredS3FilesCron } from '@fastgpt/service/common/s3/lifecycle/cl
 import { checkAndRunModelStatusProbe } from '@fastgpt/service/core/ai/modelStatus/service';
 import { wechatPollingReconcileCron } from '@fastgpt/service/support/outLink/wechat/mq';
 
-// Try to run train every minute
-const setTrainingQueueCron = () => {
-  setCron('*/1 * * * *', () => {
-    startTrainingQueue();
+const logger = getLogger(LogCategories.SYSTEM);
+const datasetQueueLogger = getLogger(LogCategories.MODULE.DATASET.QUEUES);
+
+const setTrainingReconcileCron = () => {
+  setCron('*/30 * * * *', async () => {
+    await reconcileDatasetTrainingDocuments().catch((error) => {
+      datasetQueueLogger.error('Dataset training reconciliation failed', { error });
+    });
   });
 };
 
@@ -68,24 +74,33 @@ const scheduleTriggerAppCron = () => {
 /** 每分钟先获取 timer lock，进入后由服务层统一校验开关与探测间隔。 */
 const modelStatusProbeCron = () => {
   setCron('*/1 * * * *', async () => {
-    if (
-      await checkTimerLock({
-        timerId: TimerIdEnum.modelStatusProbe,
-        // 正常完成后会主动释放；10 分钟只作为进程异常退出时的兜底 TTL。
-        lockMinuted: 10
-      })
-    ) {
+    const lease = await timerLockService.acquireLease({
+      timerId: TimerIdEnum.modelStatusProbe,
+      // 正常完成后会主动释放；10 分钟只作为进程异常退出时的兜底 TTL。
+      lockMinuted: 10
+    });
+    if (lease) {
       try {
         await checkAndRunModelStatusProbe();
       } finally {
-        await deleteTimerLock({ timerId: TimerIdEnum.modelStatusProbe });
+        await timerLockService
+          .releaseLock({
+            timerId: lease.timerId,
+            ownerToken: lease.ownerToken
+          })
+          .catch((error) => {
+            logger.warn('Failed to release model status probe timer lock', {
+              timerId: lease.timerId,
+              error
+            });
+          });
       }
     }
   });
 };
 
 export const startCron = () => {
-  setTrainingQueueCron();
+  setTrainingReconcileCron();
   setClearTmpUploadFilesCron();
   clearInvalidDataCron();
   scheduleTriggerAppCron();

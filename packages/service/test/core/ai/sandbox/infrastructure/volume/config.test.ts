@@ -15,24 +15,23 @@ describe('sandbox volume config', () => {
     vi.resetModules();
   });
 
-  it('reads volume-manager configuration from instance config', async () => {
+  it('reads volume-manager connection configuration from instance config', async () => {
     global.systemInstanceConfig = createDefaultInstanceConfig();
     Object.assign(getTestInstanceConfig().subservice.agentSandbox.opensandbox, {
       volumeManagerUrl: 'http://volume-manager.local',
       volumeManagerToken: 'volume-token',
       volumeNamePrefix: 'custom-volume'
     });
-    getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi = 5;
 
     const { getVolumeManagerEnvConfig } = await loadVolumeConfigModule();
 
     expect(getVolumeManagerEnvConfig()).toEqual({
       url: 'http://volume-manager.local',
       token: 'volume-token',
-      volumeNamePrefix: 'custom-volume',
-      storageSize: '5Gi'
+      volumeNamePrefix: 'custom-volume'
     });
   });
+
   it('requires the volume-manager URL at the configuration boundary', async () => {
     global.systemInstanceConfig = createDefaultInstanceConfig();
     const { getVolumeManagerEnvConfig } = await loadVolumeConfigModule();

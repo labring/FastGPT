@@ -1,12 +1,10 @@
 import React, { useMemo } from 'react';
 import { Box, Link } from '@chakra-ui/react';
 import ReactMarkdown from 'react-markdown';
-import RemarkGfm from 'remark-gfm';
-import RemarkMath from 'remark-math';
 import RehypeKatex from 'rehype-katex';
-import RemarkBreaks from 'remark-breaks';
 import QuickQuestionButton from '@/components/core/chat/QuickQuestionButton';
 import type { MarkdownActionProps } from '../type';
+import { markdownRemarkPlugins } from '../utils/plugins';
 import { isSafeHref } from '@fastgpt/global/common/string/url';
 
 import 'katex/dist/katex.min.css';
@@ -62,7 +60,7 @@ const Guide = ({
   return (
     <ReactMarkdown
       className={`markdown ${styles.markdown} ${className || ''}`}
-      remarkPlugins={[RemarkGfm, RemarkMath, RemarkBreaks]}
+      remarkPlugins={markdownRemarkPlugins as any}
       rehypePlugins={[RehypeKatex]}
       components={components}
     >

@@ -463,6 +463,11 @@ export const buildLegacyDomainOverrides = ({
     validSandboxProxy
   );
   const resolvedSandboxProxy = agentSandboxEnabled ? validSandboxProxy : undefined;
+  const migratedSandboxStorageSizeGi = (() => {
+    const raw = optionalNumber(legacyEnv.AGENT_SANDBOX_STORAGE_SIZE_GI);
+    // 4.18.0 起存储上限收敛为正整数 GiB，存量 4.17.x 小数配置（如 1.5）向上取整以保留完整归档恢复空间。
+    return typeof raw === 'number' && Number.isFinite(raw) && raw >= 1 ? Math.ceil(raw) : raw;
+  })();
 
   overrides.subservice = compact({
     codeSandbox: compact({
@@ -482,7 +487,8 @@ export const buildLegacyDomainOverrides = ({
       common: compact({
         cpuCount: optionalNumber(legacyEnv.AGENT_SANDBOX_CPU_COUNT),
         memoryMiB: optionalNumber(legacyEnv.AGENT_SANDBOX_MEMORY_MIB),
-        storageSizeGi: optionalNumber(legacyEnv.AGENT_SANDBOX_STORAGE_SIZE_GI),
+        storageSizeGi: migratedSandboxStorageSizeGi,
+        devStorageSizeGi: migratedSandboxStorageSizeGi,
         suspendMinutes: optionalNumber(legacyEnv.AGENT_SANDBOX_SUSPEND_MINUTES),
         archiveInactiveDays: optionalNumber(legacyEnv.AGENT_SANDBOX_ARCHIVE_INACTIVE_DAYS),
         maxEditDebug:

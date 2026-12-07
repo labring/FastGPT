@@ -16,6 +16,7 @@ import {
   runLegacyDeprecatedMongoIndexCleanup
 } from '@fastgpt/service/common/mongo/legacyDeprecatedIndexCleanup';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import {
@@ -24,7 +25,7 @@ import {
 } from '@fastgpt/service/core/dataset/synonym/schema';
 import { MongoSandboxInstance } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoModelStatusProbeRecord } from '@fastgpt/service/core/ai/modelStatus/schema';
+import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 
 const logger = {
   debug: vi.fn(),
@@ -383,7 +384,11 @@ describe('MongoIndexManager.syncModelIndexes', () => {
       key: { requestEndedAt: 1 },
       options: { expireAfterSeconds: 30 * 24 * 60 * 60 }
     });
-    expect(getSchemaDeprecatedMongoIndexes(MongoModelStatusProbeRecord.schema)).toEqual([]);
+    const probeCollection = coreMongoCollections.find(
+      (item) => item.name === 'model_status_probe_records'
+    );
+    expect(probeCollection).toBeDefined();
+    expect(getSchemaDeprecatedMongoIndexes(probeCollection!.schema)).toEqual([]);
     const model = createModel({ schema, prefix: 'ModelStatusProbeIndex' });
     await model.collection.createIndex(
       { modelId: 1, testedAt: -1 },
@@ -713,7 +718,7 @@ describe('MongoIndexManager.cleanupModelDeprecatedIndexes', () => {
 });
 
 describe('dataset collection index consolidation', () => {
-  it('replaces three managed indexes via explicit cleanup without growing the index count or breaking legacy hints', async () => {
+  it('consolidates obsolete indexes and adds a partial index for document training', async () => {
     const schema = new Schema({}, { autoIndex: false });
     MongoDatasetCollection.schema.indexes().forEach(([key, options]) => {
       defineIndex(schema, { key, options });
@@ -737,8 +742,16 @@ describe('dataset collection index consolidation', () => {
       ),
       collectionOverrides: { dataset_collections: model.collection.collectionName }
     });
-    const names = await getIndexNames(model);
-    expect(names.size).toBe(11); // 10 条内置索引（含 _id 与 fg_dataset_col_parent_name_sort）及 1 条客户索引。
+    const indexes = await model.collection.indexes();
+    const names = new Set(indexes.map(({ name }) => name));
+    expect(names.size).toBe(12); // 11 条内置索引（含 _id、fg_dataset_col_parent_name_sort 与 fg_dataset_collection_training_pause）及 1 条客户索引。
+    expect(indexes).toContainEqual(
+      expect.objectContaining({
+        name: 'fg_dataset_collection_training_pause',
+        key: { 'training.status': 1, 'training.pausedAt': 1, _id: 1 },
+        partialFilterExpression: { 'training.status': { $exists: true } }
+      })
+    );
     expect(names).toContain('teamId_1_fileId_1');
     expect(names).toContain('fg_dataset_col_parent_name_sort');
     expect(names).toContain('teamId_1_datasetId_1_tags.tagId_1');
@@ -924,6 +937,32 @@ describe('legacy deprecated index explicit option signature protection', () => {
       }
     );
 
+    // 替代索引 { teamId: 1, status: 1 } 尚未创建前，带 requiredIndexes 的淘汰索引必须先返回 skipped_prerequisite_not_ready
+    const blockedBeforePrereq = await runLegacyDeprecatedMongoIndexCleanup({
+      entries: sandboxEntries,
+      collectionOverrides: { agent_sandbox_instances_v2: model.collection.collectionName },
+      apply: true
+    });
+    expect(blockedBeforePrereq).toEqual([
+      expect.objectContaining({
+        indexName: 'sourceType_1_status_1_provider_1',
+        status: 'skipped_prerequisite_not_ready'
+      }),
+      expect.objectContaining({
+        indexName: 'status_1_metadata.operation.heartbeatAt_1',
+        status: 'skipped_mismatch'
+      })
+    ]);
+    expect(Array.from(await getIndexNames(model))).toEqual(
+      expect.arrayContaining([
+        'sourceType_1_status_1_provider_1',
+        'status_1_metadata.operation.heartbeatAt_1'
+      ])
+    );
+
+    // 补齐替代索引 { teamId: 1, status: 1 } 后，预览与实际执行按预期清理 sourceType_1_status_1_provider_1
+    await model.collection.createIndex({ teamId: 1, status: 1 }, { name: 'teamId_1_status_1' });
+
     const preview = await runLegacyDeprecatedMongoIndexCleanup({
       entries: sandboxEntries,
       collectionOverrides: { agent_sandbox_instances_v2: model.collection.collectionName },
@@ -1075,5 +1114,16 @@ describe('Step 0 Mongo index safety fixes', () => {
     expect(capturedAutoIndex).toBe(false);
     expect(capturedReadyStateInside).toBe(1);
     expect(capturedDdlDb?.connection.readyState).toBe(0);
+  });
+});
+
+describe('dataset legacy full-text index retention', () => {
+  it('retains all three dataset_data_texts active indexes without deprecation during compatibility window', () => {
+    expect(MongoDatasetDataText.schema.indexes()).toEqual([
+      [{ teamId: 1, fullTextToken: 'text' }, expect.objectContaining({ default_language: 'none' })],
+      [{ teamId: 1, datasetId: 1, collectionId: 1 }, expect.any(Object)],
+      [{ dataId: 'hashed' }, expect.any(Object)]
+    ]);
+    expect(getSchemaDeprecatedMongoIndexes(MongoDatasetDataText.schema)).toEqual([]);
   });
 });

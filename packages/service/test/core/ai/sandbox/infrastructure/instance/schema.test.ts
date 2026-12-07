@@ -41,6 +41,10 @@ describe('MongoSandboxInstance schema indexes', () => {
     );
     const claimNameIndex = indexes.find(([keys]) => keys['storage.volumes.claimName'] === 1);
     expect(claimNameIndex?.[1]?.name).toBe('fg_sandbox_inst_claim_name');
+    const lastActiveIndex = indexes.find(
+      ([keys]) => keys.lastActiveAt === -1 && keys._id === -1 && Object.keys(keys).length === 2
+    );
+    expect(lastActiveIndex?.[1]?.name).toBe('fg_sandbox_inst_last_active');
   });
 
   it('binds runtime model to v3, keeps v2 handle separate, and tracks retired v2 indexes in explicit cleanup registry', () => {

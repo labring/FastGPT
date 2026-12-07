@@ -1,5 +1,8 @@
 import { apiI18n } from '@/service/middleware/i18n';
-import { getChatGenerationStatuses } from '@fastgpt/service/core/chat/generationLease';
+import {
+  getChatGenerationLeaseState,
+  getChatGenerationStatuses
+} from '@fastgpt/service/core/chat/generationLease';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Call } from '@test/utils/request';
 import { getRedisRuntime } from '@fastgpt/dal/redis/runtime';
@@ -39,7 +42,8 @@ import {
 } from '@fastgpt/service/core/chat/resume';
 
 vi.mock('@fastgpt/service/core/chat/generationLease', () => ({
-  getChatGenerationStatuses: vi.fn()
+  getChatGenerationStatuses: vi.fn(),
+  getChatGenerationLeaseState: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/core/chat/chatSchema', () => ({
@@ -243,6 +247,12 @@ describe('stream resume api', () => {
     vi.mocked(getChatGenerationStatuses).mockResolvedValue(
       new Map([[chatId, ChatGenerateStatusEnum.done]])
     );
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(async (params) => {
+      const statuses = await getChatGenerationStatuses({ ...params, chatIds: [params.chatId] });
+      return {
+        status: statuses.get(params.chatId) ?? ChatGenerateStatusEnum.done
+      };
+    });
 
     const redis = getRedisRuntime().getCommandConnection() as any;
     await redis.flushdb();
@@ -373,7 +383,7 @@ describe('stream resume api', () => {
       createStreamEntry('2-0', 'event: done\ndata: [DONE]\n\n')
     ];
 
-    const { redis, call, blockingRedis } = setupRedisStreamMock({
+    setupRedisStreamMock({
       historyItems,
       liveResponses: []
     });
@@ -430,9 +440,9 @@ describe('stream resume api', () => {
     const actual = await vi.importActual<
       typeof import('@fastgpt/service/core/chat/generationLease')
     >('@fastgpt/service/core/chat/generationLease');
-    vi.mocked(getChatGenerationStatuses)
-      .mockImplementation(actual.getChatGenerationStatuses)
-      .mockResolvedValueOnce(new Map([[chatId, ChatGenerateStatusEnum.generating]]));
+    vi.mocked(getChatGenerationLeaseState)
+      .mockImplementation(actual.getChatGenerationLeaseState)
+      .mockResolvedValueOnce({ status: ChatGenerateStatusEnum.generating });
     const read = vi
       .spyOn(ChatGenerationLeaseCache.prototype, 'getTokens')
       .mockRejectedValue(new Error('Redis lease read unavailable'));
@@ -1038,6 +1048,388 @@ describe('stream resume api', () => {
       })
     ]);
   });
+
+  describe('round-fenced lease and terminal frame recovery', () => {
+    const activeLeases = new Set<() => Promise<void>>();
+    let restoreRedisEval: (() => void) | undefined;
+
+    afterEach(async () => {
+      restoreRedisEval?.();
+      restoreRedisEval = undefined;
+      for (const release of [...activeLeases]) {
+        activeLeases.delete(release);
+        await release();
+      }
+      resetStreamResumeMirrorGuardForTest();
+      vi.useRealTimers();
+    });
+
+    const setupRealLeaseContext = async ({
+      fakeTimers = true,
+      wireXrange = true
+    }: {
+      fakeTimers?: boolean;
+      wireXrange?: boolean;
+    } = {}) => {
+      resetStreamResumeMirrorGuardForTest();
+      if (fakeTimers) vi.useFakeTimers();
+
+      const actualLease = await vi.importActual<
+        typeof import('@fastgpt/service/core/chat/generationLease')
+      >('@fastgpt/service/core/chat/generationLease');
+      vi.mocked(getChatGenerationLeaseState).mockImplementation(
+        actualLease.getChatGenerationLeaseState
+      );
+      vi.mocked(MongoChat.findOne).mockImplementation(() =>
+        createFindOneResult({ hasBeenRead: false })
+      );
+
+      const redis = getRedisRuntime().getCommandConnection() as any;
+      const blockingRedis = {
+        on: vi.fn().mockReturnThis(),
+        call: vi.fn(async (): Promise<unknown> => null),
+        quit: vi.fn().mockResolvedValue('OK'),
+        disconnect: vi.fn()
+      };
+      redis.duplicate = vi.fn(() => blockingRedis);
+      redis.call = wireXrange
+        ? vi.fn(async (command: string, key: string, start: string, end: string) => {
+            if (command !== 'XRANGE') throw new Error(`Unexpected redis command: ${command}`);
+            const entries = redis._storage.getStreamEntries(key) as StreamEntry[];
+            if (start === '-') return entries;
+            if (start === end) return entries.filter(([id]) => id === start);
+            if (start.startsWith('(')) {
+              const idx = entries.findIndex(([id]) => id === start.slice(1));
+              return entries.slice(idx + 1);
+            }
+            return entries;
+          })
+        : vi.fn();
+
+      const startRound = async (responseChatItemId: string, leaseToken: string) => {
+        const release = await actualLease.tryStartChatGenerationLease({
+          ...appSource,
+          chatId,
+          responseChatItemId,
+          leaseToken
+        });
+        expect(release).toBeDefined();
+        const trackedRelease = async () => {
+          if (!activeLeases.has(trackedRelease)) return;
+          activeLeases.delete(trackedRelease);
+          await release!();
+        };
+        activeLeases.add(trackedRelease);
+        return trackedRelease;
+      };
+
+      const seedMirror = async (
+        ownerToken: string,
+        frames: string[],
+        options?: { shrink?: boolean }
+      ) => {
+        const mirror = mirrorChatStream({ teamId, ...appSource, chatId, ownerToken });
+        expect(await mirror.ready).toBe(true);
+        for (const frame of frames) {
+          await mirror.enqueueRaw(frame);
+        }
+        await mirror.flush();
+        if (options?.shrink) {
+          await mirror.shrinkTTLAfterComplete();
+        }
+        return mirror;
+      };
+
+      const mockPersistedAi = (dataId: string, content: string) => {
+        vi.mocked(MongoChat.updateOne).mockResolvedValue({ acknowledged: true } as any);
+        vi.mocked(getChatItems).mockResolvedValue({
+          histories: [
+            {
+              dataId,
+              obj: ChatRoleEnum.AI,
+              value: [{ text: { content } }],
+              time: new Date('2026-04-07T12:05:00.000Z')
+            }
+          ],
+          total: 1,
+          hasMorePrev: false,
+          hasMoreNext: false
+        } as any);
+      };
+
+      return { actualLease, redis, blockingRedis, startRound, seedMirror, mockPersistedAi };
+    };
+
+    it.each([
+      {
+        name: 'previous round finished mirror cache',
+        seedStale: async ({ seedMirror }: Awaited<ReturnType<typeof setupRealLeaseContext>>) => {
+          await seedMirror(
+            'round-1-token',
+            ['event: answer\ndata: {"text":"round-1-stale"}\n\n', 'event: done\ndata: [DONE]\n\n'],
+            { shrink: true }
+          );
+        }
+      },
+      {
+        name: 'tokenless legacy active cache',
+        seedStale: async ({ redis }: Awaited<ReturnType<typeof setupRealLeaseContext>>) => {
+          const keys = getStreamResumeRedisKeys({ teamId, ...appSource, chatId });
+          await redis.set(
+            `${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`,
+            JSON.stringify({ updatedAt: Date.now() }),
+            'PX',
+            30_000
+          );
+        }
+      }
+    ])(
+      'waits for current round mirror instead of replaying $name while round 2 holds the lease',
+      async ({ seedStale }) => {
+        const ctx = await setupRealLeaseContext();
+        await seedStale(ctx);
+        const releaseRound2 = await ctx.startRound('round-2-ai', 'round-2-token');
+
+        const resumePromise = invokeStreamingHandler(
+          { teamId, appId, chatId },
+          { headers: { accept: 'text/event-stream' } }
+        );
+
+        await vi.advanceTimersByTimeAsync(150);
+        expect(ctx.redis.call).not.toHaveBeenCalled();
+
+        await ctx.seedMirror('round-2-token', [
+          'event: answer\ndata: {"text":"round-2-fresh"}\n\n',
+          'event: done\ndata: [DONE]\n\n'
+        ]);
+
+        await vi.advanceTimersByTimeAsync(150);
+        await releaseRound2();
+        await vi.advanceTimersByTimeAsync(150);
+
+        const { chunks, res } = await resumePromise;
+        const body = chunks.join('');
+        expect(body).toContain('round-2-fresh');
+        expect(body).toContain('data: [DONE]');
+        expect(body).not.toContain('round-1-stale');
+        expect(res.end).toHaveBeenCalledOnce();
+      }
+    );
+
+    it('does not replay stale round 1 cache when round 2 mirror init fails, and pushes persisted round 2 result once lease ends', async () => {
+      const { redis, startRound, seedMirror, mockPersistedAi } = await setupRealLeaseContext({
+        wireXrange: false
+      });
+      mockPersistedAi('round-2-ai', 'round-2-persisted');
+      redis.info = vi.fn().mockResolvedValue('used_memory:10\r\nmaxmemory:100\r\n');
+      const origEval = redis.eval.getMockImplementation();
+      restoreRedisEval = () => redis.eval.mockImplementation(origEval);
+
+      await seedMirror(
+        'round-1-token',
+        ['event: answer\ndata: {"text":"round-1-stale"}\n\n', 'event: done\ndata: [DONE]\n\n'],
+        { shrink: true }
+      );
+      const releaseRound2 = await startRound('round-2-ai', 'round-2-token');
+
+      redis.eval.mockRejectedValueOnce(new Error('redis init failed'));
+      const evalCallsBeforeInit = redis.eval.mock.calls.length;
+      const mirror2 = await getStreamResumeMirror({
+        resumeRequestHeaderValue: 'true',
+        generationToken: 'round-2-token',
+        teamId,
+        ...appSource,
+        chatId
+      });
+      expect(mirror2).toBeUndefined();
+      expect(redis.eval.mock.calls.length).toBe(evalCallsBeforeInit + 1);
+
+      const resumePromise = invokeStreamingHandler(
+        { teamId, appId, chatId },
+        { headers: { accept: 'text/event-stream' } }
+      );
+      await vi.advanceTimersByTimeAsync(150);
+      expect(redis.call).not.toHaveBeenCalled();
+
+      await releaseRound2();
+      await vi.advanceTimersByTimeAsync(150);
+
+      const { chunks, res } = await resumePromise;
+      const body = chunks.join('');
+      expect(body).toContain(`event: ${StreamResumeCompletedEvent}`);
+      expect(body).toContain('round-2-persisted');
+      expect(body).toContain('data: [DONE]');
+      expect(body).not.toContain('round-1-stale');
+      expect(redis.call).not.toHaveBeenCalled();
+      expect(res.end).toHaveBeenCalledOnce();
+    });
+
+    it('stops forwarding and falls back to persisted history when live XREAD receives frames from a replacement round', async () => {
+      const ctx = await setupRealLeaseContext({ fakeTimers: false });
+      ctx.mockPersistedAi('round-A-ai', 'round-A-persisted');
+      const releaseA = await ctx.startRound('round-A-ai', 'round-A-token');
+      await ctx.seedMirror('round-A-token', ['event: answer\ndata: {"text":"round-A-part1"}\n\n']);
+      ctx.blockingRedis.call.mockImplementation(async () => {
+        await releaseA();
+        await ctx.startRound('round-B-ai', 'round-B-token');
+        return [
+          [
+            rawKeyOfStream,
+            [
+              [
+                '2-0',
+                [
+                  'raw',
+                  'event: answer\ndata: {"text":"round-B-leaked"}\n\n',
+                  'token',
+                  'round-B-token'
+                ]
+              ],
+              ['3-0', ['raw', 'event: done\ndata: [DONE]\n\n', 'token', 'round-B-token']]
+            ] satisfies StreamEntry[]
+          ]
+        ];
+      });
+
+      const { chunks, res } = await invokeStreamingHandler(
+        { teamId, appId, chatId },
+        { headers: { accept: 'text/event-stream' } }
+      );
+
+      const body = chunks.join('');
+      expect(body).toContain('round-A-part1');
+      expect(body).not.toContain('round-B-leaked');
+      expect(body).toContain(`event: ${StreamResumeCompletedEvent}`);
+      expect(body).toContain('round-A-persisted');
+      expect(body).toContain('data: [DONE]');
+      expect(res.end).toHaveBeenCalledOnce();
+    });
+
+    it('completes instead of retargeting to round B when lease changes while waiting for round A mirror', async () => {
+      const { redis, startRound, seedMirror, mockPersistedAi } = await setupRealLeaseContext({
+        wireXrange: false
+      });
+      mockPersistedAi('round-A-ai', 'round-A-final');
+      const releaseA = await startRound('round-A-ai', 'round-A-token');
+
+      const resumePromise = invokeStreamingHandler(
+        { teamId, appId, chatId },
+        { headers: { accept: 'text/event-stream' } }
+      );
+      await vi.advanceTimersByTimeAsync(50);
+
+      await releaseA();
+      await startRound('round-B-ai', 'round-B-token');
+      await seedMirror('round-B-token', [
+        'event: answer\ndata: {"text":"round-B-should-not-replay"}\n\n'
+      ]);
+
+      await vi.advanceTimersByTimeAsync(150);
+      const { chunks, res } = await resumePromise;
+
+      const body = chunks.join('');
+      expect(body).toContain(`event: ${StreamResumeCompletedEvent}`);
+      expect(body).toContain('round-A-final');
+      expect(body).not.toContain('round-B-should-not-replay');
+      expect(redis.call).not.toHaveBeenCalled();
+      expect(res.end).toHaveBeenCalledOnce();
+    });
+
+    it('waits until the initial generation lease is released before ending the resume response after a live terminal DONE frame', async () => {
+      const ctx = await setupRealLeaseContext();
+      const releaseA = await ctx.startRound('round-A-ai', 'round-A-token');
+      const mirrorA = await ctx.seedMirror('round-A-token', [
+        'event: answer\ndata: {"text":"round-A-chunk"}\n\n'
+      ]);
+      ctx.blockingRedis.call.mockImplementation(async () => {
+        await mirrorA.enqueueRaw('event: done\ndata: [DONE]\n\n');
+        await mirrorA.flush();
+        const allEntries = ctx.redis._storage.getStreamEntries(rawKeyOfStream) as StreamEntry[];
+        return [[rawKeyOfStream, [allEntries[allEntries.length - 1]]]];
+      });
+
+      let resumeSettled = false;
+      const resumePromise = invokeStreamingHandler(
+        { teamId, appId, chatId },
+        { headers: { accept: 'text/event-stream' } }
+      ).then((result) => {
+        resumeSettled = true;
+        return result;
+      });
+
+      await vi.advanceTimersByTimeAsync(150);
+      expect(resumeSettled).toBe(false);
+      await expect(ctx.startRound('round-B-ai', 'round-B-token')).rejects.toMatchObject({
+        data: { responseChatItemId: 'round-A-ai' }
+      });
+
+      await releaseA();
+      await vi.advanceTimersByTimeAsync(150);
+      const { chunks, res } = await resumePromise;
+
+      const body = chunks.join('');
+      expect(resumeSettled).toBe(true);
+      expect(body).toContain('round-A-chunk');
+      expect(body).toContain('data: [DONE]');
+      expect(body).not.toContain(`event: ${StreamResumeCompletedEvent}`);
+      expect(res.end).toHaveBeenCalledOnce();
+
+      await ctx.startRound('round-B-ai', 'round-B-token');
+    });
+
+    it.each([
+      {
+        name: 'literal "data: [DONE]" inside answer payload continues replaying until real DONE frame',
+        token: 'round-literal-done-token',
+        frames: [
+          `event: fastAnswer\ndata: ${JSON.stringify({
+            choices: [{ delta: { content: 'SSE 协议结束标记示例：data: [DONE]' } }]
+          })}\n\n`,
+          `event: answer\ndata: ${JSON.stringify({
+            choices: [{ delta: { content: '后续节点的真实回答' } }]
+          })}\n\n`,
+          'event: answer\ndata: [DONE]\n\n'
+        ],
+        expectedSubstrings: [
+          'SSE 协议结束标记示例：data: [DONE]',
+          '后续节点的真实回答',
+          'event: answer\ndata: [DONE]\n\n'
+        ]
+      },
+      {
+        name: 'raw "event: error" SSE frame terminates catchup without blocking XREAD',
+        token: 'round-raw-error-token',
+        frames: [
+          `event: error\ndata: ${JSON.stringify({ code: 500, message: 'upstream failed' })}\n\n`
+        ],
+        expectedSubstrings: ['event: error\ndata: {"code":500,"message":"upstream failed"}\n\n']
+      }
+    ])(
+      'handles terminal SSE frames accurately: $name',
+      async ({ token, frames, expectedSubstrings }) => {
+        const { redis, blockingRedis, startRound, seedMirror } = await setupRealLeaseContext();
+        const release = await startRound(`${token}-ai`, token);
+        await seedMirror(token, frames);
+
+        const resumePromise = invokeStreamingHandler(
+          { teamId, appId, chatId },
+          { headers: { accept: 'text/event-stream' } }
+        );
+        await vi.advanceTimersByTimeAsync(100);
+        await release();
+        await vi.advanceTimersByTimeAsync(100);
+
+        const { chunks, res } = await resumePromise;
+        const body = chunks.join('');
+        for (const expected of expectedSubstrings) {
+          expect(body).toContain(expected);
+        }
+        expect(blockingRedis.call).not.toHaveBeenCalled();
+        expect(redis.duplicate).not.toHaveBeenCalled();
+        expect(res.end).toHaveBeenCalledOnce();
+      }
+    );
+  });
 });
 
 describe('stream resume helpers', () => {
@@ -1058,7 +1450,7 @@ describe('stream resume helpers', () => {
     vi.useFakeTimers();
     try {
       const redis = getRedisRuntime().getCommandConnection() as any;
-      redis.del.mockClear?.();
+      redis.eval.mockClear?.();
 
       const mirror = mirrorChatStream({
         teamId,
@@ -1073,45 +1465,34 @@ describe('stream resume helpers', () => {
 
       const keys = getStreamResumeRedisKeys({ teamId, ...appSource, chatId });
       const rawStream = `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`;
+      const rawActive = `${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`;
 
-      expect(redis.del).toHaveBeenCalledWith(`${FASTGPT_REDIS_PREFIX}${keys.keyOfUnavailable}`);
-      expect(redis.del).toHaveBeenCalledWith(`${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`);
-      expect(redis.del).toHaveBeenCalledWith(`${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`);
-      expect(redis.call).toHaveBeenNthCalledWith(
-        1,
-        'XADD',
-        rawStream,
-        '*',
-        'raw',
-        'event: answer\n'
+      expect(redis._storage.getStreamEntries(rawStream).map(([, fields]: any) => fields)).toEqual([
+        ['raw', 'event: answer\n', 'token', expect.any(String)],
+        ['raw', 'data: hello\n\n', 'token', expect.any(String)]
+      ]);
+      const activeAfterFirst = JSON.parse((await redis.get(rawActive)) ?? '{}');
+      expect(activeAfterFirst).toEqual({
+        updatedAt: expect.any(Number),
+        token: expect.any(String)
+      });
+      // 第 1 次写入触发 touch（args[2]='1'），紧邻的第 2 次写入被节流（args[2]='0'）
+      const appendCalls = redis.eval.mock.calls.filter(([script]: [string]) =>
+        script.includes('redis.call("XADD", KEYS[2]')
       );
-      expect(redis.call).toHaveBeenNthCalledWith(
-        2,
-        'XADD',
-        rawStream,
-        '*',
-        'raw',
-        'data: hello\n\n'
-      );
-
-      expect(redis.expire).toHaveBeenCalledWith(
-        `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`,
-        getStreamResumeTtlSeconds()
-      );
-      expect(redis.expire).toHaveBeenCalledTimes(1);
-      expect(redis.set).toHaveBeenCalledWith(
-        `${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`,
-        expect.stringMatching(/^\{"updatedAt":\d+\}$/),
-        'PX',
-        getStreamResumeTtlSeconds() * 1000
-      );
+      expect(appendCalls).toHaveLength(2);
+      expect(appendCalls[0]?.[6]).toBe('1');
+      expect(appendCalls[1]?.[6]).toBe('0');
 
       vi.advanceTimersByTime(STREAM_RESUME_TTL_TOUCH_INTERVAL_MS);
       await mirror.enqueueRaw('event: done\ndata: [DONE]\n\n');
       await mirror.flush();
 
-      expect(redis.expire).toHaveBeenCalledTimes(2);
-      expect(redis.set).toHaveBeenCalledTimes(2);
+      const appendCallsAfterTick = redis.eval.mock.calls.filter(([script]: [string]) =>
+        script.includes('redis.call("XADD", KEYS[2]')
+      );
+      expect(appendCallsAfterTick).toHaveLength(3);
+      expect(appendCallsAfterTick[2]?.[6]).toBe('1');
     } finally {
       vi.useRealTimers();
     }
@@ -1120,32 +1501,26 @@ describe('stream resume helpers', () => {
   it('should set short ttl after shrinkTTLAfterComplete', async () => {
     const redis = getRedisRuntime().getCommandConnection() as any;
     const keys = getStreamResumeRedisKeys({ teamId, ...appSource, chatId });
+    const rawStream = `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`;
+    const rawActive = `${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`;
     const mirror = mirrorChatStream({ teamId, ...appSource, chatId });
     await mirror.enqueueRaw('data: x\n\n');
     await mirror.flush();
-    redis.expire.mockClear?.();
     await mirror.shrinkTTLAfterComplete();
-    expect(redis.expire).toHaveBeenCalledWith(
-      `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`,
-      getStreamResumePostCompleteTtlSeconds()
-    );
-    expect(redis.expire).toHaveBeenCalledWith(
-      `${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`,
-      getStreamResumePostCompleteTtlSeconds()
-    );
-    expect(redis.expire).toHaveBeenCalledTimes(2);
+    expect(await redis.ttl(rawStream)).toBeLessThanOrEqual(getStreamResumePostCompleteTtlSeconds());
+    expect(await redis.ttl(rawActive)).toBeLessThanOrEqual(getStreamResumePostCompleteTtlSeconds());
   });
 
   it('should clear old redis mirror when mirror starts (before first chunk)', async () => {
     const redis = getRedisRuntime().getCommandConnection() as any;
-    redis.del.mockClear?.();
     const { keyOfStream } = getStreamResumeRedisKeys({
       teamId,
       ...appSource,
       chatId
     });
+    const rawStream = `${FASTGPT_REDIS_PREFIX}${keyOfStream}`;
 
-    await redis.set(`${FASTGPT_REDIS_PREFIX}${keyOfStream}`, 'legacy');
+    await redis.set(rawStream, 'legacy');
 
     const mirror = mirrorChatStream({
       teamId,
@@ -1155,42 +1530,8 @@ describe('stream resume helpers', () => {
 
     await mirror.flush();
 
-    expect(redis.del).toHaveBeenCalledWith(`${FASTGPT_REDIS_PREFIX}${keyOfStream}`);
-    expect(redis.del).toHaveBeenCalledWith(
-      `${FASTGPT_REDIS_PREFIX}${
-        getStreamResumeRedisKeys({
-          teamId,
-          ...appSource,
-          chatId
-        }).keyOfActive
-      }`
-    );
-    expect(await redis.get(`${FASTGPT_REDIS_PREFIX}${keyOfStream}`)).toBeFalsy();
-  });
-
-  it('should continue mirroring chunks after the original response is already closed', async () => {
-    const redis = getRedisRuntime().getCommandConnection() as any;
-    redis.del.mockClear?.();
-
-    const mirror = mirrorChatStream({
-      teamId,
-      ...appSource,
-      chatId
-    });
-
-    await mirror.enqueueRaw('event: answer\n');
-    await mirror.enqueueRaw('data: hello\n\n');
-
-    await mirror.flush();
-
-    const keys = getStreamResumeRedisKeys({ teamId, ...appSource, chatId });
-    const rawStream = `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`;
-
-    expect(redis.del).toHaveBeenCalledWith(`${FASTGPT_REDIS_PREFIX}${keys.keyOfUnavailable}`);
-    expect(redis.del).toHaveBeenCalledWith(`${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`);
-    expect(redis.del).toHaveBeenCalledWith(`${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`);
-    expect(redis.call).toHaveBeenNthCalledWith(1, 'XADD', rawStream, '*', 'raw', 'event: answer\n');
-    expect(redis.call).toHaveBeenNthCalledWith(2, 'XADD', rawStream, '*', 'raw', 'data: hello\n\n');
+    expect(await redis.get(rawStream)).toBeFalsy();
+    expect(redis._storage.getStreamEntries(rawStream)).toEqual([]);
   });
 
   it('uses the fixed system defaults for stream recovery', () => {

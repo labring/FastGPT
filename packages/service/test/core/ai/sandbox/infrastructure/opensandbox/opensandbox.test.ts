@@ -2,7 +2,7 @@ import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
   class MockSandboxApiException extends Error {
@@ -95,7 +95,12 @@ vi.mock('@alibaba-group/opensandbox', () => ({
         this.execution.complete = { executionTimeMs: event.executionTimeMs ?? 5 };
       }
       if (event.type === 'error') {
-        this.execution.error = { exitCode: event.exitCode, value: event.value };
+        this.execution.error = {
+          name: event.name ?? event.error?.ename ?? '',
+          value: event.value ?? event.error?.evalue ?? '',
+          exitCode: event.exitCode ?? event.error?.exit_code,
+          traceback: event.traceback ?? event.error?.traceback ?? []
+        };
       }
     }
   },
@@ -144,10 +149,14 @@ import {
   CommandExecutionError,
   ConnectionError,
   isConfirmedSandboxUnavailableError,
+  isRecoverableSandboxError,
+  isSandboxContainerNotFoundApiError,
   isTransientSandboxConnectError,
   isUncertainControlPlaneError,
   SandboxNotFoundError,
-  SandboxStateError
+  SandboxOutcomeUnknownError,
+  SandboxStateError,
+  toSafeSandboxErrorLog
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
 import {
   connectToOpenSandbox,
@@ -169,6 +178,25 @@ const createSdkSandbox = (id = 'remote-1', metadata?: Record<string, string>) =>
   })),
   close: vi.fn(async () => undefined),
   kill: vi.fn(async () => undefined),
+  getMetrics: vi.fn(async () => ({
+    cpuCount: 1,
+    cpuUsedPercentage: 5,
+    memoryTotalMiB: 2048,
+    memoryUsedMiB: 128,
+    timestamp: 1_764_441_600_000
+  })),
+  patchMetadata: vi.fn(async (patch: Record<string, string | null>) => ({
+    id,
+    image: { uri: 'fastgpt/sandbox:latest' },
+    entrypoint: ['/usr/local/bin/entrypoint.sh'],
+    metadata: Object.fromEntries(
+      Object.entries({ ...(metadata ?? { app: 'fastgpt', sessionId: 'sb-1' }), ...patch }).filter(
+        (entry): entry is [string, string] => entry[1] !== null
+      )
+    ),
+    status: { state: 'Running' },
+    createdAt: new Date('2026-01-01T00:00:00.000Z')
+  })),
   commands: {
     runStream: vi.fn(async function* () {
       yield { type: 'stdout', text: 'hello' };
@@ -179,7 +207,9 @@ const createSdkSandbox = (id = 'remote-1', metadata?: Record<string, string>) =>
   files: {
     writeFiles: vi.fn(),
     deleteFiles: vi.fn(),
-    getFileInfo: vi.fn()
+    getFileInfo: vi.fn(),
+    createDirectories: vi.fn(async () => undefined),
+    replaceContentsDetailed: vi.fn()
   },
   getEndpoint: vi.fn()
 });
@@ -250,6 +280,7 @@ describe('opensandbox client and lifecycle helpers', () => {
     );
     expect(client.rootPath).toBe('/home/sandbox/workspace');
     expect(client.id).toBe('remote-1');
+    expect(client.workspaceClaimName).toBe('fastgpt-session-sb-1-abc');
   });
 
   it('forwards credentialProxy to Sandbox.create in docker mode when enableUpstreamProxy is enabled', async () => {
@@ -351,9 +382,9 @@ describe('opensandbox client and lifecycle helpers', () => {
           createdAt: '2026-01-01T00:00:00.000Z'
         },
         {
-          id: 'r-deleted',
+          id: 'r-stopping',
           metadata: { app: 'fastgpt', sessionId: 'sb-3' },
-          status: { state: 'Deleted' },
+          status: { state: 'Stopping' },
           createdAt: '2026-01-01T00:00:00.000Z'
         }
       ],
@@ -464,24 +495,27 @@ describe('opensandbox client and lifecycle helpers', () => {
     sdkSandbox.kill.mockImplementationOnce(async () => {
       killedPrimary = true;
     });
-    sdkSandbox.getInfo.mockImplementation(async () => ({
-      id: 'remote-primary',
-      image: { uri: 'fastgpt/sandbox:latest' },
-      entrypoint: ['/usr/local/bin/entrypoint.sh'],
-      metadata: { app: 'fastgpt', sessionId: 'sb-1' },
-      status: { state: killedPrimary ? 'Deleted' : 'Running' },
-      createdAt: new Date('2026-01-01T00:00:00.000Z')
-    }));
+    sdkSandbox.getInfo.mockImplementation(async () => {
+      if (killedPrimary) {
+        throw new mocks.MockSandboxApiException({
+          message: 'sandbox not found',
+          statusCode: 404,
+          error: { code: 'KUBERNETES::SANDBOX_NOT_FOUND' }
+        });
+      }
+      return {
+        id: 'remote-primary',
+        image: { uri: 'fastgpt/sandbox:latest' },
+        entrypoint: ['/usr/local/bin/entrypoint.sh'],
+        metadata: { app: 'fastgpt', sessionId: 'sb-1' },
+        status: { state: 'Running' },
+        createdAt: new Date('2026-01-01T00:00:00.000Z')
+      };
+    });
     mocks.sandboxConnect.mockResolvedValueOnce(sdkSandbox);
 
     mocks.managerListSandboxInfos.mockResolvedValueOnce({
       items: [
-        {
-          id: 'remote-primary',
-          metadata: { app: 'fastgpt', sessionId: 'sb-1' },
-          status: { state: 'Deleted' },
-          createdAt: '2026-01-01T00:00:00.000Z'
-        },
         {
           id: 'remote-dup',
           metadata: { app: 'fastgpt', sessionId: 'sb-1' },
@@ -498,12 +532,13 @@ describe('opensandbox client and lifecycle helpers', () => {
         status: { state: 'Running' },
         createdAt: new Date('2026-01-01T00:00:00.000Z')
       })
-      .mockResolvedValueOnce({
-        id: 'remote-dup',
-        metadata: { app: 'fastgpt', sessionId: 'sb-1' },
-        status: { state: 'Deleted' },
-        createdAt: new Date('2026-01-01T00:00:00.000Z')
-      });
+      .mockRejectedValueOnce(
+        new mocks.MockSandboxApiException({
+          message: 'sandbox not found',
+          statusCode: 404,
+          error: { code: 'KUBERNETES::SANDBOX_NOT_FOUND' }
+        })
+      );
 
     const client = await connectToOpenSandbox({
       sandboxId: 'sb-1',
@@ -579,6 +614,37 @@ describe('opensandbox client and lifecycle helpers', () => {
         })
       )
     ).toBe(true);
+    // OpenSandbox 1.3.0 SDK 超时、SandboxOutcomeUnknownError、脱敏日志与 started 命令分类真值表
+    const flags = (e: unknown) => [
+      isConfirmedSandboxUnavailableError(e),
+      isTransientSandboxConnectError(e),
+      isRecoverableSandboxError(e)
+    ];
+    const sdkTimeout = new Error('[http] Request timed out (timeoutSeconds=30)');
+    for (const e of [new Error('Redirect chain timed out (overallTimeoutMs=30000)'), sdkTimeout]) {
+      expect(isUncertainControlPlaneError(new ConnectionError('c', { cause: e }))).toBe(true);
+      expect(flags(e)).toEqual([false, true, true]);
+    }
+    const unknown = new SandboxOutcomeUnknownError('unknown', { cause: sdkTimeout });
+    expect([unknown.reason, ...flags(unknown)]).toEqual([sdkTimeout.message, false, false, false]);
+    const cmdErr = (o: { started?: boolean; cause?: Error }) =>
+      new CommandExecutionError('Command execution failed: SECRET=1', {
+        command: 'SECRET=1',
+        ...o
+      });
+    expect(
+      new SandboxOutcomeUnknownError('fb', { cause: cmdErr({ cause: new ConnectionError('5s') }) })
+        .reason
+    ).toBe('5s');
+    expect(new SandboxOutcomeUnknownError('fb', { cause: cmdErr({}) }).reason).toBe('fb');
+    expect(
+      toSafeSandboxErrorLog(cmdErr({ started: true, cause: new TypeError('fetch failed') }))
+    ).toEqual({ code: 'COMMAND_FAILED', stage: 'post_init', reason: 'fetch failed' });
+    expect(isRecoverableSandboxError(new Error('Request timed out'))).toBe(false);
+    expect(flags(cmdErr({ cause: new TypeError('fetch failed') }))).toEqual([false, true, true]);
+    for (const cause of [new TypeError('fetch failed'), new SandboxNotFoundError('gone')]) {
+      expect(flags(cmdErr({ started: true, cause }))).toEqual([false, false, false]);
+    }
 
     // K8s POD_READY_TIMEOUT(504) 服务端已回滚 CR；已进入 waitUntilReady 轮询、4xx 拒绝或普通数据面异常均属于确定性状态
     expect(
@@ -738,12 +804,13 @@ describe('opensandbox client and lifecycle helpers', () => {
         status: { state: 'Running' },
         createdAt: new Date('2026-01-01T00:00:00.000Z')
       })
-      .mockResolvedValueOnce({
-        id: 'remote-legacy-unlabeled',
-        metadata: { sessionId: 'sb-legacy' },
-        status: { state: 'Deleted' },
-        createdAt: new Date('2026-01-01T00:00:00.000Z')
-      });
+      .mockRejectedValueOnce(
+        new mocks.MockSandboxApiException({
+          message: 'sandbox not found',
+          statusCode: 404,
+          error: { code: 'DOCKER::SANDBOX_NOT_FOUND' }
+        })
+      );
 
     await legacyClient.delete({ allowLegacyUnlabeled: true });
     expect(mocks.managerListSandboxInfos).toHaveBeenLastCalledWith({
@@ -762,6 +829,7 @@ describe('opensandbox client and lifecycle helpers', () => {
       items: [
         {
           id: 'remote-replacement',
+          image: { uri: 'fastgpt/sandbox:latest' },
           metadata: { app: 'fastgpt', sessionId: 'sb-stale' },
           status: { state: 'Running' },
           createdAt: '2026-01-01T00:00:00.000Z'
@@ -776,6 +844,7 @@ describe('opensandbox client and lifecycle helpers', () => {
     });
     const info = await client.getInfo();
     expect(info?.id).toBe('remote-replacement');
+    expect(info?.image).toBe('fastgpt/sandbox:latest');
     expect(mocks.managerListSandboxInfos).toHaveBeenCalledWith(
       expect.objectContaining({
         metadata: { app: 'fastgpt', sessionId: 'sb-stale' }
@@ -1217,5 +1286,490 @@ describe('opensandbox client and lifecycle helpers', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('maps Terminated to Stopped so ensureRunning kills and recreates, and tolerates Failed/Terminated polls while waiting for deletion', async () => {
+    // 1. K8s BatchSandbox Completed / SANDBOX_EXPIRED / Docker exit-0 -> Terminated -> Stopped -> kill & recreate
+    mocks.managerListSandboxInfos.mockResolvedValueOnce({
+      items: [
+        {
+          id: 'remote-terminated',
+          metadata: { app: 'fastgpt', sessionId: 'sb-term', operationId: 'op-term' },
+          status: { state: 'Terminated', reason: 'SANDBOX_COMPLETED' },
+          createdAt: '2026-01-01T00:00:00.000Z'
+        }
+      ],
+      pagination: { hasNextPage: false }
+    });
+    // Deletion poll sees Failed once before 404 arrives: waitUntilState({ expected: ['UnExist'] }) must NOT throw ConnectionError.
+    mocks.managerGetSandboxInfo
+      .mockResolvedValueOnce({
+        id: 'remote-terminated',
+        metadata: { app: 'fastgpt', sessionId: 'sb-term', operationId: 'op-term' },
+        status: { state: 'Failed', message: 'pod terminating' },
+        createdAt: new Date('2026-01-01T00:00:00.000Z')
+      })
+      .mockRejectedValueOnce(
+        new mocks.MockSandboxApiException({
+          message: 'gone',
+          statusCode: 404,
+          error: { code: 'KUBERNETES::SANDBOX_NOT_FOUND' }
+        })
+      );
+    const freshSdk = createSdkSandbox('remote-term-new', {
+      app: 'fastgpt',
+      sessionId: 'sb-term',
+      operationId: 'op-term'
+    });
+    mocks.sandboxCreate.mockResolvedValueOnce(freshSdk);
+    mocks.sandboxConnect.mockResolvedValueOnce(
+      createSdkSandbox('remote-term-new', {
+        app: 'fastgpt',
+        sessionId: 'sb-term',
+        operationId: 'op-term'
+      })
+    );
+
+    vi.useFakeTimers();
+    try {
+      const client = createRuntimeOpenSandboxClient({ sandboxId: 'sb-term' });
+      const promise = client.ensureRunning({ operationId: 'op-term' });
+      await vi.advanceTimersByTimeAsync(250);
+      await promise;
+
+      expect(mocks.managerKillSandbox).toHaveBeenCalledWith('remote-terminated');
+      expect(mocks.sandboxCreate).toHaveBeenCalledTimes(1);
+      expect(client.id).toBe('remote-term-new');
+      await disconnectSandbox(client);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tightens 404 classification to exclude Starlette GENERAL::UNKNOWN_ERROR and non-sandbox 404s', () => {
+    for (const code of [
+      'SANDBOX_NOT_FOUND',
+      'DOCKER::SANDBOX_NOT_FOUND',
+      'KUBERNETES::SANDBOX_NOT_FOUND',
+      'FSB::SANDBOX_NOT_FOUND'
+    ]) {
+      expect(
+        isSandboxContainerNotFoundApiError(
+          new mocks.MockSandboxApiException({
+            message: 'sandbox missing',
+            statusCode: 404,
+            error: { code }
+          })
+        )
+      ).toBe(true);
+    }
+
+    // Plain-text ingress 404 (UNEXPECTED_RESPONSE / no structured code) remains treated as missing sandbox.
+    expect(
+      isSandboxContainerNotFoundApiError(
+        new mocks.MockSandboxApiException({
+          message: 'OpenSandbox Ingress: sandbox not found',
+          statusCode: 404,
+          error: { code: 'UNEXPECTED_RESPONSE' }
+        })
+      )
+    ).toBe(true);
+
+    // OpenSandbox 1.3.0 Starlette route 404 and non-sandbox resource 404s must NOT classify as missing sandbox.
+    for (const code of [
+      'GENERAL::UNKNOWN_ERROR',
+      'FILE_NOT_FOUND',
+      'KUBERNETES::POD_IP_NOT_AVAILABLE',
+      'VOLUME::PVC_NOT_FOUND',
+      'KUBERNETES::POOL_NOT_FOUND',
+      'SESSION_NOT_FOUND'
+    ]) {
+      expect(
+        isSandboxContainerNotFoundApiError(
+          new mocks.MockSandboxApiException({
+            message: 'Not Found',
+            statusCode: 404,
+            error: { code }
+          })
+        )
+      ).toBe(false);
+    }
+  });
+
+  it('forwards patchMetadata to the bound SDK sandbox and rejects when unbound', async () => {
+    const unbound = createRuntimeOpenSandboxClient({ sandboxId: 'sb-unbound' });
+    await expect(unbound.patchMetadata({ k: 'v' })).rejects.toBeInstanceOf(SandboxStateError);
+
+    const sdkSandbox = createSdkSandbox('remote-patch-1');
+    mocks.sandboxConnect.mockResolvedValueOnce(sdkSandbox);
+    const client = await connectToOpenSandbox({
+      sandboxId: 'sb-patch',
+      remoteSandboxId: 'remote-patch-1'
+    });
+
+    const updated = await client.patchMetadata({ 'fastgpt.io/nudge': '2gi-1', old: null });
+    expect(sdkSandbox.patchMetadata).toHaveBeenCalledExactlyOnceWith({
+      'fastgpt.io/nudge': '2gi-1',
+      old: null
+    });
+    expect(updated).toMatchObject({
+      id: 'remote-patch-1',
+      status: { state: 'Running' },
+      metadata: { app: 'fastgpt', sessionId: 'sb-1', 'fastgpt.io/nudge': '2gi-1' }
+    });
+
+    await disconnectSandbox(client);
+  });
+
+  it('surfaces CommandTimeout and non-numeric execution errors in stderr without duplicating numeric exit codes', async () => {
+    const sdkSandbox = createSdkSandbox('remote-exec-errors');
+    mocks.sandboxConnect.mockResolvedValueOnce(sdkSandbox);
+    const client = await connectToOpenSandbox({
+      sandboxId: 'sb-exec-errors',
+      remoteSandboxId: 'remote-exec-errors'
+    });
+
+    // 1. Foreground CommandTimeout (OpenSandbox 1.3.0): exitCode=-1 + timeout traceback surfaced in stderr.
+    sdkSandbox.commands.runStream.mockImplementationOnce(async function* () {
+      yield { type: 'stdout', text: 'partial' };
+      yield {
+        type: 'error',
+        name: 'CommandTimeout',
+        value: '-1',
+        exitCode: -1,
+        traceback: ['command timed out after 5s: signal: killed']
+      };
+    });
+    await expect(client.execute('sleep 30')).resolves.toMatchObject({
+      stdout: 'partial',
+      stderr: 'CommandTimeout: command timed out after 5s: signal: killed',
+      exitCode: -1
+    });
+
+    // 2. Process start / non-exitCoder error: exitCode=null + non-numeric error surfaced in stderr.
+    sdkSandbox.commands.runStream.mockImplementationOnce(async function* () {
+      yield {
+        type: 'error',
+        name: 'CommandExecError',
+        value: 'fork/exec /bin/bash: no such file or directory',
+        traceback: ['fork/exec /bin/bash: no such file or directory']
+      };
+    });
+    await expect(client.execute('bad')).resolves.toMatchObject({
+      stdout: '',
+      stderr: 'CommandExecError: fork/exec /bin/bash: no such file or directory',
+      exitCode: null
+    });
+
+    // 3. Normal non-zero exit: stderr stays clean without appending numeric exit code.
+    sdkSandbox.commands.runStream.mockImplementationOnce(async function* () {
+      yield { type: 'stderr', text: 'boom' };
+      yield {
+        type: 'error',
+        name: 'CommandExecError',
+        value: '2',
+        exitCode: 2,
+        traceback: ['exit status 2']
+      };
+    });
+    await expect(client.execute('exit 2')).resolves.toMatchObject({
+      stdout: '',
+      stderr: 'boom',
+      exitCode: 2
+    });
+
+    await disconnectSandbox(client);
+  });
+
+  it('keeps the create sandbox handle when post-create rebind fails without abort', async () => {
+    const createdSdk = createSdkSandbox('remote-rebind-fallback');
+    mocks.sandboxCreate.mockResolvedValueOnce(createdSdk);
+    mocks.sandboxConnect.mockRejectedValueOnce(new Error('rebind temporary error'));
+
+    const client = createRuntimeOpenSandboxClient({ sandboxId: 'sb-rebind-fallback' });
+    await expect(client.create()).resolves.toBeUndefined();
+    expect(client.id).toBe('remote-rebind-fallback');
+    expect(createdSdk.close).not.toHaveBeenCalled();
+    await disconnectSandbox(client);
+  });
+  describe('execute phase watchdog and replaceContent replay safety', () => {
+    const gen = (events: Record<string, unknown>[], err?: Error) =>
+      async function* () {
+        for (const ev of events) yield ev;
+        if (err) throw err;
+      };
+    const mockHanging = (
+      sdk: ReturnType<typeof createSdkSandbox>,
+      opts: {
+        delayMs?: number;
+        gate?: Promise<void>;
+        events?: Record<string, unknown>[];
+        onSig?: (s?: AbortSignal) => void;
+      } = {}
+    ) =>
+      sdk.commands.runStream.mockImplementationOnce(async function* (_c, _o, s?: AbortSignal) {
+        opts.onSig?.(s);
+        if (opts.delayMs) await new Promise((r) => setTimeout(r, opts.delayMs));
+        if (opts.gate) await opts.gate;
+        for (const ev of opts.events ?? []) yield ev;
+        await new Promise<never>((_, rej) => {
+          const fail = () => rej(s?.reason ?? new DOMException('Aborted', 'AbortError'));
+          if (s?.aborted) return fail();
+          s?.addEventListener('abort', fail, { once: true });
+        });
+      });
+    const connectClient = async (sdk: ReturnType<typeof createSdkSandbox>) => {
+      mocks.sandboxConnect.mockResolvedValueOnce(sdk);
+      return connectToOpenSandbox({ sandboxId: `sb-${sdk.id}`, remoteSandboxId: sdk.id });
+    };
+
+    afterEach(() => vi.useRealTimers());
+
+    it('cleans timers, bounds 5s pre-init watchdog with late-init interrupt, and classifies EOF/drop/404', async () => {
+      const sdk = createSdkSandbox('rw-1');
+      const client = await connectClient(sdk);
+      vi.useFakeTimers();
+
+      expect(await client.execute('echo ok', { timeoutMs: 20_000 })).toMatchObject({ exitCode: 0 });
+      expect(vi.getTimerCount()).toBe(0);
+
+      const eof = 'OpenSandbox command stream ended without a terminal event';
+      const cases = [
+        [
+          [{ type: 'init', text: 'c1' }],
+          new TypeError('fetch failed'),
+          'make --sec=1',
+          'fetch failed',
+          true,
+          1
+        ],
+        [[{ type: 'init', text: 'c2' }], undefined, 'unzip sec.zip', eof, true, 1],
+        [[], undefined, 'zip_path=./sec.zip', eof, false, 0]
+      ] as const;
+      for (const [events, throwErr, cmd, reason, started, interrupts] of cases) {
+        sdk.commands.interrupt.mockClear();
+        sdk.commands.runStream.mockImplementationOnce(gen([...events], throwErr));
+        const err = await client.execute(cmd).catch((e) => e);
+        expect(err).toBeInstanceOf(SandboxOutcomeUnknownError);
+        expect([err.reason, err.cause.started, isRecoverableSandboxError(err)]).toEqual([
+          reason,
+          started,
+          false
+        ]);
+        expect(err.reason).not.toContain(cmd);
+        expect(sdk.commands.interrupt).toHaveBeenCalledTimes(interrupts);
+      }
+
+      sdk.commands.runStream
+        .mockImplementationOnce(gen([]))
+        .mockImplementationOnce(gen([{ type: 'init', text: 'c3' }], new TypeError('fetch failed')))
+        .mockImplementationOnce(gen([], new SandboxNotFoundError('gone')));
+      expect(await client.execute('rg', { idempotent: true }).catch((e) => e)).toMatchObject({
+        started: false
+      });
+      const idemDrop = await client.execute('rg', { idempotent: true }).catch((e) => e);
+      expect([idemDrop.started, isRecoverableSandboxError(idemDrop)]).toEqual([true, false]);
+      expect(isConfirmedSandboxUnavailableError(await client.execute('once').catch((e) => e))).toBe(
+        true
+      );
+
+      const sigs: Array<AbortSignal | undefined> = [];
+      const late = Promise.withResolvers<void>();
+      mockHanging(sdk, { onSig: (s) => sigs.push(s) });
+      mockHanging(sdk, { onSig: (s) => sigs.push(s) });
+      mockHanging(sdk, {
+        gate: late.promise,
+        events: [{ type: 'init', text: 'late' }],
+        onSig: (s) => sigs.push(s)
+      });
+
+      const shortP = client.execute('echo short', { timeoutMs: 1_000 }).catch((e) => e);
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(sigs[0]?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const shortErr = await shortP;
+      expect(shortErr).toBeInstanceOf(SandboxOutcomeUnknownError);
+      expect([
+        isRecoverableSandboxError(shortErr),
+        isRecoverableSandboxError(shortErr.cause)
+      ]).toEqual([false, true]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sigs[0]?.aborted).toBe(true);
+
+      const idemP = client.execute('rg', { idempotent: true }).catch((e) => e);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(isRecoverableSandboxError(await idemP)).toBe(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      const lateP = client.execute('echo late').catch((e) => e);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await lateP).toBeInstanceOf(SandboxOutcomeUnknownError);
+      await disconnectSandbox(client);
+      late.resolve();
+      await vi.waitFor(() =>
+        expect([sdk.commands.interrupt.mock.calls.at(-1)?.[0], sigs[2]?.aborted]).toEqual([
+          'late',
+          true
+        ])
+      );
+    });
+
+    it('arms post-init deadline (timeout + 1s), preserves output, and lets caller abort win in both phases', async () => {
+      const sdk = createSdkSandbox('rw-deadline');
+      let stalledSig: AbortSignal | undefined;
+      mockHanging(sdk, {
+        delayMs: 4_000,
+        events: [
+          { type: 'init', text: 's1' },
+          { type: 'stdout', text: 'out\n' },
+          { type: 'stderr', text: 'err' }
+        ],
+        onSig: (s) => (stalledSig = s)
+      });
+      mockHanging(sdk);
+      mockHanging(sdk, { events: [{ type: 'init', text: 'r1' }] });
+      const client = await connectClient(sdk);
+      vi.useFakeTimers();
+
+      let settled = false;
+      const stalled = client
+        .execute('sleep 60', { timeoutMs: 20_000 })
+        .finally(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(24_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await stalled).toEqual({
+        stdout: 'out\n',
+        stderr: 'err\nCommandTimeout: command timed out after 20s',
+        exitCode: -1,
+        truncated: false
+      });
+      expect(sdk.commands.interrupt).toHaveBeenCalledExactlyOnceWith('s1');
+      expect(stalledSig?.aborted).toBe(true);
+
+      for (const started of [false, true]) {
+        const ctrl = new AbortController();
+        const errP = client
+          .execute('sleep 30', { timeoutMs: 20_000, signal: ctrl.signal })
+          .catch((e) => e);
+        await vi.advanceTimersByTimeAsync(1_000);
+        ctrl.abort(new Error('stopped'));
+        const err = await errP;
+        expect(err).toMatchObject({
+          name: 'CommandExecutionError',
+          started,
+          cause: { message: 'stopped' }
+        });
+        expect(isRecoverableSandboxError(err)).toBe(false);
+      }
+      expect(sdk.commands.interrupt).toHaveBeenCalledWith('r1');
+      await disconnectSandbox(client);
+    });
+
+    it('guards replaceContent against batch-0 transient errors and post-commit 404s', async () => {
+      const sdk = createSdkSandbox('rw-replace');
+      const client = await connectClient(sdk);
+      const entry = { path: '/home/sandbox/workspace/a.txt', oldContent: 'a', newContent: 'b' };
+
+      for (const transient of [
+        new Error('[http] Request timed out (timeoutSeconds=30)'),
+        new Error('Redirect chain timed out (overallTimeoutMs=30000)'),
+        Object.assign(new Error('hang up'), { code: 'ECONNRESET' })
+      ]) {
+        sdk.files.replaceContentsDetailed.mockRejectedValueOnce(transient);
+        const err = await client.replaceContent([entry]).catch((e) => e);
+        expect(err).toBeInstanceOf(SandboxOutcomeUnknownError);
+        expect(err.partialResults).toEqual([{ path: entry.path, status: 'unknown' }]);
+        expect(isRecoverableSandboxError(err.cause)).toBe(true);
+      }
+
+      sdk.files.replaceContentsDetailed.mockRejectedValueOnce(new SandboxNotFoundError('gone'));
+      await expect(client.replaceContent([entry])).rejects.toBeInstanceOf(SandboxNotFoundError);
+
+      sdk.files.replaceContentsDetailed
+        .mockResolvedValueOnce([{ path: entry.path, replacedCount: 1 }])
+        .mockRejectedValueOnce(
+          new mocks.MockSandboxApiException({
+            message: '404',
+            statusCode: 404,
+            error: { code: 'KUBERNETES::SANDBOX_NOT_FOUND' }
+          })
+        );
+      const mid = await client.replaceContent([entry, entry, entry]).catch((e) => e);
+      expect(mid).toBeInstanceOf(SandboxOutcomeUnknownError);
+      expect(mid.partialResults).toEqual([
+        { path: entry.path, status: 'replaced', replacedCount: 1 },
+        { path: entry.path, status: 'unknown' },
+        { path: entry.path, status: 'skipped' }
+      ]);
+      await disconnectSandbox(client);
+    });
+  });
+
+  it('aborts getInfo before session fallback, cancels getMetrics, and closes late-resolved connect handles without leaking', async () => {
+    // 1. getInfo: signal aborted while getSandboxInfo is pending -> rejects immediately and NEVER issues listSandboxInfos after a late 404.
+    let rejectDirectInfo!: (err: unknown) => void;
+    mocks.managerGetSandboxInfo.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDirectInfo = reject;
+        })
+    );
+    const infoController = new AbortController();
+    const infoClient = createRuntimeOpenSandboxClient({
+      sandboxId: 'sb-abort-info',
+      remoteSandboxId: 'remote-abort-1'
+    });
+    const infoPromise = infoClient.getInfo({ signal: infoController.signal });
+    await Promise.resolve();
+    infoController.abort(new Error('probe deadline exceeded'));
+    await expect(infoPromise).rejects.toThrow('probe deadline exceeded');
+
+    // Even when the late direct lookup settles with 404, listSandboxInfos must NOT be called.
+    rejectDirectInfo(new mocks.MockSandboxApiException({ message: 'not found', statusCode: 404 }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mocks.managerListSandboxInfos).not.toHaveBeenCalled();
+    await disconnectSandbox(infoClient);
+
+    // 2. connectToOpenSandbox: forwards signal to Sandbox.connect and closes SDK handle when signal aborts as connect resolves.
+    const lateSdk = createSdkSandbox('remote-late-connect');
+    const connectController = new AbortController();
+    mocks.sandboxConnect.mockImplementationOnce(async (opts: { signal?: AbortSignal }) => {
+      expect(opts.signal).toBe(connectController.signal);
+      connectController.abort(new Error('connect deadline exceeded'));
+      return lateSdk;
+    });
+    await expect(
+      connectToOpenSandbox({
+        sandboxId: 'sb-abort-connect',
+        remoteSandboxId: 'remote-late-connect',
+        verifyHealth: false,
+        signal: connectController.signal
+      })
+    ).rejects.toThrow('connect deadline exceeded');
+    expect(lateSdk.close).toHaveBeenCalledTimes(1);
+
+    // 3. getMetrics: skips SDK call on pre-aborted signal and rejects promptly when signal aborts mid-flight.
+    const metricsSdk = createSdkSandbox('remote-abort-metrics');
+    mocks.sandboxConnect.mockResolvedValueOnce(metricsSdk);
+    const metricsClient = await connectToOpenSandbox({
+      sandboxId: 'sb-abort-metrics',
+      remoteSandboxId: 'remote-abort-metrics',
+      verifyHealth: false
+    });
+    const preAbortedMetrics = new AbortController();
+    preAbortedMetrics.abort(new Error('metrics pre-aborted'));
+    await expect(metricsClient.getMetrics({ signal: preAbortedMetrics.signal })).rejects.toThrow(
+      'metrics pre-aborted'
+    );
+    expect(metricsSdk.getMetrics).not.toHaveBeenCalled();
+
+    metricsSdk.getMetrics.mockReturnValueOnce(new Promise(() => {}));
+    const metricsController = new AbortController();
+    const metricsPromise = metricsClient.getMetrics({ signal: metricsController.signal });
+    metricsController.abort(new Error('metrics deadline exceeded'));
+    await expect(metricsPromise).rejects.toThrow('metrics deadline exceeded');
+    await disconnectSandbox(metricsClient);
   });
 });

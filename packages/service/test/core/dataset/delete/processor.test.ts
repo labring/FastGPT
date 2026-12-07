@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { DatasetTypeEnum, TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   OwnerRoleVal,
   PerResourceTypeEnum,
@@ -9,8 +10,9 @@ import {
   datasetDeleteProcessor,
   deleteTeamAllDatasets
 } from '@fastgpt/service/core/dataset/delete/processor';
+import { markDatasetsForDeletion } from '@fastgpt/service/core/dataset/delete/mongo/mark';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetCollectionTags } from '@fastgpt/service/core/dataset/tag/schema';
+import { datasetCollectionTagService } from '@fastgpt/service/core/dataset/tag/service';
 import { MongoDatasetCollectionTagsV2 } from '@fastgpt/service/core/dataset/tag/schemaV2';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { getUser } from '@test/datas/users';
@@ -19,7 +21,7 @@ import {
   MongoDatasetSynonymMapping
 } from '@fastgpt/service/core/dataset/synonym/schema';
 import { DatasetSynonymSchemaVersion } from '@fastgpt/global/core/dataset/synonym';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { serviceEnv } from '@fastgpt/service/env';
 import { mockVectorDelete } from '@test/mocks/common/vector';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
@@ -58,6 +60,37 @@ describe('datasetDeleteProcessor', () => {
   });
   afterEach(() => {
     Reflect.set(serviceEnv, 'DATASET_SYNONYM_ENABLED', originalDatasetSynonymEnabled);
+  });
+
+  it('rolls back the deletion marker and training ownership together', async () => {
+    const { scope } = await createDatasetCollectionFixture();
+    const training = {
+      status: 'active',
+      revision: 1,
+      usageId: String(new Types.ObjectId()),
+      runId: 'in-flight',
+      runningItems: { [scope.collectionId]: TrainingModeEnum.parse }
+    };
+    await MongoDatasetCollection.updateOne({ _id: scope.collectionId }, { $set: { training } });
+    const abort = new Error('Abort dataset deletion');
+
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          await markDatasetsForDeletion(
+            { teamId: scope.teamId, datasetIds: [scope.datasetId] },
+            tx
+          );
+          throw abort;
+        },
+        { dialect: 'mongo' }
+      )
+    ).rejects.toBe(abort);
+
+    expect(await MongoDataset.exists({ _id: scope.datasetId, deleteTime: null })).toBeTruthy();
+    expect(await MongoDatasetCollection.findById(scope.collectionId).lean()).toMatchObject({
+      training
+    });
   });
 
   it('waits for index removal before deleting vectors or the dataset record', async () => {
@@ -237,11 +270,28 @@ describe('datasetDeleteProcessor', () => {
       fingerprint: 'refund'
     });
 
-    await MongoDatasetCollectionTags.insertOne({
-      teamId: user.teamId,
-      datasetId: childDataset._id,
-      tag: 'legacy-child-tag'
-    });
+    const legacyTagCollection =
+      connectionMongo.connection.db!.collection('dataset_collection_tags');
+    await legacyTagCollection.insertMany([
+      {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(user.teamId),
+        datasetId: childDataset._id,
+        tag: 'legacy-child-tag'
+      },
+      {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(user.teamId),
+        datasetId: retainedDataset._id,
+        tag: 'legacy-retained-tag'
+      },
+      {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(otherTeamUser.teamId),
+        datasetId: rootDataset._id,
+        tag: 'legacy-other-team-same-dataset'
+      }
+    ]);
     await MongoDatasetCollectionTagsV2.insertMany([
       {
         teamId: user.teamId,
@@ -360,11 +410,29 @@ describe('datasetDeleteProcessor', () => {
     ).toBe(0);
     expect(await MongoDataset.countDocuments({ _id: retainedDataset._id })).toBe(1);
     expect(
-      await MongoDatasetCollectionTags.countDocuments({
+      await datasetCollectionTagService.listLegacyTagNames({
         teamId: user.teamId,
+        datasetId: String(childDataset._id)
+      })
+    ).toEqual([]);
+    expect(
+      await legacyTagCollection.countDocuments({
+        teamId: new Types.ObjectId(user.teamId),
         datasetId: childDataset._id
       })
     ).toBe(0);
+    expect(
+      await legacyTagCollection.countDocuments({
+        teamId: new Types.ObjectId(user.teamId),
+        datasetId: retainedDataset._id
+      })
+    ).toBe(1);
+    expect(
+      await legacyTagCollection.countDocuments({
+        teamId: new Types.ObjectId(otherTeamUser.teamId),
+        datasetId: rootDataset._id
+      })
+    ).toBe(1);
     expect(
       await MongoDatasetCollectionTagsV2.countDocuments({
         teamId: user.teamId,

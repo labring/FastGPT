@@ -6,8 +6,11 @@
 import type { z } from 'zod';
 import type { SandboxClient } from '../runtime/client';
 import type { ChatCompletionToolMessageContentPart } from '@fastgpt/global/core/ai/llm/type';
-import { formatAgentDiskQuotaNotice, getSandboxDiskQuotaStatus } from '../quota';
-import { isSandboxDiskFullError } from '../../infrastructure/opensandbox/errors';
+import { formatAgentDiskQuotaNotice, prepareSandboxDiskForWrite } from '../quota';
+import {
+  isSandboxDiskFullError,
+  SandboxOutcomeUnknownError
+} from '../../infrastructure/opensandbox/errors';
 
 /** 工具执行前的业务校验；返回拒绝原因时不访问沙箱。 */
 export type SandboxToolCallValidator = (params: {
@@ -33,8 +36,13 @@ export type ToolDefinition<
   zodSchema: S;
   /** 如 `exec()` 已内建 ensureAvailable + 降级契约的工具可跳过外层前置激活。 */
   skipEnsureAvailable?: boolean;
-  /** 写/改工具启用：在 runWithRecovery 内确认容器可用后再探测 Docker 磁盘配额。 */
+  /** 写/改工具启用：在 runWithRecovery 内确认容器可用后再探测 Docker 磁盘配额或 K8s 动态 PVC 水位。 */
   requiresWritableDisk?: boolean;
+  /** 非幂等工具遭遇 `SandboxOutcomeUnknownError` 时构造面向 Agent 的状态核验响应。 */
+  onOutcomeUnknown?: (ctx: { params: z.infer<S>; error: SandboxOutcomeUnknownError }) => {
+    response: string;
+    content?: ChatCompletionToolMessageContentPart[];
+  };
   execute: (
     ctx: ToolExecuteContext<z.infer<S>>
   ) => Promise<{ response: string; content?: ChatCompletionToolMessageContentPart[] }>;
@@ -78,9 +86,9 @@ export const createToolRunner =
           }
         : undefined;
 
-    const outcome = await params.sandboxInstance.runWithRecovery(async () => {
+    const outcomePromise = params.sandboxInstance.runWithRecovery(async () => {
       if (definition.requiresWritableDisk) {
-        const quota = await getSandboxDiskQuotaStatus(params.sandboxInstance.opensandbox, {
+        const quota = await prepareSandboxDiskForWrite(params.sandboxInstance.opensandbox, {
           rethrowRecoverable: true,
           signal: params.signal
         });
@@ -103,6 +111,12 @@ export const createToolRunner =
         throw error;
       }
     }, recoveryOptions);
+    const outcome = await outcomePromise.catch((error) => {
+      if (error instanceof SandboxOutcomeUnknownError && definition.onOutcomeUnknown) {
+        return { toolResult: definition.onOutcomeUnknown({ params: parsed.data, error }) };
+      }
+      throw error;
+    });
 
     if ('quotaExceededNotice' in outcome && outcome.quotaExceededNotice !== undefined) {
       return {

@@ -8,7 +8,7 @@ import {
 import type { SystemModerationPolicyType } from '@fastgpt/global/core/plugin/moderation/type';
 import * as service from '../../../../core/plugin/moderation/service';
 import * as fastgptPluginMod from '../../../../thirdProvider/fastgptPlugin/moderation';
-import * as recordMod from '../../../../core/plugin/moderation/record/entity';
+import { moderationRecordService } from '../../../../core/plugin/moderation/record/service';
 import {
   checkContentByPolicy,
   isModerationHookEnabled
@@ -134,7 +134,9 @@ describe('moderation checker (checkContentByPolicy)', () => {
         provider: 'test-provider',
         hits: []
       });
-      const recordSpy = vi.spyOn(recordMod, 'recordModerationEvent').mockResolvedValue();
+      const recordSpy = vi
+        .spyOn(moderationRecordService, 'recordEventSilently')
+        .mockResolvedValue();
 
       const res = await checkContentByPolicy({
         text: 'normal query',
@@ -146,13 +148,13 @@ describe('moderation checker (checkContentByPolicy)', () => {
       expect(res.action).toBe(ModerationActionEnum.pass);
       expect(res.text).toBe('normal query');
       expect(res.verdict).toBe('pass');
-      expect(recordSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
+      expect(recordSpy).toHaveBeenCalledWith({
+        data: expect.objectContaining({
           stage: ModerationStageEnum.entry,
           verdict: 'pass',
           actionTaken: ModerationActionEnum.pass
         })
-      );
+      });
     });
 
     it('blocks when verdict is block', async () => {
@@ -162,7 +164,9 @@ describe('moderation checker (checkContentByPolicy)', () => {
         provider: 'test-provider',
         hits: [{ label: 'violence', score: 99, keywords: ['kill'] }]
       });
-      const recordSpy = vi.spyOn(recordMod, 'recordModerationEvent').mockResolvedValue();
+      const recordSpy = vi
+        .spyOn(moderationRecordService, 'recordEventSilently')
+        .mockResolvedValue();
 
       const res = await checkContentByPolicy({
         text: 'bad text',
@@ -174,11 +178,11 @@ describe('moderation checker (checkContentByPolicy)', () => {
       expect(res.action).toBe(ModerationActionEnum.block);
       expect(res.text).toBe('bad text');
       expect(res.keywords).toContain('kill');
-      expect(recordSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
+      expect(recordSpy).toHaveBeenCalledWith({
+        data: expect.objectContaining({
           actionTaken: ModerationActionEnum.block
         })
-      );
+      });
     });
 
     it('handles suspected verdict according to suspectedRiskAction strategy', async () => {
@@ -267,7 +271,9 @@ describe('moderation checker (checkContentByPolicy)', () => {
   describe('service exception and runtime failures', () => {
     it('handles missing active moderation plugin', async () => {
       vi.spyOn(service, 'getEnabledModerationRuntime').mockResolvedValue(undefined);
-      const recordSpy = vi.spyOn(recordMod, 'recordModerationEvent').mockResolvedValue();
+      const recordSpy = vi
+        .spyOn(moderationRecordService, 'recordEventSilently')
+        .mockResolvedValue();
 
       // Exception action = pass
       const passPolicy: SystemModerationPolicyType = {
@@ -284,12 +290,12 @@ describe('moderation checker (checkContentByPolicy)', () => {
       });
       expect(resPass.isPass).toBe(true);
       expect(resPass.action).toBe(ModerationActionEnum.pass);
-      expect(recordSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
+      expect(recordSpy).toHaveBeenCalledWith({
+        data: expect.objectContaining({
           verdict: 'error',
           actionTaken: ModerationActionEnum.pass
         })
-      );
+      });
 
       // Exception action = block
       const blockPolicy: SystemModerationPolicyType = {
@@ -313,7 +319,9 @@ describe('moderation checker (checkContentByPolicy)', () => {
       vi.spyOn(fastgptPluginMod, 'checkModerationContent').mockRejectedValue(
         new Error('Network timeout')
       );
-      const recordSpy = vi.spyOn(recordMod, 'recordModerationEvent').mockResolvedValue();
+      const recordSpy = vi
+        .spyOn(moderationRecordService, 'recordEventSilently')
+        .mockResolvedValue();
 
       // Exception action = block
       const blockPolicy: SystemModerationPolicyType = {
@@ -332,13 +340,48 @@ describe('moderation checker (checkContentByPolicy)', () => {
       expect(res.isPass).toBe(false);
       expect(res.action).toBe(ModerationActionEnum.block);
       expect(res.errorMessage).toBe('Network timeout');
-      expect(recordSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
+      expect(recordSpy).toHaveBeenCalledWith({
+        data: expect.objectContaining({
           verdict: 'error',
           errorMessage: 'Network timeout',
           actionTaken: ModerationActionEnum.block
         })
+      });
+    });
+
+    it('immediately aborts in-flight moderation without triggering serviceExceptionAction block', async () => {
+      vi.spyOn(service, 'getEnabledModerationRuntime').mockResolvedValue(mockRuntime);
+      const stopController = new AbortController();
+      const recordSpy = vi
+        .spyOn(moderationRecordService, 'recordEventSilently')
+        .mockResolvedValue();
+      const hungCheck = new Promise<never>(() => {});
+      vi.spyOn(fastgptPluginMod, 'checkModerationContent').mockImplementationOnce(
+        async (_params, options) => {
+          expect(options?.signal).toBe(stopController.signal);
+          stopController.abort();
+          return hungCheck;
+        }
       );
+
+      const blockPolicy: SystemModerationPolicyType = {
+        ...basePolicy,
+        strategy: {
+          ...basePolicy.strategy,
+          serviceExceptionAction: ModerationExceptionActionEnum.block
+        }
+      };
+
+      const res = await checkContentByPolicy({
+        text: 'pending moderation',
+        stage: ModerationStageEnum.output,
+        policy: blockPolicy,
+        signal: stopController.signal
+      });
+
+      expect(res.aborted).toBe(true);
+      expect(res.action).toBe(ModerationActionEnum.pass);
+      expect(recordSpy).not.toHaveBeenCalled();
     });
   });
 });

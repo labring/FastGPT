@@ -25,7 +25,6 @@ import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model
 import { authDatasetData } from '@fastgpt/service/support/permission/dataset/auth';
 import { addAuditLog, getI18nDatasetType } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionAuditResource } from '@fastgpt/global/support/user/audit/type';
-import { addHours } from 'date-fns';
 import { normalizeDatasetDataImages } from '@fastgpt/service/core/dataset/data/inlineImages/service';
 
 async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse> {
@@ -151,7 +150,7 @@ async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse>
 
   const [responseQ, responseA] = await replaceS3KeysToPreviewUrls(
     [nextQ, nextA],
-    addHours(new Date(), 1),
+    { ttlMs: 60 * 60 * 1000 },
     {
       filter: createDatasetFileS3KeyFilter(collection.datasetId)
     }

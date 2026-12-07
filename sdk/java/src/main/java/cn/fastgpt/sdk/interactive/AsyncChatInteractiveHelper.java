@@ -1,0 +1,69 @@
+package cn.fastgpt.sdk.interactive;
+
+import cn.fastgpt.sdk.RequestOptions;
+import cn.fastgpt.sdk.generated.models.ChatCompletionsV2Res;
+import cn.fastgpt.sdk.generated.resources.AsyncChatResource;
+import cn.fastgpt.sdk.sse.ChatStream;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+
+/**
+ * Asynchronous workflow human-in-the-loop pause resumption helper mounted on
+ * {@code asyncClient.chat().interactive()}.
+ */
+public final class AsyncChatInteractiveHelper {
+  private final AsyncChatResource chat;
+
+  public AsyncChatInteractiveHelper(AsyncChatResource chat) {
+    this.chat = Objects.requireNonNull(chat, "chat must not be null");
+  }
+
+  public boolean isInteractivePending(Object result) {
+    return ChatInteractiveHelper.extract(result) != null;
+  }
+
+  public InteractivePayload extractInteractive(Object result) {
+    return ChatInteractiveHelper.extract(result);
+  }
+
+  public InteractivePayload unwrapInteractive(InteractivePayload payload) {
+    return payload == null ? null : payload.unwrap();
+  }
+
+  public CompletableFuture<ChatCompletionsV2Res> replyUserSelect(ReplyUserSelectParams params) {
+    return replyUserSelect(params, RequestOptions.none());
+  }
+
+  public CompletableFuture<ChatCompletionsV2Res> replyUserSelect(
+      ReplyUserSelectParams params, RequestOptions options) {
+    return chat.completionsV2(ChatInteractiveHelper.toSelectCompletionParams(params), options);
+  }
+
+  public CompletableFuture<ChatStream> replyUserSelectStream(ReplyUserSelectParams params) {
+    return replyUserSelectStream(params, RequestOptions.none());
+  }
+
+  public CompletableFuture<ChatStream> replyUserSelectStream(
+      ReplyUserSelectParams params, RequestOptions options) {
+    return chat.completionsV2Stream(
+        ChatInteractiveHelper.toSelectCompletionParams(params), options);
+  }
+
+  public CompletableFuture<ChatCompletionsV2Res> replyUserForm(ReplyUserFormParams params) {
+    return replyUserForm(params, RequestOptions.none());
+  }
+
+  public CompletableFuture<ChatCompletionsV2Res> replyUserForm(
+      ReplyUserFormParams params, RequestOptions options) {
+    return chat.completionsV2(ChatInteractiveHelper.toFormCompletionParams(params), options);
+  }
+
+  public CompletableFuture<ChatStream> replyUserFormStream(ReplyUserFormParams params) {
+    return replyUserFormStream(params, RequestOptions.none());
+  }
+
+  public CompletableFuture<ChatStream> replyUserFormStream(
+      ReplyUserFormParams params, RequestOptions options) {
+    return chat.completionsV2Stream(ChatInteractiveHelper.toFormCompletionParams(params), options);
+  }
+}

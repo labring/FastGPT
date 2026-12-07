@@ -1,6 +1,7 @@
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
+import { getPublicDatasetDataIndexStatus } from '@fastgpt/global/core/dataset/data/utils';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { NextAPI } from '@/service/middleware/entry';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
@@ -9,7 +10,6 @@ import { parsePaginationRequest } from '@fastgpt/service/common/api/pagination';
 import { MongoDatasetImageSchema } from '@fastgpt/service/core/dataset/image/schema';
 import { readFromSecondary } from '@fastgpt/service/common/mongo/utils';
 import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
-import { addHours } from 'date-fns';
 import { isS3ObjectKey } from '@fastgpt/service/common/s3/utils';
 import { replaceS3KeysToPreviewUrls } from '@fastgpt/service/common/s3/utils/preview';
 import {
@@ -58,7 +58,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
   const [list, total] = await Promise.all([
     MongoDatasetData.find(
       match,
-      '_id datasetId collectionId createTime q a chunkIndex imageId indexStatus indexErrorMsg'
+      '_id datasetId collectionId createTime q a chunkIndex imageId indexStatus indexError indexErrorMsg'
     )
       .sort({ chunkIndex: 1, _id: -1 })
       .skip(offset)
@@ -70,7 +70,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
   const previewTexts = list.flatMap(({ q, a }) => (a ? [q, a] : [q]));
   const previewTextsWithUrls = await replaceS3KeysToPreviewUrls(
     previewTexts,
-    addHours(new Date(), 1),
+    { ttlMs: 60 * 60 * 1000 },
     {
       filter: createDatasetFileS3KeyFilter(collection.datasetId)
     }
@@ -126,7 +126,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
           ? await createS3DownloadAccessUrl({
               objectKey: item.imageId,
               bucketName: S3Buckets.private,
-              expiredTime: addHours(new Date(), 1)
+              ttlMs: 60 * 60 * 1000
             })
           : undefined;
 
@@ -134,6 +134,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
         ...item,
         // 历史数据没有 createTime 字段，用 ObjectId 的生成时间兜底，避免要求用户先做数据迁移。
         createTime: item.createTime ?? new Types.ObjectId(String(item._id)).getTimestamp(),
+        indexStatus: getPublicDatasetDataIndexStatus(item),
         imageSize,
         imagePreviewUrl
       };

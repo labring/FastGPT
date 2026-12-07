@@ -1,16 +1,20 @@
 import { hashStr } from '../../../common/string/tools';
-import type { ChatSourceTypeEnum } from '../../chat/constants';
+import { ChatSourceTypeEnum } from '../../chat/constants';
 
 // ---- 沙盒运行期路径与端口约定 ----
 export const OPEN_SANDBOX_DEFAULT_HOME_PATH = '/home/sandbox';
 export const OPEN_SANDBOX_DEFAULT_ROOT_PATH = '/home/sandbox/workspace';
+/** 容器镜像引用格式校验：允许可选 `host[:port]/` 与多段仓库名，拒绝缺少仓库名、空白或残缺 `:tag`/`@digest`。 */
+export const SANDBOX_IMAGE_REFERENCE_RE =
+  /^(?:[^\s:@/][^\s/@]*\/)?(?:[^\s:@/]+\/)*[^\s:@/]+(?::[^\s:@/]+)?(?:@[^\s:@]+:[^\s:@]+)?$/;
 /** 容器临时层内部运行态目录（存放口令、容器级 state.json、apt mirrors 标记与内置 skills，容器销毁即清空）。 */
 export const OPEN_SANDBOX_CONTAINER_RUNTIME_DIR = '/var/lib/fastgpt-runtime';
 export const SANDBOX_INTERNAL_RUNTIME_DIR_NAME = '.fastgpt';
 export const SANDBOX_IDE_AGENT_WS_PORT = 1318;
 export const SANDBOX_IDE_AGENT_HTTP_PORT = 1319;
 
-const GIB_BYTES = 1024 * 1024 * 1024;
+export const MIB_BYTES = 1024 * 1024;
+export const GIB_BYTES = 1024 * MIB_BYTES;
 /** 将 GiB 配额统一按字节精度四舍五入换算，避免前后端/工具侧出现 MiB 与 byte 舍入偏差。 */
 export const storageSizeGiToBytes = (storageSizeGi: number): number =>
   Math.round(storageSizeGi * GIB_BYTES);
@@ -20,6 +24,42 @@ export const SandboxStatusEnum = {
   running: 'running',
   stopped: 'stopped'
 } as const;
+
+export const sandboxInstanceStatusList = [
+  'provisioning',
+  'running',
+  'stopping',
+  'stopped',
+  'archiving',
+  'archived',
+  'restoring',
+  'deleting'
+] as const;
+
+export const sandboxStableStatusList = ['running', 'stopped', 'archived'] as const;
+
+export const sandboxOperationTypeList = [
+  'provision',
+  'stop',
+  'archive',
+  'restore',
+  'delete'
+] as const;
+
+export const sandboxSourceTypeList = [
+  ChatSourceTypeEnum.app,
+  ChatSourceTypeEnum.workflowBuilder,
+  ChatSourceTypeEnum.skillEdit
+] as const;
+
+export const sandboxRemoteStateList = [
+  'UnExist',
+  'Running',
+  'Starting',
+  'Stopped',
+  'Deleting',
+  'Error'
+] as const;
 
 /** 普通 App Chat 中 Sandbox 不可用的产品态原因。 */
 export enum SandboxUnavailableReasonEnum {

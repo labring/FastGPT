@@ -4,7 +4,8 @@ import type {
   InitOutLinkChatResponseType
 } from '@fastgpt/global/openapi/core/chat/outLink/api';
 import type { PushOutLinkBrandTrackBodyType } from '@fastgpt/global/openapi/common/other/api';
-import type { ChatSettingModelType, ChatSettingType } from '@fastgpt/global/core/chat/setting/type';
+import type { ChatSettingType } from '@fastgpt/global/core/chat/setting/type';
+import type { UpdateChatSettingBody } from '@fastgpt/global/openapi/core/chat/setting/api';
 import type {
   GetChatFavouriteListParamsType,
   UpdateFavouriteAppParamsType
@@ -37,7 +38,7 @@ export const postOutLinkBrandTrack = (data: PushOutLinkBrandTrackBodyType) =>
 /*---------- chat setting ------------*/
 export const getChatSetting = () => GET<ChatSettingType>('/proApi/core/chat/setting/detail');
 
-export const updateChatSetting = (data: Partial<ChatSettingModelType>) =>
+export const updateChatSetting = (data: UpdateChatSettingBody) =>
   POST<Partial<ChatSettingType>>('/proApi/core/chat/setting/update', data);
 
 export const getFavouriteApps = (data?: GetChatFavouriteListParamsType) =>

@@ -3,6 +3,8 @@ title: Usage Records, Billing, and Invoices
 description: Track team AI point consumption, manage subscription plans and add-on packs, request invoices, and configure personal account settings.
 ---
 
+import { Alert } from '@/components/docs/Alert';
+
 In the **Account** center, team members can monitor AI point consumption and maintain personal profile and preference settings; Team Owners and Team Admins can manage subscriptions and add-on resource packs, and access **Account → Bills & Invoices** (when payment features are enabled) to view orders and request VAT invoices.
 
 ## 1. Usage Details and Dashboard
@@ -11,25 +13,39 @@ Open **Account → Usage Records** to switch between **Usage Details** and **Das
 
 ### 1. Usage Details
 
-- **Multi-dimensional filters**: Filter by team member, usage source (Online usage, API, Free-login link, Data training, Scheduled task, Feishu, Official Account, Share link, WeCom, Personal WeChat, DingTalk, PDF parsing, MCP call, App evaluation, etc.), project name, and date range.
-- **Line-item breakdown**: Inspect timestamp, member, source, target application or knowledge base, and consumed AI points, and expand any row to view input/output token counts and unit rates.
-- **CSV export**: Export filtered usage records to CSV for internal cost allocation and financial reconciliation.
+- **Subject and multi-dimensional filtering**:
+  - Switch the joined filter control between **Member**, **Department**, and **Group** (one active dimension at a time; switching dimensions clears previous selections), and combine it with **Time** range and usage **Source** (Online usage, API, Free-login link, Data training, Scheduled task, Lark, Official Account, Share link, WeCom, WeChat Personal, DingTalk, PDF parsing, MCP call, App evaluation, etc.).
+  - **Member**: Search and multi-select team members (covering active, departed, and disabled members with status tags).
+  - **Department**: Search and multi-select departments while drilling through nested sub-departments via the breadcrumb bar; selecting a parent department automatically includes members in all descendant sub-departments.
+  - **Group**: Search and multi-select member groups (including the **Default group** covering all team members), or click **All** at the top of the dropdown to clear selections.
+- **Line-item breakdown**: Inspect timestamp, member, type, project name, and AI point consumption, and click **Details** on any row to view model input/output token counts and unit rates.
+- **CSV export**: Export the current filtered range (including Member, Department, or Group selections) to a CSV file for departmental cost allocation and financial reconciliation.
+
+<Alert icon="💡" context="info">
+
+The **Member / Department / Group** subject selector is available only to members with team management permissions; regular members can view only their own usage records.
+
+</Alert>
+
+![Usage records subject filter switcher and details table](/imgs/optimized/current/account-usage-records.png.webp)
+
+![Usage records department hierarchy filter example](/imgs/optimized/current/account-usage-department-filter.png.webp)
 
 ### 2. Dashboard
 
-- Filter by date range and team members to view total AI point consumption and a daily total AI point trend line chart.
-
-![Usage records and AI point consumption details](/imgs/optimized/current/account-usage-records.png.webp)
+- Shares the same **Time** range, subject selector (**Member / Department / Group**), and **Source** filters with **Usage Details**, summarizing total AI points consumed and rendering a daily point trend line chart.
 
 ## 2. Subscription Plans and Add-On Packs
 
-From the plan card in **Account → Profile** or by clicking **Plan Usage** in the top-right corner of **Account → Usage Records**, you can inspect your team's active plan tier, resource quotas, and upgrade options:
+From the plan card in **Account → Personal information** or by clicking **Plan Usage** in the top-right corner of **Account → Usage Records**, you can inspect your team's active plan tier, resource quotas, and upgrade options:
 
 | Resource Category                     | Included Capabilities                                                                                                   | Scaling and Activation Rules                                                                                        |
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | **Standard Plans (Monthly / Yearly)** | Team member cap, application limit, knowledge base dataset capacity, included AI points, and sandbox concurrency quotas | Plan upgrades take effect immediately; exact tier quotas follow your environment's pricing page                     |
 | **Extra AI Point Packs**              | Standalone top-up packs of AI compute points                                                                            | AI points are deducted from the earliest-expiring resource pack first, with selectable quantity and validity period |
 | **Extra Knowledge Index Packs**       | Additional vector index capacity for knowledge bases                                                                    | Stacks onto your team's total dataset index quota during the pack's validity window                                 |
+
+To check when a purchased AI point pack expires, open **Account → Personal information → Plan details**, find the corresponding **AI Points Plan** row, and read its **Expiration time**.
 
 The **AI Points** table at the bottom of the subscription page supports filtering by model provider, model type, and model name, listing system model point rates by category: language, embedding, and rerank models are priced per million tokens (`M Tokens`), text-to-speech (TTS) models per million characters (`1M characters`), and speech-to-text (STT) models per 60 seconds.
 

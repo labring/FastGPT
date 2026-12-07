@@ -1,5 +1,4 @@
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
-import { Types } from 'mongoose';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -9,6 +8,9 @@ import {
   type TeamMemberLookupRepository
 } from '../repo.type';
 import { teamMemberLookupMongoCollection, type TeamMemberLookupMongoDoc } from './schema';
+
+const TEAM_MEMBER_USER_ID_PROJECTION = { _id: 1, userId: 1 } as const;
+const TEAM_MEMBER_ID_PROJECTION = { _id: 1 } as const;
 
 /** team_members 的 MongoDB 主体解析仓储实现。 */
 export class MongoTeamMemberLookupRepository
@@ -23,7 +25,7 @@ export class MongoTeamMemberLookupRepository
     });
   }
 
-  /** 查询指定团队内处于 active 状态的 userId -> tmbId 映射。 */
+  /** 查询指定团队内处于 active 状态的 userId -> tmbId 映射；非法 ObjectId 自动忽略。 */
   async findActiveTeamMemberIdsByUserIds({
     teamId,
     userIds,
@@ -33,17 +35,20 @@ export class MongoTeamMemberLookupRepository
     userIds: string[];
     tx?: DbSession;
   }): Promise<Map<string, string>> {
-    if (userIds.length === 0) return new Map();
+    const readOpts = this.readOpts({ tx });
+    const teamOid = this.tryOid(teamId);
+    const validUserOids = this.validUniqueOids(userIds);
+    if (teamOid === null || validUserOids.length === 0) return new Map();
 
     const members = await this.model
       .find(
         {
-          teamId,
-          userId: { $in: userIds },
+          teamId: teamOid,
+          userId: { $in: validUserOids },
           status: TeamMemberStatusEnum.active
         },
-        '_id userId',
-        this.txOpts(tx)
+        TEAM_MEMBER_USER_ID_PROJECTION,
+        readOpts
       )
       .lean();
 
@@ -61,20 +66,20 @@ export class MongoTeamMemberLookupRepository
     tmbIds: string[];
     tx?: DbSession;
   }): Promise<Set<string>> {
-    const validObjectIds = tmbIds
-      .filter((id) => Types.ObjectId.isValid(id))
-      .map((id) => this.oid(id));
-    if (validObjectIds.length === 0) return new Set();
+    const readOpts = this.readOpts({ tx });
+    const teamOid = this.tryOid(teamId);
+    const validObjectIds = this.validUniqueOids(tmbIds);
+    if (teamOid === null || validObjectIds.length === 0) return new Set();
 
     const members = await this.model
       .find(
         {
-          teamId,
+          teamId: teamOid,
           _id: { $in: validObjectIds },
           status: TeamMemberStatusEnum.active
         },
-        '_id',
-        this.txOpts(tx)
+        TEAM_MEMBER_ID_PROJECTION,
+        readOpts
       )
       .lean();
 

@@ -407,6 +407,19 @@ export enum TrainingModeEnum {
   imageParse = 'imageParse'
 }
 
+/** 文档训练状态与异常分页共用的阶段顺序。 */
+export const trainingModeRankMap: Record<TrainingModeEnum, number> = {
+  [TrainingModeEnum.chunk]: 5,
+  [TrainingModeEnum.parse]: 0,
+  [TrainingModeEnum.imageParse]: 1,
+  [TrainingModeEnum.qa]: 2,
+  [TrainingModeEnum.image]: 3,
+  [TrainingModeEnum.auto]: 4,
+  [TrainingModeEnum.rebuildIndex]: 5,
+  [TrainingModeEnum.rebuildSynonym]: 5,
+  [TrainingModeEnum.index]: 5
+};
+
 export const DatasetSynonymCollectionName = 'dataset_synonyms';
 export const DatasetSynonymMappingCollectionName = 'dataset_synonym_mappings';
 

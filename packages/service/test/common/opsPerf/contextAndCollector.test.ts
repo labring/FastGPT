@@ -14,6 +14,7 @@ import {
   trackPerfStage,
   withPerfContext
 } from '@fastgpt/service/common/opsPerf/context';
+import { trackDatasetEmbeddingPerf } from '@fastgpt/service/common/opsPerf/datasetSearch';
 import { MongoOpsPerfBucket, MongoOpsPerfEvent } from '@fastgpt/service/common/opsPerf/schema';
 import * as systemConstants from '@fastgpt/service/common/system/constants';
 
@@ -39,7 +40,7 @@ describe('opsPerf context and collector', () => {
           indexScale: 'm_100k',
           usingReRank: true,
           usingExtension: false,
-          vectorEngine: 'pg'
+          searchEngine: 'pg'
         }
       },
       async () => {
@@ -96,7 +97,7 @@ describe('opsPerf context and collector', () => {
       indexScale: 's_10k' as const,
       usingReRank: false,
       usingExtension: false,
-      vectorEngine: 'pg' as const
+      searchEngine: 'pg' as const
     };
 
     // Normal request not sampled (random >= 0.02)
@@ -150,7 +151,7 @@ describe('opsPerf context and collector', () => {
       indexScale: 'l_500k' as const,
       usingReRank: true,
       usingExtension: true,
-      vectorEngine: 'pg' as const
+      searchEngine: 'pg' as const
     };
 
     enqueueOpsPerfRecord({
@@ -219,7 +220,7 @@ describe('opsPerf context and collector', () => {
             indexScale: 's_10k',
             usingReRank: false,
             usingExtension: false,
-            vectorEngine: 'pg'
+            searchEngine: 'pg'
           }
         },
         async () => {
@@ -248,7 +249,7 @@ describe('opsPerf context and collector', () => {
           indexScale: 's_10k',
           usingReRank: false,
           usingExtension: true,
-          vectorEngine: 'pg'
+          searchEngine: 'pg'
         }
       },
       async () => {
@@ -283,7 +284,7 @@ describe('opsPerf context and collector', () => {
           indexScale: 'm_100k',
           usingReRank: false,
           usingExtension: false,
-          vectorEngine: 'pg'
+          searchEngine: 'pg'
         }
       },
       async () => {
@@ -325,7 +326,7 @@ describe('opsPerf context and collector', () => {
             indexScale: 's_10k',
             usingReRank: false,
             usingExtension: true,
-            vectorEngine: 'pg'
+            searchEngine: 'pg'
           }
         },
         async () => {
@@ -367,7 +368,7 @@ describe('opsPerf context and collector', () => {
             indexScale: 's_10k',
             usingReRank: false,
             usingExtension: true,
-            vectorEngine: 'pg'
+            searchEngine: 'pg'
           }
         },
         async () => {
@@ -415,7 +416,7 @@ describe('opsPerf context and collector', () => {
             indexScale: 'm_100k',
             usingReRank: false,
             usingExtension: false,
-            vectorEngine: 'pg'
+            searchEngine: 'pg'
           }
         },
         async () => {
@@ -452,7 +453,7 @@ describe('opsPerf context and collector', () => {
       indexScale: 's_10k' as const,
       usingReRank: false,
       usingExtension: false,
-      vectorEngine: 'pg' as const
+      searchEngine: 'pg' as const
     };
 
     for (let i = 0; i < 501; i++) {
@@ -481,7 +482,7 @@ describe('opsPerf context and collector', () => {
       indexScale: 's_10k' as const,
       usingReRank: false,
       usingExtension: false,
-      vectorEngine: 'pg' as const
+      searchEngine: 'pg' as const
     };
 
     let releaseFirstInsert!: () => void;
@@ -553,6 +554,94 @@ describe('opsPerf context and collector', () => {
     expect(snapshot.buckets[0]?.metrics.droppedEventCount).toBeUndefined();
   });
 
+  it('tracks dataset.embedding metrics only inside active dataset.search context and skips non-search calls', async () => {
+    const proSpy = vi.spyOn(systemConstants, 'isProVersion').mockReturnValue(true);
+
+    // 1. 无活跃 dataset.search 上下文（如文档入库、模型探活）时，即使在商业版也不应误记入 dataset.embedding
+    await trackDatasetEmbeddingPerf(
+      {
+        model: { model: 'text-embedding-3-small' },
+        inputCount: 4
+      },
+      async () => ({ tokens: 60, vectors: [[0.1]] })
+    );
+    expect(getOpsPerfBufferSnapshotForTest().buckets).toHaveLength(0);
+
+    // 2. 在活跃 dataset.search 上下文内（同时覆盖问题优化与向量召回两路调用），记录成功与失败
+    await withPerfContext(
+      {
+        domain: 'dataset.search',
+        teamId: '507f1f77bcf86cd799439011',
+        dims: {
+          searchMode: 'embedding',
+          indexScale: 's_10k',
+          usingReRank: false,
+          usingExtension: true,
+          searchEngine: 'pg'
+        },
+        recordEvent: false
+      },
+      async () => {
+        const okRes = await trackDatasetEmbeddingPerf(
+          {
+            model: { model: 'text-embedding-3-small' },
+            inputCount: 3
+          },
+          async () => ({ tokens: 45, vectors: [[0.1]] })
+        );
+        expect(okRes.tokens).toBe(45);
+
+        await expect(
+          trackDatasetEmbeddingPerf(
+            {
+              model: { model: 'text-embedding-3-small' },
+              inputCount: 2
+            },
+            async () => {
+              throw new Error('embedding timeout');
+            }
+          )
+        ).rejects.toThrow('embedding timeout');
+      }
+    );
+
+    const snapshot = getOpsPerfBufferSnapshotForTest();
+    const embeddingBucket = snapshot.buckets.find((b) => b.domain === 'dataset.embedding');
+    expect(embeddingBucket).toBeDefined();
+    expect(embeddingBucket?.dims).toEqual({ model: 'text-embedding-3-small' });
+    expect(embeddingBucket?.total.count).toBe(2);
+    expect(embeddingBucket?.total.errorCount).toBe(1);
+    expect(embeddingBucket?.metrics).toEqual({ totalInputs: 5, totalTokens: 45 });
+    expect(snapshot.events).toHaveLength(0);
+
+    // 3. 社区版无上下文时跳过
+    resetOpsPerfBufferForTest();
+    proSpy.mockReturnValue(false);
+    await withPerfContext(
+      () => ({
+        domain: 'dataset.search',
+        teamId: '507f1f77bcf86cd799439011',
+        dims: {
+          searchMode: 'embedding',
+          indexScale: 's_10k',
+          usingReRank: false,
+          usingExtension: false,
+          searchEngine: 'pg'
+        }
+      }),
+      async () => {
+        await trackDatasetEmbeddingPerf(
+          {
+            model: { model: 'text-embedding-3-small' },
+            inputCount: 1
+          },
+          async () => ({ tokens: 10 })
+        );
+      }
+    );
+    expect(getOpsPerfBufferSnapshotForTest().buckets).toHaveLength(0);
+  });
+
   it('skips lazy options factory and timer registration in community edition', async () => {
     vi.spyOn(systemConstants, 'isProVersion').mockReturnValue(false);
     const optionsFactory = vi.fn(() => ({
@@ -562,7 +651,7 @@ describe('opsPerf context and collector', () => {
         indexScale: 's_10k' as const,
         usingReRank: false,
         usingExtension: false,
-        vectorEngine: 'pg' as const
+        searchEngine: 'pg' as const
       }
     }));
 

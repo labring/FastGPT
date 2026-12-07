@@ -1,3 +1,4 @@
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
@@ -6,7 +7,11 @@ import type {
   CollaboratorIdType,
   CollaboratorItemType
 } from '@fastgpt/global/support/permission/collaborator';
-import { mongoSessionRun } from '../../common/mongo/sessionRun';
+import {
+  bridgeClientSessionToDbSession,
+  bridgeDbSessionToClientSession,
+  mongoSessionRun
+} from '../../common/mongo/sessionRun';
 import type { ClientSession, Model } from '../../common/mongo';
 import type { SyncChildrenPermissionResourceType } from './inheritPermission';
 import {
@@ -227,6 +232,21 @@ export const syncResourceTreePermissions = async ({
   if (!findDirectChildren && !resourceModel) {
     throw new Error('findDirectChildren or resourceModel is required for resource tree sync');
   }
+
+  // 统一归一化双会话入口：禁止同时传入不同底层会话的 session 与 tx，并保证 resourceModel 与
+  // findDirectChildren 两条路径都能完整继承外层事务而不静默脱轨。
+  const bridgedClientSession = bridgeDbSessionToClientSession(tx, 'main');
+  if (
+    session !== undefined &&
+    bridgedClientSession !== undefined &&
+    session !== bridgedClientSession
+  ) {
+    throw new DbConfigurationError(
+      'syncResourceTreePermissions received mismatched ClientSession and DbSession'
+    );
+  }
+  const effectiveSession = session ?? bridgedClientSession;
+  const effectiveTx = tx ?? bridgeClientSessionToDbSession(session, 'main');
   const oldInheritedCollaborators = toInheritedCollaborators(oldParentCollaborators);
   const newInheritedCollaborators = toInheritedCollaborators(newParentCollaborators);
   const parentCollaboratorsById = new Map(
@@ -278,13 +298,13 @@ export const syncResourceTreePermissions = async ({
         ? await findCollectionDatasetId({
             teamId: resource.teamId,
             collectionId: String(resource._id),
-            tx
+            tx: effectiveTx
           })
         : (
             await resourceModel
               ?.findOne({ _id: resource._id, teamId: resource.teamId }, 'datasetId')
               .lean<{ datasetId?: string } | null>()
-              .session(session ?? null)
+              .session(effectiveSession ?? null)
           )?.datasetId);
     if (!datasetId) throw new Error('Collection dataset not found');
     return String(datasetId);
@@ -301,7 +321,7 @@ export const syncResourceTreePermissions = async ({
           teamId: resource.teamId,
           datasetId: collectionDatasetId,
           parentIds: pendingParentIds,
-          tx
+          tx: effectiveTx
         })
       : await resourceModel!
           .find(
@@ -313,7 +333,7 @@ export const syncResourceTreePermissions = async ({
             '_id parentId inheritPermission'
           )
           .lean<SyncChildrenPermissionDescendantType[]>()
-          .session(session ?? null);
+          .session(effectiveSession ?? null);
     // 被 stop 的节点不加入下一层 frontier，因此其整个分支都交由调用方的独立同步计划处理。
     const inheritingChildren = children.filter(
       (child) =>
@@ -335,8 +355,8 @@ export const syncResourceTreePermissions = async ({
     resourceType,
     resourceIds: allDescendantIds,
     collaborators: affectedCollaboratorIds,
-    session,
-    tx
+    session: effectiveSession,
+    tx: effectiveTx
   });
 
   const permissionsByResource = new Map<string, CollaboratorItemType[]>();
@@ -432,8 +452,8 @@ export const syncResourceTreePermissions = async ({
       teamId: resource.teamId,
       resourceType,
       patches: permissionPatches,
-      session,
-      tx
+      session: effectiveSession,
+      tx: effectiveTx
     });
   }
 };

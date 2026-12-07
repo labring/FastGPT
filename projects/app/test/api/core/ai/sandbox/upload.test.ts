@@ -117,11 +117,16 @@ describe('sandbox upload API', () => {
       outLinkAuthData: undefined,
       per: WritePermissionVal
     });
+    expect(mocks.getAgentSandboxDiskBytes).toHaveBeenCalledWith(ChatSourceTypeEnum.app);
     expect(mocks.buildSandboxClientQueryFromChatSource).toHaveBeenCalledWith({
       sourceType: ChatSourceTypeEnum.app,
       sourceId: '507f1f77bcf86cd799439011',
       userId: 'user-1',
       chatId: 'chat-1'
+    });
+    expect(mocks.assertSandboxWorkspaceWritable).toHaveBeenCalledWith(expect.anything(), {
+      rethrowRecoverable: true,
+      incomingBytes: 4
     });
     expect(mocks.createDirectories).toHaveBeenCalledWith(['/workspace/sessions/chat-1/uploads']);
     expect(mocks.writeFiles).toHaveBeenCalledWith([

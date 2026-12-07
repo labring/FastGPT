@@ -1915,4 +1915,39 @@ describe('compressToolResponse', () => {
       })
     );
   });
+
+  it('should abort tool response compression immediately when signal is aborted', async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const skipped = await compressToolResponse({
+      response: 'large tool response',
+      model: toolCompressionModel,
+      signal: preAborted.signal
+    });
+    expect(skipped).toEqual({ compressed: 'large tool response' });
+    expect(createLLMResponseMock).not.toHaveBeenCalled();
+
+    const midRun = new AbortController();
+    countPromptTokensMock.mockResolvedValue(7000);
+    createLLMResponseMock.mockImplementationOnce(async ({ signal }) => {
+      expect(signal).toBe(midRun.signal);
+      midRun.abort();
+      return {
+        answerText: '',
+        finish_reason: 'close',
+        usage: { inputTokens: 10, outputTokens: 0 },
+        requestId: 'req_tool_aborted'
+      };
+    });
+
+    const abortedResult = await compressToolResponse({
+      response: 'large tool response',
+      model: toolCompressionModel,
+      signal: midRun.signal
+    });
+
+    expect(createLLMResponseMock).toHaveBeenCalledTimes(1);
+    expect(abortedResult.compressed).toBe('large tool response');
+    expect(abortedResult.requestIds).toEqual(['req_tool_aborted']);
+  });
 });

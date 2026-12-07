@@ -12,8 +12,9 @@ import type {
 } from '@fastgpt/global/core/plugin/moderation/type';
 import { checkModerationContent } from '../../../thirdProvider/fastgptPlugin/moderation';
 import { getEnabledModerationRuntime, getModerationPolicy } from './service';
-import { recordModerationEvent } from './record/entity';
+import { moderationRecordService } from './record/service';
 import { appendNodeModerationRecord } from './collector';
+import { raceWithAbortSignal } from '../../../common/system/abort';
 
 /**
  * 判断指定阶段的审核 Hook 是否在策略中启用
@@ -52,6 +53,13 @@ export const isModerationHookEnabled = ({
  * 4. 调用审查插件执行审查，根据 verdict（pass/block/suspected/error）结合策略计算最终动作（pass/block）
  * 5. 异步静默写入审核记录（不阻断业务链路）
  */
+const createAbortedModerationResult = (text: string): CheckContentByPolicyResult => ({
+  action: ModerationActionEnum.pass,
+  isPass: false,
+  aborted: true,
+  text
+});
+
 export const checkContentByPolicy = async ({
   text,
   stage,
@@ -60,8 +68,13 @@ export const checkContentByPolicy = async ({
   actionOnBlock = ModerationActionEnum.block,
   sessionId,
   partial,
-  context
+  context,
+  signal
 }: CheckContentByPolicyParams): Promise<CheckContentByPolicyResult> => {
+  if (signal?.aborted) {
+    return createAbortedModerationResult(text);
+  }
+
   // 1. 空内容直接放行
   if (!text || text.trim() === '') {
     return {
@@ -73,6 +86,9 @@ export const checkContentByPolicy = async ({
 
   // 2. 读取策略与检查 hook 是否生效
   const policy = inputPolicy ?? (await getModerationPolicy());
+  if (signal?.aborted) {
+    return createAbortedModerationResult(text);
+  }
   if (!isModerationHookEnabled({ stage, policy })) {
     return {
       action: ModerationActionEnum.pass,
@@ -88,6 +104,9 @@ export const checkContentByPolicy = async ({
   try {
     runtime = await getEnabledModerationRuntime();
   } catch (err: unknown) {
+    if (signal?.aborted) {
+      return createAbortedModerationResult(text);
+    }
     return handleServiceException({
       err,
       policy,
@@ -98,6 +117,10 @@ export const checkContentByPolicy = async ({
       context,
       duration: 0
     });
+  }
+
+  if (signal?.aborted) {
+    return createAbortedModerationResult(text);
   }
 
   if (!runtime) {
@@ -116,23 +139,33 @@ export const checkContentByPolicy = async ({
   // 4. 调用审查插件
   const startTime = Date.now();
   try {
-    const moderationResult = await checkModerationContent({
-      pluginId: runtime.pluginId,
-      version: runtime.version,
-      source: runtime.source,
-      secrets: runtime.secrets,
-      systemVar: {
-        app: { id: context?.appId || '', name: '' },
-        chat: { chatId: context?.chatId || '' },
-        invokeToken: '',
-        time: new Date().toISOString()
-      },
-      input: {
-        content: text,
-        ...(sessionId ? { sessionId } : {}),
-        ...(partial !== undefined ? { partial } : {})
-      }
-    });
+    const moderationRace = await raceWithAbortSignal(
+      checkModerationContent(
+        {
+          pluginId: runtime.pluginId,
+          version: runtime.version,
+          source: runtime.source,
+          secrets: runtime.secrets,
+          systemVar: {
+            app: { id: context?.appId || '', name: '' },
+            chat: { chatId: context?.chatId || '' },
+            invokeToken: '',
+            time: new Date().toISOString()
+          },
+          input: {
+            content: text,
+            ...(sessionId ? { sessionId } : {}),
+            ...(partial !== undefined ? { partial } : {})
+          }
+        },
+        { signal }
+      ),
+      signal
+    );
+    if (moderationRace.aborted) {
+      return createAbortedModerationResult(text);
+    }
+    const moderationResult = moderationRace.value;
 
     const duration = Date.now() - startTime;
 
@@ -171,27 +204,31 @@ export const checkContentByPolicy = async ({
     );
 
     // 6. 异步静默写入审核记录
-    recordModerationEvent({
-      teamId: context?.teamId,
-      tmbId: context?.tmbId,
-      appId: context?.appId,
-      chatId: context?.chatId,
-      responseChatItemId: context?.responseChatItemId,
-      requestId: context?.requestId,
-      stage: currentStage,
-      nodeId: context?.nodeId,
-      nodeName: context?.nodeName,
-      targetField,
-      content: text,
-      pluginId: runtime.pluginId,
-      provider: moderationResult.provider,
-      verdict: moderationResult.verdict,
-      hits: moderationResult.hits,
-      keywords,
-      errorMessage: moderationResult.errorMessage,
-      actionTaken: action,
-      duration
-    }).catch(() => {});
+    moderationRecordService
+      .recordEventSilently({
+        data: {
+          teamId: context?.teamId,
+          tmbId: context?.tmbId,
+          appId: context?.appId,
+          chatId: context?.chatId,
+          responseChatItemId: context?.responseChatItemId,
+          requestId: context?.requestId,
+          stage: currentStage,
+          nodeId: context?.nodeId,
+          nodeName: context?.nodeName,
+          targetField,
+          content: text,
+          pluginId: runtime.pluginId,
+          provider: moderationResult.provider,
+          verdict: moderationResult.verdict,
+          hits: moderationResult.hits,
+          keywords,
+          errorMessage: moderationResult.errorMessage,
+          actionTaken: action,
+          duration
+        }
+      })
+      .catch(() => {});
 
     const result: CheckContentByPolicyResult = {
       action,
@@ -224,6 +261,9 @@ export const checkContentByPolicy = async ({
 
     return result;
   } catch (err: unknown) {
+    if (signal?.aborted) {
+      return createAbortedModerationResult(text);
+    }
     const duration = Date.now() - startTime;
     return handleServiceException({
       err,
@@ -269,27 +309,31 @@ const handleServiceException = ({
       ? ModerationActionEnum.pass
       : actionOnBlock;
 
-  recordModerationEvent({
-    teamId: context?.teamId,
-    tmbId: context?.tmbId,
-    appId: context?.appId,
-    chatId: context?.chatId,
-    responseChatItemId: context?.responseChatItemId,
-    requestId: context?.requestId,
-    stage,
-    nodeId: context?.nodeId,
-    nodeName: context?.nodeName,
-    targetField,
-    content: text,
-    pluginId,
-    provider: 'unknown',
-    verdict: 'error',
-    keywords: [],
-    hits: [],
-    errorMessage,
-    actionTaken: action,
-    duration
-  }).catch(() => {});
+  moderationRecordService
+    .recordEventSilently({
+      data: {
+        teamId: context?.teamId,
+        tmbId: context?.tmbId,
+        appId: context?.appId,
+        chatId: context?.chatId,
+        responseChatItemId: context?.responseChatItemId,
+        requestId: context?.requestId,
+        stage,
+        nodeId: context?.nodeId,
+        nodeName: context?.nodeName,
+        targetField,
+        content: text,
+        pluginId,
+        provider: 'unknown',
+        verdict: 'error',
+        keywords: [],
+        hits: [],
+        errorMessage,
+        actionTaken: action,
+        duration
+      }
+    })
+    .catch(() => {});
 
   const result: CheckContentByPolicyResult = {
     action,

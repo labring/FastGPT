@@ -21,7 +21,11 @@ import { filterAgentLoopCoreHistoryTools } from '../agentLoopCore/application/co
 import { createToolCallToolProvider } from './toolProvider';
 import { runtimeSummaryToNodeSummary, stripNodeSummaryErrorFields } from '../../utils/summary';
 import { getDispatchModerationContext } from '../../utils/runtime';
-import { getWorkflowContext, getWorkflowFileContext } from '../../context';
+import {
+  createWorkflowToolSchedulerScope,
+  getWorkflowContext,
+  getWorkflowFileContext
+} from '../../context';
 
 type ResponseType = {
   requestIds: string[];
@@ -41,7 +45,8 @@ type ResponseType = {
 };
 
 export const runToolCall = async (props: DispatchToolModuleProps): Promise<ResponseType> => {
-  const { checkIsStopping, workflowStreamResponse } = getWorkflowContext();
+  const workflowContext = getWorkflowContext();
+  const { checkIsStopping, stopSignal, workflowStreamResponse, runtimeControl } = workflowContext;
   const { messages, toolNodes, toolModel, childrenInteractiveParams, ...workflowProps } = props;
   const {
     runtimeNodes,
@@ -159,6 +164,10 @@ export const runToolCall = async (props: DispatchToolModuleProps): Promise<Respo
     },
     maxRunAgentTimes: 50,
     checkIsStopping,
+    stopSignal,
+    leafStopGraceMs: runtimeControl.leafStopGraceMs,
+    enterChildScheduler: workflowContext.childSchedulerTracker?.enter,
+    runInToolSchedulerScope: createWorkflowToolSchedulerScope(workflowContext),
     toolRuntime: {
       toolProvider,
       context: getDispatchModerationContext(workflowProps),

@@ -42,8 +42,18 @@ describe('getAdminMenuList', () => {
 
     const topLabels = menus.map((item) => item.label);
 
-    // Code Sandbox、Agent Sandbox 和 MCP SSE 的配置入口均对社区版开放。
-    expect(topLabels).toEqual(['系统概览', '系统资源', '子服务', '系统配置', '版本升级']);
+    // Code Sandbox、Agent Sandbox 和 MCP SSE 的配置入口与运维看板 Agent 沙盒均对社区版开放。
+    expect(topLabels).toEqual([
+      '运维看板',
+      '系统概览',
+      '系统资源',
+      '子服务',
+      '系统配置',
+      '版本升级'
+    ]);
+    const opsMenu = menus.find((item) => item.label === '运维看板');
+    expect(opsMenu?.value).toBe('/admin/ops/agent-sandbox');
+    expect(opsMenu?.children?.map((child) => child.value)).toEqual(['/admin/ops/agent-sandbox']);
     const subserviceMenu = menus.find((item) => item.label === '子服务');
     expect(subserviceMenu?.value).toBe('/admin/subservice/code-sandbox');
     expect(subserviceMenu?.children?.map((child) => child.value)).toEqual([
@@ -79,7 +89,6 @@ describe('getAdminMenuList', () => {
     // 商业化和数据面板等商业业务自动隐藏。
     expect(topLabels).not.toContain('商业化');
     expect(topLabels).not.toContain('数据面板');
-    expect(topLabels).not.toContain('运维看板');
     expect(topLabels).not.toContain('运营管理');
     expect(topLabels).not.toContain('用户与团队');
     expect(topLabels).not.toContain('用户资源');
@@ -100,7 +109,10 @@ describe('getAdminMenuList', () => {
     expect(menuLabels).toContain('系统配置');
 
     const opsMenu = menus.find((item) => item.label === '运维看板');
-    expect(opsMenu?.children?.map((c) => c.value)).toEqual(['/admin/ops/performance']);
+    expect(opsMenu?.children?.map((c) => c.value)).toEqual([
+      '/admin/ops/performance',
+      '/admin/ops/agent-sandbox'
+    ]);
 
     const moderationMenu = menus.find((item) => item.label === '内容审核');
     expect(moderationMenu?.children?.map((c) => c.value)).toEqual(['/admin/moderation/policy']);
@@ -164,7 +176,10 @@ describe('getAdminMenuList', () => {
     for (const route of ['/admin/plans', '/admin/pays', '/admin/invoice', '/admin/settings/pay']) {
       expect(routes).not.toContain(route);
     }
+    expect(menuLabels).toContain('运维看板');
     expect(menuLabels).toContain('子服务');
+    expect(routes).toContain('/admin/ops/agent-sandbox');
+    expect(routes).not.toContain('/admin/ops/performance');
     expect(menuLabels).not.toContain('数据面板');
     expect(menuLabels).not.toContain('运营管理');
   });

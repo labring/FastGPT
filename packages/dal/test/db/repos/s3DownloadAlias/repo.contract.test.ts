@@ -1,0 +1,1228 @@
+import { Types, type Model } from 'mongoose';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
+import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import {
+  MongoExplainStatsSchema,
+  collectMongoWinningPlanStages,
+  createContractBackends,
+  createHybridOceanBaseMongoTestHarness,
+  createMongoTestHarness,
+  getCurrentMongoServerTime,
+  isMongoIndexScanStage,
+  type ContractBackendContext
+} from '@fastgpt/dal/db/testing';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import { S3DownloadAliasRepoToken } from '@fastgpt/dal/db/repos/s3DownloadAlias/repo';
+import {
+  S3DownloadAliasCollectionName,
+  s3DownloadAliasMongoCollection,
+  type S3DownloadAliasMongoDoc
+} from '../../../../db/repos/s3DownloadAlias/mongo/schema';
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION = {
+  _id: 1,
+  aliasId: 1,
+  aliasKey: 1,
+  bucketName: 1,
+  objectKey: 1,
+  filename: 1,
+  responseContentType: 1,
+  createTime: 1,
+  updateTime: 1,
+  lastIssuedAt: 1,
+  purgeAt: 1,
+  disabledAt: 1
+} as const;
+
+const makeAliasKey = (seed: string) => seed.padEnd(64, '0').slice(0, 64);
+
+describe('S3DownloadAliasRepository Phase 1A dialect, hybrid mode & contract backend guards', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+  });
+
+  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', async () => {
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+    });
+
+    const repo = injectRepo(S3DownloadAliasRepoToken);
+
+    expect(() => repo.findByAliasId({ aliasId: 'alias-1' })).toThrow(DbConfigurationError);
+    expect(() => repo.findByAliasId({ aliasId: 'alias-1' })).toThrow(/S3DownloadAliasRepository/);
+    expect(() =>
+      repo.createMany({
+        items: [
+          {
+            aliasId: 'alias-1',
+            aliasKey: makeAliasKey('1'),
+            bucketName: 'fastgpt-private',
+            objectKey: 'chat/a.txt',
+            lastIssuedAt: new Date(),
+            purgeAt: new Date(Date.now() + 60_000)
+          }
+        ]
+      })
+    ).toThrow(DbConfigurationError);
+  });
+
+  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+    const backends = createContractBackends({
+      mongoCollections: [s3DownloadAliasMongoCollection],
+      env: {
+        FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
+        FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
+      }
+    });
+
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+  });
+
+  it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase DbSession', async () => {
+    const harness = await createHybridOceanBaseMongoTestHarness({
+      collections: [s3DownloadAliasMongoCollection],
+      oceanBaseTransactionRunner: async ({ execute }) => execute({ fakeOceanBaseTx: true })
+    });
+
+    try {
+      const repo = injectRepo(S3DownloadAliasRepoToken);
+      const now = new Date();
+      const purgeAt = new Date(now.getTime() + 60 * 60 * 1000);
+
+      // 混合模式下通过显式 { dialect: 'mongo' } 事务写入伴生 Mongo 成功。
+      const [created] = await runInTransaction(
+        (tx) =>
+          repo.createMany({
+            items: [
+              {
+                aliasId: 'hybrid-alias-1',
+                aliasKey: makeAliasKey('hybrid1'),
+                bucketName: 'fastgpt-private',
+                objectKey: 'chat/hybrid-1.txt',
+                lastIssuedAt: now,
+                purgeAt
+              }
+            ],
+            tx
+          }),
+        { dialect: 'mongo' }
+      );
+      expect(created?.aliasId).toBe('hybrid-alias-1');
+      expect(await repo.findByAliasId({ aliasId: 'hybrid-alias-1' })).toEqual(created);
+
+      // 默认主方言 OceanBase DbSession 传入 Mongo-only 仓储时必须在事务边界显式拒绝。
+      await expect(
+        runInTransaction((tx) =>
+          repo.createMany({
+            items: [
+              {
+                aliasId: 'hybrid-alias-bad-tx',
+                aliasKey: makeAliasKey('hybrid2'),
+                bucketName: 'fastgpt-private',
+                objectKey: 'chat/hybrid-2.txt',
+                lastIssuedAt: now,
+                purgeAt
+              }
+            ],
+            tx
+          })
+        )
+      ).rejects.toThrow(DbConfigurationError);
+
+      expect(await repo.findByAliasId({ aliasId: 'hybrid-alias-bad-tx' })).toBeNull();
+    } finally {
+      await harness.close();
+    }
+  });
+});
+
+describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
+  const backends = createContractBackends({
+    mongoCollections: [s3DownloadAliasMongoCollection]
+  });
+
+  for (const backend of backends) {
+    describe(`[${backend.name}]`, () => {
+      let ctx!: ContractBackendContext;
+      const repo = injectRepo(S3DownloadAliasRepoToken);
+
+      beforeAll(async () => {
+        ctx = await backend.setup();
+      });
+
+      beforeEach(async () => {
+        await ctx.clearAll();
+      });
+
+      afterAll(async () => {
+        await backend.teardown();
+      });
+
+      it('normalizes IDs, dates, optional nulls, defaults timestamps to lastIssuedAt, and enforces server-clock active reads', async () => {
+        const serverNow = await getCurrentMongoServerTime(s3DownloadAliasMongoCollection);
+        const createTime = new Date('2026-11-30T08:00:00.123Z');
+        const updateTime = new Date('2026-11-30T08:01:00.123Z');
+        const lastIssuedAt = new Date('2026-11-30T08:02:00.123Z');
+        const expiredPurgeAt = new Date(serverNow.getTime() - 1_500);
+        const freshPurgeAt = new Date(serverNow.getTime() + 24 * 60 * 60 * 1000);
+
+        expect(await repo.createMany({ items: [] })).toEqual([]);
+
+        const [created, defaulted, expired] = await repo.createMany({
+          items: [
+            {
+              aliasId: 'alias-crud-1',
+              aliasKey: makeAliasKey('crud1'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'dataset/team-1/file.pdf',
+              filename: 'file.pdf',
+              responseContentType: 'application/pdf',
+              createTime,
+              updateTime,
+              lastIssuedAt,
+              purgeAt: freshPurgeAt
+            },
+            {
+              aliasId: 'alias-default-ts',
+              aliasKey: makeAliasKey('defaultts'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'dataset/team-1/default.bin',
+              lastIssuedAt,
+              purgeAt: freshPurgeAt
+            },
+            {
+              aliasId: 'alias-ttl-expired',
+              aliasKey: makeAliasKey('ttlexp'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'ttl/expired.txt',
+              lastIssuedAt: serverNow,
+              purgeAt: expiredPurgeAt
+            }
+          ]
+        });
+
+        expect(created!._id).toMatch(/^[0-9a-f]{24}$/);
+        expect(created).toEqual({
+          _id: created!._id,
+          aliasId: 'alias-crud-1',
+          aliasKey: makeAliasKey('crud1'),
+          bucketName: 'fastgpt-private',
+          objectKey: 'dataset/team-1/file.pdf',
+          filename: 'file.pdf',
+          responseContentType: 'application/pdf',
+          createTime,
+          updateTime,
+          lastIssuedAt,
+          purgeAt: freshPurgeAt,
+          disabledAt: undefined
+        });
+        // 省略 createTime/updateTime 时对齐 lastIssuedAt，不产生额外时间偏差
+        expect(defaulted!.createTime).toEqual(lastIssuedAt);
+        expect(defaulted!.updateTime).toEqual(lastIssuedAt);
+        expect(expired!._id).toMatch(/^[0-9a-f]{24}$/);
+
+        // findByAliasId / findByAliasKeysWithServerTime 始终按数据库服务端时钟判活
+        expect(await repo.findByAliasId({ aliasId: 'alias-ttl-expired' })).toBeNull();
+        expect(await repo.findByAliasId({ aliasId: 'alias-crud-1' })).toEqual(created);
+        expect(await repo.findByAliasId({ aliasId: 'missing-alias' })).toBeNull();
+
+        const emptyLookup = await repo.findByAliasKeysWithServerTime({ aliasKeys: [] });
+        expect(emptyLookup.items).toEqual([]);
+        expect(emptyLookup.serverTime).toBeInstanceOf(Date);
+
+        const missLookup = await repo.findByAliasKeysWithServerTime({
+          aliasKeys: [makeAliasKey('ttlmiss')]
+        });
+        expect(missLookup.items).toEqual([]);
+        expect(
+          Math.abs(
+            missLookup.serverTime.getTime() -
+              (await getCurrentMongoServerTime(s3DownloadAliasMongoCollection)).getTime()
+          )
+        ).toBeLessThan(10_000);
+
+        const batchLookup = await repo.findByAliasKeysWithServerTime({
+          aliasKeys: [
+            makeAliasKey('crud1'),
+            makeAliasKey('crud1'),
+            makeAliasKey('ttlexp'),
+            makeAliasKey('missing')
+          ]
+        });
+        expect(batchLookup.items).toEqual([created]);
+        expect(batchLookup.serverTime).toBeInstanceOf(Date);
+
+        // 历史原始行携带 null 可选字段且采用标准 BSON Date 时安全归一化。
+        const legacyId = createEntityId();
+        const legacyBaseTime = new Date('2026-11-30T07:00:00.000Z');
+        await ctx.insertRawRow({
+          table: S3DownloadAliasCollectionName,
+          row: {
+            _id: new Types.ObjectId(legacyId),
+            aliasId: 'alias-legacy-1',
+            aliasKey: makeAliasKey('legacy1'),
+            bucketName: 'fastgpt-private',
+            objectKey: 'dataset/team-1/legacy.txt',
+            filename: null,
+            responseContentType: null,
+            createTime: legacyBaseTime,
+            updateTime: legacyBaseTime,
+            lastIssuedAt: legacyBaseTime,
+            purgeAt: freshPurgeAt,
+            disabledAt: null
+          }
+        });
+
+        expect(await repo.findByAliasId({ aliasId: 'alias-legacy-1' })).toEqual({
+          _id: legacyId,
+          aliasId: 'alias-legacy-1',
+          aliasKey: makeAliasKey('legacy1'),
+          bucketName: 'fastgpt-private',
+          objectKey: 'dataset/team-1/legacy.txt',
+          filename: undefined,
+          responseContentType: undefined,
+          createTime: legacyBaseTime,
+          updateTime: legacyBaseTime,
+          lastIssuedAt: legacyBaseTime,
+          purgeAt: freshPurgeAt,
+          disabledAt: undefined
+        });
+      });
+
+      it('fails fast on corrupted single rows and warns & skips on batch queries', async () => {
+        const now = new Date();
+        const futurePurge = new Date(now.getTime() + 60 * 60 * 1000);
+
+        const [valid] = await repo.createMany({
+          items: [
+            {
+              aliasId: 'alias-valid',
+              aliasKey: makeAliasKey('valid'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'shared/object.png',
+              lastIssuedAt: now,
+              purgeAt: futurePurge
+            }
+          ]
+        });
+
+        const badDateId = createEntityId();
+        await ctx.insertRawRow({
+          table: S3DownloadAliasCollectionName,
+          row: {
+            _id: new Types.ObjectId(badDateId),
+            aliasId: 'alias-bad-date',
+            aliasKey: makeAliasKey('baddate'),
+            bucketName: 'fastgpt-private',
+            objectKey: 'shared/object.png',
+            createTime: null,
+            updateTime: now,
+            lastIssuedAt: now,
+            purgeAt: futurePurge
+          }
+        });
+
+        const badEmptyDisabledAtId = createEntityId();
+        await ctx.insertRawRow({
+          table: S3DownloadAliasCollectionName,
+          row: {
+            _id: new Types.ObjectId(badEmptyDisabledAtId),
+            aliasId: 'alias-bad-disabled',
+            aliasKey: makeAliasKey('baddisabled'),
+            bucketName: 'fastgpt-private',
+            objectKey: 'shared/object.png',
+            createTime: now,
+            updateTime: now,
+            lastIssuedAt: now,
+            purgeAt: futurePurge,
+            disabledAt: ''
+          }
+        });
+
+        const badAliasIdDocId = createEntityId();
+        await ctx.insertRawRow({
+          table: S3DownloadAliasCollectionName,
+          row: {
+            _id: new Types.ObjectId(badAliasIdDocId),
+            aliasId: '',
+            aliasKey: makeAliasKey('badaliasid'),
+            bucketName: 'fastgpt-private',
+            objectKey: 'shared/object.png',
+            createTime: now,
+            updateTime: now,
+            lastIssuedAt: now,
+            purgeAt: futurePurge
+          }
+        });
+
+        // ISO 字符串 purgeAt 无法参与 BSON Date 过滤与 TTL 索引，单行查询必须按损坏行 fail-fast 报错
+        const badStringPurgeId = createEntityId();
+        await ctx.insertRawRow({
+          table: S3DownloadAliasCollectionName,
+          row: {
+            _id: new Types.ObjectId(badStringPurgeId),
+            aliasId: 'alias-string-purge',
+            aliasKey: makeAliasKey('stringpurge'),
+            bucketName: 'fastgpt-private',
+            objectKey: 'shared/object.png',
+            createTime: now,
+            updateTime: now,
+            lastIssuedAt: now,
+            purgeAt: futurePurge.toISOString()
+          }
+        });
+
+        await expect(repo.findByAliasId({ aliasId: 'alias-bad-date' })).rejects.toBeInstanceOf(
+          DbRecordCorruptedError
+        );
+        await expect(repo.findByAliasId({ aliasId: 'alias-bad-disabled' })).rejects.toBeInstanceOf(
+          DbRecordCorruptedError
+        );
+        await expect(repo.findByAliasId({ aliasId: '' })).rejects.toBeInstanceOf(
+          DbRecordCorruptedError
+        );
+        await expect(repo.findByAliasId({ aliasId: 'alias-string-purge' })).rejects.toBeInstanceOf(
+          DbRecordCorruptedError
+        );
+
+        const batch = await repo.findByAliasKeysWithServerTime({
+          aliasKeys: [
+            valid!.aliasKey,
+            makeAliasKey('baddate'),
+            makeAliasKey('baddisabled'),
+            makeAliasKey('badaliasid'),
+            makeAliasKey('stringpurge')
+          ]
+        });
+        expect(batch.items).toEqual([valid]);
+      });
+
+      it('preempts expired aliasKey rows via DB server clock $$NOW preserving _id, clearing stale metadata, preventing skewed-clock preemption, and guarding $literal strings', async () => {
+        const serverNow = await getCurrentMongoServerTime(s3DownloadAliasMongoCollection);
+        const expiredPurgeAt = new Date(serverNow.getTime() - 1_500);
+        const activePurgeAt = new Date(serverNow.getTime() + 60 * 60 * 1000);
+        const skewedHostNow = new Date(serverNow.getTime() + 2 * 60 * 1000);
+        const nearFuturePurgeAt = new Date(serverNow.getTime() + 60 * 1000);
+
+        // 1. 宿主机时钟拨快 2 分钟时，库内未过期行（purgeAt > dbNow）绝不可被提前抢占
+        const [nearFutureRow] = await repo.createMany({
+          items: [
+            {
+              aliasId: 'skew-protected-alias-id',
+              aliasKey: makeAliasKey('skewguard'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'skew/protected.pdf',
+              lastIssuedAt: serverNow,
+              purgeAt: nearFuturePurgeAt
+            }
+          ]
+        });
+        await expect(
+          repo.createMany({
+            items: [
+              {
+                aliasId: 'skew-attacker-alias-id',
+                aliasKey: nearFutureRow!.aliasKey,
+                bucketName: 'fastgpt-private',
+                objectKey: 'skew/protected.pdf',
+                lastIssuedAt: skewedHostNow,
+                purgeAt: activePurgeAt
+              }
+            ]
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+        expect(await repo.findByAliasId({ aliasId: nearFutureRow!.aliasId })).toEqual(
+          nearFutureRow
+        );
+
+        // 2. 过期行原子抢占：保留 _id 并彻底清理省略的可选字段
+        const [expiredRow] = await repo.createMany({
+          items: [
+            {
+              aliasId: 'old-expired-alias-id',
+              aliasKey: makeAliasKey('preempt1'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'old/file.pdf',
+              filename: 'old-stale.pdf',
+              responseContentType: 'application/pdf',
+              lastIssuedAt: new Date(serverNow.getTime() - 5_000),
+              purgeAt: expiredPurgeAt,
+              disabledAt: new Date(serverNow.getTime() - 1_000)
+            }
+          ]
+        });
+        const [preempted] = await repo.createMany({
+          items: [
+            {
+              aliasId: 'new-preempted-alias-id',
+              aliasKey: makeAliasKey('preempt1'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'new/file-no-meta.bin',
+              lastIssuedAt: serverNow,
+              purgeAt: activePurgeAt
+            }
+          ]
+        });
+        expect(preempted!._id).toBe(expiredRow!._id);
+        expect(preempted!.aliasId).toBe('new-preempted-alias-id');
+        expect(preempted!.objectKey).toBe('new/file-no-meta.bin');
+        expect(preempted!.filename).toBeUndefined();
+        expect(preempted!.responseContentType).toBeUndefined();
+        expect(preempted!.disabledAt).toBeUndefined();
+        expect(preempted!.purgeAt).toEqual(activePurgeAt);
+
+        // 3. `$` 前缀字符串在聚合更新管道抢占中必须按字面值保存
+        const [literalSeed] = await repo.createMany({
+          items: [
+            {
+              aliasId: 'literal-old-alias',
+              aliasKey: makeAliasKey('literalpreempt'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'literal/old.txt',
+              lastIssuedAt: serverNow,
+              purgeAt: expiredPurgeAt
+            }
+          ]
+        });
+        const [literalPreempted] = await repo.createMany({
+          items: [
+            {
+              aliasId: '$aliasKey',
+              aliasKey: literalSeed!.aliasKey,
+              bucketName: '$purgeAt',
+              objectKey: '$$NOW/file.txt',
+              filename: '$disabledAt.txt',
+              responseContentType: '$bucketName',
+              lastIssuedAt: serverNow,
+              purgeAt: activePurgeAt
+            }
+          ]
+        });
+        expect(literalPreempted!._id).toBe(literalSeed!._id);
+        expect(literalPreempted!.aliasId).toBe('$aliasKey');
+        expect(literalPreempted!.bucketName).toBe('$purgeAt');
+        expect(literalPreempted!.objectKey).toBe('$$NOW/file.txt');
+        expect(literalPreempted!.filename).toBe('$disabledAt.txt');
+        expect(literalPreempted!.responseContentType).toBe('$bucketName');
+
+        // 4. 混合批次 [新行0, 过期抢占行1, 新行2]
+        const [expiredBoundary] = await repo.createMany({
+          items: [
+            {
+              aliasId: 'old-boundary-alias-id',
+              aliasKey: makeAliasKey('preempt2'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'old/boundary.txt',
+              filename: 'stale.txt',
+              disabledAt: serverNow,
+              lastIssuedAt: serverNow,
+              purgeAt: expiredPurgeAt
+            }
+          ]
+        });
+        const batchCreated = await repo.createMany({
+          items: [
+            {
+              aliasId: 'fresh-batch-0',
+              aliasKey: makeAliasKey('batch0'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'batch/0.txt',
+              lastIssuedAt: serverNow,
+              purgeAt: activePurgeAt
+            },
+            {
+              aliasId: 'new-boundary-alias-id',
+              aliasKey: makeAliasKey('preempt2'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'new/boundary.txt',
+              lastIssuedAt: serverNow,
+              purgeAt: activePurgeAt
+            },
+            {
+              aliasId: 'fresh-batch-2',
+              aliasKey: makeAliasKey('batch2'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'batch/2.txt',
+              lastIssuedAt: serverNow,
+              purgeAt: activePurgeAt
+            }
+          ]
+        });
+        expect(batchCreated.map((row) => row.aliasId)).toEqual([
+          'fresh-batch-0',
+          'new-boundary-alias-id',
+          'fresh-batch-2'
+        ]);
+        expect(batchCreated[1]?._id).toBe(expiredBoundary!._id);
+        expect(batchCreated[1]?.filename).toBeUndefined();
+        expect(batchCreated[1]?.disabledAt).toBeUndefined();
+
+        // 5. 活跃 aliasKey 冲突与 aliasId 冲突（含抢占目标 aliasId 冲突）必须抛 DbUniqueConflictError
+        await expect(
+          repo.createMany({
+            items: [
+              {
+                aliasId: 'dup-active-alias-id',
+                aliasKey: makeAliasKey('preempt1'),
+                bucketName: 'fastgpt-private',
+                objectKey: 'other/file.bin',
+                lastIssuedAt: serverNow,
+                purgeAt: activePurgeAt
+              }
+            ]
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+        await expect(
+          repo.createMany({
+            items: [
+              {
+                aliasId: 'new-preempted-alias-id',
+                aliasKey: makeAliasKey('distinctkey'),
+                bucketName: 'fastgpt-private',
+                objectKey: 'other/file2.bin',
+                lastIssuedAt: serverNow,
+                purgeAt: activePurgeAt
+              }
+            ]
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+        await repo.createMany({
+          items: [
+            {
+              aliasId: 'expired-for-alias-collision',
+              aliasKey: makeAliasKey('expcollision'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'exp/c.txt',
+              lastIssuedAt: serverNow,
+              purgeAt: expiredPurgeAt
+            }
+          ]
+        });
+        await expect(
+          repo.createMany({
+            items: [
+              {
+                aliasId: 'fresh-batch-0',
+                aliasKey: makeAliasKey('expcollision'),
+                bucketName: 'fastgpt-private',
+                objectKey: 'exp/c2.txt',
+                lastIssuedAt: serverNow,
+                purgeAt: activePurgeAt
+              }
+            ]
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+        // 6. 同批含活跃冲突键 A 与可抢占过期键 B 时，无论顺序 B 均先被抢占续期后再抛冲突
+        for (const order of ['active-first', 'expired-first'] as const) {
+          const [seededActive, seededExpired] = await repo.createMany({
+            items: [
+              {
+                aliasId: `batch-race-active-${order}`,
+                aliasKey: makeAliasKey(`racea${order}`),
+                bucketName: 'fastgpt-private',
+                objectKey: `race/a-${order}.bin`,
+                lastIssuedAt: serverNow,
+                purgeAt: activePurgeAt
+              },
+              {
+                aliasId: `batch-race-old-${order}`,
+                aliasKey: makeAliasKey(`raceb${order}`),
+                bucketName: 'fastgpt-private',
+                objectKey: `race/b-old-${order}.bin`,
+                lastIssuedAt: serverNow,
+                purgeAt: expiredPurgeAt
+              }
+            ]
+          });
+
+          const batchActiveArg = {
+            aliasId: `batch-race-dup-${order}`,
+            aliasKey: seededActive!.aliasKey,
+            bucketName: 'fastgpt-private',
+            objectKey: `race/a-dup-${order}.bin`,
+            lastIssuedAt: serverNow,
+            purgeAt: activePurgeAt
+          };
+          const batchExpiredArg = {
+            aliasId: `batch-race-new-${order}`,
+            aliasKey: seededExpired!.aliasKey,
+            bucketName: 'fastgpt-private',
+            objectKey: `race/b-new-${order}.bin`,
+            lastIssuedAt: serverNow,
+            purgeAt: activePurgeAt
+          };
+          const batchItems =
+            order === 'active-first'
+              ? [batchActiveArg, batchExpiredArg]
+              : [batchExpiredArg, batchActiveArg];
+
+          await expect(repo.createMany({ items: batchItems })).rejects.toBeInstanceOf(
+            DbUniqueConflictError
+          );
+
+          const { items: recovered } = await repo.findByAliasKeysWithServerTime({
+            aliasKeys: [seededActive!.aliasKey, seededExpired!.aliasKey]
+          });
+          expect(recovered).toHaveLength(2);
+          const recoveredB = recovered.find((row) => row.aliasKey === seededExpired!.aliasKey);
+          expect(recoveredB?._id).toBe(seededExpired!._id);
+          expect(recoveredB?.aliasId).toBe(batchExpiredArg.aliasId);
+          expect(recoveredB?.purgeAt).toEqual(activePurgeAt);
+        }
+
+        // 7. 先发生唯一键冲突、后续抢占遇到系统异常时不得被前序冲突吞掉
+        if (getDbRuntime().dialect === 'mongo') {
+          const [activeConflictSeed] = await repo.createMany({
+            items: [
+              {
+                aliasId: 'conflict-before-error-active',
+                aliasKey: makeAliasKey('conflictbeforeerr_a'),
+                bucketName: 'fastgpt-private',
+                objectKey: 'race/conflict-before-err-a.bin',
+                lastIssuedAt: serverNow,
+                purgeAt: activePurgeAt
+              },
+              {
+                aliasId: 'conflict-before-error-expired',
+                aliasKey: makeAliasKey('conflictbeforeerr_b'),
+                bucketName: 'fastgpt-private',
+                objectKey: 'race/conflict-before-err-b.bin',
+                lastIssuedAt: serverNow,
+                purgeAt: expiredPurgeAt
+              }
+            ]
+          });
+
+          const boundModel = getDbRuntime().bindMongoModel<
+            S3DownloadAliasMongoDoc,
+            Model<S3DownloadAliasMongoDoc>
+          >(s3DownloadAliasMongoCollection);
+          const originalFindOneAndUpdate = boundModel.findOneAndUpdate.bind(boundModel);
+          let preemptCalls = 0;
+          const preemptSpy = vi
+            .spyOn(boundModel, 'findOneAndUpdate')
+            .mockImplementation((...args: Parameters<typeof boundModel.findOneAndUpdate>) => {
+              preemptCalls += 1;
+              if (preemptCalls === 2) {
+                throw new Error('simulated network disconnect');
+              }
+              return originalFindOneAndUpdate(...args);
+            });
+
+          try {
+            await expect(
+              repo.createMany({
+                items: [
+                  {
+                    aliasId: 'conflict-before-error-dup',
+                    aliasKey: activeConflictSeed!.aliasKey,
+                    bucketName: 'fastgpt-private',
+                    objectKey: 'race/conflict-before-err-dup.bin',
+                    lastIssuedAt: serverNow,
+                    purgeAt: activePurgeAt
+                  },
+                  {
+                    aliasId: 'conflict-before-error-renew',
+                    aliasKey: makeAliasKey('conflictbeforeerr_b'),
+                    bucketName: 'fastgpt-private',
+                    objectKey: 'race/conflict-before-err-renew.bin',
+                    lastIssuedAt: serverNow,
+                    purgeAt: activePurgeAt
+                  }
+                ]
+              })
+            ).rejects.toThrow('simulated network disconnect');
+            expect(preemptCalls).toBe(2);
+          } finally {
+            preemptSpy.mockRestore();
+          }
+        }
+      });
+
+      it('supports monotonic $max lease touches, disableByAliasId, and bucket-isolated object deletions', async () => {
+        const now = new Date();
+        const t0 = new Date(now.getTime() + 30 * 60 * 1000);
+        const tOlder = new Date(now.getTime() + 15 * 60 * 1000);
+        const tNewer = new Date(now.getTime() + 90 * 60 * 1000);
+        const reissuedAt = new Date(now.getTime() + 5_000);
+
+        const [a1, a2] = await repo.createMany({
+          items: [
+            {
+              aliasId: 'lease-1',
+              aliasKey: makeAliasKey('lease1'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'obj/a.txt',
+              lastIssuedAt: now,
+              purgeAt: t0
+            },
+            {
+              aliasId: 'lease-2',
+              aliasKey: makeAliasKey('lease2'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'obj/b.txt',
+              lastIssuedAt: now,
+              purgeAt: t0
+            },
+            {
+              aliasId: 'other-bucket-same-key',
+              aliasKey: makeAliasKey('otherbucket'),
+              bucketName: 'fastgpt-public',
+              objectKey: 'obj/a.txt',
+              lastIssuedAt: now,
+              purgeAt: t0
+            }
+          ]
+        });
+
+        await repo.touchLeases({ items: [] });
+        await repo.touchLeases({
+          items: [
+            { aliasId: a1!.aliasId, purgeAt: tNewer, lastIssuedAt: reissuedAt },
+            { aliasId: a2!.aliasId, purgeAt: tOlder, lastIssuedAt: reissuedAt }
+          ]
+        });
+
+        const afterTouch1 = await repo.findByAliasId({ aliasId: a1!.aliasId });
+        const afterTouch2 = await repo.findByAliasId({ aliasId: a2!.aliasId });
+        expect(afterTouch1?.purgeAt).toEqual(tNewer);
+        expect(afterTouch1?.lastIssuedAt).toEqual(reissuedAt);
+        expect(afterTouch1?.updateTime).toEqual(reissuedAt);
+        expect(afterTouch2?.purgeAt).toEqual(t0);
+        expect(afterTouch2?.lastIssuedAt).toEqual(reissuedAt);
+
+        const disabledAt = new Date(now.getTime() + 10_000);
+        expect(await repo.disableByAliasId({ aliasId: a1!.aliasId, disabledAt })).toBe(true);
+        expect(await repo.disableByAliasId({ aliasId: 'missing-alias', disabledAt })).toBe(false);
+        const disabledDoc = await repo.findByAliasId({ aliasId: a1!.aliasId });
+        expect(disabledDoc?.disabledAt).toEqual(disabledAt);
+        expect(disabledDoc?.updateTime).toEqual(disabledAt);
+
+        // 按 bucket + objectKeys 隔离删除
+        expect(await repo.deleteByObjects({ bucketName: 'fastgpt-private', objectKeys: [] })).toBe(
+          0
+        );
+        expect(
+          await repo.deleteByObjects({
+            bucketName: 'fastgpt-private',
+            objectKeys: ['obj/a.txt', 'obj/b.txt', 'obj/b.txt', 'obj/missing.txt']
+          })
+        ).toBe(2);
+        expect(await repo.findByAliasId({ aliasId: a1!.aliasId })).toBeNull();
+        expect(await repo.findByAliasId({ aliasId: a2!.aliasId })).toBeNull();
+        expect(await repo.findByAliasId({ aliasId: 'other-bucket-same-key' })).not.toBeNull();
+      });
+
+      it('commits with ordered afterCommit hooks, handles expired preemption inside tx safely, and rolls back cleanly', async () => {
+        const serverNow = await getCurrentMongoServerTime(s3DownloadAliasMongoCollection);
+        const expiredPurgeAt = new Date(serverNow.getTime() - 1_500);
+        const activePurgeAt = new Date(serverNow.getTime() + 60 * 60 * 1000);
+
+        const [expiredDoc] = await repo.createMany({
+          items: [
+            {
+              aliasId: 'tx-old-alias',
+              aliasKey: makeAliasKey('txpreempt'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'tx/old.txt',
+              filename: 'old.txt',
+              disabledAt: serverNow,
+              lastIssuedAt: serverNow,
+              purgeAt: expiredPurgeAt
+            }
+          ]
+        });
+
+        const events: string[] = [];
+        const committed = await runInTransaction(async (tx) => {
+          const [preempted, fresh] = await repo.createMany({
+            items: [
+              {
+                aliasId: 'tx-new-alias',
+                aliasKey: makeAliasKey('txpreempt'),
+                bucketName: 'fastgpt-private',
+                objectKey: 'tx/new.txt',
+                lastIssuedAt: serverNow,
+                purgeAt: activePurgeAt
+              },
+              {
+                aliasId: 'tx-fresh-alias',
+                aliasKey: makeAliasKey('txfresh'),
+                bucketName: 'fastgpt-private',
+                objectKey: 'tx/fresh.txt',
+                lastIssuedAt: serverNow,
+                purgeAt: activePurgeAt
+              }
+            ],
+            tx
+          });
+
+          tx.afterCommit(() => {
+            events.push(`preempted:${preempted!._id}:${preempted!.aliasId}`);
+          });
+          tx.afterCommit(() => {
+            events.push(`fresh:${fresh!.aliasId}`);
+          });
+          return { preempted: preempted!, fresh: fresh! };
+        });
+
+        expect(committed.preempted._id).toBe(expiredDoc!._id);
+        expect(committed.preempted.filename).toBeUndefined();
+        expect(committed.preempted.disabledAt).toBeUndefined();
+        expect(events).toEqual([
+          `preempted:${expiredDoc!._id}:tx-new-alias`,
+          'fresh:tx-fresh-alias'
+        ]);
+        expect(await repo.findByAliasId({ aliasId: 'tx-fresh-alias' })).not.toBeNull();
+
+        const abortedHook = vi.fn();
+        await expect(
+          runInTransaction(async (tx) => {
+            await repo.createMany({
+              items: [
+                {
+                  aliasId: 'tx-abort-alias',
+                  aliasKey: makeAliasKey('txabort'),
+                  bucketName: 'fastgpt-private',
+                  objectKey: 'tx/abort.txt',
+                  lastIssuedAt: serverNow,
+                  purgeAt: activePurgeAt
+                }
+              ],
+              tx
+            });
+            tx.afterCommit(abortedHook);
+            throw new Error('simulated tx failure');
+          })
+        ).rejects.toThrow('simulated tx failure');
+
+        expect(abortedHook).not.toHaveBeenCalled();
+        expect(await repo.findByAliasId({ aliasId: 'tx-abort-alias' })).toBeNull();
+
+        await expect(
+          runInTransaction(async (tx) => {
+            await repo.createMany({
+              items: [
+                {
+                  aliasId: 'tx-pre-conflict-alias',
+                  aliasKey: makeAliasKey('txpreconflict'),
+                  bucketName: 'fastgpt-private',
+                  objectKey: 'tx/pre.txt',
+                  lastIssuedAt: serverNow,
+                  purgeAt: activePurgeAt
+                }
+              ],
+              tx
+            });
+            await repo.createMany({
+              items: [
+                {
+                  aliasId: 'tx-conflict-alias',
+                  aliasKey: makeAliasKey('txfresh'),
+                  bucketName: 'fastgpt-private',
+                  objectKey: 'tx/conflict.txt',
+                  lastIssuedAt: serverNow,
+                  purgeAt: activePurgeAt
+                }
+              ],
+              tx
+            });
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+        expect(await repo.findByAliasId({ aliasId: 'tx-pre-conflict-alias' })).toBeNull();
+      });
+
+      it('forwards non-transactional ClientSession (inTransaction === false) through unordered createMany and expired preemption', async () => {
+        if (getDbRuntime().dialect !== 'mongo') {
+          return;
+        }
+
+        const serverNow = await getCurrentMongoServerTime(s3DownloadAliasMongoCollection);
+        const expiredPurgeAt = new Date(serverNow.getTime() - 1_500);
+        const activePurgeAt = new Date(serverNow.getTime() + 60 * 60 * 1000);
+
+        const [expiredSeed] = await repo.createMany({
+          items: [
+            {
+              aliasId: 'nontx-session-old-alias',
+              aliasKey: makeAliasKey('nontxsession_exp'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'nontx/old.txt',
+              filename: 'stale.txt',
+              disabledAt: serverNow,
+              lastIssuedAt: serverNow,
+              purgeAt: expiredPurgeAt
+            }
+          ]
+        });
+
+        const boundModel = getDbRuntime().bindMongoModel<
+          S3DownloadAliasMongoDoc,
+          Model<S3DownloadAliasMongoDoc>
+        >(s3DownloadAliasMongoCollection);
+        const rawSession = await boundModel.db.startSession();
+        const insertManySpy = vi.spyOn(boundModel, 'insertMany');
+        const findOneAndUpdateSpy = vi.spyOn(boundModel, 'findOneAndUpdate');
+
+        try {
+          expect(rawSession.inTransaction()).toBe(false);
+          const managed = createManagedDbSession({
+            dialect: 'mongo',
+            datasource: 'main',
+            nativeTx: rawSession
+          });
+
+          const created = await repo.createMany({
+            items: [
+              {
+                aliasId: 'nontx-session-fresh-alias',
+                aliasKey: makeAliasKey('nontxsession_fresh'),
+                bucketName: 'fastgpt-private',
+                objectKey: 'nontx/fresh.txt',
+                lastIssuedAt: serverNow,
+                purgeAt: activePurgeAt
+              },
+              {
+                aliasId: 'nontx-session-new-alias',
+                aliasKey: expiredSeed!.aliasKey,
+                bucketName: 'fastgpt-private',
+                objectKey: 'nontx/new.txt',
+                lastIssuedAt: serverNow,
+                purgeAt: activePurgeAt
+              }
+            ],
+            tx: managed.session
+          });
+
+          expect(created).toHaveLength(2);
+          expect(created[0]?.aliasId).toBe('nontx-session-fresh-alias');
+          expect(created[1]?._id).toBe(expiredSeed!._id);
+          expect(created[1]?.aliasId).toBe('nontx-session-new-alias');
+          expect(created[1]?.filename).toBeUndefined();
+          expect(created[1]?.disabledAt).toBeUndefined();
+
+          expect(insertManySpy).toHaveBeenCalledTimes(1);
+          expect(insertManySpy.mock.calls[0]?.[1]).toMatchObject({
+            session: rawSession,
+            ordered: false
+          });
+          expect(findOneAndUpdateSpy).toHaveBeenCalledTimes(1);
+          expect(findOneAndUpdateSpy.mock.calls[0]?.[2]).toMatchObject({
+            session: rawSession
+          });
+        } finally {
+          insertManySpy.mockRestore();
+          findOneAndUpdateSpy.mockRestore();
+          await rawSession.endSession();
+        }
+      });
+    });
+  }
+});
+
+describe('S3DownloadAliasRepository MongoDB indexes & query plans', () => {
+  it('preserves all 4 legacy indexes and uses IXSCAN without SORT across all production queries', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [s3DownloadAliasMongoCollection]
+    });
+
+    try {
+      const inspect = await inspectMongoIndexes({
+        client: harness.client,
+        collections: [s3DownloadAliasMongoCollection]
+      });
+      expect(inspect.missingIndexes).toEqual([]);
+      expect(inspect.optionMismatches).toEqual([]);
+      expect(inspect.extraManagedIndexes).toEqual([]);
+
+      const db = harness.client.connection.db;
+      expect(db).toBeDefined();
+      if (db === undefined) {
+        return;
+      }
+
+      const collection = db.collection(S3DownloadAliasCollectionName);
+      const liveIndexes = await collection.indexes();
+      const aliasIdIdx = liveIndexes.find((idx) => idx.name === 'aliasId_1');
+      const aliasKeyIdx = liveIndexes.find((idx) => idx.name === 'aliasKey_1');
+      const purgeAtIdx = liveIndexes.find((idx) => idx.name === 'purgeAt_1');
+      const objectIdx = liveIndexes.find((idx) => idx.name === 'bucketName_1_objectKey_1');
+
+      expect(aliasIdIdx?.key).toEqual({ aliasId: 1 });
+      expect(aliasIdIdx?.unique).toBe(true);
+      expect(aliasKeyIdx?.key).toEqual({ aliasKey: 1 });
+      expect(aliasKeyIdx?.unique).toBe(true);
+      expect(purgeAtIdx?.key).toEqual({ purgeAt: 1 });
+      expect(purgeAtIdx?.expireAfterSeconds).toBe(0);
+      expect(objectIdx?.key).toEqual({ bucketName: 1, objectKey: 1 });
+
+      const now = new Date();
+      const cutoff = new Date(now.getTime() + 30 * 60 * 1000);
+      const basePurgeMs = cutoff.getTime() - 20 * 60 * 1000;
+
+      await collection.insertMany([
+        ...Array.from({ length: 40 }, (_, index) => ({
+          _id: new Types.ObjectId(),
+          aliasId: `plan-alias-${index}`,
+          aliasKey: makeAliasKey(`plankey-${index}-`),
+          bucketName: 'fastgpt-private',
+          objectKey: `plan/obj-${index}`,
+          createTime: now,
+          updateTime: now,
+          lastIssuedAt: now,
+          purgeAt: new Date(basePurgeMs + index)
+        })),
+        ...Array.from({ length: 20 }, (_, index) => ({
+          _id: new Types.ObjectId(),
+          aliasId: `plan-alias-active-${index}`,
+          aliasKey: makeAliasKey(`plankey-active-${index}-`),
+          bucketName: 'fastgpt-private',
+          objectKey: `plan/obj-active-${index}`,
+          createTime: now,
+          updateTime: now,
+          lastIssuedAt: now,
+          purgeAt: new Date(cutoff.getTime() + (index + 1) * 60 * 1000)
+        })),
+        {
+          _id: new Types.ObjectId(),
+          aliasId: 'plan-alias-fresh',
+          aliasKey: makeAliasKey('plankey-fresh-'),
+          bucketName: 'fastgpt-private',
+          objectKey: 'plan/obj-fresh',
+          createTime: now,
+          updateTime: now,
+          lastIssuedAt: now,
+          purgeAt: new Date(cutoff.getTime() + 30 * 60 * 1000)
+        }
+      ]);
+
+      // 1. findByAliasId 真实查询形态（{ aliasId }）：命中 aliasId_1，无 SORT / COLLSCAN
+      const aliasIdExplain = MongoExplainStatsSchema.parse(
+        await collection
+          .find(
+            { aliasId: 'plan-alias-fresh' },
+            { projection: S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION }
+          )
+          .limit(1)
+          .explain('executionStats')
+      );
+      const aliasIdStages = collectMongoWinningPlanStages(aliasIdExplain);
+      expect(aliasIdStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(aliasIdStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(aliasIdStages.some((stage) => isMongoIndexScanStage(stage, 'aliasId_1'))).toBe(true);
+      expect(aliasIdExplain.executionStats.nReturned).toBe(1);
+
+      // 2. findByAliasKeysWithServerTime 实际 aggregate $facet 管道命中 aliasKey_1，无 SORT / COLLSCAN
+      const rawAggregateExplain = await collection
+        .aggregate(
+          [
+            {
+              $match: {
+                aliasKey: {
+                  $in: [makeAliasKey('plankey-fresh-'), makeAliasKey('plankey-0-')]
+                },
+                $expr: {
+                  $and: [{ $eq: [{ $type: '$purgeAt' }, 'date'] }, { $gt: ['$purgeAt', '$$NOW'] }]
+                }
+              }
+            },
+            {
+              $facet: {
+                docs: [{ $project: S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION }]
+              }
+            },
+            {
+              $project: {
+                docs: 1,
+                serverTime: '$$NOW'
+              }
+            }
+          ],
+          { explain: true }
+        )
+        .toArray();
+      const aggregateExplainRoot = isRecord(rawAggregateExplain[0])
+        ? rawAggregateExplain[0]
+        : rawAggregateExplain;
+      const cursorStage =
+        isRecord(aggregateExplainRoot) && Array.isArray(aggregateExplainRoot.stages)
+          ? aggregateExplainRoot.stages.find((stage) => isRecord(stage) && '$cursor' in stage)
+          : undefined;
+      const aggregateCursorExplain = MongoExplainStatsSchema.parse(
+        isRecord(cursorStage) && '$cursor' in cursorStage
+          ? cursorStage.$cursor
+          : aggregateExplainRoot
+      );
+      const aggregateStages = collectMongoWinningPlanStages(aggregateCursorExplain);
+      expect(aggregateStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(aggregateStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(aggregateStages.some((stage) => isMongoIndexScanStage(stage, 'aliasKey_1'))).toBe(
+        true
+      );
+
+      // 3. deleteByObjects 真实查询形态（bucketName + objectKey $in）命中 bucketName_1_objectKey_1，无 SORT / COLLSCAN
+      const objectDeleteExplain = MongoExplainStatsSchema.parse(
+        await collection
+          .find(
+            {
+              bucketName: 'fastgpt-private',
+              objectKey: { $in: ['plan/obj-fresh'] }
+            },
+            { projection: { _id: 1 } }
+          )
+          .explain('executionStats')
+      );
+      const objectDeleteStages = collectMongoWinningPlanStages(objectDeleteExplain);
+      expect(objectDeleteStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(objectDeleteStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(
+        objectDeleteStages.some((stage) => isMongoIndexScanStage(stage, 'bucketName_1_objectKey_1'))
+      ).toBe(true);
+      expect(objectDeleteExplain.executionStats.nReturned).toBe(1);
+
+      // 4. preemptExpiredRow 真实查询形态（aliasKey + $expr 服务端时钟 $$NOW）走索引，无 SORT / COLLSCAN
+      const preemptExplain = MongoExplainStatsSchema.parse(
+        await collection
+          .find(
+            {
+              aliasKey: makeAliasKey('plankey-fresh-'),
+              $expr: {
+                $and: [{ $eq: [{ $type: '$purgeAt' }, 'date'] }, { $lte: ['$purgeAt', '$$NOW'] }]
+              }
+            },
+            { projection: S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION }
+          )
+          .explain('executionStats')
+      );
+      const preemptStages = collectMongoWinningPlanStages(preemptExplain);
+      expect(preemptStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(preemptStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(
+        preemptStages.some(
+          (stage) =>
+            isMongoIndexScanStage(stage, 'aliasKey_1') || isMongoIndexScanStage(stage, 'purgeAt_1')
+        )
+      ).toBe(true);
+      expect(preemptExplain.executionStats.totalKeysExamined).toBeLessThanOrEqual(1);
+      expect(preemptExplain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
+      expect(preemptExplain.executionStats.nReturned).toBe(0);
+    } finally {
+      await harness.close();
+    }
+  });
+});

@@ -34,10 +34,21 @@ import type { RequireOnlyOne } from '@fastgpt/global/common/type/utils';
 import { pluginClient } from '../../../../../../../thirdProvider/fastgptPlugin';
 import { SystemToolRepo } from '../../../../../../app/tool/systemTool/systemTool.repo';
 import { computedSystemToolUsage } from '../../../../../../app/tool/runtime/utils';
-import { InvokeProcessor } from '../../../../../../../support/invoke/invoke';
+import {
+  InvokeProcessor,
+  resolveAuthorizedInvokeModelIds
+} from '../../../../../../../support/invoke/invoke';
 import { getLogger, LogCategories } from '../../../../../../../common/logger';
 import { isWorkflowResourceError, loadWorkflowAppResource } from '../../../../../resource/service';
-import { getWorkflowContext } from '../../../../context';
+import {
+  getWorkflowContext,
+  getWorkflowResourceContext,
+  isWorkflowStopping
+} from '../../../../context';
+import {
+  raceWithAbortSignal,
+  STOPPED_TOOL_RESPONSE_TEXT
+} from '../../../../../../../common/system/abort';
 import { getWorkflowAppId } from '../../../../utils/source';
 import {
   assertTeamPluginSourceAccess,
@@ -84,7 +95,9 @@ export const dispatchTool = async ({
   uid,
   runtimeNodesMap
 }: Props): Promise<DispatchSubAppResponse> => {
-  const { variableContext: variableState, workflowStreamResponse } = getWorkflowContext();
+  const workflowContext = getWorkflowContext();
+  const { variableContext: variableState, workflowStreamResponse, stopSignal } = workflowContext;
+  const isStopping = () => isWorkflowStopping(workflowContext);
   const resolveReference = (value: ReferenceValueType) =>
     getReferenceVariableValue({
       value,
@@ -202,19 +215,31 @@ export const dispatchTool = async ({
       const appId = getWorkflowAppId(runningAppInfo);
 
       // 系统工具的用户信息反向调用必须使用实际运行成员，不能使用应用 owner。
+      const resourceContext = getWorkflowResourceContext();
+      const teamId = String(runningUserInfo.teamId);
+      const authorizedModelIds = resolveAuthorizedInvokeModelIds({
+        permissions: tool.permissions,
+        resourceContext,
+        teamId,
+        inputSchema: toolDetail?.inputSchema,
+        toolInput: params
+      });
       const invokeToken = appId
         ? new InvokeProcessor({
             appId,
             chatId,
             uId: uid,
             permissions: tool.permissions ?? [],
-            teamId: String(runningUserInfo.teamId),
+            teamId,
             tmbId: String(runningUserInfo.tmbId),
-            usageId
+            usageId,
+            toolId: toolConfig.systemTool.toolId,
+            ...(resourceContext?.isRoot ? { isRoot: true } : {}),
+            ...(authorizedModelIds.length > 0 ? { authorizedModelIds } : {})
           }).generateToken()
         : undefined;
 
-      const res = await pluginClient.runToolStream({
+      const streamParams = {
         pluginId,
         ...(childId ? { childId } : {}),
         version: tool.version ?? version ?? '',
@@ -238,7 +263,8 @@ export const dispatchTool = async ({
           invokeToken: invokeToken || '',
           usageId
         },
-        onMessage: ({ type, content }) => {
+        onMessage: ({ type, content }: { type: string; content?: string }) => {
+          if (isStopping()) return;
           if (!workflowStreamResponse || !content || !isPluginAnswerType(type)) return;
 
           workflowStreamResponse(
@@ -247,7 +273,21 @@ export const dispatchTool = async ({
               : workflowSseEvent.answerDelta(content)
           );
         }
-      });
+      };
+      const streamRace = await raceWithAbortSignal(
+        stopSignal
+          ? pluginClient.runToolStream(streamParams, { signal: stopSignal })
+          : pluginClient.runToolStream(streamParams),
+        stopSignal
+      );
+
+      // Agent 内工具运行在禁流作用域，按同步工具处理：停止时立即抛弃未完成结果。
+      if (streamRace.aborted || isStopping()) {
+        return {
+          response: STOPPED_TOOL_RESPONSE_TEXT
+        };
+      }
+      const res = streamRace.value;
 
       const result: any = res.output || {};
 
@@ -329,10 +369,20 @@ export const dispatchTool = async ({
         })
       });
 
-      const result = await mcpClient.toolCall({
-        toolName,
-        params
-      });
+      const mcpRace = await raceWithAbortSignal(
+        mcpClient.toolCall({
+          toolName,
+          params,
+          signal: stopSignal
+        }),
+        stopSignal
+      );
+      if (mcpRace.aborted || isStopping()) {
+        return {
+          response: STOPPED_TOOL_RESPONSE_TEXT
+        };
+      }
+      const result = mcpRace.value;
       const errorMessage = getMCPToolErrorText(result);
       // MCP 图片块是 { type: 'image', data, mimeType }，需要先转成 data URI image_url。
       const content = convertMcpToolContentToToolContent(
@@ -377,23 +427,33 @@ export const dispatchTool = async ({
         return Promise.reject(`HTTP tool ${toolName} not found`);
       }
 
-      const { data, errorMsg } = await runHTTPTool({
-        apiSchemaStr: toolSetData?.apiSchemaStr,
-        baseUrl: baseUrl || '',
-        toolPath: httpTool.path,
-        method: httpTool.method,
-        params,
-        headerSecret: httpTool.headerSecret || headerSecret,
-        customHeaders: customHeaders
-          ? typeof customHeaders === 'string'
-            ? JSON.parse(customHeaders)
-            : customHeaders
-          : undefined,
-        staticParams: httpTool.staticParams,
-        staticHeaders: httpTool.staticHeaders,
-        staticBody: httpTool.staticBody,
-        resolveReference
-      });
+      const httpRace = await raceWithAbortSignal(
+        runHTTPTool({
+          apiSchemaStr: toolSetData?.apiSchemaStr,
+          baseUrl: baseUrl || '',
+          toolPath: httpTool.path,
+          method: httpTool.method,
+          params,
+          headerSecret: httpTool.headerSecret || headerSecret,
+          customHeaders: customHeaders
+            ? typeof customHeaders === 'string'
+              ? JSON.parse(customHeaders)
+              : customHeaders
+            : undefined,
+          staticParams: httpTool.staticParams,
+          staticHeaders: httpTool.staticHeaders,
+          staticBody: httpTool.staticBody,
+          resolveReference,
+          signal: stopSignal
+        }),
+        stopSignal
+      );
+      if (httpRace.aborted || isStopping()) {
+        return {
+          response: STOPPED_TOOL_RESPONSE_TEXT
+        };
+      }
+      const { data, errorMsg } = httpRace.value;
 
       if (errorMsg) {
         return {
@@ -435,6 +495,11 @@ export const dispatchTool = async ({
     }
   } catch (error) {
     if (isWorkflowResourceError(error)) throw error;
+    if (isStopping()) {
+      return {
+        response: STOPPED_TOOL_RESPONSE_TEXT
+      };
+    }
     if (toolConfig?.systemTool?.toolId) {
       pushTrack.runSystemTool({
         teamId: runningUserInfo.teamId,

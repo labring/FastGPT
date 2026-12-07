@@ -1,4 +1,4 @@
-import { delay } from '@fastgpt/global/common/system/utils';
+import { EventEmitter } from 'node:events';
 import { getLogger, LogCategories } from '../../common/logger';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
@@ -8,8 +8,9 @@ import {
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.STATUS);
 const stopSignalCache = new WorkflowStopSignalCache({ logger });
-
-export const StopStatus = 'STOPPING';
+// 同进程内先用事件同步唤醒活跃 controller，跨实例仍由 Redis 100ms 轮询兜底。
+const localStopEmitter = new EventEmitter();
+localStopEmitter.setMaxListeners(0);
 
 export type WorkflowStatusParams = {
   sourceType: ChatSourceTypeEnum;
@@ -25,6 +26,7 @@ export const getRuntimeStatusKey = (params: WorkflowStatusParams): string => {
 /** 写入跨实例共享的主动停止标记；写入失败上抛，客户端不能把断流当作停止成功。 */
 export const setAgentRuntimeStop = async (params: WorkflowStatusParams): Promise<void> => {
   await stopSignalCache.set(params);
+  localStopEmitter.emit(getRuntimeStatusKey(params));
 };
 
 /** 清理本轮停止标记；失败由 Cache 记录日志，不覆盖生成结果。 */
@@ -44,70 +46,75 @@ export const shouldWorkflowStop = (params: WorkflowStatusParams): Promise<boolea
  * 调用方须在整个初始化和执行流程的 finally 中 cleanup，停止标记只在结束时清理。
  */
 export const createChatStopController = async (params: WorkflowStatusParams) => {
-  let stopping = await shouldWorkflowStop(params);
+  const statusKey = getRuntimeStatusKey(params);
+  let emittedDuringInit = false;
+  const onInitStop = () => {
+    emittedDuringInit = true;
+  };
+  localStopEmitter.once(statusKey, onInitStop);
+
+  let stopping = false;
+  try {
+    stopping = (await shouldWorkflowStop(params)) || emittedDuringInit;
+  } finally {
+    localStopEmitter.off(statusKey, onInitStop);
+  }
+
   let checking = false;
   let disposed = false;
   let cleanupPromise: Promise<void> | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const abortController = new AbortController();
 
-  const timer = setInterval(async () => {
-    if (disposed || stopping || checking) return;
-    checking = true;
-    try {
-      if ((await shouldWorkflowStop(params)) && !disposed) {
-        stopping = true;
-        clearInterval(timer);
-      }
-    } finally {
-      checking = false;
+  const stopPolling = () => {
+    if (timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
     }
-  }, 100);
-  timer.unref?.();
-  if (stopping) clearInterval(timer);
+    localStopEmitter.off(statusKey, markStopping);
+  };
+
+  const markStopping = () => {
+    if (disposed || stopping) return;
+    stopping = true;
+    stopPolling();
+    if (!abortController.signal.aborted) {
+      abortController.abort();
+    }
+  };
+
+  if (stopping) {
+    abortController.abort();
+  } else {
+    timer = setInterval(async () => {
+      if (disposed || stopping || checking) return;
+      checking = true;
+      try {
+        if ((await shouldWorkflowStop(params)) && !disposed) {
+          markStopping();
+        }
+      } finally {
+        checking = false;
+      }
+    }, 100);
+    timer.unref?.();
+    localStopEmitter.once(statusKey, markStopping);
+  }
+
+  const dispose = () => {
+    disposed = true;
+    stopPolling();
+  };
 
   return {
     checkIsStopping: () => stopping,
+    stopSignal: abortController.signal,
+    /** 仅停止当前监听器，不清理 Redis 停止标记，供准备阶段向执行阶段交接停止意图。 */
+    dispose,
     cleanup: () => {
-      disposed = true;
-      clearInterval(timer);
+      dispose();
       cleanupPromise ??= delAgentRuntimeStopSign(params);
       return cleanupPromise;
     }
   };
-};
-
-/**
- * 等待工作流完成(记录被删除)
- * @param params 工作流参数
- * @param timeout 超时时间(毫秒),默认5秒
- * @param pollInterval 轮询间隔(毫秒),默认50毫秒
- * @returns true=正常完成, false=超时
- */
-export const waitForWorkflowComplete = async ({
-  sourceType,
-  sourceId,
-  chatId,
-  timeout = 5000,
-  pollInterval = 50
-}: {
-  sourceType: ChatSourceTypeEnum;
-  sourceId: string;
-  chatId: string;
-  timeout?: number;
-  pollInterval?: number;
-}) => {
-  const startTime = Date.now();
-
-  while (Date.now() - startTime < timeout) {
-    const sign = await shouldWorkflowStop({ sourceType, sourceId, chatId });
-
-    // 如果没有暂停中的标志，则认为已经完成任务了。
-    if (!sign) {
-      return;
-    }
-
-    // 等待下一次轮询
-    await delay(pollInterval);
-  }
-
-  return;
 };

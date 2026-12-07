@@ -6,11 +6,10 @@ const mocks = vi.hoisted(() => ({
   exit: vi.fn(() => {
     throw new Error('App exited before readiness');
   }),
-  watch: vi.fn(),
   configPolling: vi.fn(),
   workers: vi.fn(),
   cron: vi.fn(),
-  training: vi.fn(),
+  reconcileTraining: vi.fn().mockResolvedValue(undefined),
   tracks: vi.fn(),
   opsPerf: vi.fn(),
   loadModels: vi.fn(),
@@ -86,13 +85,14 @@ vi.mock('@fastgpt/service/common/s3', async () => {
     })
   };
 });
-vi.mock('@/service/common/system/sync', () => ({ startSystemSync: mocks.watch }));
 vi.mock('@/service/common/system/configPolling', () => ({
   startAppConfigPolling: mocks.configPolling
 }));
 vi.mock('@/service/common/bullmq', () => ({ initBullMQWorkers: mocks.workers }));
 vi.mock('@/service/common/system/cron', () => ({ startCron: mocks.cron }));
-vi.mock('@/service/core/dataset/training/utils', () => ({ startTrainingQueue: mocks.training }));
+vi.mock('@/service/core/dataset/training/documentReconcile', () => ({
+  reconcileDatasetTrainingDocuments: mocks.reconcileTraining
+}));
 vi.mock('@fastgpt/service/common/middle/tracks/processor', () => ({
   trackTimerProcess: mocks.tracks
 }));
@@ -108,6 +108,8 @@ vi.mock('@fastgpt/service/common/metrics', () => ({
 }));
 
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
+import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
@@ -155,6 +157,10 @@ describe('registerNodeInstrumentation', () => {
       {
         _id: '20261120_migrate_model_pricing',
         status: SystemMigrationStatusEnum.succeeded
+      },
+      {
+        _id: '20261110_migrate_sql_fulltext',
+        status: SystemMigrationStatusEnum.succeeded
       }
     ]);
     // 开发期已有部分实例域；统一配置迁移必须在业务启动前清理残留并补齐全部域。
@@ -192,10 +198,9 @@ describe('registerNodeInstrumentation', () => {
       expect(global.systemMigrationRunner!.hasBlockingMigrations).toBe(true);
       for (const consumer of [
         mocks.configPolling,
-        mocks.watch,
         mocks.workers,
         mocks.cron,
-        mocks.training,
+        mocks.reconcileTraining,
         mocks.tracks
       ])
         expect(consumer).toHaveBeenCalledTimes(1);
@@ -309,10 +314,9 @@ describe('registerNodeInstrumentation', () => {
         expect((await MongoAIModel.findById(modelId).lean())?.pricing).toEqual(pricing);
         for (const consumer of [
           mocks.configPolling,
-          mocks.watch,
           mocks.workers,
           mocks.cron,
-          mocks.training,
+          mocks.reconcileTraining,
           mocks.tracks
         ])
           expect(consumer).toHaveBeenCalledTimes(1);
@@ -420,6 +424,27 @@ describe('registerNodeInstrumentation', () => {
       });
     } finally {
       global.systemInstanceConfig = previousSnapshot;
+    }
+  });
+
+  it('fails fast during configure-db-runtime when DB_DIALECT=oceanbase has no companion MONGODB_URI', async () => {
+    vi.clearAllMocks();
+    vi.stubEnv('DB_DIALECT', 'oceanbase');
+    vi.stubEnv('OCEANBASE_DB_URI', 'mysql://root@127.0.0.1:2881/fastgpt');
+    vi.stubEnv('MONGODB_URI', '');
+
+    const connectMongoSpy = vi.spyOn(mongoInit, 'connectMongo');
+    await closeDbRuntime();
+    try {
+      await expect(registerNodeInstrumentation()).rejects.toThrow('App exited before readiness');
+      expect(mocks.exit).toHaveBeenCalledTimes(1);
+      expect(mocks.exit).toHaveBeenCalledWith(1);
+      expect(connectMongoSpy).not.toHaveBeenCalled();
+      expect(mocks.getInitConfig).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
     }
   });
 });

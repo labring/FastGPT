@@ -5,6 +5,7 @@
  */
 import z from 'zod';
 import { defineTool } from './type';
+import { throwIfSandboxToolAborted } from './utils';
 
 const SandboxWriteFileToolSchema = z.object({
   path: z.string(),
@@ -14,7 +15,8 @@ const SandboxWriteFileToolSchema = z.object({
 export const sandboxWriteFileTool = defineTool({
   zodSchema: SandboxWriteFileToolSchema,
   requiresWritableDisk: true,
-  execute: async ({ sandboxInstance, params }) => {
+  execute: async ({ sandboxInstance, params, signal }) => {
+    throwIfSandboxToolAborted(signal);
     const providerPath = sandboxInstance.resolveRuntimePath(params.path, {
       allowAbsolutePath: true
     });

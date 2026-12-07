@@ -182,7 +182,7 @@ describe('POST /core/dataset/collection/export audit scope', () => {
 
     expect(mocks.replaceS3KeysToPreviewUrls).toHaveBeenCalledWith(
       [`=cmd ![Figure [1]](${key}) <img src="${key}" alt="pic" />`, `Answer with "quote"`],
-      expect.any(Date),
+      { ttlMs: expect.any(Number) },
       expect.objectContaining({ filter: expect.any(Function) })
     );
     expect(writes[1]).toBe(

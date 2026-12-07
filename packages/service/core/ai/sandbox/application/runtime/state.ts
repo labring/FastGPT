@@ -54,23 +54,38 @@ export type SandboxRuntimeStateContext = {
 type SandboxScopeCache = {
   states: Partial<Record<SandboxRuntimeStateScope, SandboxRuntimeStateContext>>;
   createdDirs: Set<SandboxRuntimeStateScope>;
+  /** 同容器写 `state.json` 遇可恢复异常时的待落盘快照；下次同容器读取前自动补写，容器重建（`id` 变化）后自动失效。 */
+  pendingWrites: Partial<Record<SandboxRuntimeStateScope, SandboxRuntimeState>>;
+  /** 当前准备作用域内本物理容器已尝试过的非可恢复入口命令，避免后续写盘或步骤重试时重放。 */
+  attemptedEntrypoints: Set<string>;
 };
 
+type SandboxContainerKey = string | OpenSandboxClient;
+
 type RuntimeStateScope = {
-  cacheBySandbox: Map<OpenSandboxClient, SandboxScopeCache>;
+  cacheByContainer: Map<SandboxContainerKey, SandboxScopeCache>;
   lease?: RedisLeaseContext;
 };
 
 const runtimeStateScopeStorage = new AsyncLocalStorage<RuntimeStateScope>();
 
+const getSandboxContainerKey = (sandbox: OpenSandboxClient): SandboxContainerKey =>
+  sandbox.id || sandbox;
+
 const getSandboxScopeCache = (
   scope: RuntimeStateScope,
   sandbox: OpenSandboxClient
 ): SandboxScopeCache => {
-  let cache = scope.cacheBySandbox.get(sandbox);
+  const key = getSandboxContainerKey(sandbox);
+  let cache = scope.cacheByContainer.get(key);
   if (!cache) {
-    cache = { states: {}, createdDirs: new Set() };
-    scope.cacheBySandbox.set(sandbox, cache);
+    cache = {
+      states: {},
+      createdDirs: new Set(),
+      pendingWrites: {},
+      attemptedEntrypoints: new Set()
+    };
+    scope.cacheByContainer.set(key, cache);
   }
   return cache;
 };
@@ -97,7 +112,7 @@ export const runWithSandboxRuntimeStateScope = <T>(
   }
   return runtimeStateScopeStorage.run(
     {
-      cacheBySandbox: new Map(),
+      cacheByContainer: new Map(),
       lease: options?.lease
     },
     fn
@@ -162,7 +177,22 @@ export const readSandboxRuntimeState = async ({
   scope?: SandboxRuntimeStateScope;
 }): Promise<SandboxRuntimeStateContext> => {
   const scope = runtimeStateScopeStorage.getStore();
-  const cached = scope?.cacheBySandbox.get(sandbox)?.states[stateScope];
+  const cache = scope?.cacheByContainer.get(getSandboxContainerKey(sandbox));
+  const pending = cache?.pendingWrites[stateScope];
+  if (pending) {
+    // 同容器上次写 state.json 遭遇可恢复异常：优先补写落盘再返回，避免已成功步骤重跑。
+    const flushed = await writeSandboxRuntimeState({
+      sandbox,
+      context: { state: pending },
+      scope: stateScope
+    });
+    if (flushed) {
+      return cloneStateContext(cache.states[stateScope] ?? { state: pending });
+    }
+    delete cache.pendingWrites[stateScope];
+    return { state: structuredClone(pending) };
+  }
+  const cached = cache?.states[stateScope];
   if (cached) {
     return cloneStateContext(cached);
   }
@@ -220,6 +250,7 @@ export const writeSandboxRuntimeState = async ({
     }
 
     if (cache) {
+      delete cache.pendingWrites[stateScope];
       cache.states[stateScope] = { state: structuredClone(stateSnapshot) };
     }
     return true;
@@ -227,6 +258,11 @@ export const writeSandboxRuntimeState = async ({
     cache?.createdDirs.delete(stateScope);
     if (cache) {
       delete cache.states[stateScope];
+      if (isRecoverableSandboxError(error)) {
+        cache.pendingWrites[stateScope] = stateSnapshot;
+      } else {
+        delete cache.pendingWrites[stateScope];
+      }
     }
     if (isRedisLeaseError(error) || isRecoverableSandboxError(error)) {
       throw error;
@@ -238,6 +274,20 @@ export const writeSandboxRuntimeState = async ({
 
 export const getRuntimeStateValue = (state: SandboxRuntimeState, key: string): RuntimeStateValue =>
   state.values?.[key] ?? '';
+
+/** 检查指定入口命令在当前准备作用域内是否已在同一物理容器上尝试过。 */
+export const isRuntimeEntrypointAttempted = (sandbox: OpenSandboxClient, key: string): boolean =>
+  runtimeStateScopeStorage
+    .getStore()
+    ?.cacheByContainer.get(getSandboxContainerKey(sandbox))
+    ?.attemptedEntrypoints.has(key) ?? false;
+
+/** 标记指定入口命令已在当前物理容器完成一次非可恢复尝试，防止同容器重试重放。 */
+export const markRuntimeEntrypointAttempted = (sandbox: OpenSandboxClient, key: string): void => {
+  const scope = runtimeStateScopeStorage.getStore();
+  if (!scope) return;
+  getSandboxScopeCache(scope, sandbox).attemptedEntrypoints.add(key);
+};
 
 /** 更新 hash 或去重后的版本列表；空字符串或空列表删除对应键，不保留空 values 容器。 */
 export const setRuntimeStateValue = ({

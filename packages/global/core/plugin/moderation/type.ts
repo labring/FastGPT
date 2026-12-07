@@ -232,6 +232,8 @@ export type CheckContentByPolicyParams = {
   partial?: boolean;
   /** 业务上下文（用于持久化审计与追踪） */
   context?: ModerationRuntimeContext;
+  /** 用户主动停止信号；触发后立即中断审核请求并丢弃在审内容 */
+  signal?: AbortSignal;
 };
 
 /** 运行时审查判定结果 */
@@ -240,6 +242,8 @@ export type CheckContentByPolicyResult = {
   action: `${ModerationActionEnum}` | ModerationActionEnum;
   /** 是否放行 */
   isPass: boolean;
+  /** 是否因用户主动停止而被立即中止（丢弃在审内容，不视为合规违规） */
+  aborted?: boolean;
   /** 送审文本内容 */
   text: string;
   /** 原始裁决结果 */

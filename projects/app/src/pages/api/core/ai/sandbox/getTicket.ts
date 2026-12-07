@@ -95,7 +95,7 @@ async function handler(
 
   return SandboxGetTicketResponseSchema.parse({
     wsUrl: wsUrl.toString(),
-    maxFileBytes: getAgentSandboxDiskBytes(),
+    maxFileBytes: getAgentSandboxDiskBytes(resolvedSourceType),
     workspaceRoot,
     sessionWorkDirectory
   });

@@ -2,16 +2,16 @@
 
 状态：当前实现
 
-最后核对：2026-11-27
+最后核对：2026-11-30
 
 > 本文档定义 AI Agent / WorkflowBuilder / Skill 编辑所使用的持久化 **Agent Sandbox** 完整架构、不变量、状态机与安全/运维契约；工作流「代码运行」节点使用的无状态 Code Sandbox（`projects/code-sandbox`）不在本文档范围内。
-> 集成测试环境与 6 个测试套件说明见 [Agent Sandbox 集成测试](./integration-testing.md)。
+> 集成测试环境与 6 个测试套件说明见 [Agent Sandbox 集成测试](./integration-testing.md)；Kubernetes 动态 PVC 在线扩容详见 [Agent Sandbox Kubernetes 动态 PVC 扩容设计方案](./k8s-dynamic-pvc-resize.md)。
 
 ---
 
 ## 1. 整体架构与技术定调
 
-Agent Sandbox 统一基于 **OpenSandbox（`@alibaba-group/opensandbox@^1.2.1`）+ 原生持久卷（`volume-manager`）+ S3 `.tar.zst` 流式归档** 运行，`provider` 固定为 `'opensandbox'`，不存在多 Provider 运行时分发或独立 `sandbox-adapter` 包；Sandbox 不负责 Agent 模型循环、Workflow 调度或 Skill 版本创建，只向调用方提供准备就绪的 `SandboxClient` 与工作区运行时。
+Agent Sandbox 统一基于 **OpenSandbox（`@alibaba-group/opensandbox@^1.3.0`）+ 原生持久卷（`volume-manager`）+ S3 `.tar.zst` 流式归档** 运行，`provider` 固定为 `'opensandbox'`，不存在多 Provider 运行时分发或独立 `sandbox-adapter` 包；Sandbox 不负责 Agent 模型循环、Workflow 调度或 Skill 版本创建，只向调用方提供准备就绪的 `SandboxClient` 与工作区运行时。
 
 ### 1.1 为何采用原生 PVC + `.tar.zst` 流式归档
 
@@ -27,13 +27,13 @@ flowchart LR
   Proxy -->|"verifyTicket（x-proxy-token + upstream_headers）& keepalive"| App
   App <-->|"实例状态 / Checkpoint / Archive 指针（v3）"| Mongo[("MongoDB")]
   App <-->|"30s 自动续租可重入 Sandbox Lease / Preview Session / 孤儿卷标记"| Redis[("Redis")]
-  App -->|"ensure / remove / list（按完整 claimName 对账）"| VM["volume-manager（K8s PVC / Docker 卷）"]
-  VM -->|"K8s RWO PVC（UID precondition）"| K8s["Kubernetes API"]
+  App -->|"ensure / inspect / resize / remove / list（按完整 claimName 对账）"| VM["volume-manager（K8s PVC / Docker 卷）"]
+  VM -->|"K8s RWO PVC（UID precondition / resourceVersion CAS）"| K8s["Kubernetes API"]
   VM -->|"Docker 原生 local 命名卷"| Docker["Docker Daemon"]
   App <-->|"IDE Agent HTTP :1319 流式 .tar.zst（/archive/pack & /archive/extract）"| S3[("S3PrivateBucket")]
-  App -->|"OpenSandbox 1.2.1（Server Proxy / Direct）"| OS["OpenSandbox Server 1.2.1"]
+  App -->|"OpenSandbox 1.3.0（Server Proxy / Direct + patchMetadata）"| OS["OpenSandbox Server 1.3.0"]
   Proxy -->|"Server Proxy / Direct + parsed upstream_headers"| OS
-  OS --> Container["沙盒容器（execd + fastgpt-ide-agent :1318/:1319, HOME=/home/sandbox）"]
+  OS --> Container["沙盒容器（execd --init + fastgpt-ide-agent :1318/:1319, HOME=/home/sandbox）"]
 ```
 
 ### 1.3 模块分层与依赖约束
@@ -65,8 +65,8 @@ infrastructure（instance repository / opensandbox SDK & runtimeProfile / volume
 | 配置组 | 字段与默认值 | 职责说明 |
 | --- | --- | --- |
 | 开关与代理 | `enabled`、`proxy: { wsUrl, previewUrl, secret }` | 全局启停；WS / 预览网关地址与 HS256 代理共享密钥（≥ 32 字节） |
-| `common` | `cpuCount=1`、`memoryMiB=2048`、`storageSizeGi=1`、`suspendMinutes=60`、`archiveInactiveDays=7`、`maxEditDebug=100`、`maxPerTeam=null`、`npmRegistry`、`pypiIndexUrl`、`aptMirror`、`httpProxy`、`httpsProxy`、`noProxy` | 计算与存储配额、无操作暂停阈值、冷归档阈值、全局/单团队并发配额、包管理器默认镜像源、K8s 容器出网代理 |
-| `opensandbox` | `baseUrl`、`apiKey`、`runtime='docker'\|'kubernetes'`、`cpuOvercommitFactor=1`、`memoryOvercommitFactor=1`、`image`、`useServerProxy=true`、`enableUpstreamProxy=false`、`volumeManagerUrl`、`volumeManagerToken`、`volumeNamePrefix='fastgpt-session'` | 控制面地址与凭据、底层运行时、K8s 超售系数、默认容器镜像（需含完整 tag）、Server Proxy 端点转发开关、Docker 上游代理开关、`volume-manager` 地址/Token 与 PVC 前缀 |
+| `common` | `cpuCount=1`、`memoryMiB=2048`、`storageSizeGi=1`、`devStorageSizeGi=1`、`suspendMinutes=60`、`archiveInactiveDays=7`、`maxEditDebug=100`、`maxPerTeam=null`、`npmRegistry`、`pypiIndexUrl`、`aptMirror`、`httpProxy`、`httpsProxy`、`noProxy` | 计算与分来源整数 GiB 存储配额（应用对话 / 开发调试）、无操作暂停阈值、冷归档阈值、全局/单团队并发配额、包管理器默认镜像源、K8s 容器出网代理 |
+| `opensandbox` | `baseUrl`、`apiKey`、`runtime='docker'\|'kubernetes'`、`cpuOvercommitFactor=1`、`memoryOvercommitFactor=1`、`enableDynamicPvcResize=false`、`image`、`useServerProxy=true`、`enableUpstreamProxy=false`、`volumeManagerUrl`、`volumeManagerToken`、`volumeNamePrefix='fastgpt-session'` | 控制面地址与凭据、底层运行时、K8s 超售系数、K8s 动态 PVC 在线扩容开关、默认容器镜像（需含完整 tag）、Server Proxy 端点转发开关、Docker 上游代理开关、`volume-manager` 地址/Token 与 PVC 前缀 |
 
 资源限制与超售规则：
 
@@ -131,7 +131,7 @@ sessionWorkDirectory = /home/sandbox/workspace/sessions/<segment>
 
 模型位于 [`infrastructure/instance/schema.ts`](../../../../../packages/service/core/ai/sandbox/infrastructure/instance/schema.ts)，唯一业务/物理约束通过 `defineIndex` 声明。4.18.0 运行态唯一读写 `agent_sandbox_instances_v3`；4.18.0 升级前遗留集合 `agent_sandbox_instances_v2` 全程保持**只读**，仅作为运行期未迁移门禁、孤儿对账保护以及第 7/8 步升级与清理任务的只读数据源（不在迁移任务中删除旧表及记录）：
 
-- **核心字段**：`provider: 'opensandbox'`、`instanceId?`（OpenSandbox 容器/Pod ID，支持跳过列表扫描直连）、`sandboxId`、`sourceType`、`sourceId`、`userId`、`teamId?`、`status`、`lastActiveAt`、`createdAt`、`limit?: { cpuCount?, memoryMiB? }`、`image?: SandboxImageConfig`、`versionId?`、`storage?: { volumes?, mountPath?, archive? }`、`operation?: { id, type, phase, previousStatus?, startedAt, heartbeatAt, failedAt?, retryAfter?, error? }`。
+- **核心字段**：`provider: 'opensandbox'`、`instanceId?`（OpenSandbox 容器/Pod ID，支持跳过列表扫描直连）、`sandboxId`、`sourceType`、`sourceId`、`userId`、`teamId?`、`status`、`lastActiveAt`、`createdAt`、`limit?: { cpuCount?, memoryMiB? }`、`image?: string`（完整容器镜像字符串；读侧兼容 4.18.0 早期 `{ repository, tag }` 对象）、`versionId?`、`storage?: { volumes?, mountPath?, archive? }`、`operation?: { id, type, phase, previousStatus?, startedAt, heartbeatAt, failedAt?, retryAfter?, error? }`。
 - **状态机与稳态物理不变量**：`SandboxInstanceZodSchema.superRefine` 与 `SandboxInstanceSchema.pre('validate')` 强制校验 `status <-> operation.type` 绑定关系，稳态下的物理资源收敛由生命周期状态机（`application/lifecycle/*`、`archive.ts`、`resource.ts`）保证：
 
 | 稳态 | `operation` | `instanceId`（远端容器） | `storage.volumes`（PVC/卷） | `storage.archive`（S3 `.tar.zst`） | 计入 Quota |
@@ -194,16 +194,21 @@ sessionWorkDirectory = /home/sandbox/workspace/sessions/<segment>
    - 废除旧版“换镜像先归档 S3 再删 PVC 重建”的高开销流程与 Skill Edit 升级弹窗；
    - 当 `resource.image !== targetImage` 且存在 `claimName` 时，在 `Sandbox Lease` 内：`stopped` 直接使用新镜像 + 同 `claimName` PVC 拉起启动；`running` 先销毁旧容器（等待 `UnExist`）**保留原 PVC**，再原地以新镜像重挂同卷启动并刷新 `image`、`instanceId`（容器层 `state.json` 清空从而自动触发 `apt` 与 `entrypoint` 校准），`1~2s` 静默完成。
 
-### 5.5 超时窗口、心跳、`operationId` 围栏与 OpenSandbox 1.2.1 客户端协议
+### 5.5 超时窗口、心跳、`operationId` 围栏与 OpenSandbox 1.3.0 客户端协议
 
 - **HTTP 与流超时（[`constants.ts`](../../../../../packages/service/core/ai/sandbox/constants.ts)）**：常规 OpenSandbox 控制面请求 **`30s`**；`Sandbox.create` 单独使用 **`210s`**（覆盖 Docker 默认 `180s` 镜像拉取/创建及 K8s 默认 `60s` Pod 就绪等待，`readyTimeoutSeconds = 120`）并全程透传 `lease.signal`；`/archive/pack` 与 `/archive/extract` HTTP 流超时 **`600s`**；健康检查 **`10s`**。
 - **心跳与接管计算**：长耗时操作每 **`15s`** 刷新 Mongo `operation.heartbeatAt`。本进程捕获的确定性业务/数据面失败（含 K8s Pod 就绪超时、`/archive/extract` 失败）直接写 `retryAfter = now`（0ms 立即接管回滚）；若发生进程崩溃或控制面未收到明确终态的传输未决异常：非创建阶段及创建后阶段等待 **`60s`**，仍可能存在在途 `POST /sandboxes` 请求的阶段（`provisioning:claimed`、`restoring:volumeAssigned`、冷启动 `archiving:claimed`）等待 **`240s`**（`210s + 30s` 余量）后安全接管。
 - **`metadata.operationId` 围栏**：新建容器统一在 metadata 写入 `operation.id`；`ensureRunning`、崩溃恢复与孤儿容器 GC 据此识别迟到或过期代次容器并主动销毁（等轮询至 `UnExist (404)`）。
-- **OpenSandbox 1.2.1 客户端最佳实践（[`opensandbox.ts`](../../../../../packages/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox.ts)）**：
+- **OpenSandbox 1.3.0 客户端最佳实践（[`opensandbox.ts`](../../../../../packages/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox.ts)）**：
   - 共享 `ConnectionConfig.withTransportIfMissing()` 全局 `undici` Keep-Alive 连接池（按 `baseUrl|apiKey|useServerProxy` 维度复用，消除每请求建池泄漏与慢握手）；
+  - 状态机收敛为 6 态（`UnExist | Running | Starting | Stopped | Deleting | Error`）：1.3.0 `Terminated`（含 K8s `Completed`/`SANDBOX_EXPIRED` 与 Docker 0 退出）映射为 `Stopped` 以便 `resolveToRunning` 自愈重建；`waitUntilState` 在等待 `UnExist` 期间容忍 `Error`/`Stopped` 中间态；`isSandboxContainerNotFoundApiError` 基于 SDK 1.3.0 已解析的 `error.code` 使用明确白名单（`SANDBOX_NOT_FOUND` 等）排除 1.3.0 路由 404（`GENERAL::UNKNOWN_ERROR`）；
+  - `patchMetadata` 封装 1.3.0 `PATCH /sandboxes/{id}/metadata`，配合服务端 `[kubernetes] metadata_sync_pods = true` 与 `pvcResize` 在途去重支撑动态 PVC 在线扩容的秒级 Pod label nudge；
   - `writeFiles` 按无冲突路径分波次有界并发上传；
-  - `execute` 消费 SSE 并在收到 `execution_complete` / `error` 时立即 `abort` 底层流消除尾延迟，配合 `BoundedOutputBuffer` 防 OOM；`create` 固定传 `timeoutSeconds: null`（无服务端自动到期杀停）；
-  - `stop()` 调用 `kill` 删除远端容器但保留 FastGPT PVC/Mongo/S3；`close()` 仅释放本地 HTTP 传输不改远端生命周期；有 client 走 `Sandbox.kill()`、无 client 后台清理走 `SandboxManager.killSandbox()`，两条路均幂等确认 `404`/`UnExist`。
+  - `execute` 消费 SSE 并在收到 `execution_complete` / `error` 时立即 `abort` 底层流消除尾延迟，复用 SDK 1.3.0 `inferExecutionExitCode` 并将 `CommandTimeout` 与进程启动失败明细透传到 `stderr`（避免 `shell.tool.ts` 静默隐藏），配合 `BoundedOutputBuffer` 防 OOM；`create` 固定传 `timeoutSeconds: null`（无服务端自动到期杀停）；
+  - `execute` 超时语义：`timeout` 仅指命令执行时长（由 execd 原生执行），前置可用性/磁盘探针/自愈各自受固定时限约束、不占用命令预算。因 SDK 1.3.0 `sseFetch` 固定 `timeoutSeconds: 0`，`execute` 用单一可重置看门狗按阶段兜底：首包前固定 5s（已驱逐 Pod IP 会卡 127s TCP SYN），同时后台保留 10s 监听以便迟到 `init` 补发 `interrupt`；首包后切换为 `timeout + 1s` 截止，到期补发 `interrupt` 并保留已收输出返回 `CommandTimeout`。已收到首包的命令失败以 `CommandExecutionError.started` 标记，被所有可恢复判定排除、绝不重放；
+  - **原语级重放安全与连接自愈解耦（`errors.ts` / `opensandbox.ts` / `client.ts` / `prepare.ts` / `state.ts` / `entrypoint.ts`）**：`errors.ts` 将 SDK 1.3.0 `createTimedFetch` / `createRedirectSafeFetch` 超时与 5s 首包超时归入 `isTransientSandboxConnectError`，并与确认容器不可用（`isConfirmedSandboxUnavailableError`：404 / `SandboxStateError`）严格分离，同时提供共享脱敏日志构造器 `toSafeSandboxErrorLog`。两个非幂等原语自带重放保护：`OpenSandboxClient.execute` 默认 `idempotent: false`（仅 `find`/`grep`/Skill 扫描传 `idempotent: true`），首包前遇确认容器失效抛可重放错误，首包前遇未决瞬时超时/断连、任意无终态 EOF（含 0 事件空流）或首包后断流统一抛 `SandboxOutcomeUnknownError`（`reason` 剥离命令/脚本原文，`client.exec` 与 `entrypoint` 日志均复用 `code`/`stage`/`reason` 脱敏字段）；`OpenSandboxClient.replaceContent` 仅首批未提交且确认容器失效时允许重放，首批未决瞬时异常或后续批次（`committedBatches > 0`）任意可恢复异常（含 404）保留已生效与未知明细（`partialResults`）并抛 `SandboxOutcomeUnknownError`。`SandboxClient.retryOnRecoverableError` 采用单一两轮循环：遇 `SandboxOutcomeUnknownError` 首次且根因可恢复时尽力 `recover()` 修复漂移/驱逐 Pod 但绝不重放（次轮结果未知同样透传不丢语义），`exec`/`sandbox_edit_file`/`extractZip`/`entrypoint` 与 `pro` 调用方自动受保护。`prepareSandbox` 按步骤执行并在同容器自愈（实例 `id` 未变）时仅重试当前失败步骤，绝不重放前置步骤（如 `runSandboxEntrypoint`），同时 `state.ts` 按物理容器身份缓存写 `state.json` 遇可恢复异常后的待落盘快照与本容器已尝试过的非可恢复入口命令，在同容器重试时仅补写状态且绝不重放已成功或结果未知的 App/Skill entrypoint；仅在容器实际重建（实例 `id` 变化）时从 step 0 完整初始化新容器。`ideAgent.ts` 对不接受 `AbortSignal` 的 SDK `getEndpoint`/`readFiles` 做信号竞态，使 3s 探针与用户停止按时生效；
+  - `stop()` 调用 `kill` 删除远端容器但保留 FastGPT PVC/Mongo/S3；`close()` 仅释放本地 HTTP 传输不改远端生命周期；有 client 走 `Sandbox.kill()`、无 client 后台清理走 `SandboxManager.killSandbox()`，两条路均幂等确认 `404`/`UnExist`；
+  - 适配 1.3.0 默认 `execd_run_as_init = true`（PID 1 `execd --init` 托管 `entrypoint.sh` → `fastgpt-ide-agent`）：`fastgpt-ide-agent` 启动先 `TcpListener::bind` `1318`/`1319` 再写 `.fastgpt-ide-agent-password` 消除冷启动竞态，`ideAgent.ts` 使用 `redirect: 'manual'` 显式拦截 3xx 防止泄露鉴权头。
 
 ---
 
@@ -211,7 +216,7 @@ sessionWorkDirectory = /home/sandbox/workspace/sessions/<segment>
 
 ### 6.1 安全与隔离边界总览
 
-1. **非 root 容器镜像（含 `root` 目标）与卷权限**：[`projects/agent-sandbox/Dockerfile`](../../../../../projects/agent-sandbox/Dockerfile) 默认 `nonroot` 目标以 `sandbox`（`uid=10001`）运行；同时提供 `root` 目标（将 `/etc/passwd` 中 `root` 家目录改写为 `/home/sandbox` 并创建 `/root -> /home/sandbox` 软链，用于需要写入 `/etc/apt` 配置 `aptMirror` 等场景）。Kubernetes Pod 与 PVC 绑定 `fsGroup: 10001` 与 `fsGroupChangePolicy: "OnRootMismatch"` 确保挂卷可写且大目录不反复 `chown`。Docker 模式下 `opensandbox-server` 读写挂载 `/var/run/docker.sock`，`volume-manager` 仅只读挂载（`:ro`）。
+1. **非 root 容器镜像（含 `root` 目标）与卷权限**：[`projects/agent-sandbox/Dockerfile`](../../../../../projects/agent-sandbox/Dockerfile) 默认 `nonroot` 目标以 `sandbox`（`uid=10001`）运行；同时提供 `root` 目标（将 `/etc/passwd` 中 `root` 家目录改写为 `/home/sandbox` 并创建 `/root -> /home/sandbox` 软链，用于需要写入 `/etc/apt` 配置 `aptMirror` 等场景）。Kubernetes Pod 与 PVC 绑定 `fsGroup: 10001` 与 `fsGroupChangePolicy: "OnRootMismatch"` 确保挂卷可写且大目录不反复 `chown`。Docker 模式下 `opensandbox-server` 与 `volume-manager` 均挂载 `/var/run/docker.sock`（Unix socket 忽略 `:ro` 标记，`volume-manager` 需调用 Docker Volume 创建/删除 API）。
 2. **网络出站策略**：
    - Docker 运行时网络策略与代理聚合在 [`network.ts`](../../../../../packages/service/core/ai/sandbox/infrastructure/opensandbox/network.ts)：固定注入完整 `OPEN_SANDBOX_PROTECTED_NETWORK_DENY_RULES`（`defaultAction: 'allow'`），封堵 `localhost`、`127.0.0.0/8`、`::1/128`、RFC1918 私网、CGNAT `100.64.0.0/10`、链路本地及云元数据段 `169.254.0.0/16`、IPv6 环回/私网/组播（`224.0.0.0/4`、`fc00::/7`、`fe80::/10`）、`*.local` 以及 Docker/OrbStack 宿主机别名，调用方仅允许追加 `deny` 规则且禁止绕过或改成 `allow`；Docker 出网代理通过 OpenSandbox 服务端 `config.toml` 的 `[egress.upstream_proxy]` 实现，并在管理端开启 `opensandbox.enableUpstreamProxy` 时下发 `credentialProxy: { enabled: true }`（开启透明 MITM 时 TCP 80/443 会经 `nat OUTPUT` 转发至上游代理，因此企业上游代理自身也必须配置禁止回访私网与云元数据 CIDR 的 ACL）。两端切换需在维护窗口内按序操作以避免 OpenSandbox 返回 HTTP 400：启用时先确保 OpenSandbox 支持 `dns+nft` 并在 FastGPT 开启 `enableUpstreamProxy`，再配置 `[egress.upstream_proxy]` 并重启 OpenSandbox；停用或回滚旧版 FastGPT 前，必须先从 `config.toml` 移除 `[egress.upstream_proxy]` 并重启 OpenSandbox，再关闭 FastGPT 开关。
    - Kubernetes 运行时不启用 OpenSandbox Egress Sidecar（不传 `networkPolicy` 与 `credentialProxy`），仅在配置了 `common.httpProxy` / `common.httpsProxy` 时注入容器出网代理环境变量（自动合并去重 `localhost,127.0.0.1,::1`），由部署侧 `CiliumNetworkPolicy` / `NetworkPolicy` 统一拦截集群内网/节点/元数据 CIDR 并按 `IP:Port` 放行 CoreDNS、代理与公网出口（同时由企业上游代理侧拦截目标为私网及云元数据 CIDR 的请求）。
@@ -235,6 +240,7 @@ sessionWorkDirectory = /home/sandbox/workspace/sessions/<segment>
 | `POST /archive/pack` | JSON `{ targetDir?, excludePatterns?, skipSymlinks? }`（`targetDir` 相对 `$HOME`；`skipSymlinks` 默认 `false`） | `200` `.tar.zst` 流；`204` 目录不存在或排除后全空；`400` 参数非法；首个条目前失败返回 `500`；流式中途失败立即截断 chunked body，防止上传残包 |
 | `POST /archive/extract` | 请求头 `x-fastgpt-archive-target-dir-b64`（可选，相对 `$HOME`），请求体 `.tar.zst` 流 | `204` 解包成功（同时触发 `invalidate_disk_usage_cache()`）；`400` 参数非法；`500` 解包错误文本 |
 | `GET /disk-usage[?refresh=1]` | 可选查询参数 `refresh=1\|true`（绕过缓存与防抖强制重扫） | `200` JSON `{ usedBytes, limitBytes }`（按 `$HOME` `lstat` + Unix `blocks * 512` 计量并对硬链去重）；`500` 扫盘错误 |
+| `GET /filesystem-usage` | 无参数 | `200` JSON `{ totalBytes, availableBytes, usedBytes }`（O(1) 无缓存 `statvfs`，供 K8s 动态 PVC 扩容与后台实测使用）；`500` 查询错误 |
 
 **全场景链路矩阵**：
 
@@ -265,7 +271,7 @@ sessionWorkDirectory = /home/sandbox/workspace/sessions/<segment>
 Agent Sandbox 对 Kubernetes 与 Docker 两种运行时按“PVC 硬限制 vs Docker 卷软限制 + 双端统一写满映射”分工，**不新增配置项、不在主站维护二级磁盘缓存**；其中 Docker 软限制区分两层边界：① **用量统计（`disk.rs`）**仅扫描 `/home/sandbox`（`$HOME`）挂载卷，不统计容器临时层（如 `/tmp`）；② **进程级单文件上限（`RLIMIT_FSIZE`）**作用于子 shell 与 PTY 进程本身，对该进程写入任意路径（包括 `/tmp`）均生效：
 
 - **双运行时开关边界（[`runtimeProfile.ts`](../../../../../packages/service/core/ai/sandbox/infrastructure/opensandbox/runtimeProfile.ts)）**：
-  - **Kubernetes**：`/home/sandbox` 上限由原生 RWO PVC（`storageSizeGi`）在存储层硬执行，写满原生返回 `ENOSPC`；`buildBaseSandboxRuntimeEnv` **不注入** `FASTGPT_DISK_SOFT_LIMIT_BYTES`，`quota.ts` 零扫描、零 RPC、零 `RLIMIT_FSIZE` 副作用直接放行。
+  - **Kubernetes**：`/home/sandbox` 上限由原生 RWO PVC（`storageSizeGi` / `devStorageSizeGi`）在存储层硬执行，写满原生返回 `ENOSPC`；`buildBaseSandboxRuntimeEnv` **不注入** `FASTGPT_DISK_SOFT_LIMIT_BYTES`。未开启动态 PVC 扩容时 `quota.ts` 零扫描、零 RPC、零 `RLIMIT_FSIZE` 副作用直接放行；开启 `enableDynamicPvcResize` 时按 `GET /filesystem-usage` 水位自动在线扩容至对应上限（详见 [K8s 动态 PVC 扩容设计](./k8s-dynamic-pvc-resize.md)）。
   - **Docker**：Docker named volume 默认不强制容量上限，因此仅在 `opensandbox.runtime === 'docker'` 时注入 `FASTGPT_DISK_SOFT_LIMIT_BYTES = String(getAgentSandboxDiskBytes())`，开启容器内卷软限与 `RLIMIT_FSIZE` 单文件防爆。
 - **容器侧单点缓存探针、WS 拦截与异步 PTY（`projects/fastgpt-ide-agent/`）**：
   - **单点用量探针（[`disk.rs`](../../../../../projects/fastgpt-ide-agent/src/disk.rs)）**：递归遍历 `$HOME`（`symlink_metadata`/`lstat` 不跟随软链，Unix 下按 `blocks * 512` 计量并对 `nlink > 1` 的非目录硬链按 `(st_dev, st_ino)` 去重）。全系统仅在 `disk.rs` 维护一份内存缓存：未超限 **15s TTL** 零盘扫描返回；超限态附加 **1s 短防抖**（`OVER_QUOTA_DEBOUNCE`）吸收突发探针；通过单飞 `scan_lock` + 单调递增 `generation` 围栏串行化扫盘并防止并发回填过期快照；`GET /disk-usage?refresh=1` 以及 `fs/delete`、`/archive/extract` 成功后的 `invalidate_disk_usage_cache()` 无条件清缓存即时解锁。
@@ -384,9 +390,15 @@ Agent Sandbox 对 Kubernetes 与 Docker 两种运行时按“PVC 硬限制 vs Do
 | 生命周期收敛、Lease、资源 GC、归档、IDE 通信、预览、配额 | [`packages/service/core/ai/sandbox/application/`](../../../../../packages/service/core/ai/sandbox/application) |
 | Skill 编辑态部署与内置 Skill | [`packages/service/core/ai/sandbox/application/skillEdit/`](../../../../../packages/service/core/ai/sandbox/application/skillEdit)、[`packages/service/core/ai/sandbox/application/runtime/skill/`](../../../../../packages/service/core/ai/sandbox/application/runtime/skill) |
 | 8 个沙盒内置工具执行 | [`packages/service/core/ai/sandbox/application/toolCall/`](../../../../../packages/service/core/ai/sandbox/application/toolCall) |
-| Mongo 实例仓储、OpenSandbox 1.2.1 与卷客户端 | [`packages/service/core/ai/sandbox/infrastructure/`](../../../../../packages/service/core/ai/sandbox/infrastructure) |
+| Mongo 实例仓储、OpenSandbox 1.3.0 与卷客户端 | [`packages/service/core/ai/sandbox/infrastructure/`](../../../../../packages/service/core/ai/sandbox/infrastructure) |
 | 4.18.0 过渡兼容层 | [`packages/service/core/ai/sandbox/legacy/index.ts`](../../../../../packages/service/core/ai/sandbox/legacy/index.ts) |
 | Sandbox S3 对象源 | [`packages/service/common/s3/sources/sandbox/index.ts`](../../../../../packages/service/common/s3/sources/sandbox/index.ts) |
 | Next.js API 路由与鉴权服务 | [`projects/app/src/pages/api/core/ai/sandbox/`](../../../../../projects/app/src/pages/api/core/ai/sandbox)、[`projects/app/src/service/core/sandbox/`](../../../../../projects/app/src/service/core/sandbox) |
 | 4.18.0 沙盒迁移与清理任务 | [`projects/app/src/migration/tasks/4180/`](../../../../../projects/app/src/migration/tasks/4180) |
 | 镜像与外部 Rust/Node 协同微服务 | [`projects/agent-sandbox/`](../../../../../projects/agent-sandbox)、[`projects/fastgpt-ide-agent/`](../../../../../projects/fastgpt-ide-agent)、[`projects/agent-sandbox-proxy/`](../../../../../projects/agent-sandbox-proxy)、[`projects/volume-manager/`](../../../../../projects/volume-manager) |
+
+---
+
+## 11. 演进路线（Roadmap）
+
+- **Kubernetes 迁离已弃用的 `useServerProxy = true`**：OpenSandbox `1.3.0` 将 `use_server_proxy` 标记为 `@deprecated`，且开启无状态 HMAC `execd` 认证（`[execd].auth_signing_key_file`）时会拒绝 `:44772` 上的 `use_server_proxy = true`（`400 INVALID_PARAMETER`）。后续演进方向为在 Kubernetes 生产部署中引入 OpenSandbox **`ingress-gateway`** 统一承载 `:44772` / `:1318` / `:1319` 数据面路由，配合 `[execd].auth_signing_key_file` 并将主站 `opensandbox.useServerProxy` 切换为 `false`（本期暂保留 `useServerProxy` 现状，仅作路线规划，不做破坏性切换）。

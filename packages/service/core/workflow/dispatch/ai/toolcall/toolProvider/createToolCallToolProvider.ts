@@ -15,7 +15,12 @@ import { runWorkflow } from '../../../index';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { dispatchWorkflowReadFiles } from '../../readFiles';
-import { getWorkflowContext, runWithContext } from '../../../context';
+import {
+  getWorkflowContext,
+  isWorkflowStopping,
+  runWithContext,
+  WorkflowContext
+} from '../../../context';
 import type { DispatchFlowResponse } from '../../../type';
 import { WorkflowRunStateSnapshot } from '../../../utils/containerRunState';
 
@@ -74,9 +79,12 @@ export const createToolCallToolProvider = async ({
         workflowStreamResponse: parentContext.workflowStreamResponse,
         variableContext: parentVariableContext
       });
+      const currentChildTracker =
+        WorkflowContext.getStore()?.childSchedulerTracker ?? parentContext.childSchedulerTracker;
       const childContext = parentContext.getChildContext({
         workflowStreamResponse: stateSnapshot.workflowStreamResponse,
         memoryContext: memoryContext.fork(),
+        childSchedulerTracker: currentChildTracker,
         runtimeControl: { isToolCall: true },
         variableContext: stateSnapshot.variableContext,
         nodeResponseSink: parentContext.nodeResponseSink.getChildContext({
@@ -102,7 +110,7 @@ export const createToolCallToolProvider = async ({
       toolRunTimes += result[DispatchNodeResponseKeyEnum.runTimes] ?? 0;
       onWorkflowRuntimeSummary?.(result.workflowRuntimeSummary);
 
-      if (!result.workflowRuntimeSummary.errorCount && !parentContext.checkIsStopping()) {
+      if (!result.workflowRuntimeSummary.errorCount && !isWorkflowStopping(parentContext)) {
         // 在父 Context 中提交变量差量；节点输出仍由 tool runner 独立提交。
         await runWithContext(parentContext, () => stateSnapshot.commit());
       } else {
@@ -135,7 +143,8 @@ export const createToolCallToolProvider = async ({
         tmbId: workflowProps.runningUserInfo.tmbId,
         customPdfParse: workflowProps.chatConfig?.fileSelectConfig?.customPdfParse,
         usageId: workflowProps.usageId,
-        maxFileAmount: readFileMaxFileAmount
+        maxFileAmount: readFileMaxFileAmount,
+        signal: parentContext.stopSignal
       })
   });
 
