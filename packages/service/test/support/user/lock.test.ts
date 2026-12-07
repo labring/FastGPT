@@ -1,14 +1,23 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { LeaseCache, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches';
+import { beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import {
+  LeaseCache,
+  RedisLeaseUnavailableError,
+  type RedisLeaseContext
+} from '@fastgpt/dal/redis/caches';
 import { withTeamLock, withUserLock } from '@fastgpt/service/support/user/lock';
 
+const createLeaseContext = (): RedisLeaseContext => ({
+  signal: new AbortController().signal,
+  assertValid: () => undefined
+});
+
 describe('user and team locks', () => {
-  let withLease: ReturnType<typeof vi.spyOn>;
+  let withLease: MockInstance<LeaseCache['withLease']>;
 
   beforeEach(() => {
     vi.restoreAllMocks();
     withLease = vi.spyOn(LeaseCache.prototype, 'withLease');
-    withLease.mockImplementation(async ({ fn }) => fn({} as any));
+    withLease.mockImplementation(async ({ fn }) => fn(createLeaseContext()));
   });
 
   it('holds a team-scoped lease around the callback and returns its result', async () => {
@@ -30,9 +39,7 @@ describe('user and team locks', () => {
       key: 'user:user-1',
       label: 'user-operation'
     });
-    withLease
-      .mockRejectedValueOnce(contention)
-      .mockImplementationOnce(async ({ fn }) => fn({} as any));
+    withLease.mockRejectedValueOnce(contention);
 
     const callback = vi.fn().mockResolvedValue('switched');
     await expect(withUserLock('user-1', callback)).resolves.toBe('switched');
@@ -52,7 +59,6 @@ describe('user and team locks', () => {
     expect(withLease).toHaveBeenCalledTimes(1);
 
     withLease.mockClear();
-    withLease.mockImplementationOnce(async ({ fn }) => fn({} as any));
     await expect(
       withUserLock('user-1', async () => {
         throw contention;

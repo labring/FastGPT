@@ -545,7 +545,8 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
         return 'revoked';
       })
     ]);
-    expect([200, 401]).toContain(refreshRes.response.status);
+    expect(refreshRes.response.status).toBe(200);
+    expect(refreshRes.body.data.session.sessionId).toBe(keep.session.sessionId);
     expect(lockedOp).toBe('revoked');
 
     // 坏记录不得中断全设备下线：其他正常设备与坏记录均被清掉，白名单设备仍可用。
