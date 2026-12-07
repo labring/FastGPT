@@ -453,7 +453,7 @@ describe('worker/function', () => {
       expect(runArg.buffer).toBeUndefined();
       expect(runArg.sharedBuffer).toBeUndefined();
       expect(transferList).toBeUndefined();
-      expect(handlers.signal).toBe(requestSignal);
+      expect(handlers.signal).toBeUndefined();
       expect(materialize).not.toHaveBeenCalled();
 
       const updateResourceBytes = vi.fn();
@@ -465,6 +465,24 @@ describe('worker/function', () => {
         metadata: { extension: 'txt', encoding: 'utf-8' }
       });
       expect(Buffer.from(loaded.buffer).toString()).toBe('0123456789');
+    });
+
+    it('passes backup XLSX cancellation to the worker queue', async () => {
+      mockRun.mockResolvedValueOnce({ rawText: '' });
+      const signal = new AbortController().signal;
+      const materialize = vi.fn();
+      await readRawContentFromSource({
+        signal,
+        sparseXlsxRows: true,
+        source: {
+          kind: 'localFile',
+          sizeBytes: 10,
+          metadata: { extension: 'xlsx' },
+          materialize
+        }
+      });
+      expect(mockRun.mock.calls[0][2].signal).toBe(signal);
+      expect(materialize).not.toHaveBeenCalled();
     });
 
     it('未知 External 只按最大 base 启动，下载和最终格式只单调更新软预留', async () => {

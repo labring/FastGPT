@@ -1647,9 +1647,13 @@ describe('logs list API - errorFilter', () => {
     });
 
     expect(exported.code).toBe(200);
-    expect(exported.raw).toContain(`""""dataId"""":""""${legacyFeedbackId}""""`);
-    expect(exported.raw).toContain(`""""dataId"""":""""${newFeedbackId}""""`);
-    expect(exported.raw).toContain(`""""feedbackDataId"""":""""${newFeedbackId}""""`);
-    expect(exported.raw).toContain(`""""collectionId"""":""""${collectionId}""""`);
+    const [, ...rows] = readXlsxRows(exported.buffer);
+    const annotations = new Map(rows.map(([chatId, feedback]) => [chatId, JSON.parse(feedback)]));
+    expect(annotations.get(legacyChatId)).toMatchObject([
+      { feedback: { dataId: legacyFeedbackId } }
+    ]);
+    expect(annotations.get(newChatId)).toMatchObject([
+      { feedback: { dataId: newFeedbackId, feedbackDataId: newFeedbackId, collectionId } }
+    ]);
   });
 });

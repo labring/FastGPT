@@ -85,14 +85,14 @@ export async function StreamCall<B = any, Q = any, R = any>(
       }
     }
   );
-  const response = (await handler(
+  const response = (await Reflect.apply(handler, undefined, [
     {
       body: JSON.parse(JSON.stringify(body)),
       query: JSON.parse(JSON.stringify(query)),
-      ...(rest as any)
+      ...rest
     },
-    res as never
-  )) as { code?: number; data?: R; error?: unknown } | undefined;
+    res
+  ])) as { code?: number; data?: R; error?: unknown } | undefined;
 
   return {
     code: response?.code ?? res.statusCode,

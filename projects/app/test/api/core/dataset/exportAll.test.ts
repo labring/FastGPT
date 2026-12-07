@@ -19,7 +19,6 @@ import { MongoResourcePermission } from '@fastgpt/service/support/permission/sch
 import * as multipart from '@fastgpt/service/common/file/multerCore';
 import * as fileParseResource from '@fastgpt/service/worker/fileParseResource';
 import { readRawContentFromSource } from '@fastgpt/service/worker/function';
-import { WorkerNameEnum, WorkerPool } from '@fastgpt/service/worker/utils';
 import {
   readXlsxRawText,
   XLSX_PARSE_LIMITS
@@ -170,26 +169,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('cancels queued backup validation and removes the temporary backup on disconnect', async () => {
+it('cancels backup validation and removes the temporary backup on disconnect', async () => {
   const { owner } = await getFakeUsers(1);
   const dataset = await createDataset({ name: 'cancelled-backup', owner });
   const removeBackup = vi.mocked(rm);
-  const pool = new WorkerPool<{ resourceBytes: number }, never>({
-    name: WorkerNameEnum.readFile,
-    maxReservedThreads: 1,
-    resourcePolicy: {
-      getTaskResourceBytes: ({ resourceBytes }) => resourceBytes,
-      getResourceSnapshot: () => ({ availableResourceBytes: 0, maximumTaskResourceBytes: 100 }),
-      queueTimeoutMs: 1000
-    }
-  });
   const response = await StreamCall(
     (req, res) => {
       vi.mocked(readRawContentFromSource).mockImplementationOnce(({ signal }) => {
-        const parsing = pool.run({ resourceBytes: 1 }, undefined, { signal });
-        expect(pool.waitQueue).toHaveLength(1);
-        res.destroy();
-        return parsing;
+        return new Promise((_, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+          res.destroy();
+        });
       });
       return handler(req, res);
     },
@@ -198,7 +188,6 @@ it('cancels queued backup validation and removes the temporary backup on disconn
 
   expect(response.error).toMatchObject({ message: 'XLSX download connection closed' });
   expect(response.headers['Content-Disposition']).toBeUndefined();
-  expect(pool.waitQueue).toHaveLength(0);
   expect(removeBackup).toHaveBeenCalledOnce();
   await expect(stat(removeBackup.mock.calls[0][0])).rejects.toMatchObject({ code: 'ENOENT' });
 });
@@ -358,7 +347,7 @@ describe('export dataset respects collection permission', () => {
     expect(readXlsxRows(res.buffer)).toContainEqual(['open-file-q', 'open-file-a']);
   });
 
-  it('omits index drafts from CSV rows and header columns', async () => {
+  it('omits index drafts from XLSX rows and header columns', async () => {
     const { owner } = await getFakeUsers(1);
     const dataset = await createDataset({ name: 'training-dataset', owner });
     const datasetId = String(dataset._id);
@@ -382,7 +371,10 @@ describe('export dataset respects collection permission', () => {
     const res = await StreamCall(handler, { auth: owner, query: { datasetId } });
 
     expect(res.code).toBe(200);
-    expect(res.raw).toBe('\uFEFFq,a,index\ntraining-file-q,training-file-a,Indexed heading');
+    expect(readXlsxRows(res.buffer)).toEqual([
+      ['q', 'a', 'index'],
+      ['training-file-q', 'training-file-a', 'Indexed heading']
+    ]);
   });
 
   it('does not filter for the team owner', async () => {

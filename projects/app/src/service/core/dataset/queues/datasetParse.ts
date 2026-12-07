@@ -250,7 +250,8 @@ export const prepareDatasetCollectionParse = async ({
       paragraphChunkDeep: collection.paragraphChunkDeep,
       paragraphChunkMinSize: collection.paragraphChunkMinSize,
       maxSize: getLLMMaxChunkSize(agentModelData),
-      overlapRatio: collection.trainingType === DatasetCollectionDataProcessModeEnum.chunk ? 0.2 : 0,
+      overlapRatio:
+        collection.trainingType === DatasetCollectionDataProcessModeEnum.chunk ? 0.2 : 0,
       customReg: collection.chunkSplitter ? [collection.chunkSplitter] : [],
       chunkSettingMode: collection.chunkSettingMode,
       trainingType: collection.trainingType,
