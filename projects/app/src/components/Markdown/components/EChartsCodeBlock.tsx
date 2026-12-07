@@ -17,6 +17,67 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { MarkdownRendererRuntimeContext } from '../utils/runtimeContext';
 import CodeBlockErrorCard from './CodeBlockErrorCard';
 
+const ECHARTS_GL_OPTION_KEYS = [
+  'grid3D',
+  'xAxis3D',
+  'yAxis3D',
+  'zAxis3D',
+  'geo3D',
+  'globe',
+  'mapbox3D',
+  'maptalks3D'
+] as const;
+
+const ECHARTS_GL_SERIES_TYPES = new Set([
+  'bar3D',
+  'line3D',
+  'scatter3D',
+  'lines3D',
+  'polygons3D',
+  'surface',
+  'map3D',
+  'scatterGL',
+  'graphGL',
+  'flowGL',
+  'linesGL'
+]);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
+
+const hasGlInSingleOption = (option: Record<string, unknown>): boolean => {
+  if (ECHARTS_GL_OPTION_KEYS.some((key) => option[key] !== undefined)) {
+    return true;
+  }
+
+  const seriesList = Array.isArray(option.series)
+    ? option.series
+    : isRecord(option.series)
+      ? [option.series]
+      : [];
+
+  return seriesList.some(
+    (item) =>
+      isRecord(item) && typeof item.type === 'string' && ECHARTS_GL_SERIES_TYPES.has(item.type)
+  );
+};
+
+const requiresEChartsGl = (option: Record<string, unknown>): boolean => {
+  if (hasGlInSingleOption(option)) {
+    return true;
+  }
+  if (isRecord(option.baseOption) && hasGlInSingleOption(option.baseOption)) {
+    return true;
+  }
+  if (
+    Array.isArray(option.options) &&
+    option.options.some((item) => isRecord(item) && hasGlInSingleOption(item))
+  ) {
+    return true;
+  }
+  return false;
+};
+
 const EChartsCodeBlock = ({ code }: { code: string }) => {
   const { t } = useTranslation();
   const { copyData } = useCopyData();
@@ -54,14 +115,18 @@ const EChartsCodeBlock = ({ code }: { code: string }) => {
     if (!parsedOption || !chartRef.current) return;
 
     let isMounted = true;
+    // 普通二维图仅依赖 echarts 核心，避免被 GL 扩展慢加载或 chunk 失败拖垮；
+    // 仅三维/GL 配置等待 echarts-gl 完成组件注册后再 init/setOption，消除首帧空白竞态。
+    const loadECharts = requiresEChartsGl(parsedOption)
+      ? Promise.all([
+          import('echarts'),
+          // @ts-expect-error echarts-gl 未提供类型声明
+          import('echarts-gl')
+        ]).then(([module]) => module)
+      : import('echarts');
 
-    // 等 echarts-gl 加载完成后再初始化与 setOption，避免 3D 组件（grid3D/bar3D）注册竞态导致首帧空白。
-    Promise.all([
-      import('echarts'),
-      // @ts-expect-error echarts-gl 未提供类型声明
-      import('echarts-gl')
-    ])
-      .then(([module]) => {
+    loadECharts
+      .then((module) => {
         if (!isMounted || !chartRef.current) return;
 
         try {

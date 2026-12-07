@@ -155,6 +155,7 @@ overrides:
   '@tootallnate/once': 2.0.1
   '@types/react': ^18
   '@types/react-dom': ^18
+  'bullmq@5>uuid@9': ^11.1.1
   'cli-welcome>clear-any-console': 1.1.0
   cross-spawn@7: ^7.1.1
   dompurify@3: ^3.5.0
