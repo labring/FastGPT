@@ -1,4 +1,4 @@
-import archiver from 'archiver';
+import { ZipArchive } from 'archiver';
 import { NextAPI } from '@/service/middleware/entry';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
@@ -68,7 +68,7 @@ async function handler(req: ApiRequestProps, res: ApiResponseType<any>) {
       teamId,
       signal: abortController.signal,
       outputStream: res,
-      createArchive: () => archiver('zip', { zlib: { level: 6 } }),
+      createArchive: () => new ZipArchive({ zlib: { level: 6 } }),
       onHeadersReady: () => {
         res.setHeader('Content-Type', 'application/zip');
         res.setHeader(

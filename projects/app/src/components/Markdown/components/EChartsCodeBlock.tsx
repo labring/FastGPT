@@ -10,7 +10,6 @@ import React, {
 import type { ECharts } from 'echarts';
 import { Box, HStack, IconButton, Skeleton } from '@chakra-ui/react';
 import json5 from 'json5';
-import { useMount } from 'ahooks';
 import { useTranslation } from 'next-i18next';
 import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -25,11 +24,6 @@ const EChartsCodeBlock = ({ code }: { code: string }) => {
   const chartRef = useRef<HTMLDivElement>(null);
   const eChart = useRef<ECharts>();
   const [hasRenderError, setHasRenderError] = useState(false);
-
-  useMount(() => {
-    // @ts-ignore
-    import('echarts-gl');
-  });
 
   const parsedOption = useMemo(() => {
     const trimmed = (code || '').trim();
@@ -61,8 +55,13 @@ const EChartsCodeBlock = ({ code }: { code: string }) => {
 
     let isMounted = true;
 
-    import('echarts')
-      .then((module) => {
+    // 等 echarts-gl 加载完成后再初始化与 setOption，避免 3D 组件（grid3D/bar3D）注册竞态导致首帧空白。
+    Promise.all([
+      import('echarts'),
+      // @ts-expect-error echarts-gl 未提供类型声明
+      import('echarts-gl')
+    ])
+      .then(([module]) => {
         if (!isMounted || !chartRef.current) return;
 
         try {

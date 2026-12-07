@@ -92,7 +92,7 @@ catalog:
   picocolors: ^1.1.1
   postcss: ^8.5.23
   proxy-addr: 2.0.8
-  proxy-agent: ^6
+  proxy-agent: ^8.0.3
 
   qs: ^6.16.1
   react: ^18
@@ -128,10 +128,10 @@ catalogs:
     eslint-config-next: 16.4.6
     lint-staged: ^16.4.0
     prettier: 3.8.3
-    textlint: 12.6.1
+    textlint: 16.1.4
     textlint-plugin-mdx: ^1.1.0
     textlint-rule-preset-zh-technical-writing: ^0.0.3
-    typescript-eslint: ^8
+    typescript-eslint: ^8.74.0
 
 onlyBuiltDependencies:
   - '@parcel/watcher'
@@ -149,21 +149,25 @@ onlyBuiltDependencies:
 
 overrides:
   '@ai-sdk/provider-utils@4': ^4.0.33
+  '@crawlee/core@3>minimatch@9': ^11.0.8
   '@opentelemetry/core@2': ^2.8.0
   '@swc/helpers': ^0.5.23
   '@tootallnate/once': 2.0.1
   '@types/react': ^18
   '@types/react-dom': ^18
+  'cli-welcome>clear-any-console': 1.1.0
   cross-spawn@7: ^7.1.1
   dompurify@3: ^3.5.0
   fast-xml-parser@5: ^5.12.1
   katex@0.16: ^0.18.2
   postcss@8: ^8.5.23
   prismjs@1: ^1.30.0
-  'proxy-agent>pac-proxy-agent': 7.2.0
   qs@6: ^6.16.1
   react: ^18
   react-dom: ^18
+  'readdir-glob@3>minimatch@10': ^11.0.8
+  sucrase@3: ^3.35.1
+  'textlint>glob@13': ^14.0.6
   'thrift>ws@5': ^5.2.8
 
 packageExtensions:
