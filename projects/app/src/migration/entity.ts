@@ -5,99 +5,43 @@ import type {
   SystemMigrationProgressInput,
   SystemMigrationResultData
 } from '@fastgpt/global/migration/schema';
-import { connectionMongo, type ClientSession } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import {
-  MongoSystemMigrationFailedRecord,
-  MongoSystemMigrationState,
-  type SystemMigrationStateSchemaType
-} from './mongoSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
+import { SystemMigrationFailedRecordRepoToken } from '@fastgpt/dal/db/repos/systemMigrationFailedRecord/repo';
+import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
+import type { SystemMigrationStateDTO } from '@fastgpt/dal/db/repos/systemMigrationState/repo.type';
 
 type ActiveRunProps = {
   migrationId: string;
   runId: string;
 };
 
-/** 只允许仍处于 running、runId 匹配且 lease 未过期的执行者修改运行结果。 */
-const getActiveRunFilter = ({ migrationId, runId }: ActiveRunProps) => ({
-  _id: migrationId,
-  status: SystemMigrationStatusEnum.running,
-  runId,
-  $expr: {
-    $gt: ['$leaseExpireAt', '$$NOW']
-  }
-});
-
 /** 复用调用方事务；普通 runner 调用则创建事务，保证状态和错误明细同步提交。 */
-const runWithMigrationSession = <T>(
-  session: ClientSession | undefined,
-  action: (session: ClientSession) => Promise<T>
-) => (session ? action(session) : mongoSessionRun(action));
-
-/**
- * 在调用方事务内替换某次迁移当前持久化的完整错误快照。
- * 使用替换语义而不是 append，保证批次重放时不会重复累积同一条坏数据。
- */
-const replaceMigrationFailedRecordDocuments = async ({
-  migrationId,
-  runId,
-  failedRecords,
-  createdAt,
-  session
-}: ActiveRunProps & {
-  failedRecords: SystemMigrationFailedRecord[];
-  createdAt: Date;
-  session: ClientSession;
-}) => {
-  await MongoSystemMigrationFailedRecord.deleteMany({ migrationId }, { session });
-
-  const batchSize = 500;
-  for (let offset = 0; offset < failedRecords.length; offset += batchSize) {
-    await MongoSystemMigrationFailedRecord.insertMany(
-      failedRecords.slice(offset, offset + batchSize).map((record) => ({
-        migrationId,
-        runId,
-        ...record,
-        createdAt
-      })),
-      { session, ordered: true }
-    );
-  }
-};
+const runWithMigrationTx = <T>(
+  tx: DbSession | undefined,
+  action: (activeTx: DbSession) => Promise<T>
+) =>
+  tx
+    ? action(tx)
+    : runInTransaction(action, {
+        repos: [SystemMigrationStateRepoToken, SystemMigrationFailedRecordRepoToken]
+      });
 
 /** 幂等创建当前静态注册表对应的状态文档，已存在的运行状态不会被覆盖。 */
 export const ensureMigrationStates = async (
   migrations: readonly { id: string; manual?: boolean }[],
-  session?: ClientSession
+  tx?: DbSession
 ) => {
-  if (migrations.length === 0) return;
-
-  const now = new Date();
-  await MongoSystemMigrationState.bulkWrite(
-    migrations.map(({ id: migrationId, manual }) => ({
-      updateOne: {
-        filter: { _id: migrationId },
-        update: {
-          $setOnInsert: {
-            _id: migrationId,
-            status: manual ? SystemMigrationStatusEnum.waiting : SystemMigrationStatusEnum.pending,
-            createdAt: now,
-            updatedAt: now
-          }
-        },
-        upsert: true
-      }
-    })),
-    { ordered: false, session }
-  );
+  await injectRepo(SystemMigrationStateRepoToken).ensureStates({ entries: migrations, tx });
 };
 
 /** 从主库读取注册表状态；执行顺序和依赖判断不能使用可能延迟的 secondary。 */
 export const getMigrationStates = async (
-  migrationIds: string[]
-): Promise<SystemMigrationStateSchemaType[]> => {
-  if (migrationIds.length === 0) return [];
-  return MongoSystemMigrationState.find({ _id: { $in: migrationIds } }).lean();
+  migrationIds: string[],
+  tx?: DbSession
+): Promise<SystemMigrationStateDTO[]> => {
+  return injectRepo(SystemMigrationStateRepoToken).findByIds({ migrationIds, tx });
 };
 
 /** 读取单个任务最近保存的错误数据；状态表本身不再承载明细数组。 */
@@ -105,13 +49,11 @@ export const getMigrationFailedRecords = async (
   migrationId: string,
   stageKey?: string
 ): Promise<SystemMigrationFailedRecord[]> => {
-  const records = await MongoSystemMigrationFailedRecord.find(
-    { migrationId, ...(stageKey ? { stageKey } : {}) },
-    { _id: 0, stageKey: 1, data: 1, reason: 1 }
-  )
-    .sort({ _id: 1 })
-    .lean();
-  return records.map(({ stageKey, data, reason }) => ({ stageKey, data, reason }));
+  const records = await injectRepo(SystemMigrationFailedRecordRepoToken).findByMigrationId({
+    migrationId,
+    stageKey
+  });
+  return records.map(({ stageKey: key, data, reason }) => ({ stageKey: key, data, reason }));
 };
 
 export type SystemMigrationFailedRecordCount = {
@@ -124,40 +66,20 @@ export type SystemMigrationFailedRecordCount = {
 export const getMigrationFailedRecordCounts = async (
   migrationIds: string[]
 ): Promise<SystemMigrationFailedRecordCount[]> => {
-  if (migrationIds.length === 0) return [];
-
-  const counts = await MongoSystemMigrationFailedRecord.aggregate<{
-    _id: { migrationId: string; stageKey: string };
-    count: number;
-  }>([
-    { $match: { migrationId: { $in: migrationIds } } },
-    {
-      $group: {
-        _id: { migrationId: '$migrationId', stageKey: '$stageKey' },
-        count: { $sum: 1 }
-      }
-    }
-  ]);
-
-  return counts.map(({ _id, count }) => ({ ..._id, count }));
+  return injectRepo(SystemMigrationFailedRecordRepoToken).countByMigrationIdsAndStage({
+    migrationIds
+  });
 };
 
-/** 返回 Mongo 主节点时间，供页面判断 lease 是否过期，避免依赖 App 宿主机时钟。 */
+/** 返回数据库主节点时间，供页面判断 lease 是否过期，避免依赖 App 宿主机时钟。 */
 export const getMigrationServerTime = async (): Promise<Date> => {
-  const database = connectionMongo.connection.db;
-  if (!database) throw new Error('MongoDB is not connected');
-
-  const { localTime } = await database.command({ hello: 1 });
-  if (!(localTime instanceof Date)) {
-    throw new Error('MongoDB hello response does not contain localTime');
-  }
-  return localTime;
+  return injectRepo(SystemMigrationStateRepoToken).getServerTime();
 };
 
 /**
  * 原子获取 pending 或 lease 已过期的 running 任务。
  * 启动链允许在失败持有者重启、lease 过期后接管 failed；后台任务仍需管理员重置。
- * 所有 lease 时间由 MongoDB 的 $$NOW 生成，避免多节点宿主机时钟偏差。
+ * 所有 lease 时间由数据库 `$$NOW` 生成，避免多节点宿主机时钟偏差。
  */
 export const claimMigrationLease = async (
   {
@@ -165,7 +87,8 @@ export const claimMigrationLease = async (
     runId,
     leaseDurationMs,
     allowFailed = false,
-    allowSucceeded = false
+    allowSucceeded = false,
+    allowWaiting = false
   }: {
     migrationId: string;
     runId: string;
@@ -173,47 +96,20 @@ export const claimMigrationLease = async (
     allowFailed?: boolean;
     /** resumable 任务：succeeded 也视为可领取，用于声明集合增长后补写新成员。 */
     allowSucceeded?: boolean;
+    /** 无旧 Mongo 数据源时跳过等待人工触发，直接领取并标记为 succeeded。 */
+    allowWaiting?: boolean;
   },
-  session?: ClientSession
-): Promise<SystemMigrationStateSchemaType | null> => {
-  // 单条 findOneAndUpdate 同时完成资格判断和执行权转移，多节点不会获得同一个 runId。
-  return MongoSystemMigrationState.findOneAndUpdate(
-    {
-      _id: migrationId,
-      $or: [
-        { status: SystemMigrationStatusEnum.pending },
-        {
-          status: allowFailed
-            ? { $in: [SystemMigrationStatusEnum.running, SystemMigrationStatusEnum.failed] }
-            : SystemMigrationStatusEnum.running,
-          $expr: {
-            $lte: [{ $ifNull: ['$leaseExpireAt', new Date(0)] }, '$$NOW']
-          }
-        },
-        // 只放行 succeeded 重新执行；running 分支仍要求 lease 过期，避免抢走正在执行者的 runId。
-        ...(allowSucceeded ? [{ status: SystemMigrationStatusEnum.succeeded }] : [])
-      ]
-    },
-    [
-      {
-        $set: {
-          status: SystemMigrationStatusEnum.running,
-          runId,
-          startedAt: { $ifNull: ['$startedAt', '$$NOW'] },
-          lastStartedAt: '$$NOW',
-          heartbeatAt: '$$NOW',
-          // 新一轮执行开始后，旧成功结果不再代表本轮状态。
-          result: '$$REMOVE',
-          leaseExpireAt: {
-            // 日期加毫秒使用 $add 兼容 MongoDB 4.4，并保留服务端时间避免宿主机时钟偏差。
-            $add: ['$$NOW', leaseDurationMs]
-          },
-          updatedAt: '$$NOW'
-        }
-      }
-    ],
-    { new: true, session }
-  ).lean();
+  tx?: DbSession
+): Promise<SystemMigrationStateDTO | null> => {
+  return injectRepo(SystemMigrationStateRepoToken).claimLease({
+    migrationId,
+    runId,
+    leaseDurationMs,
+    allowFailed,
+    allowSucceeded,
+    allowWaiting,
+    tx
+  });
 };
 
 /** 仅当前有效 runId 可续租；启动链失败后继续持有 lease，直到 owner 停止或失权。 */
@@ -227,30 +123,15 @@ export const renewMigrationLease = async (
     leaseDurationMs: number;
     allowFailed?: boolean;
   },
-  session?: ClientSession
+  tx?: DbSession
 ): Promise<boolean> => {
-  const result = await MongoSystemMigrationState.updateOne(
-    {
-      ...getActiveRunFilter({ migrationId, runId }),
-      ...(allowFailed
-        ? { status: { $in: [SystemMigrationStatusEnum.running, SystemMigrationStatusEnum.failed] } }
-        : {})
-    },
-    [
-      {
-        $set: {
-          heartbeatAt: '$$NOW',
-          leaseExpireAt: {
-            // 与抢锁使用同一服务端时间语义，避免引入 MongoDB 5.0 才支持的 $dateAdd。
-            $add: ['$$NOW', leaseDurationMs]
-          },
-          updatedAt: '$$NOW'
-        }
-      }
-    ],
-    { session }
-  );
-  return result.modifiedCount === 1;
+  return injectRepo(SystemMigrationStateRepoToken).renewLease({
+    migrationId,
+    runId,
+    leaseDurationMs,
+    allowFailed,
+    tx
+  });
 };
 
 /** 检查调用方是否仍持有未过期 lease，用于每个业务批次开始前的主动防护。 */
@@ -258,9 +139,7 @@ export const isMigrationLeaseActive = async ({
   migrationId,
   runId
 }: ActiveRunProps): Promise<boolean> => {
-  return Boolean(
-    await MongoSystemMigrationState.exists(getActiveRunFilter({ migrationId, runId }))
-  );
+  return injectRepo(SystemMigrationStateRepoToken).isLeaseActive({ migrationId, runId });
 };
 
 /** 保存最近 checkpoint；runId fencing 防止已失权节点覆盖新执行器的恢复位置。 */
@@ -272,19 +151,14 @@ export const saveMigrationCheckpoint = async (
   }: ActiveRunProps & {
     checkpoint: Record<string, unknown>;
   },
-  session?: ClientSession
+  tx?: DbSession
 ): Promise<boolean> => {
-  const result = await MongoSystemMigrationState.updateOne(
-    getActiveRunFilter({ migrationId, runId }),
-    {
-      $set: {
-        checkpoint,
-        updatedAt: new Date()
-      }
-    },
-    { session }
-  );
-  return result.modifiedCount === 1;
+  return injectRepo(SystemMigrationStateRepoToken).saveCheckpoint({
+    migrationId,
+    runId,
+    checkpoint,
+    tx
+  });
 };
 
 /**
@@ -300,25 +174,24 @@ export const saveMigrationFailedRecords = async (
   }: ActiveRunProps & {
     failedRecords: SystemMigrationFailedRecord[];
   },
-  session?: ClientSession
+  tx?: DbSession
 ): Promise<boolean> => {
-  return runWithMigrationSession(session, async (activeSession) => {
+  return runWithMigrationTx(tx, async (activeTx) => {
     const now = new Date();
-    const updateResult = await MongoSystemMigrationState.updateOne(
-      getActiveRunFilter({ migrationId, runId }),
-      {
-        $set: { updatedAt: now }
-      },
-      { session: activeSession }
-    );
-    if (updateResult.matchedCount !== 1) return false;
+    const isActive = await injectRepo(SystemMigrationStateRepoToken).touchActiveRun({
+      migrationId,
+      runId,
+      now,
+      tx: activeTx
+    });
+    if (!isActive) return false;
 
-    await replaceMigrationFailedRecordDocuments({
+    await injectRepo(SystemMigrationFailedRecordRepoToken).replaceByMigrationId({
       migrationId,
       runId,
       failedRecords,
       createdAt: now,
-      session: activeSession
+      tx: activeTx
     });
     return true;
   });
@@ -336,41 +209,14 @@ export const saveMigrationProgress = async (
   }: ActiveRunProps & {
     progress: SystemMigrationProgressInput;
   },
-  session?: ClientSession
+  tx?: DbSession
 ): Promise<boolean> => {
-  const now = new Date();
-  const storedProgress = {
-    ...progress,
-    updatedAt: now
-  };
-  const updateResult = await MongoSystemMigrationState.updateOne(
-    {
-      ...getActiveRunFilter({ migrationId, runId }),
-      'progress.key': progress.key
-    },
-    {
-      $set: {
-        'progress.$': storedProgress,
-        updatedAt: now
-      }
-    },
-    { session }
-  );
-  // 相同毫秒重复上报相同值也属于成功；是否仍持有 lease 由 matchedCount 判断。
-  if (updateResult.matchedCount === 1) return true;
-
-  const appendResult = await MongoSystemMigrationState.updateOne(
-    {
-      ...getActiveRunFilter({ migrationId, runId }),
-      'progress.key': { $ne: progress.key }
-    },
-    {
-      $push: { progress: storedProgress },
-      $set: { updatedAt: now }
-    },
-    { session }
-  );
-  return appendResult.matchedCount === 1;
+  return injectRepo(SystemMigrationStateRepoToken).saveStageProgress({
+    migrationId,
+    runId,
+    progress,
+    tx
+  });
 };
 
 /** 当前 lease 持有者完成任务后原子写入成功终态。 */
@@ -382,33 +228,22 @@ export const completeMigration = async (
   }: ActiveRunProps & {
     result?: SystemMigrationResultData;
   },
-  session?: ClientSession
+  tx?: DbSession
 ): Promise<boolean> => {
-  return runWithMigrationSession(session, async (activeSession) => {
-    const now = new Date();
-    const updateResult = await MongoSystemMigrationState.updateOne(
-      getActiveRunFilter({ migrationId, runId }),
-      {
-        $set: {
-          status: SystemMigrationStatusEnum.succeeded,
-          ...(migrationResult ? { result: migrationResult } : {}),
-          completedAt: now,
-          updatedAt: now
-        },
-        $unset: {
-          // 成功是终态；清除旧失败信息，避免页面把已恢复任务继续展示为异常。
-          leaseExpireAt: '',
-          runId: '',
-          lastError: '',
-          ...(migrationResult ? {} : { result: '' })
-        }
-      },
-      { session: activeSession }
-    );
-    if (updateResult.modifiedCount !== 1) return false;
+  return runWithMigrationTx(tx, async (activeTx) => {
+    const updated = await injectRepo(SystemMigrationStateRepoToken).markSucceeded({
+      migrationId,
+      runId,
+      result: migrationResult,
+      tx: activeTx
+    });
+    if (!updated) return false;
 
     // 只有状态成功写入时才删除错误数据；事务失败会同时回滚两项修改。
-    await MongoSystemMigrationFailedRecord.deleteMany({ migrationId }, { session: activeSession });
+    await injectRepo(SystemMigrationFailedRecordRepoToken).deleteByMigrationId({
+      migrationId,
+      tx: activeTx
+    });
     return true;
   });
 };
@@ -427,94 +262,37 @@ export const failMigration = async (
     stageKey?: string;
     error: SystemMigrationFailureInput;
   },
-  session?: ClientSession
+  tx?: DbSession
 ): Promise<boolean> => {
-  return runWithMigrationSession(session, async (activeSession) => {
+  return runWithMigrationTx(tx, async (activeTx) => {
     const now = new Date();
     const { failedRecords, ...lastError } = error;
-    const failedStageKeys = new Set(failedRecords?.map((record) => record.stageKey) ?? []);
+    const failedStageKeys = [...new Set(failedRecords?.map((record) => record.stageKey) ?? [])];
     const storedError = {
       ...lastError,
       stageKey,
       runId,
       createdAt: now
     };
-    const result = await MongoSystemMigrationState.updateOne(
-      getActiveRunFilter({ migrationId, runId }),
-      {
-        $set: {
-          status: SystemMigrationStatusEnum.failed,
-          lastError: storedError,
-          ...(stageKey
-            ? {
-                'progress.$[stage].status': SystemMigrationStatusEnum.failed,
-                'progress.$[stage].error': storedError,
-                'progress.$[stage].updatedAt': now
-              }
-            : {}),
-          updatedAt: now
-        }
-      },
-      {
-        session: activeSession,
-        ...(stageKey ? { arrayFilters: [{ 'stage.key': stageKey }] } : {})
-      }
-    );
-    if (result.modifiedCount !== 1) return false;
-
-    // 一次失败可能携带多个阶段的坏数据；各阶段独立标记异常，数量在列表查询时聚合。
-    for (const failedStageKey of failedStageKeys) {
-      const stageUpdateResult = await MongoSystemMigrationState.updateOne(
-        {
-          _id: migrationId,
-          status: SystemMigrationStatusEnum.failed,
-          runId,
-          'progress.key': failedStageKey
-        },
-        {
-          $set: {
-            'progress.$[stage].status': SystemMigrationStatusEnum.failed,
-            ...(failedStageKey === stageKey ? { 'progress.$[stage].error': storedError } : {}),
-            'progress.$[stage].updatedAt': now
-          }
-        },
-        {
-          session: activeSession,
-          arrayFilters: [{ 'stage.key': failedStageKey }]
-        }
-      );
-      if (stageUpdateResult.matchedCount === 0) {
-        // 即使任务在上报该阶段 running 前汇总出坏数据，页面也必须看到该阶段失败。
-        await MongoSystemMigrationState.updateOne(
-          {
-            _id: migrationId,
-            status: SystemMigrationStatusEnum.failed,
-            runId,
-            'progress.key': { $ne: failedStageKey }
-          },
-          {
-            $push: {
-              progress: {
-                key: failedStageKey,
-                status: SystemMigrationStatusEnum.failed,
-                ...(failedStageKey === stageKey ? { error: storedError } : {}),
-                updatedAt: now
-              }
-            }
-          },
-          { session: activeSession }
-        );
-      }
-    }
+    const marked = await injectRepo(SystemMigrationStateRepoToken).markFailed({
+      migrationId,
+      runId,
+      stageKey,
+      lastError: storedError,
+      failedStageKeys,
+      now,
+      tx: activeTx
+    });
+    if (!marked) return false;
 
     if (failedRecords !== undefined) {
       // 显式快照（包括空数组）才替换旧明细；普通 throw 必须保留已即时上报的坏数据。
-      await replaceMigrationFailedRecordDocuments({
+      await injectRepo(SystemMigrationFailedRecordRepoToken).replaceByMigrationId({
         migrationId,
         runId,
         failedRecords,
         createdAt: now,
-        session: activeSession
+        tx: activeTx
       });
     }
     return true;
@@ -527,36 +305,14 @@ export const failMigration = async (
  */
 export const resetFailedMigration = async (
   migrationId: string,
-  session?: ClientSession
+  tx?: DbSession
 ): Promise<boolean> => {
-  const result = await MongoSystemMigrationState.updateOne(
-    {
-      _id: migrationId,
-      status: SystemMigrationStatusEnum.failed
-    },
-    {
-      $set: {
-        status: SystemMigrationStatusEnum.pending,
-        updatedAt: new Date()
-      },
-      $unset: {
-        // 只移除旧执行者的所有权；新 runId 会从原 checkpoint 继续。
-        runId: '',
-        heartbeatAt: '',
-        leaseExpireAt: ''
-      }
-    },
-    { session }
-  );
-  return result.modifiedCount === 1;
+  return injectRepo(SystemMigrationStateRepoToken).resetFailed({ migrationId, tx });
 };
 
 /** 原子接受首次手动执行请求；重复请求或已经开始的任务不会重新入队。 */
-export const enqueueManualMigration = async (migrationId: string, session?: ClientSession) => {
-  const result = await MongoSystemMigrationState.updateOne(
-    { _id: migrationId, status: SystemMigrationStatusEnum.waiting },
-    { $set: { status: SystemMigrationStatusEnum.pending }, $currentDate: { updatedAt: true } },
-    { session }
-  );
-  return result.modifiedCount === 1;
+export const enqueueManualMigration = async (migrationId: string, tx?: DbSession) => {
+  return injectRepo(SystemMigrationStateRepoToken).enqueueManual({ migrationId, tx });
 };
+
+export { SystemMigrationStatusEnum };

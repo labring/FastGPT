@@ -65,9 +65,9 @@ import { createSystemMigrationRunner } from '@/migration/runner';
 import {
   enqueueManualMigration,
   ensureMigrationStates,
+  getMigrationStates,
   resetFailedMigration
 } from '@/migration/entity';
-import { MongoSystemMigrationState } from '@/migration/mongoSchema';
 import { DatasetDataOperation } from '@/service/core/dataset/data/data';
 import { migrateSqlFullTextRecord } from '@/migration/tasks/4180/20261110_migrate_sql_fulltext/service';
 import type { EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schema';
@@ -248,9 +248,9 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
       systemMigrations.filter((m) => m.id === '20261110_migrate_sql_fulltext')
     );
     await runner.tick();
-    expect(await MongoSystemMigrationState.findById('20261110_migrate_sql_fulltext')).toMatchObject(
-      { status: 'waiting' }
-    );
+    expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
+      status: 'waiting'
+    });
     expect(await hits('legacyonlyproof')).toEqual(
       expect.arrayContaining(fixtures.map(({ id }) => id))
     );
@@ -279,9 +279,7 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
           throw new Error('Migration did not reach the scan gate');
         })
       ]);
-      expect(
-        await MongoSystemMigrationState.findById('20261110_migrate_sql_fulltext')
-      ).toMatchObject({
+      expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
         status: 'running',
         progress: expect.arrayContaining([
           expect.objectContaining({ key: 'scan', status: 'running' })
@@ -309,9 +307,7 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
       pause.mockRestore();
       probeFailure.mockRestore();
     }
-    expect(
-      await MongoSystemMigrationState.findById('20261110_migrate_sql_fulltext').lean()
-    ).toMatchObject({
+    expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
       status: 'failed',
       lastError: { stageKey: 'validation', message: expect.stringContaining('smoke test failed') }
     });
@@ -332,9 +328,7 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
       continueCommit.release();
       await retrying;
     }
-    expect(
-      await MongoSystemMigrationState.findById('20261110_migrate_sql_fulltext').lean()
-    ).toMatchObject({
+    expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
       status: 'succeeded',
       result: {
         applicable: true,

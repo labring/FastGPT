@@ -34,6 +34,8 @@ import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
 import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
 import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
 import { systemInstanceConfigMongoCollection } from './systemInstanceConfig/mongo/schema';
+import { systemMigrationFailedRecordMongoCollection } from './systemMigrationFailedRecord/mongo/schema';
+import { systemMigrationStateMongoCollection } from './systemMigrationState/mongo/schema';
 import { systemModerationPluginMongoCollection } from './systemModerationPlugin/mongo/schema';
 import { teamAuditMongoCollection } from './teamAudit/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
@@ -78,6 +80,8 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   s3TtlMongoCollection,
   s3UploadSessionMongoCollection,
   systemInstanceConfigMongoCollection,
+  systemMigrationFailedRecordMongoCollection,
+  systemMigrationStateMongoCollection,
   systemModerationPluginMongoCollection,
   teamAuditMongoCollection,
   teamInstalledPluginMongoCollection,

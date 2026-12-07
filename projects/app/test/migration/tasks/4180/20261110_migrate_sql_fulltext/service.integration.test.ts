@@ -30,7 +30,7 @@ vi.mock('@/migration/constants', async (importOriginal) => ({
   systemMigrationBatchSize: 2
 }));
 
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { PgVectorCtrl } from '@fastgpt/service/common/vectorDB/pg';
 import { initVectorStore } from '@fastgpt/service/common/vectorDB/controller';
@@ -55,9 +55,9 @@ import {
   enqueueManualMigration,
   ensureMigrationStates,
   getMigrationFailedRecords,
+  getMigrationStates,
   resetFailedMigration
 } from '@/migration/entity';
-import { MongoSystemMigrationState } from '@/migration/mongoSchema';
 import type {
   SystemMigrationFailedRecord,
   SystemMigrationFailureInput
@@ -247,14 +247,12 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     try {
       await ensureMigrationStates(migrations);
       await runner.tick();
-      expect(
-        await MongoSystemMigrationState.findById('20261110_migrate_sql_fulltext').lean()
-      ).toMatchObject({ status: 'waiting' });
+      expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
+        status: 'waiting'
+      });
       expect(await enqueueManualMigration('20261110_migrate_sql_fulltext')).toBe(true);
       await runner.tick();
-      const state = await MongoSystemMigrationState.findById(
-        '20261110_migrate_sql_fulltext'
-      ).lean();
+      const [state] = await getMigrationStates(['20261110_migrate_sql_fulltext']);
       expect(state).toMatchObject({
         status: 'succeeded',
         result: {
@@ -292,9 +290,9 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       await ensureMigrationStates(migrations);
       await enqueueManualMigration('20261110_migrate_sql_fulltext');
       await runner.tick();
-      expect(
-        await MongoSystemMigrationState.findById('20261110_migrate_sql_fulltext').lean()
-      ).toMatchObject({ status: 'failed' });
+      expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
+        status: 'failed'
+      });
       expect(await getMigrationFailedRecords('20261110_migrate_sql_fulltext')).toMatchObject([
         { stageKey: 'scan', data: { id: fixture.id } }
       ]);
@@ -320,9 +318,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       });
       expect(await resetFailedMigration('20261110_migrate_sql_fulltext')).toBe(true);
       await runner.tick();
-      expect(
-        await MongoSystemMigrationState.findById('20261110_migrate_sql_fulltext').lean()
-      ).toMatchObject({
+      expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
         status: 'succeeded',
         result: { scanned: 2, validated: 2 }
       });
@@ -810,9 +806,9 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       expect(
         (await pool.query('SELECT pid FROM pg_stat_activity WHERE pid = $1', [pid])).rows
       ).toEqual([]);
-      expect(
-        await MongoSystemMigrationState.findById('20261110_migrate_sql_fulltext').lean()
-      ).toMatchObject({ status: 'running' });
+      expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
+        status: 'running'
+      });
     } finally {
       firstRunner.stop();
       await writer.query('ROLLBACK');
@@ -821,16 +817,19 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     }
     expect((await readIndex()).rows).toEqual([{ indisvalid: false }]);
     // 推进旧 lease 的到期时间，模拟另一节点接管，无需测试实际等待完整 lease。
-    await MongoSystemMigrationState.updateOne(
-      { _id: '20261110_migrate_sql_fulltext', status: 'running' },
-      { $set: { leaseExpireAt: new Date(0) } }
-    );
+    await connectionMongo.connection
+      .collection<{ _id: string }>('system_migration_states')
+      .updateOne(
+        { _id: '20261110_migrate_sql_fulltext', status: 'running' },
+        { $set: { leaseExpireAt: new Date(0) } }
+      );
     const nextRunner = createSystemMigrationRunner({ migrations });
     try {
       await nextRunner.tick();
-      expect(
-        await MongoSystemMigrationState.findById('20261110_migrate_sql_fulltext').lean()
-      ).toMatchObject({ status: 'succeeded', result: { scanned: 1, validated: 1 } });
+      expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
+        status: 'succeeded',
+        result: { scanned: 1, validated: 1 }
+      });
     } finally {
       nextRunner.stop();
     }

@@ -33,8 +33,11 @@ import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText
 import * as vectorController from '@fastgpt/service/common/vectorDB/controller';
 import { systemMigrations } from '@/migration/registry';
 import { createSystemMigrationRunner } from '@/migration/runner';
-import { enqueueManualMigration, ensureMigrationStates } from '@/migration/entity';
-import { MongoSystemMigrationState } from '@/migration/mongoSchema';
+import {
+  enqueueManualMigration,
+  ensureMigrationStates,
+  getMigrationStates
+} from '@/migration/entity';
 
 // 本用例验证显式选择原生读取后的业务行为；默认 Mongo 与手动回退由 textStore 用例覆盖。
 vi.mock('@fastgpt/service/common/vectorDB/fullText/config', () => ({
@@ -294,9 +297,7 @@ describe.skipIf(!target).each(qualityDatasets)(
         await enqueueManualMigration('20261110_migrate_sql_fulltext');
         const started = performance.now();
         await runner.tick();
-        const migration = await MongoSystemMigrationState.findById(
-          '20261110_migrate_sql_fulltext'
-        ).lean();
+        const [migration] = await getMigrationStates(['20261110_migrate_sql_fulltext']);
         expect(migration).toMatchObject({
           status: 'succeeded',
           result: {

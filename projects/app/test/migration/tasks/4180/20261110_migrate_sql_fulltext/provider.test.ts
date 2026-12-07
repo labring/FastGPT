@@ -18,8 +18,11 @@ import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
 import { systemMigrations, type SystemMigrationContext } from '@/migration/registry';
 import { createSystemMigrationRunner } from '@/migration/runner';
-import { enqueueManualMigration, ensureMigrationStates } from '@/migration/entity';
-import { MongoSystemMigrationState } from '@/migration/mongoSchema';
+import {
+  enqueueManualMigration,
+  ensureMigrationStates,
+  getMigrationStates
+} from '@/migration/entity';
 import type {
   SystemMigrationFailedRecord,
   SystemMigrationFailureInput
@@ -489,9 +492,9 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
       try {
         await ensureMigrationStates(migrations);
         await runner.tick();
-        expect(
-          await MongoSystemMigrationState.findById('20261110_migrate_sql_fulltext').lean()
-        ).toMatchObject({ status: 'waiting' });
+        expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
+          status: 'waiting'
+        });
         expect(driver.prepare).not.toHaveBeenCalled();
         expect(
           await getFullTextStore().search({
@@ -506,9 +509,9 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
 
         expect(await enqueueManualMigration('20261110_migrate_sql_fulltext')).toBe(true);
         await runner.tick();
-        expect(
-          await MongoSystemMigrationState.findById('20261110_migrate_sql_fulltext').lean()
-        ).toMatchObject({ status: 'succeeded' });
+        expect((await getMigrationStates(['20261110_migrate_sql_fulltext']))[0]).toMatchObject({
+          status: 'succeeded'
+        });
         driver.search.mockResolvedValue([{ id: '1', collectionId, score: 3.1 }]);
         driver.compatibility = false;
         expect(getFullTextProvider()).toBe(provider);

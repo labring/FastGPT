@@ -1,0 +1,140 @@
+import { z } from 'zod';
+import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import type { DbRuntime } from '../../../runtime';
+import type { DbSession } from '../../../types';
+import {
+  SystemMigrationFailedRecordCountReadSchema,
+  SystemMigrationFailedRecordReadSchema,
+  type SystemMigrationFailedRecordCountDTO,
+  type SystemMigrationFailedRecordDTO,
+  type SystemMigrationFailedRecordRepository
+} from '../repo.type';
+import {
+  systemMigrationFailedRecordMongoCollection,
+  type SystemMigrationFailedRecordMongoDoc
+} from './schema';
+
+const FAILED_RECORD_INSERT_CHUNK_SIZE = 500;
+
+const FailedRecordAggregateBucketSchema = z.object({
+  _id: z.object({
+    migrationId: z.string().min(1),
+    stageKey: z.string().min(1)
+  }),
+  count: z.number().int().nonnegative()
+});
+
+/** 系统升级失败数据明细 MongoDB 仓储实现。 */
+export class MongoSystemMigrationFailedRecordRepository
+  extends MongoRepositoryBase<
+    SystemMigrationFailedRecordMongoDoc,
+    typeof SystemMigrationFailedRecordReadSchema
+  >
+  implements SystemMigrationFailedRecordRepository
+{
+  constructor(runtime?: DbRuntime) {
+    super({
+      collection: systemMigrationFailedRecordMongoCollection,
+      readSchema: SystemMigrationFailedRecordReadSchema,
+      runtime
+    });
+  }
+
+  async findByMigrationId({
+    migrationId,
+    stageKey,
+    tx
+  }: {
+    migrationId: string;
+    stageKey?: string;
+    tx?: DbSession;
+  }): Promise<SystemMigrationFailedRecordDTO[]> {
+    const readOpts = this.readOpts({ tx });
+    const docs = await this.model
+      .find(
+        { migrationId, ...(stageKey ? { stageKey } : {}) },
+        { _id: 1, migrationId: 1, runId: 1, stageKey: 1, data: 1, reason: 1, createdAt: 1 },
+        readOpts
+      )
+      .sort({ _id: 1 })
+      .lean();
+    return this.parseList(docs);
+  }
+
+  async countByMigrationIdsAndStage({
+    migrationIds,
+    tx
+  }: {
+    migrationIds: readonly string[];
+    tx?: DbSession;
+  }): Promise<SystemMigrationFailedRecordCountDTO[]> {
+    const readOpts = this.readOpts({ tx });
+    if (migrationIds.length === 0) return [];
+
+    const rows = await this.model.aggregate(
+      [
+        { $match: { migrationId: { $in: [...migrationIds] } } },
+        {
+          $group: {
+            _id: { migrationId: '$migrationId', stageKey: '$stageKey' },
+            count: { $sum: 1 }
+          }
+        }
+      ],
+      readOpts
+    );
+
+    return rows.map((row) => {
+      const bucket = FailedRecordAggregateBucketSchema.parse(row);
+      return SystemMigrationFailedRecordCountReadSchema.parse({
+        migrationId: bucket._id.migrationId,
+        stageKey: bucket._id.stageKey,
+        count: bucket.count
+      });
+    });
+  }
+
+  async replaceByMigrationId({
+    migrationId,
+    runId,
+    failedRecords,
+    createdAt,
+    tx
+  }: {
+    migrationId: string;
+    runId: string;
+    failedRecords: readonly SystemMigrationFailedRecord[];
+    createdAt?: Date;
+    tx?: DbSession;
+  }): Promise<void> {
+    const txOpts = this.txOpts(tx);
+    await this.deleteManyCount({ migrationId }, txOpts);
+    if (failedRecords.length === 0) return;
+
+    const resolvedCreatedAt = createdAt ?? new Date();
+    await this.insertChunkedCount({
+      docs: failedRecords.map((record) => ({
+        migrationId,
+        runId,
+        stageKey: record.stageKey,
+        data: record.data,
+        reason: { message: record.reason.message },
+        createdAt: resolvedCreatedAt
+      })),
+      chunkSize: FAILED_RECORD_INSERT_CHUNK_SIZE,
+      txOpts
+    });
+  }
+
+  async deleteByMigrationId({
+    migrationId,
+    tx
+  }: {
+    migrationId: string;
+    tx?: DbSession;
+  }): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    return this.deleteManyCount({ migrationId }, txOpts);
+  }
+}

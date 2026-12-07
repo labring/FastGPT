@@ -9,7 +9,7 @@ import type {
   SystemMigrationFailedRecord,
   SystemMigrationFailureInput
 } from '@fastgpt/global/migration/schema';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { readModelCatalogRevision } from '@fastgpt/service/core/ai/model/catalog/entity';
 import { MongoAIModelCatalog } from '@fastgpt/service/core/ai/model/catalog/schema';
 import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
@@ -18,10 +18,7 @@ import {
   flatModelToDocumentData,
   formatDbModelToDocumentData
 } from '@fastgpt/service/core/ai/model/transform';
-import {
-  MongoSystemMigrationFailedRecord,
-  MongoSystemMigrationState
-} from '@/migration/mongoSchema';
+import { getMigrationStates } from '@/migration/entity';
 import {
   systemMigrations,
   type SystemMigration,
@@ -181,8 +178,8 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
     await Promise.all([
       MongoAIModel.deleteMany({}),
       MongoAIModelCatalog.deleteMany({}),
-      MongoSystemMigrationState.deleteMany({}),
-      MongoSystemMigrationFailedRecord.deleteMany({})
+      connectionMongo.connection.collection('system_migration_states').deleteMany({}),
+      connectionMongo.connection.collection('system_migration_failed_records').deleteMany({})
     ]);
   });
 
@@ -645,7 +642,7 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
       await runner.tick();
 
       // 手动任务默认处于 waiting，不会被后台队列自动执行
-      expect((await MongoSystemMigrationState.findById(registered.id).lean())?.status).toBe(
+      expect((await getMigrationStates([registered.id]))[0]?.status).toBe(
         SystemMigrationStatusEnum.waiting
       );
       expect(

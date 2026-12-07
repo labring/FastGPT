@@ -122,8 +122,12 @@ import {
 import * as mongoInit from '@fastgpt/service/common/mongo/init';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { registerNodeInstrumentation } from '@/instrumentation-node';
-import { MongoSystemMigrationState } from '@/migration/mongoSchema';
 import { getSystemInstanceConfigCollection } from '@test/utils/systemInstanceConfigFixture';
+
+const getMigrationStateCollection = () =>
+  connectionMongo.connection.collection<{ _id: string } & Record<string, unknown>>(
+    'system_migration_states'
+  );
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { FastGPTPluginClient } from '@fastgpt/global/sdk/fastgpt-plugin';
 
@@ -144,7 +148,7 @@ describe('registerNodeInstrumentation', () => {
     setTestLicenseActive(true);
     const migrationId = '20261104_backfill_chat_publish_source';
     const legacyMigrationId = '20260903_migrate_legacy_system_models';
-    await MongoSystemMigrationState.insertMany([
+    await getMigrationStateCollection().insertMany([
       {
         _id: legacyMigrationId,
         status: SystemMigrationStatusEnum.failed,
@@ -171,7 +175,7 @@ describe('registerNodeInstrumentation', () => {
       overrides: { plugin: { remoteDebug: true }, aiProxy: { enabled: true } },
       explicitDefaultPaths: []
     });
-    const legacyState = await MongoSystemMigrationState.findById(legacyMigrationId).lean();
+    const legacyState = await getMigrationStateCollection().findOne({ _id: legacyMigrationId });
     const { insertedId } = await MongoChat.collection.insertOne({
       teamId: new Types.ObjectId(),
       appId: new Types.ObjectId(),
@@ -206,7 +210,7 @@ describe('registerNodeInstrumentation', () => {
         expect(consumer).toHaveBeenCalledTimes(1);
       await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1), { timeout: 10000 });
       expect(redisScripts).toHaveBeenCalled();
-      expect((await MongoSystemMigrationState.findById(migrationId).lean())?.status).toBe(
+      expect((await getMigrationStateCollection().findOne({ _id: migrationId }))?.status).toBe(
         SystemMigrationStatusEnum.running
       );
       expect(await MongoChat.collection.findOne({ _id: insertedId })).not.toHaveProperty(
@@ -215,13 +219,13 @@ describe('registerNodeInstrumentation', () => {
 
       release();
       await global.systemMigrationRunner!.tick();
-      expect((await MongoSystemMigrationState.findById(migrationId).lean())?.status).toBe(
+      expect((await getMigrationStateCollection().findOne({ _id: migrationId }))?.status).toBe(
         SystemMigrationStatusEnum.succeeded
       );
       expect(await MongoChat.collection.findOne({ _id: insertedId })).toMatchObject({
         publishSource: { type: 'api' }
       });
-      expect(await MongoSystemMigrationState.findById(legacyMigrationId).lean()).toEqual(
+      expect(await getMigrationStateCollection().findOne({ _id: legacyMigrationId })).toEqual(
         legacyState
       );
       expect(mocks.postHealth).toHaveBeenCalledTimes(1);
@@ -262,7 +266,7 @@ describe('registerNodeInstrumentation', () => {
       setTestLicenseActive(true);
       const migrationId = '20261104_backfill_chat_publish_source';
       const legacyMigrationId = '20260903_migrate_legacy_system_models';
-      await MongoSystemMigrationState.insertMany([
+      await getMigrationStateCollection().insertMany([
         {
           _id: legacyMigrationId,
           status: SystemMigrationStatusEnum.failed,
@@ -281,7 +285,7 @@ describe('registerNodeInstrumentation', () => {
           status: SystemMigrationStatusEnum.failed
         }
       ]);
-      const legacyState = await MongoSystemMigrationState.findById(legacyMigrationId).lean();
+      const legacyState = await getMigrationStateCollection().findOne({ _id: legacyMigrationId });
       const { insertedId } = await MongoChat.collection.insertOne({
         teamId: new Types.ObjectId(),
         appId: new Types.ObjectId(),
@@ -308,7 +312,7 @@ describe('registerNodeInstrumentation', () => {
         expect(mocks.loadModels).toHaveBeenCalledTimes(1);
         expect(mocks.reloadModels).toHaveBeenCalledTimes(1);
         expect(
-          (await MongoSystemMigrationState.findById('20261120_migrate_model_pricing').lean())
+          (await getMigrationStateCollection().findOne({ _id: '20261120_migrate_model_pricing' }))
             ?.status
         ).toBe(SystemMigrationStatusEnum.failed);
         expect((await MongoAIModel.findById(modelId).lean())?.pricing).toEqual(pricing);
@@ -322,7 +326,7 @@ describe('registerNodeInstrumentation', () => {
           expect(consumer).toHaveBeenCalledTimes(1);
         await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1), { timeout: 10000 });
         expect(redisScripts).toHaveBeenCalled();
-        expect((await MongoSystemMigrationState.findById(migrationId).lean())?.status).toBe(
+        expect((await getMigrationStateCollection().findOne({ _id: migrationId }))?.status).toBe(
           SystemMigrationStatusEnum.running
         );
         expect(await MongoChat.collection.findOne({ _id: insertedId })).not.toHaveProperty(
@@ -331,13 +335,13 @@ describe('registerNodeInstrumentation', () => {
 
         release();
         await global.systemMigrationRunner!.tick();
-        expect((await MongoSystemMigrationState.findById(migrationId).lean())?.status).toBe(
+        expect((await getMigrationStateCollection().findOne({ _id: migrationId }))?.status).toBe(
           SystemMigrationStatusEnum.succeeded
         );
         expect(await MongoChat.collection.findOne({ _id: insertedId })).toMatchObject({
           publishSource: { type: 'api' }
         });
-        expect(await MongoSystemMigrationState.findById(legacyMigrationId).lean()).toEqual(
+        expect(await getMigrationStateCollection().findOne({ _id: legacyMigrationId })).toEqual(
           legacyState
         );
         expect(mocks.postHealth).toHaveBeenCalledTimes(1);
@@ -367,16 +371,16 @@ describe('registerNodeInstrumentation', () => {
     vi.spyOn(redisCacheAdapter, 'evalScript').mockResolvedValue(1);
     mocks.getInitConfig.mockImplementation(async (options) => {
       // 首次读取允许旧配置缺少 proxy，迁移完成后再刷新快照。
-      const state = await MongoSystemMigrationState.findById(
-        '20261116_migrate_system_configs'
-      ).lean();
+      const state = await getMigrationStateCollection().findOne({
+        _id: '20261116_migrate_system_configs'
+      });
       if (mocks.getInitConfig.mock.calls.length > 1) {
         expect(state?.status).toBe(SystemMigrationStatusEnum.succeeded);
       }
       return mocks.actualGetInitConfig!(options);
     });
 
-    await MongoSystemMigrationState.insertMany([
+    await getMigrationStateCollection().insertMany([
       {
         _id: '20261022_initialize_dataset_vector_indexes',
         status: SystemMigrationStatusEnum.succeeded

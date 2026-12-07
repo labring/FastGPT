@@ -16,10 +16,7 @@ import { S3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
-import {
-  sandboxMigrationId,
-  systemMigrationStateCollectionName
-} from '@fastgpt/global/migration/constants';
+import { sandboxMigrationId } from '@fastgpt/global/migration/constants';
 import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
 import { getSandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
 import { getSandboxStaticRuntimePaths } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/runtimeProfile';
@@ -264,7 +261,7 @@ describe
       await MongoSandboxInstance.deleteMany({});
       await getLegacySandboxInstanceCollection().deleteMany({});
       await MongoSandboxInstance.db
-        .collection<{ _id: string }>(systemMigrationStateCollectionName)
+        .collection<{ _id: string }>('system_migration_states')
         .deleteMany({ _id: sandboxMigrationId });
       await MongoAgentSkills.deleteMany({});
       await connectionMongo.connection.db

@@ -1,11 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import {
-  sandboxMigrationId,
-  systemMigrationStateCollectionName,
-  SystemMigrationStatusEnum
-} from '@fastgpt/global/migration/constants';
+import { sandboxMigrationId, SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import {
   getLegacySandboxInstanceCollection,
   MongoSandboxInstance
@@ -70,9 +66,7 @@ const collectArchiveCandidates = async (inactiveBefore: Date, limit = 20) => {
 };
 
 const getMigrationStateCollection = () =>
-  MongoSandboxInstance.db.collection<{ _id: string; status: string }>(
-    systemMigrationStateCollectionName
-  );
+  MongoSandboxInstance.db.collection<{ _id: string; status: string }>('system_migration_states');
 
 describe('sandbox instance lifecycle repository', () => {
   beforeAll(async () => {

@@ -10,10 +10,7 @@ import {
   countSystemInstanceConfigDocs,
   getSystemInstanceConfigCollection
 } from '@test/utils/systemInstanceConfigFixture';
-import {
-  MongoSystemMigrationFailedRecord,
-  MongoSystemMigrationState
-} from '@/migration/mongoSchema';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import {
   systemMigrations,
   type SystemMigration,
@@ -77,8 +74,12 @@ const seedRawInstanceConfigDoc = async (doc: {
 describe('20261127_cleanup_agent_engine_config', () => {
   beforeEach(async () => {
     await clearSystemInstanceConfigCollection();
-    await MongoSystemMigrationState.deleteMany({ _id: MIGRATION_ID });
-    await MongoSystemMigrationFailedRecord.deleteMany({ migrationId: MIGRATION_ID });
+    await connectionMongo.connection
+      .collection<{ _id: string }>('system_migration_states')
+      .deleteMany({ _id: MIGRATION_ID });
+    await connectionMongo.connection
+      .collection('system_migration_failed_records')
+      .deleteMany({ migrationId: MIGRATION_ID });
   });
 
   afterEach(() => {

@@ -3,6 +3,8 @@
  *
  * Repository 只负责 v3 记录查询和 `status + operation.id` CAS，以及只读查询 v2/迁移状态用于门禁与对账保护，不执行任何远端副作用。
  */
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { MongoDeleteResult } from '../../../../../common/mongo';
 import { bridgeDbSessionToClientSession } from '../../../../../common/mongo/sessionRun';
@@ -28,11 +30,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { isSandboxSourceType } from '@fastgpt/global/common/chat/source';
-import {
-  sandboxMigrationId,
-  systemMigrationStateCollectionName,
-  SystemMigrationStatusEnum
-} from '@fastgpt/global/migration/constants';
+import { sandboxMigrationId } from '@fastgpt/global/migration/constants';
 import { SANDBOX_WORKSPACE_VOLUME_NAME } from '@fastgpt/global/core/ai/sandbox/volume';
 import { getLegacySandboxInstanceCollection, MongoSandboxInstance } from './schema';
 import {
@@ -709,18 +707,10 @@ export async function hasPendingLegacySandboxInstance(params: {
   );
   if (!legacyDoc) return false;
 
-  const migrationSucceeded = await MongoSandboxInstance.db
-    .collection<{
-      _id: string;
-      status: SystemMigrationStatusEnum;
-    }>(systemMigrationStateCollectionName)
-    .findOne(
-      {
-        _id: sandboxMigrationId,
-        status: SystemMigrationStatusEnum.succeeded
-      },
-      { projection: { _id: 1 } }
-    );
+  const migrationSucceeded = await injectRepo(SystemMigrationStateRepoToken).isSucceeded({
+    migrationId: sandboxMigrationId,
+    readPreference: 'primary'
+  });
   return !migrationSucceeded;
 }
 

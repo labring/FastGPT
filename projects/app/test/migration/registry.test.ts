@@ -60,6 +60,12 @@ describe('validateSystemMigrationRegistry', () => {
     expect(configMigration).not.toHaveProperty('dependsOn');
     expect(configMigration).not.toHaveProperty('independent');
     expect(configMigration).not.toHaveProperty('resumable', true);
+    expect(configMigration?.requiresLegacyMongo).toBeUndefined();
+    expect(
+      tasks
+        .filter((task) => task.id !== '20261116_migrate_system_configs')
+        .every((task) => task.requiresLegacyMongo === true)
+    ).toBe(true);
     const plan = createSystemMigrationPlan(tasks);
     expect(plan.startupMigrations.map(({ id }) => id)).toEqual(['20261116_migrate_system_configs']);
     expect(plan.backgroundMigrations.map(({ id }) => id)).toEqual([

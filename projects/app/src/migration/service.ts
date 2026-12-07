@@ -16,11 +16,11 @@ import {
   resetFailedMigration
 } from './entity';
 import { systemMigrations, type SystemMigration } from './registry';
-import type { SystemMigrationStateSchemaType } from './mongoSchema';
+import type { SystemMigrationStateDTO } from '@fastgpt/dal/db/repos/systemMigrationState/repo.type';
 import { SystemMigrationDependencyError } from './error';
 import { createSystemMigrationPlan } from './plan';
 
-const getStateMap = (states: SystemMigrationStateSchemaType[]) =>
+const getStateMap = (states: SystemMigrationStateDTO[]) =>
   new Map(states.map((state) => [state._id, state]));
 
 /** 启动和重试均要求前置任务成功；缺失、等待、执行中和失败状态都不能作为完成依据。 */
