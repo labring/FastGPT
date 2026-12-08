@@ -178,7 +178,7 @@
   "migrations.20261125_migrate_dataset_document_training.errors.invalidRecordField": "Kayıttaki {{detail}} alanının değeri geçersiz.",
   "migrations.20261125_migrate_dataset_document_training.errors.legacyIndexTaskMissing": "Eski dizinleme görevi eksik. Kaydedilen veri parçasıyla tekrar dene.",
   "migrations.20261208_align_outlink_app_ownership.name": "Yayın kanalı uygulama sahipliğini hizala",
-  "migrations.20261208_align_outlink_app_ownership.description": "Uygulama ekibi kapsamlı sorgular etkinleştirilmeden önce, geçmişte farklı ekiplere kaydedilen Playground ve yayın kanalı kayıtlarını mevcut ayarları, shareId değerlerini ve hedef ekipteki mevcut kayıtları koruyarak ilişkili uygulamanın ekip ve üye sahipliğine toplu olarak hizalar.",
+  "migrations.20261208_align_outlink_app_ownership.description": "Uygulama ekibi kapsamlı sorgular etkinleştirilmeden önce, geçmişte farklı ekiplere kaydedilen Playground ve yayın kanalı kayıtlarını ilişkili uygulamanın ekip ve üye sahipliğine toplu olarak hizalar; etkilenen kanalların sahipliğini güncellemeden önce ilişkili geçmiş sohbetlerin eksik kanal kaynaklarını bağlar ve sohbet ekip sahipliğini hizalar, mevcut ayarları, shareId değerlerini ve hedef ekipteki mevcut kayıtları korur.",
   "migrations.20261208_align_outlink_app_ownership.result": "{{scannedCount}} kayıt tarandı, {{alignedCount}} hizalandı, {{deduplicatedCount}} yinelenen temizlendi, {{orphanCount}} sahipsiz kayıt atlandı.",
   "migrations.20261208_align_outlink_app_ownership.align": "Kanal sahipliğini hizala",
   "migrations.20261208_align_outlink_app_ownership.validation": "Kanal sahipliği hizalamasını doğrula"
