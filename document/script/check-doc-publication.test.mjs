@@ -16,11 +16,15 @@ for (const status of [404, 200]) {
   });
 }
 
-
 const productionPolicy = 'User-agent: *\nAllow: /\nDisallow: /api/\n';
 const normalCacheControl = 'public, max-age=14400, s-maxage=3600, must-revalidate';
 const cases = [
   { name: 'accepts the intended crawler policy on a regular cache HIT', body: productionPolicy, cacheControl: normalCacheControl },
+  {
+    name: 'accepts exactly 512 KiB',
+    body: productionPolicy + '#' + 'x'.repeat(512 * 1024 - Buffer.byteLength(productionPolicy) - 1),
+    cacheControl: normalCacheControl
+  },
   { name: 'rejects a stale Bingbot block even when the endpoint is healthy', body: `User-agent: bingbot\nDisallow: / # cached\n\n${productionPolicy}`, cacheControl: 's-maxage=31536000', error: /仍有全站禁止抓取规则/ },
   { name: 'rejects an excessive TTL even with a current crawler policy', body: productionPolicy, cacheControl: 's-maxage=31536000', error: /共享缓存有效期/ }
 ];
@@ -49,5 +53,28 @@ for (const { name, body, cacheControl, error } of cases) {
       assert.equal(result.cacheControl, normalCacheControl);
     }
     assert.deepEqual(urls, ['/robots.txt']);
+  });
+}
+
+for (const { status, contentType, body, error } of [
+  { status: 302, contentType: 'text/plain', body: 'Moved', error: { actual: 302 } },
+  { status: 503, contentType: 'text/plain', body: 'Unavailable', error: { actual: 503 } },
+  { status: 200, contentType: 'text/html', body: '<html>', error: { actual: 'text/html' } },
+  { status: 200, contentType: 'text/plain', body: '# ' + '字'.repeat(180_000), error: /超过 512 KiB/ }
+]) {
+  test(`robots check cancels the unfinished ${status} ${contentType} response `, { timeout: 5000 }, async (context) => {
+    let onClose;
+    const closed = new Promise((resolve) => { onClose = resolve; });
+    const server = createServer((_request, response) => {
+      response.on('close', () => onClose(response.writableEnded));
+      response.writeHead(status, { 'Content-Type': contentType });
+      // 不发送 Content-Length，也不结束正文，应由客户端主动取消。
+      response.write(body);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    context.after(() => { server.closeAllConnections(); server.close(); });
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    await assert.rejects(checkPublishedRobots(baseUrl), error);
+    assert.equal(await closed, false);
   });
 }

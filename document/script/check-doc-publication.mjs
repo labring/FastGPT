@@ -7,6 +7,8 @@ import matter from 'gray-matter';
 import docsLocale from '../lib/docs-locale.js';
 
 const { resolveDocsSiteVariant } = docsLocale;
+// RFC 9309 §2.5 要求爬虫至少能解析 500 KiB；验收最多读取 512 KiB。
+const MAX_ROBOTS_BYTES = 512 * 1024;
 
 /** Fetch the production URL as crawlers do, without bypassing the existing cache key. */
 export async function checkPublishedRobots(baseUrl) {
@@ -19,10 +21,33 @@ export async function checkPublishedRobots(baseUrl) {
   const cacheStatus = response.headers.get('cf-cache-status');
   const age = response.headers.get('age');
   const detail = `${url} (CF-Cache-Status: ${cacheStatus ?? '-'}, Age: ${age ?? '-'})`;
-  assert.equal(response.status, 200, detail);
-  assert.match(response.headers.get('content-type') ?? '', /^text\/plain(?:;|$)/i, detail);
+  const reader = response.body?.getReader();
+  const decoder = new TextDecoder();
+  let body = '';
+  let bytes = 0;
+  try {
+    const contentType = response.headers.get('content-type') ?? '';
+    assert.equal(response.status, 200, `非预期 HTTP 状态 ${response.status}: ${detail}`);
+    assert.match(contentType, /^text\/plain(?:;|$)/i, `非预期 Content-Type ${contentType || '-'}: ${detail}`);
+    assert.ok(reader, `爬虫规则响应缺少正文: ${detail}`);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      // 按实际解压后的字节数限流，不依赖 Content-Length 或字符数。
+      bytes += value.byteLength;
+      assert.ok(bytes <= MAX_ROBOTS_BYTES, `爬虫规则响应超过 512 KiB: ${detail}`);
+      body += decoder.decode(value, { stream: true });
+    }
+    body += decoder.decode();
+  } finally {
+    if (reader) {
+      // 在状态、类型、超限或读取失败时释放连接，不覆盖原始错误。
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
 
-  const directives = (await response.text())
+  const directives = body
     .split(/\r?\n/)
     .map((line) => line.split('#', 1)[0].trim());
   assert.ok(directives.some((line) => /^user-agent\s*:\s*\*$/i.test(line)), `缺少默认爬虫规则: ${detail}`);
