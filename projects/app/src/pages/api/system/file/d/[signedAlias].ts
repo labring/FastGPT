@@ -5,6 +5,7 @@ import {
   S3DownloadAccessRouteQuerySchema,
   verifyS3DownloadAccess
 } from '@fastgpt/service/common/s3/accessLink';
+import { isInternalLoopbackRequest } from '@fastgpt/service/common/s3/accessLink/loopback';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   handleS3ProxyDownload,
@@ -28,7 +29,9 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
     const payload = await verifyS3DownloadAccess(signedAlias);
 
     const isShortRedirect = getStorageDownloadUrlMode() === 'short-redirect';
-    if (isShortRedirect && req.method !== 'HEAD') {
+    // 本机受控回环（强制 Base64 媒体读取）跳过 302：携带进程级内部凭据的请求
+    // 直接走代理通道，保证内网 MinIO + short-redirect 部署一次读通。
+    if (isShortRedirect && req.method !== 'HEAD' && !isInternalLoopbackRequest(req.headers)) {
       return await handleS3RedirectDownload({
         req,
         res,

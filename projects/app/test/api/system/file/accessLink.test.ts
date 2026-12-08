@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { PassThrough, Readable, Writable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
@@ -7,8 +7,10 @@ import { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
 import { parseS3UploadError } from '@fastgpt/global/common/error/s3';
 import { clearTestDalMongoModels } from '@fastgpt/dal/db/testing';
 import { connectionLogMongo, connectionMongo } from '@fastgpt/service/common/mongo';
+import { S3PrivateBucket } from '@fastgpt/service/common/s3/buckets/private';
 import { jsonRes } from '@fastgpt/service/common/response';
 import downloadAccessHandler from '@/pages/api/system/file/d/[signedAlias]';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import uploadAccessHandler from '@/pages/api/system/file/u/[token]';
 import completeMultipartUploadHandler from '@/pages/api/system/file/u/[token]/complete';
 import abortMultipartUploadHandler from '@/pages/api/system/file/u/[token]/abort';
@@ -21,49 +23,46 @@ import {
   signS3DownloadAlias
 } from '@fastgpt/service/common/s3/accessLink';
 
-const makeMockRes = () => {
-  const headers: Record<string, string | number> = {};
-  const chunks: Buffer[] = [];
-  const res = new Writable({
-    write(chunk, _encoding, callback) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-      callback();
-    }
-  }) as Writable & {
-    headers: typeof headers;
-    statusCode: number;
-    headersSent: boolean;
-    body: any;
-    chunks: Buffer[];
-    setHeader: ReturnType<typeof vi.fn>;
-    getHeader: ReturnType<typeof vi.fn>;
-    status: ReturnType<typeof vi.fn>;
-    json: ReturnType<typeof vi.fn>;
-  };
+type MockApiResponseBody = {
+  code?: number;
+  statusText?: string;
+  message?: string;
+  data?: unknown;
+};
 
-  Object.assign(res, {
-    headers,
-    statusCode: 200,
-    headersSent: false,
-    body: undefined,
+/**
+ * 基于共享 HTTP 夹具的真实 ServerResponse 捕获输出：
+ * 响应头直接读真实 getHeader()，JSON 体与流式字节在类型化载体上采集，避免局部对象强转。
+ */
+const makeMockRes = () => {
+  const { res } = createNextHttpContext({ url: '/api/system/file/d/test' });
+  const chunks: Buffer[] = [];
+
+  const captured = Object.assign(res, {
     chunks,
-    setHeader: vi.fn((key: string, value: string | number) => {
-      headers[key] = value;
-    }),
-    getHeader: vi.fn((key: string) => headers[key]),
-    status: vi.fn((statusCode: number) => {
-      res.statusCode = statusCode;
-      return res;
-    }),
-    json: vi.fn((body: any) => {
-      res.body = body;
-      res.headersSent = true;
-      res.end();
-      return res;
-    })
+    body: undefined as MockApiResponseBody | undefined
   });
 
-  return res;
+  res.json = (value: MockApiResponseBody) => {
+    captured.body = value;
+  };
+
+  // 流式响应由路由的 pipeline 写入；写出后回放回调并返回 true，模拟已消费。
+  res.write = (chunk: string | Uint8Array, ...rest: unknown[]) => {
+    chunks.push(Buffer.from(chunk));
+    const callback = rest.find((item): item is () => void => typeof item === 'function');
+    callback?.();
+    return true;
+  };
+
+  res.end = (...args: unknown[]) => {
+    const callback = args.find((item): item is () => void => typeof item === 'function');
+    callback?.();
+    res.emit('finish');
+    return res;
+  };
+
+  return captured;
 };
 
 const makeMockStream = () => Readable.from([Buffer.from('hello')]);
@@ -217,12 +216,12 @@ describe('s3 short access link api', () => {
 
   it('returns 403 for expired signed aliases', async () => {
     const signedAlias = buildSignedAlias({ expiresAt: getFutureDate(-10) });
-    const res = makeMockRes() as any;
+    const res = makeMockRes();
 
     await downloadAccessHandler(createDownloadReq(signedAlias), res);
 
     expect(res.statusCode).toBe(403);
-    expect(res.body.statusText).toBe(CommonErrEnum.unAuthFile);
+    expect(res.body).toMatchObject({ statusText: CommonErrEnum.unAuthFile });
   });
 
   it('returns 403 for tampered signed alias expiry or extension', async () => {
@@ -236,22 +235,22 @@ describe('s3 short access link api', () => {
       `v2-${aliasId}-${expMinute36}-${sig}.jpg`,
       `v2-${aliasId}-${expMinute36}-${sig}`
     ]) {
-      const res = makeMockRes() as any;
+      const res = makeMockRes();
 
       await downloadAccessHandler(createDownloadReq(tamperedAlias), res);
 
       expect(res.statusCode).toBe(403);
-      expect(res.body.statusText).toBe(CommonErrEnum.unAuthFile);
+      expect(res.body).toMatchObject({ statusText: CommonErrEnum.unAuthFile });
     }
   });
 
   it('returns 403 when the signed alias has no backing document', async () => {
-    const res = makeMockRes() as any;
+    const res = makeMockRes();
 
     await downloadAccessHandler(createDownloadReq(buildSignedAlias()), res);
 
     expect(res.statusCode).toBe(403);
-    expect(res.body.statusText).toBe(CommonErrEnum.unAuthFile);
+    expect(res.body).toMatchObject({ statusText: CommonErrEnum.unAuthFile });
   });
 
   it('returns 404 when a valid alias points to a missing S3 object', async () => {
@@ -268,17 +267,17 @@ describe('s3 short access link api', () => {
         getFileMetadata: vi.fn().mockResolvedValue(undefined)
       }
     } as any;
-    const res = makeMockRes() as any;
+    const res = makeMockRes();
 
     await downloadAccessHandler(createDownloadReq(signedAlias), res);
 
     expect(res.statusCode).toBe(404);
-    expect(res.body.statusText).toBe(CommonErrEnum.fileNotFound);
+    expect(res.body).toMatchObject({ statusText: CommonErrEnum.fileNotFound });
   });
 
   it('redirects browser document navigation on expired links to /error/link and keeps JSON otherwise', async () => {
     const alias = buildSignedAlias({ expiresAt: getFutureDate(-10), extension: 'html' });
-    const browserRes = makeMockRes() as any;
+    const browserRes = makeMockRes();
     await downloadAccessHandler(
       createDownloadReq(alias, {
         headers: { accept: 'text/html,*/*;q=0.8', 'sec-fetch-dest': 'document' }
@@ -286,18 +285,18 @@ describe('s3 short access link api', () => {
       browserRes
     );
     expect(browserRes.statusCode).toBe(302);
-    expect(browserRes.headers['Cache-Control']).toBe('private, no-store');
-    expect(browserRes.headers.Location).toMatch(/\/error\/link$/);
+    expect(browserRes.getHeader('Cache-Control')).toBe('private, no-store');
+    expect(browserRes.getHeader('Location')).toMatch(/\/error\/link$/);
 
     for (const opts of [
       { headers: { accept: 'image/webp,*/*', 'sec-fetch-dest': 'image' } },
       { headers: { accept: 'text/html', 'sec-fetch-dest': 'iframe' } },
       { headers: { accept: 'text/html', 'sec-fetch-dest': 'document' }, method: 'HEAD' }
     ]) {
-      const res = makeMockRes() as any;
+      const res = makeMockRes();
       await downloadAccessHandler(createDownloadReq(alias, opts), res);
       expect(res.statusCode).toBe(403);
-      expect(res.body.statusText).toBe(CommonErrEnum.unAuthFile);
+      expect(res.body).toMatchObject({ statusText: CommonErrEnum.unAuthFile });
     }
   });
 
@@ -320,13 +319,13 @@ describe('s3 short access link api', () => {
         })
       }
     } as any;
-    const res = makeMockRes() as any;
+    const res = makeMockRes();
 
     await downloadAccessHandler(createDownloadReq(signedAlias), res);
 
     expect(signedAlias).toMatch(/^v2-[A-Za-z0-9]{16}-[0-9a-z]+-[A-Za-z0-9]{22}\.md$/);
-    expect(res.headers['Content-Type']).toBe('text/markdown; charset=utf-8');
-    expect(res.headers['Content-Length']).toBe(5);
+    expect(res.getHeader('Content-Type')).toBe('text/markdown; charset=utf-8');
+    expect(res.getHeader('Content-Length')).toBe(5);
     expect(Buffer.concat(res.chunks).toString()).toBe('hello');
   });
 
@@ -353,12 +352,12 @@ describe('s3 short access link api', () => {
         })
       }
     } as any;
-    const res = makeMockRes() as any;
+    const res = makeMockRes();
 
     await downloadAccessHandler(createDownloadReq(legacyV1Alias), res);
 
     expect(res.statusCode).toBe(200);
-    expect(res.headers['Content-Type']).toBe('image/png');
+    expect(res.getHeader('Content-Type')).toBe('image/png');
     expect(Buffer.concat(res.chunks).toString()).toBe('hello');
   });
 
@@ -382,7 +381,6 @@ describe('s3 short access link api', () => {
       storage.downloadMode = 'short-redirect';
       storage.externalEndpoint = 'https://s3.example.com';
       storage.cdnEndpoint = 'https://cdn.example.com/files';
-      (storage as any).redirectTtlSeconds = 120;
       const url = await createS3DownloadAccessUrl({
         bucketName: 'fastgpt-private',
         objectKey: 'dataset/team/page%20one.md',
@@ -405,13 +403,13 @@ describe('s3 short access link api', () => {
           }
         }
       } as any;
-      const res = makeMockRes() as any;
+      const res = makeMockRes();
 
       await redirectDownloadAccessHandler(createDownloadReq(signedAlias), res);
 
       expect(res.statusCode).toBe(302);
-      expect(res.headers['Cache-Control']).toBe('no-store');
-      expect(res.headers.Location).toBe(
+      expect(res.getHeader('Cache-Control')).toBe('no-store');
+      expect(res.getHeader('Location')).toBe(
         'https://cdn.example.com/files/fastgpt-private/dataset/team/page%20one.md?X-Amz-Signature=abc'
       );
       expect(generatePresignedGetUrl).toHaveBeenCalledWith({
@@ -421,7 +419,7 @@ describe('s3 short access link api', () => {
       });
 
       const headReq = Object.assign(createDownloadReq(signedAlias), { method: 'HEAD' });
-      const headRes = makeMockRes() as any;
+      const headRes = makeMockRes();
       global.s3BucketMap['fastgpt-private'].getFileMetadata = vi.fn().mockResolvedValue({
         filename: 'page.md',
         contentType: 'text/markdown',
@@ -430,10 +428,73 @@ describe('s3 short access link api', () => {
       await redirectDownloadAccessHandler(headReq, headRes);
 
       expect(headRes.statusCode).toBe(200);
-      expect(headRes.headers['Content-Length']).toBe(5);
-      expect(headRes.headers['Cache-Control']).toBe('no-store');
-      expect(headRes.headers.Location).toBeUndefined();
+      expect(headRes.getHeader('Content-Length')).toBe(5);
+      expect(headRes.getHeader('Cache-Control')).toBe('no-store');
+      expect(headRes.getHeader('Location')).toBeUndefined();
       expect(generatePresignedGetUrl).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.resetModules();
+      clearTestDalMongoModels([connectionMongo, connectionLogMongo]);
+    }
+  });
+
+  it('serves the proxy stream for internal loopback requests in short-redirect mode instead of redirecting', async () => {
+    vi.resetModules();
+    clearTestDalMongoModels([connectionMongo, connectionLogMongo]);
+    setupDynamicResponseMock();
+
+    try {
+      const [
+        { default: redirectDownloadAccessHandler },
+        { createS3DownloadAccessUrl },
+        { getSystemInstanceConfig },
+        { getInternalLoopbackHeaders }
+      ] = await Promise.all([
+        import('@/pages/api/system/file/d/[signedAlias]'),
+        import('@fastgpt/service/common/s3/accessLink'),
+        import('@fastgpt/service/common/system/systemInstanceConfig/runtime'),
+        import('@fastgpt/service/common/s3/accessLink/loopback')
+      ]);
+      const storage = getSystemInstanceConfig().storage;
+      storage.downloadMode = 'short-redirect';
+      storage.externalEndpoint = 'https://s3.example.com';
+      storage.cdnEndpoint = 'https://cdn.example.com/files';
+      const url = await createS3DownloadAccessUrl({
+        bucketName: 'fastgpt-private',
+        objectKey: 'chat/team/page.md',
+        expiredTime: getFutureDate(10),
+        filename: 'page.md',
+        responseContentType: 'text/markdown; charset=utf-8'
+      });
+      const signedAlias = extractLastPathSegment(url);
+      // 真实桶实例 + 方法替身：只覆盖代理通道读取的元数据与文件流，保留类型约束。
+      const bucket = new S3PrivateBucket();
+      const getFileMetadata = vi.fn<typeof bucket.getFileMetadata>().mockResolvedValue({
+        filename: 'page.md',
+        extension: 'md',
+        contentType: 'text/markdown',
+        contentLength: 5
+      });
+      bucket.getFileMetadata = getFileMetadata;
+      const getFileStream = vi
+        .fn<typeof bucket.getFileStream>()
+        .mockResolvedValue(makeMockStream());
+      bucket.getFileStream = getFileStream;
+      const generatePresignedGetUrl = vi.fn();
+      bucket.externalClient.generatePresignedGetUrl = generatePresignedGetUrl;
+      global.s3BucketMap = { ...global.s3BucketMap, 'fastgpt-private': bucket };
+      const res = makeMockRes();
+
+      await redirectDownloadAccessHandler(
+        createDownloadReq(signedAlias, { headers: getInternalLoopbackHeaders() }),
+        res
+      );
+
+      // 内部回环跳过 302，直接代理返回 200 文件流
+      expect(res.statusCode).toBe(200);
+      expect(res.getHeader('Location')).toBeUndefined();
+      expect(generatePresignedGetUrl).not.toHaveBeenCalled();
+      expect(Buffer.concat(res.chunks).toString()).toBe('hello');
     } finally {
       vi.resetModules();
       clearTestDalMongoModels([connectionMongo, connectionLogMongo]);
@@ -496,12 +557,12 @@ describe('s3 short access link api', () => {
       } as any;
 
       for (const signedAlias of cases) {
-        const res = makeMockRes() as any;
+        const res = makeMockRes();
 
         await redirectDownloadAccessHandler(createDownloadReq(signedAlias), res);
 
         expect(res.statusCode).toBe(403);
-        expect(res.body.statusText).toBe(CommonErrEnum.unAuthFile);
+        expect(res.body).toMatchObject({ statusText: CommonErrEnum.unAuthFile });
       }
       expect(generatePresignedGetUrl).not.toHaveBeenCalled();
     } finally {
@@ -537,12 +598,12 @@ describe('s3 short access link api', () => {
     await revokeS3UploadSessionToken(extractLastPathSegment(revokedUrl));
 
     for (const token of cases) {
-      const res = makeMockRes() as any;
+      const res = makeMockRes();
 
       await uploadAccessHandler(createUploadReq({ token, contentLength: '1' }), res);
 
       expect(res.statusCode).toBe(403);
-      expect(res.body.statusText).toBe(CommonErrEnum.unAuthFile);
+      expect(res.body).toMatchObject({ statusText: CommonErrEnum.unAuthFile });
     }
   });
 
@@ -556,7 +617,7 @@ describe('s3 short access link api', () => {
         defaultContentType: 'text/plain'
       }
     });
-    const res = makeMockRes() as any;
+    const res = makeMockRes();
     global.s3BucketMap = {
       'fastgpt-private': {
         client: {
@@ -611,7 +672,7 @@ describe('s3 short access link api', () => {
         uploadMultipartPart
       }
     } as any;
-    const res = makeMockRes() as any;
+    const res = makeMockRes();
 
     await uploadAccessHandler(
       createUploadReq({
@@ -651,7 +712,7 @@ describe('s3 short access link api', () => {
         uploadMultipartPart
       }
     } as any;
-    const res = makeMockRes() as any;
+    const res = makeMockRes();
 
     await uploadAccessHandler(
       createUploadReq({
@@ -664,8 +725,7 @@ describe('s3 short access link api', () => {
     );
 
     expect(res.statusCode).toBe(400);
-    expect(res.body.code).toBe(400);
-    expect(res.body.statusText).toBe('error');
+    expect(res.body).toMatchObject({ code: 400, statusText: 'error' });
     expect(uploadMultipartPart).not.toHaveBeenCalled();
   });
 
@@ -696,7 +756,7 @@ describe('s3 short access link api', () => {
         uploadMultipartPart
       }
     } as any;
-    const res = makeMockRes() as any;
+    const res = makeMockRes();
 
     await uploadAccessHandler(
       createUploadReq({
@@ -709,8 +769,7 @@ describe('s3 short access link api', () => {
     );
 
     expect(res.statusCode).toBe(400);
-    expect(res.body.code).toBe(400);
-    expect(res.body.statusText).toBe('error');
+    expect(res.body).toMatchObject({ code: 400, statusText: 'error' });
   });
 
   it('does not allow a multipart session to fall back to single PUT', async () => {
@@ -735,7 +794,7 @@ describe('s3 short access link api', () => {
         client: { uploadObject }
       }
     } as any;
-    const res = makeMockRes() as any;
+    const res = makeMockRes();
 
     await uploadAccessHandler(
       createUploadReq({
@@ -747,8 +806,7 @@ describe('s3 short access link api', () => {
     );
 
     expect(res.statusCode).toBe(400);
-    expect(res.body.code).toBe(400);
-    expect(res.body.statusText).toBe('error');
+    expect(res.body).toMatchObject({ code: 400, statusText: 'error' });
     expect(uploadObject).not.toHaveBeenCalled();
   });
 
@@ -777,7 +835,7 @@ describe('s3 short access link api', () => {
         completeMultipartUpload
       }
     } as any;
-    const completeRes = makeMockRes() as any;
+    const completeRes = makeMockRes();
     const completeToken = extractLastPathSegment(completeUrl);
 
     await completeMultipartUploadHandler(
@@ -824,7 +882,7 @@ describe('s3 short access link api', () => {
         abortMultipartUpload
       }
     } as any;
-    const abortRes = makeMockRes() as any;
+    const abortRes = makeMockRes();
     const abortToken = extractLastPathSegment(abortUrl);
 
     await abortMultipartUploadHandler(createMultipartActionReq({ token: abortToken }), abortRes);
@@ -855,7 +913,7 @@ describe('s3 short access link api', () => {
         }
       }
     } as any;
-    const res = makeMockRes() as any;
+    const res = makeMockRes();
 
     await uploadAccessHandler(
       createUploadReq({
@@ -869,7 +927,7 @@ describe('s3 short access link api', () => {
     const t = createTranslator();
     expect(res.statusCode).toBe(400);
     expect([S3ErrEnum.invalidUploadFileType, S3ErrEnum.uploadFileTypeMismatch]).toContain(
-      res.body.statusText
+      res.body?.statusText
     );
     expect(
       parseS3UploadError({
@@ -909,7 +967,7 @@ describe('s3 short access link api', () => {
         contentLength: '5',
         chunks: [Buffer.from('hello')]
       }),
-      makeMockRes() as any
+      makeMockRes()
     );
 
     expect(uploadObject).toHaveBeenCalledWith(
@@ -968,7 +1026,7 @@ describe('s3 short access link api', () => {
         contentLength: String(pngBuffer.length),
         chunks: [pngBuffer]
       }),
-      makeMockRes() as any
+      makeMockRes()
     );
 
     expect(uploadObject).toHaveBeenCalledWith(
@@ -1026,7 +1084,7 @@ describe('s3 short access link api', () => {
         contentLength: String(body.length),
         chunks: [body]
       }),
-      makeMockRes() as any
+      makeMockRes()
     );
 
     expect(uploadObject).toHaveBeenCalledWith(

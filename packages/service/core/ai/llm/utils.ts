@@ -16,7 +16,14 @@ import {
 } from '@fastgpt/global/common/file/image/utils';
 import { audioFileType, maxToolImagePartAmount } from '@fastgpt/global/common/file/constants';
 import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { axios } from '../../../common/api/axios';
+import { axios, axiosWithoutSSRF } from '../../../common/api/axios';
+import {
+  buildSelfAliasLoopbackUrl,
+  getInternalLoopbackHeaders,
+  getLoopbackRequestConfig,
+  isS3DownloadRouteHost,
+  toSafeLoopbackError
+} from '../../../common/s3/accessLink/loopback';
 
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
@@ -111,11 +118,14 @@ const getToolImageDownloadCache = (
  */
 export const loadImageBase64 = (url: string) => {
   const previewProxyBase = getSystemInstanceConfig().subservice.agentSandbox.proxy.previewUrl;
+  // 回环能力由托管下载路由的进程声明（App 启动时）；Pro 首页工作流在自己的进程内执行，
+  // 未声明时保持原安全 URL 读取，避免请求打到 Pro 自身缺失的下载路由上。
+  const selfAliasLoopback = isS3DownloadRouteHost();
   if (!previewProxyBase || !isSandboxPreviewFileUrl(url)) {
-    return getImageBase64(url);
+    return getImageBase64(url, { selfAliasLoopback });
   }
 
-  return getImageBase64(url, { trustedOrigin: previewProxyBase });
+  return getImageBase64(url, { trustedOrigin: previewProxyBase, selfAliasLoopback });
 };
 
 /**
@@ -288,10 +298,25 @@ export const loadRequestMessages = async ({
    * 用于供应商不能访问内部文件或模型配置要求 base64 的媒体输入。
    */
   const loadUrlAsBase64Data = async (url: string) => {
-    const response = await axios.get<ArrayBuffer>(url, {
-      responseType: 'arraybuffer',
-      timeout: 10000
-    });
+    // 本实例签发的短链：托管下载路由的进程（App）锁死本机回环（0 SSRF 面），复用下载路由的
+    // 验签/历史键回退/MIME/流控单一实现；Pro 等无该路由的服务与外链继续走完整 SSRF 拦截。
+    const loopbackUrl = isS3DownloadRouteHost() ? buildSelfAliasLoopbackUrl(url) : undefined;
+    const response = loopbackUrl
+      ? await axiosWithoutSSRF
+          .get<ArrayBuffer>(loopbackUrl, {
+            responseType: 'arraybuffer',
+            timeout: 10000,
+            ...getLoopbackRequestConfig(),
+            headers: getInternalLoopbackHeaders()
+          })
+          .catch((error) => {
+            // 回环异常统一转为安全摘要，避免内部凭据头进入日志/OTel。
+            throw toSafeLoopbackError(error);
+          })
+      : await axios.get<ArrayBuffer>(url, {
+          responseType: 'arraybuffer',
+          timeout: 10000
+        });
 
     return `data:;base64,${Buffer.from(response.data).toString('base64')}`;
   };

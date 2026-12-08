@@ -1,4 +1,5 @@
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { PassThrough, Readable } from 'node:stream';
 import {
@@ -6,13 +7,18 @@ import {
   detectImageTypeFromBuffer,
   guessBase64ImageType,
   getImageBuffer,
-  getImageBase64
+  getImageBase64,
+  ImageDownloadTooLargeError
 } from '@fastgpt/service/common/file/image/utils';
 
 const mockAxiosGet = vi.fn();
+const mockAxiosGetWithoutSSRF = vi.fn();
 vi.mock('@fastgpt/service/common/api/axios', () => ({
   axios: {
     get: (...args: any[]) => mockAxiosGet(...args)
+  },
+  axiosWithoutSSRF: {
+    get: (...args: any[]) => mockAxiosGetWithoutSSRF(...args)
   },
   createProxyAxios: vi.fn()
 }));
@@ -217,6 +223,7 @@ describe('guessBase64ImageType', () => {
 describe('getImageBase64', () => {
   beforeEach(() => {
     mockAxiosGet.mockReset();
+    mockAxiosGetWithoutSSRF.mockReset();
   });
 
   it('should return image buffer without base64 encoding', async () => {
@@ -229,6 +236,162 @@ describe('getImageBase64', () => {
       buffer: pngBytes,
       mime: 'image/png'
     });
+  });
+
+  it('routes self-issued relative aliases through the pinned local loopback with internal header', async () => {
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    mockAxiosGetWithoutSSRF.mockResolvedValue(
+      mockImageResponse(pngBytes, { 'content-type': 'image/png' })
+    );
+    const alias = 'q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A';
+
+    const result = await getImageBase64(`/api/system/file/d/${alias}`, { selfAliasLoopback: true });
+
+    expect(result.completeBase64).toBe(`data:image/png;base64,${pngBytes.toString('base64')}`);
+    expect(mockAxiosGet).not.toHaveBeenCalled();
+    const [loopbackTarget, loopbackOptions] = mockAxiosGetWithoutSSRF.mock.calls[0];
+    expect(loopbackTarget).toBe(`http://localhost:3000/api/system/file/d/${alias}`);
+    expect(loopbackOptions).toEqual(
+      expect.objectContaining({
+        responseType: 'stream',
+        maxRedirects: 0,
+        proxy: false,
+        httpAgent: expect.anything(),
+        headers: expect.objectContaining({
+          'x-fastgpt-internal-loopback': expect.any(String)
+        })
+      })
+    );
+    // 回环读取的大小上限由本地累计字节裁决，避免 Axios 读解压体时抛出携带请求配置的异常。
+    expect(loopbackOptions.maxContentLength).toBeUndefined();
+  });
+
+  it('keeps the original safe URL fetch for self aliases without the loopback opt-in (Pro parity)', async () => {
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    mockAxiosGet.mockResolvedValue(mockImageResponse(pngBytes, { 'content-type': 'image/png' }));
+    const alias = 'q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A';
+    const aliasUrl = `https://testdev.fastgpt.cn/api/system/file/d/${alias}`;
+
+    // 未开启 selfAliasLoopback 的调用方（如独立 Pro 的图片索引）保持原有安全 URL 读取
+    const result = await getImageBase64(aliasUrl);
+
+    expect(result.completeBase64).toBe(`data:image/png;base64,${pngBytes.toString('base64')}`);
+    expect(mockAxiosGet).toHaveBeenCalledWith(
+      aliasUrl,
+      expect.objectContaining({
+        baseURL: 'http://localhost:3000'
+      })
+    );
+    expect(mockAxiosGetWithoutSSRF).not.toHaveBeenCalled();
+  });
+
+  it('sanitizes loopback failures so the internal token never leaks into logs or errors', async () => {
+    const alias = 'q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A';
+    const internalToken = 'placeholder-internal-token';
+    mockAxiosGetWithoutSSRF.mockRejectedValue({
+      message: 'Request failed with status code 403',
+      code: 'ERR_BAD_RESPONSE',
+      response: { status: 403 },
+      config: {
+        headers: { 'x-fastgpt-internal-loopback': internalToken },
+        url: `http://localhost:3000/api/system/file/d/${alias}`
+      }
+    });
+
+    const error = await getImageBase64(`/api/system/file/d/${alias}`, {
+      selfAliasLoopback: true
+    }).catch((value) => value);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toContain('status');
+    expect(JSON.stringify(error.message)).not.toContain(internalToken);
+  });
+
+  it('sanitizes loopback stream errors raised after the response body started', async () => {
+    const alias = 'q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A';
+    const internalToken = 'placeholder-internal-token';
+    let pulled = false;
+    // 模拟压缩响应：响应已返回，读取解压体时 Axios 才抛出携带请求配置的异常。
+    const stream = new Readable({
+      read() {
+        if (pulled) return;
+        pulled = true;
+        this.push(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+        this.destroy(
+          Object.assign(new Error('maxContentLength size of 10485760 exceeded'), {
+            isAxiosError: true,
+            code: 'ERR_BAD_RESPONSE',
+            config: { headers: { 'x-fastgpt-internal-loopback': internalToken } }
+          })
+        );
+      }
+    });
+    mockAxiosGetWithoutSSRF.mockResolvedValue({
+      status: 200,
+      headers: { 'content-type': 'image/png' },
+      data: stream
+    });
+    const logger = getLogger(LogCategories.MODULE.DATASET.FILE);
+    const originalWarn = logger.warn;
+    const warnSpy = vi.fn();
+    logger.warn = warnSpy;
+
+    try {
+      const error = await getImageBase64(`/api/system/file/d/${alias}`, {
+        selfAliasLoopback: true
+      }).catch((value) => value);
+
+      expect(error).toBeInstanceOf(Error);
+      expect(JSON.stringify(error.message)).not.toContain(internalToken);
+
+      // 记录到日志的错误对象同样不能携带请求配置里的内部凭据头。
+      const loggedCall = warnSpy.mock.calls.find(
+        ([message]) => message === 'Load image to buffer failed'
+      );
+      const loggedError = loggedCall?.[1]?.error;
+      expect(loggedError).toBeInstanceOf(Error);
+      expect(JSON.stringify(Object.assign({}, loggedError))).not.toContain(internalToken);
+      expect(JSON.stringify(loggedError?.message)).not.toContain(internalToken);
+    } finally {
+      logger.warn = originalWarn;
+    }
+  });
+
+  it('still enforces the local size limit on the loopback channel', async () => {
+    const alias = 'q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A';
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+    mockAxiosGetWithoutSSRF.mockResolvedValue(
+      mockImageResponse(pngBytes, { 'content-type': 'image/png' })
+    );
+
+    const error = await getImageBase64(`/api/system/file/d/${alias}`, {
+      selfAliasLoopback: true,
+      maxSize: pngBytes.length - 1
+    }).catch((value) => value);
+
+    expect(error).toBeInstanceOf(ImageDownloadTooLargeError);
+    expect(error.message).toContain('too large');
+  });
+
+  it('keeps the local timeout semantics for loopback reads', async () => {
+    const alias = 'q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A';
+    // 响应头已返回但响应体始终不结束，由本机截止定时器兜底。
+    const stream = new PassThrough();
+    mockAxiosGetWithoutSSRF.mockResolvedValue({ status: 200, headers: {}, data: stream });
+    vi.useFakeTimers();
+    try {
+      const pending = getImageBase64(`/api/system/file/d/${alias}`, {
+        selfAliasLoopback: true,
+        timeoutMs: 20
+      }).catch((value) => value);
+      await vi.advanceTimersByTimeAsync(20);
+      const error = await pending;
+
+      expect(error).toBeInstanceOf(Error);
+      expect(error.message).toContain('timed out');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('should return base64 with correct mime when header has valid image content-type', async () => {

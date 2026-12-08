@@ -4,9 +4,20 @@ import {
   getInitializationErrorLog,
   runInitializationStep
 } from '@fastgpt/service/common/system/initError';
-
 export async function registerNodeInstrumentation() {
   try {
+    // App 是本仓唯一托管 `/api/system/file/d` 下载路由的服务：启动时声明回环能力，
+    // 共享媒体读取器据此只在 App 进程内改走本机短链回环。Pro 等独立服务不执行本入口，
+    // 也不托管该路由，因此保持原有安全 URL 读取。
+    await runInitializationStep({
+      step: 'declare-download-route-host',
+      action: async () => {
+        const { declareS3DownloadRouteHost } =
+          await import('@fastgpt/service/common/s3/accessLink/loopback');
+        declareS3DownloadRouteHost();
+      }
+    });
+
     await runInitializationStep({
       step: 'load-proxy',
       action: async () => import('@fastgpt/service/common/proxy')

@@ -6,7 +6,7 @@ import { getSystemInstanceConfig } from '../../system/systemInstanceConfig/runti
 import { S3_ACCESS_LINK_ROUTES } from './constants';
 import { S3SignedDownloadAliasValueSchema } from './type';
 
-const normalizePathPrefix = (value?: string) => {
+export const normalizePathPrefix = (value?: string) => {
   const stripped = stripUrlTrailingSlash(value?.trim());
   if (!stripped) return '';
   return stripped.startsWith('/') ? stripped : `/${stripped}`;
