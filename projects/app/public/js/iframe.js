@@ -1,16 +1,37 @@
-function embedChatbot() {
+function embedChatbot(scriptOverride) {
+  const sanitizeHttpUrl = (rawUrl) => {
+    if (!rawUrl) return '';
+    try {
+      const parsed = new URL(rawUrl, document.baseURI || window.location.href);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : '';
+    } catch {
+      return '';
+    }
+  };
+
+  const sanitizeIconUrl = (rawUrl, fallback) => {
+    if (!rawUrl) return fallback;
+    const trimmed = rawUrl.trim();
+    if (/^data:image\/[a-z0-9.+-]+(?:;[^,]*)?,/i.test(trimmed)) {
+      return trimmed;
+    }
+    return sanitizeHttpUrl(trimmed) || fallback;
+  };
+
   const chatBtnId = 'fastgpt-chatbot-button';
   const chatWindowId = 'fastgpt-chatbot-window';
-  const script = document.getElementById('chatbot-iframe');
-  const botSrc = script?.getAttribute('data-bot-src');
+  const script =
+    scriptOverride?.id === 'chatbot-iframe'
+      ? scriptOverride
+      : document.getElementById('chatbot-iframe');
+  const botSrc = sanitizeHttpUrl(script?.getAttribute('data-bot-src'));
   const defaultOpen = script?.getAttribute('data-default-open') === 'true';
   const canDrag = script?.getAttribute('data-drag') === 'true';
-  const MessageIcon =
-    script?.getAttribute('data-open-icon') ||
-    `data:image/svg+xml;base64,PHN2ZyB0PSIxNjkwNTMyNzg1NjY0IiBjbGFzcz0iaWNvbiIgdmlld0JveD0iMCAwIDEwMjQgMTAyNCIgdmVyc2lvbj0iMS4xIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHAtaWQ9IjQxMzIiIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIj48cGF0aCBkPSJNNTEyIDMyQzI0Ny4wNCAzMiAzMiAyMjQgMzIgNDY0QTQxMC4yNCA0MTAuMjQgMCAwIDAgMTcyLjQ4IDc2OEwxNjAgOTY1LjEyYTI1LjI4IDI1LjI4IDAgMCAwIDM5LjA0IDIyLjRsMTY4LTExMkE1MjguNjQgNTI4LjY0IDAgMCAwIDUxMiA4OTZjMjY0Ljk2IDAgNDgwLTE5MiA0ODAtNDMyUzc3Ni45NiAzMiA1MTIgMzJ6IG0yNDQuOCA0MTZsLTM2MS42IDMwMS43NmExMi40OCAxMi40OCAwIDAgMS0xOS44NC0xMi40OGw1OS4yLTIzMy45MmgtMTYwYTEyLjQ4IDEyLjQ4IDAgMCAxLTcuMzYtMjMuMzZsMzYxLjYtMzAxLjc2YTEyLjQ4IDEyLjQ4IDAgMCAxIDE5Ljg0IDEyLjQ4bC01OS4yIDIzMy45MmgxNjBhMTIuNDggMTIuNDggMCAwIDEgOCAyMi4wOHoiIGZpbGw9IiM0ZTgzZmQiIHAtaWQ9IjQxMzMiPjwvcGF0aD48L3N2Zz4=`;
-  const CloseIcon =
-    script?.getAttribute('data-close-icon') ||
+  const defaultMessageIcon = `data:image/svg+xml;base64,PHN2ZyB0PSIxNjkwNTMyNzg1NjY0IiBjbGFzcz0iaWNvbiIgdmlld0JveD0iMCAwIDEwMjQgMTAyNCIgdmVyc2lvbj0iMS4xIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHAtaWQ9IjQxMzIiIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIj48cGF0aCBkPSJNNTEyIDMyQzI0Ny4wNCAzMiAzMiAyMjQgMzIgNDY0QTQxMC4yNCA0MTAuMjQgMCAwIDAgMTcyLjQ4IDc2OEwxNjAgOTY1LjEyYTI1LjI4IDI1LjI4IDAgMCAwIDM5LjA0IDIyLjRsMTY4LTExMkE1MjguNjQgNTI4LjY0IDAgMCAwIDUxMiA4OTZjMjY0Ljk2IDAgNDgwLTE5MiA0ODAtNDMyUzc3Ni45NiAzMiA1MTIgMzJ6IG0yNDQuOCA0MTZsLTM2MS42IDMwMS43NmExMi40OCAxMi40OCAwIDAgMS0xOS44NC0xMi40OGw1OS4yLTIzMy45MmgtMTYwYTEyLjQ4IDEyLjQ4IDAgMCAxLTcuMzYtMjMuMzZsMzYxLjYtMzAxLjc2YTEyLjQ4IDEyLjQ4IDAgMCAxIDE5Ljg0IDEyLjQ4bC01OS4yIDIzMy45MmgxNjBhMTIuNDggMTIuNDggMCAwIDEgOCAyMi4wOHoiIGZpbGw9IiM0ZTgzZmQiIHAtaWQ9IjQxMzMiPjwvcGF0aD48L3N2Zz4=`;
+  const defaultCloseIcon =
     'data:image/svg+xml;base64,PHN2ZyB0PSIxNjkwNTM1NDQxNTI2IiBjbGFzcz0iaWNvbiIgdmlld0JveD0iMCAwIDEwMjQgMTAyNCIgdmVyc2lvbj0iMS4xIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHAtaWQ9IjYzNjciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIj48cGF0aCBkPSJNNTEyIDEwMjRBNTEyIDUxMiAwIDEgMSA1MTIgMGE1MTIgNTEyIDAgMCAxIDAgMTAyNHpNMzA1Ljk1NjU3MSAzNzAuMzk1NDI5TDQ0Ny40ODggNTEyIDMwNS45NTY1NzEgNjUzLjYwNDU3MWE0NS41NjggNDUuNTY4IDAgMSAwIDY0LjQzODg1OCA2NC40Mzg4NThMNTEyIDU3Ni41MTJsMTQxLjYwNDU3MSAxNDEuNTMxNDI5YTQ1LjU2OCA0NS41NjggMCAwIDAgNjQuNDM4ODU4LTY0LjQzODg1OEw1NzYuNTEyIDUxMmwxNDEuNTMxNDI5LTE0MS42MDQ1NzFhNDUuNTY4IDQ1LjU2OCAwIDEgMC02NC40Mzg4NTgtNjQuNDM4ODU4TDUxMiA0NDcuNDg4IDM3MC4zOTU0MjkgMzA1Ljk1NjU3MWE0NS41NjggNDUuNTY4IDAgMCAwLTY0LjQzODg1OCA2NC40Mzg4NTh6IiBmaWxsPSIjNGU4M2ZkIiBwLWlkPSI2MzY4Ij48L3BhdGg+PC9zdmc+';
+  const MessageIcon = sanitizeIconUrl(script?.getAttribute('data-open-icon'), defaultMessageIcon);
+  const CloseIcon = sanitizeIconUrl(script?.getAttribute('data-close-icon'), defaultCloseIcon);
 
   if (!botSrc) {
     console.error(`Can't find appid`);
@@ -48,7 +69,7 @@ function embedChatbot() {
   let iframeIntersectsViewport = false;
   const sendHostVisibility = () => {
     if (!iframe.isConnected) return;
-    const childOrigin = new URL(iframe.src, window.location.href).origin;
+    const childOrigin = new URL(iframe.src, document.baseURI || window.location.href).origin;
     const style = window.getComputedStyle(iframe);
     iframe.contentWindow?.postMessage(
       {
@@ -70,7 +91,7 @@ function embedChatbot() {
   visibilityObserver.observe(iframe);
   iframe.addEventListener('load', sendHostVisibility);
   window.addEventListener('message', (event) => {
-    const childOrigin = new URL(iframe.src, window.location.href).origin;
+    const childOrigin = new URL(iframe.src, document.baseURI || window.location.href).origin;
     if (
       event.source !== iframe.contentWindow ||
       event.origin !== childOrigin ||
@@ -228,7 +249,7 @@ function embedChatbot() {
   const observer = new MutationObserver((mutations) => {
     mutations.forEach((mutation) => {
       if (mutation.type === 'attributes' && mutation.attributeName === 'data-bot-src') {
-        const newBotSrc = script.getAttribute('data-bot-src');
+        const newBotSrc = sanitizeHttpUrl(script.getAttribute('data-bot-src'));
         if (newBotSrc) {
           iframe.src = newBotSrc;
         }
@@ -364,4 +385,4 @@ function embedChatbot() {
     new ResizeObserver(updateResizeHandlePosition).observe(iframe);
   }
 }
-window.addEventListener('load', embedChatbot);
+window.addEventListener('load', embedChatbot.bind(null, document.currentScript));
