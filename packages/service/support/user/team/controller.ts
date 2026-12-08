@@ -63,8 +63,8 @@ async function getTeamMember(
     () =>
       getTmbPermission({
         resourceType: PerResourceTypeEnum.team,
-        teamId: tmb.teamId,
-        tmbId: tmb._id,
+        teamId: String(tmb.teamId),
+        tmbId: String(tmb._id),
         session
       }),
     () =>
@@ -377,7 +377,7 @@ export async function updateTeam({
     // Update member group avatar
     if (avatar) {
       await injectRepo(MemberGroupRepoToken).updateDefaultGroupAvatar({
-        teamId,
+        teamId: String(teamId),
         avatar,
         tx: bridgeClientSessionToDbSession(session, 'main')
       });

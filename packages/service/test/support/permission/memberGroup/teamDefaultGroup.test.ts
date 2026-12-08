@@ -17,7 +17,10 @@ import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { getTmbPermission } from '@fastgpt/service/support/permission/controller';
-import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';
+import {
+  getGroupsByTmbId,
+  getTeamDefaultGroup
+} from '@fastgpt/service/support/permission/memberGroup/controllers';
 import { createTeamDefaultGroup } from '@fastgpt/service/support/permission/memberGroup/teamDefaultGroup';
 import { resourcePermissionRepo } from '@fastgpt/service/support/permission/repository/resourcePermissionRepo';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
@@ -187,5 +190,55 @@ describe('createTeamDefaultGroup', () => {
       role: [GroupMemberRole.owner]
     });
     expect(ownerOnlyGroups.map((g) => g.name)).toEqual(['Engineering']);
+  });
+
+  it('normalizes legacy runtime ObjectId inputs across compatibility entrypoints without throwing or dropping group memberships', async () => {
+    setDefaultPermissionsEnabled(true);
+    const teamObjectId = new Types.ObjectId();
+    const member = await MongoTeamMember.create({
+      teamId: teamObjectId,
+      userId: new Types.ObjectId(),
+      name: 'Legacy ObjectId Member',
+      role: 'member',
+      status: 'active'
+    });
+    // Mongoose Document 的 TS 声明为 string，但运行时实际持有 ObjectId 实例。
+    expect(member.teamId).toBeInstanceOf(Types.ObjectId);
+    expect(member._id).toBeInstanceOf(Types.ObjectId);
+
+    const createdDefault = await createTeamDefaultGroup({ teamId: member.teamId });
+    expect(createdDefault.teamId).toBe(teamObjectId.toHexString());
+
+    const fetchedDefault = await getTeamDefaultGroup({ teamId: member.teamId });
+    expect(fetchedDefault._id).toBe(createdDefault._id);
+
+    const customGroup = await injectRepo(MemberGroupRepoToken).create({
+      data: {
+        teamId: teamObjectId.toHexString(),
+        name: 'Legacy Compat Group'
+      }
+    });
+    await injectRepo(GroupMemberRepoToken).create({
+      data: {
+        groupId: customGroup._id,
+        tmbId: String(member._id),
+        role: GroupMemberRole.admin
+      }
+    });
+
+    const groups = await getGroupsByTmbId({
+      teamId: member.teamId,
+      tmbId: member._id
+    });
+    expect(groups.map((g) => g.name).sort()).toEqual(
+      [DefaultGroupName, 'Legacy Compat Group'].sort()
+    );
+
+    const role = await getTmbPermission({
+      resourceType: PerResourceTypeEnum.team,
+      teamId: member.teamId,
+      tmbId: member._id
+    });
+    expect(role).toBe(defaultBasicRole);
   });
 });

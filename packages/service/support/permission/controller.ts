@@ -201,7 +201,7 @@ export const getClbsInfo = async ({
   for (const clb of clbs) {
     if (clb.tmbId) tmbIds.push(clb.tmbId);
     if (clb.orgId) orgIds.push(clb.orgId);
-    if (clb.groupId) groupIds.push(clb.groupId);
+    if (clb.groupId) groupIds.push(String(clb.groupId));
   }
 
   const [tmbInfos, orgInfos, groupInfos] = await Promise.all([
@@ -211,7 +211,9 @@ export const getClbsInfo = async ({
     orgIds.length > 0
       ? MongoOrgModel.find({ _id: { $in: orgIds }, teamId }, '_id name avatar').lean()
       : [],
-    groupIds.length > 0 ? injectRepo(MemberGroupRepoToken).listByIds({ teamId, groupIds }) : []
+    groupIds.length > 0
+      ? injectRepo(MemberGroupRepoToken).listByIds({ teamId: String(teamId), groupIds })
+      : []
   ]);
 
   const infoMap = new Map(

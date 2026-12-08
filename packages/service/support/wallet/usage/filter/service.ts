@@ -106,7 +106,7 @@ export const resolveUsageScope = async ({
       return { scope: { kind: 'all' }, context, departments: [] };
     }
     const groups = await injectRepo(MemberGroupRepoToken).listByIds({
-      teamId,
+      teamId: String(teamId),
       groupIds: subjectFilter.ids,
       useReadReplica: false
     });
@@ -268,7 +268,7 @@ export const getUsageFilterOptions = async ({
 
   if (context.subjectFilter.type === 'group') {
     const { list: groups, total } = await injectRepo(MemberGroupRepoToken).findPageByTeam({
-      teamId,
+      teamId: String(teamId),
       ...(effectiveSearchKey
         ? {
             searchKey: effectiveSearchKey,

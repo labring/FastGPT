@@ -103,14 +103,15 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       await resourcePermissionRepo.deleteByTeam(teamId);
 
       // 删除群组
+      const normalizedTeamId = String(teamId);
       const memberGroupRepo = injectRepo(MemberGroupRepoToken);
-      const groups = await memberGroupRepo.listByTeam({ teamId });
+      const groups = await memberGroupRepo.listByTeam({ teamId: normalizedTeamId });
       if (groups.length > 0) {
         await injectRepo(GroupMemberRepoToken).deleteByGroupIds({
           groupIds: groups.map((item) => item._id)
         });
       }
-      await memberGroupRepo.deleteByTeam({ teamId });
+      await memberGroupRepo.deleteByTeam({ teamId: normalizedTeamId });
 
       // 删除组织
       await MongoOrgModel.deleteMany({

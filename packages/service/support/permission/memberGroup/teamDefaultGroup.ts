@@ -32,10 +32,13 @@ export async function createTeamDefaultGroup({
   avatar?: string;
   session?: ClientSession;
 }): Promise<MemberGroupDTO> {
+  // 兼容未迁入 DAL 的存量 Mongoose 调用方传入运行时 ObjectId；待上游团队模型迁入 DAL 后可移除。
+  const normalizedTeamId = teamId !== null && typeof teamId === 'object' ? String(teamId) : teamId;
+
   const create = async (activeSession: ClientSession): Promise<MemberGroupDTO> => {
     const group = await injectRepo(MemberGroupRepoToken).create({
       data: {
-        teamId,
+        teamId: normalizedTeamId,
         name: DefaultGroupName,
         ...(avatar !== undefined ? { avatar } : {})
       },
@@ -44,7 +47,7 @@ export async function createTeamDefaultGroup({
 
     if (serviceEnv.DEFAULT_TEAM_BASIC_PERMISSIONS_ENABLED) {
       await updateTeamCollaborator({
-        teamId,
+        teamId: normalizedTeamId,
         collaborator: { groupId: group._id },
         permission: defaultTeamBasicRole,
         session: activeSession

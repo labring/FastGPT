@@ -123,7 +123,9 @@ vi.mock('@fastgpt/service/support/permission/memberGroup/controllers', async (im
   );
   const authGroupMemberRole = vi.fn(async ({ groupId, role, ...props }: any) => {
     const result = await parseHeaderCert(props);
-    const { teamId, tmbId, isRoot } = result;
+    const teamId = String(result.teamId);
+    const tmbId = String(result.tmbId);
+    const { isRoot } = result;
     if (isRoot) {
       return {
         ...result,
@@ -135,7 +137,7 @@ vi.mock('@fastgpt/service/support/permission/memberGroup/controllers', async (im
       };
     }
     const [groupMember, tmb] = await Promise.all([
-      injectRepo(GroupMemberRepoToken).findByGroupAndTmb({ groupId, tmbId }),
+      injectRepo(GroupMemberRepoToken).findByGroupAndTmb({ groupId: String(groupId), tmbId }),
       getTmbInfoByTmbId({ tmbId })
     ]);
 

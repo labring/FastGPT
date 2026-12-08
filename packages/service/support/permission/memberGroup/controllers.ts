@@ -11,7 +11,16 @@ import { parseHeaderCert } from '../auth/common';
 import type { AuthModeType, AuthResponseType } from '../type';
 import { memberGroupService } from './service';
 
-/** 获取团队默认全员组（兼容存量 `ClientSession` 调用方）。 */
+/**
+ * 兼容未迁入 DAL 的存量 Mongoose 调用方（如非 `.lean()` 文档或测试根用户夹具）在运行时传入 `ObjectId`：
+ * 仅将非空对象归一为字符串，保持 `string` 与 `null`/`undefined` 原样透传，
+ * 既守住 DAL 仓储层 `EntityIdStringSchema` 严进约束，也避免读取路径 `tryOid` 将 `ObjectId` 静默判空。
+ * 待上游 `MongoTeam`/`MongoTeamMember` 全量迁入 DAL 后可移除。
+ */
+const coerceLegacyEntityId = (value: string): string =>
+  value !== null && typeof value === 'object' ? String(value) : value;
+
+/** 获取团队默认全员组（兼容存量 `ClientSession` 与运行时 `ObjectId` 调用方）。 */
 export const getTeamDefaultGroup = async ({
   teamId,
   session
@@ -20,11 +29,11 @@ export const getTeamDefaultGroup = async ({
   session?: ClientSession;
 }): Promise<MemberGroupDTO> =>
   memberGroupService.getTeamDefaultGroup({
-    teamId,
+    teamId: coerceLegacyEntityId(teamId),
     tx: bridgeClientSessionToDbSession(session, 'main')
   });
 
-/** 按成员读取其所属成员组及团队默认组（兼容存量 `ClientSession` 调用方）。 */
+/** 按成员读取其所属成员组及团队默认组（兼容存量 `ClientSession` 与运行时 `ObjectId` 调用方）。 */
 export const getGroupsByTmbId = async ({
   tmbId,
   teamId,
@@ -37,8 +46,8 @@ export const getGroupsByTmbId = async ({
   session?: ClientSession;
 }): Promise<MemberGroupDTO[]> =>
   memberGroupService.getGroupsByTmbId({
-    tmbId,
-    teamId,
+    tmbId: coerceLegacyEntityId(tmbId),
+    teamId: coerceLegacyEntityId(teamId),
     role,
     tx: bridgeClientSessionToDbSession(session, 'main')
   });
@@ -53,7 +62,9 @@ export const authGroupMemberRole = async ({
   role: `${GroupMemberRole}`[];
 } & AuthModeType): Promise<AuthResponseType> => {
   const result = await parseHeaderCert(props);
-  const { teamId, tmbId, isRoot } = result;
+  const teamId = coerceLegacyEntityId(result.teamId);
+  const tmbId = coerceLegacyEntityId(result.tmbId);
+  const { isRoot } = result;
   if (isRoot) {
     return {
       ...result,
@@ -64,8 +75,9 @@ export const authGroupMemberRole = async ({
       tmbId
     };
   }
+  const normalizedGroupId = coerceLegacyEntityId(groupId);
   const [groupMember, tmb] = await Promise.all([
-    injectRepo(GroupMemberRepoToken).findByGroupAndTmb({ groupId, tmbId }),
+    injectRepo(GroupMemberRepoToken).findByGroupAndTmb({ groupId: normalizedGroupId, tmbId }),
     getTmbInfoByTmbId({ tmbId })
   ]);
 
