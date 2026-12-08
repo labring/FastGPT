@@ -128,7 +128,7 @@ describe('UsageTableList empty state', () => {
 
   const flush = () =>
     act(async () => {
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(150);
     });
 
   const renderPage = async () => {
@@ -158,6 +158,7 @@ describe('UsageTableList empty state', () => {
   };
 
   beforeEach(() => {
+    vi.useFakeTimers();
     dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
       url: 'http://localhost',
       pretendToBeVisual: true
@@ -175,9 +176,9 @@ describe('UsageTableList empty state', () => {
     vi.stubGlobal('FocusEvent', dom.window.FocusEvent);
     vi.stubGlobal('getComputedStyle', dom.window.getComputedStyle);
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) =>
-      dom.window.setTimeout(() => cb(0), 0)
+      setTimeout(() => cb(0), 0)
     );
-    vi.stubGlobal('cancelAnimationFrame', dom.window.clearTimeout.bind(dom.window));
+    vi.stubGlobal('cancelAnimationFrame', clearTimeout);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 
     mocks.userInfo = {
@@ -205,6 +206,7 @@ describe('UsageTableList empty state', () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    vi.useRealTimers();
     dom.window.close();
     vi.unstubAllGlobals();
   });
@@ -238,7 +240,8 @@ describe('UsageTableList empty state', () => {
         }
       }
     };
-    mocks.getUserUsages.mockResolvedValueOnce({
+    // 首次响应带回残留主体 ID 会改变 queryKey 并触发分页刷新，刷新时持续返回同一上下文以验证收敛后的空态。
+    mocks.getUserUsages.mockResolvedValue({
       list: [],
       total: 0,
       context: {
@@ -248,6 +251,7 @@ describe('UsageTableList empty state', () => {
     });
 
     await renderPage();
+    expect(mocks.getUserUsages).toHaveBeenCalledTimes(2);
     expect(mocks.latestController?.canManageMembers).toBe(false);
     expect(mocks.latestController?.subjectFilter.ids).toEqual(['200000000000000000000002']);
     expectGenericEmptyState();
