@@ -21,8 +21,8 @@ export type WorkflowCheckpointInput = {
 export type CreateWorkflowCheckpointContextParams = {
   /** 待恢复断点（来自 WorkflowCheckpointDomainDTO 或 DebugCheckpoint）；全新执行省略。 */
   checkpoint?: WorkflowCheckpointInput;
-  /** 本轮正在回答的目标中断项；缺省时默认取 checkpoint.pendingInterrupts[0]。 */
-  answeringInterrupt?: PendingInterruptEntry;
+  /** 本轮正在回答的目标中断项；缺省时默认取 checkpoint.pendingInterrupts[0]，显式传 null 表示仅保留 carryover 不触发恢复。 */
+  answeringInterrupt?: PendingInterruptEntry | null;
   /** 根作用域路径，默认为 'root'。 */
   rootScopePath?: string;
 };
@@ -193,7 +193,10 @@ export const createWorkflowCheckpointContext = ({
   answeringInterrupt,
   rootScopePath = ROOT_WORKFLOW_SCOPE_PATH
 }: CreateWorkflowCheckpointContextParams = {}): WorkflowCheckpointContext => {
-  const resolvedAnsweringInterrupt = answeringInterrupt ?? checkpoint?.pendingInterrupts[0];
+  const resolvedAnsweringInterrupt =
+    answeringInterrupt === null
+      ? undefined
+      : (answeringInterrupt ?? checkpoint?.pendingInterrupts[0]);
   const isResuming = Boolean(checkpoint && resolvedAnsweringInterrupt);
 
   const state: SharedCheckpointRuntimeState = {

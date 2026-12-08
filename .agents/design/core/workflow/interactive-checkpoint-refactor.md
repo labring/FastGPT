@@ -289,17 +289,18 @@ export const workflowCheckpointMongoCollection = defineMongoCollection<WorkflowC
       │                                                                                       │
       ▼                                                                                       ▼
 [新暂停 / 仍有 carryoverInterrupts]                                                    [本轮执行正常结束]
-  upsertActive() 原位覆写唯一 active 断点                                                        │
-  aiChatItemDataId = finalResponseChatItemId                        ┌─────────────────────────┴─────────────────────────┐
-  expiresAt = now + 7d                                              ▼                                                   ▼
-                                                     [submit 模式完成 / 用户 Stop]                        [query 模式完成 (agentAsk / preview)]
-                                                       deleteById() 立即物理删除                          markConsumed(answeredByDataId, now+24h)
-                                                       -> DB 中 0 字节运行态残留                          (不回写 AI_1，保留零回写删回复重开语义)
-                                                                                                                         │
-                                                                                                                         │ softDeleteChatItems 删掉 answeredByDataId
-                                                                                                                         │ （且原 aiChatItemDataId 未删 & 无更新可见 AI）
-                                                                                                                         ▼
-                                                                                                           reopenConsumed() -> 恢复为 'active' (expiresAt=now+7d)
+  若本轮回答了 query 断点：先同事务 markConsumed(24h) + AI_1 落盘 submitted                      │
+  再 upsertActive() 写入新唯一 active 断点                             ┌─────────────────────────┴─────────────────────────┐
+  aiChatItemDataId = finalResponseChatItemId                          ▼                                                   ▼
+  expiresAt = now + 7d                                 [submit 模式完成 / 用户 Stop]                        [query 模式完成 (agentAsk / preview)]
+                                                         deleteById() 立即物理删除                          markConsumed(answeredByDataId, now+24h)
+                                                         -> DB 中 0 字节运行态残留                          并同事务原子将 AI_1 卡片落盘为 submitted
+                                                                                                                           │
+                                                                                                                           │ softDeleteChatItems 删掉 answeredByDataId
+                                                                                                                           │ （且原 aiChatItemDataId 未删 & 无更新可见 AI）
+                                                                                                                           ▼
+                                                                                                             reopenConsumed() -> 恢复为 'active' (expiresAt=now+7d)
+                                                                                                             并原子恢复 AI_1 卡片为 pending（>1 时还原 pendingInterruptCount）
 ```
 
 **关键时序与状态一致性细节**：
@@ -310,16 +311,11 @@ export const workflowCheckpointMongoCollection = defineMongoCollection<WorkflowC
    - 队首中断的 `continuationMode === 'submit'` 时，先校验 `MongoChatItem`（`dataId: checkpoint.aiChatItemDataId, obj: AI, deleteTime: null`）存在，再通过 `tryStartChatGenerationLease` 返回的 `updateRecovery({ reusePreviousAi: true })` 句柄同步更新 Redis 值与闭包 `currentToken`（底层在 `packages/dal/redis/lease/chat/chatGenerationLease.ts` 实现原子 Lua CAS `updateToken({ params, oldToken, newToken })` + `KEEPTTL`，不引入任何 DB 租约），保证后续 `renew`/`release` 与 409 客户端恢复目标一致。
 3. **混合 `query` → `submit` 的 `aiChatItemDataId` 刷新**：
    - 若 Turn 2 是 `query` 模式（新建了 `AI_2`，`finalResponseChatItemId = AI_2.dataId`），本轮执行命中新的 `submit` 暂停或将 carryover 的 `submit` 中断卡片落盘到 `AI_2.value` 时，`upsertActive` **必须将 `aiChatItemDataId` 更新为 `finalResponseChatItemId`（`AI_2.dataId`）**，确保 Turn 3 精确命中承载新卡片的 `AI_2`。
-4. **读侧 `status === 'pending'` 权威对账（彻底解决 `query` 完成态与 7d TTL 过期锁死 UI）**：
-   - 因 `query` 模式不回写 `AI_1`，且 7d TTL 回收断点时不扫写 `chatitems`，`ChatItem` 中卡片的落库 `status` 可能仍为 `'pending'`。
-   - 在历史读取出口（`getRecords_v2.ts`、`getPaginationRecords.ts`、`resume.ts`）按页尾状态做一次 O(1) 权威对账：
-     - 若 `!hasMoreNext`：执行 **1 次 O(1) 索引点查** `workflowCheckpointService.findActiveByChat({ sourceType, sourceId, chatId })`（命中 `fg_wf_ckpt_one_active_u`），对页内所有 `card.status === 'pending'` 卡片对账：
-       - 仅当 `activeCheckpoint?.pendingInterrupts[0]?.interruptId === card.interruptId` 时保持 `'pending'`；
-       - 否则若 `card.continuationMode === 'query'` 且其后存在 `Human`（`index < histories.length - 1 && histories[index + 1]?.obj === ChatRoleEnum.Human`）→ 投影为 **`'submitted'`**；
-       - 否则 → 投影为 **`'expired'`**（立即解锁输入框）。
-     - 若 `hasMoreNext === true`（非尾页翻页）：无需查询 `workflow_checkpoints`，页内任何 `status === 'pending'` 卡片直接投影为 `'submitted'`（`query` 模式）或 `'expired'`（`submit` 模式）。
-   - 该方案既零成本兼容 7d TTL 自动过期、零成本支持 `query` 删除回复重开（重开后 `activeCheckpoint` 重新匹配，刷新即恢复 `'pending'`），又无需任何扫描 `chatitems` 的后台任务。
-5. **显式放弃（可选 `interruptAction: 'cancel'`）**：持锁后立即删除该 `active` 断点，若为 `submit` 模式则将原 `ChatItem` 中对应卡片 `status` 更新为 `'cancelled'`，走普通新轮次。
+4. **持久化终态 + 读侧 `status === 'pending'` 轻量对账（消除过期 Ask 吞消息与 7d TTL 锁死 UI）**：
+   - **新格式卡以持久化终态为权威源**：`query` 真实回答时同事务通过原子 `MongoChatItem.updateOne(..., { arrayFilters })` 将原 `AI_1` 卡片落盘为 `'submitted'`（若同轮再次暂停则先将原断点 `markConsumed` 释放单活槽位再写新断点）；显式 `interruptAction: 'cancel'` 对 `submit` 与 `query` 均落盘 `'cancelled'`；`softDeleteChatItems` 重开 `consumed` 断点时同事务将原卡恢复为 `'pending'`（`pendingInterrupts.length > 1` 时同步还原 `pendingInterruptCount`）。
+   - **读侧轻量对账**：7d TTL 回收断点时不扫写 `chatitems`。历史读取出口（`getRecords_v2.ts`、`getPaginationRecords.ts`、`resume.ts`）仅在页内存在 `status === 'pending'` 卡片且 `!hasMoreNext` 时执行 **1 次 O(1) 窄投影点查** `workflowCheckpointService.findActiveHeadInterruptIdByChat`（仅投影 `pendingInterrupts.interruptId`，排除 `scopes` 大字段）：仅与队首 `interruptId` 匹配者保持 `'pending'`，其余（含非尾页 `hasMoreNext === true`）一律投影为 `'expired'`，绝不因后续出现普通 `Human` 翻回 `'submitted'`。
+   - **存量旧格式兼容**：升级前已写入且缺少 `status` 的旧卡在 `toClientInteractiveCard` 读取时按 `hasFollowingHuman` / `isTailItem` 推导状态；若升级后在未提交旧尾卡之后首次追加新普通轮次，`prepareChatRound` / `pushChatRecords` 同事务先将该旧尾卡定格为扁平 `status: 'expired'`，防止升级后的新提问被旧 `ask_user` 吞掉，同时保持升级前真正回答过的旧 Ask 兼容。
+5. **显式放弃（可选 `interruptAction: 'cancel'`）**：持锁后若显式传入的 `interruptId` 与当前活跃断点不匹配则抛 `UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR)` 保护现活卡且不建新消息；匹配或省略时删除该 `active` 断点，并将原 `ChatItem` 中对应卡片（含 `submit` 与 `query`）原子更新为 `'cancelled'`，走普通新轮次。
 6. **单表写入口与事务边界**：领域编排收敛于 `packages/service/core/workflow/checkpoint/service.ts`（`WorkflowCheckpointService` 类 + 构造函数 `deps` 注入 `WorkflowCheckpointRepository`）；落库与 `finalizeChatRound` / `updateInteractiveChat` 通过显式 `tx?: DbSession`（过渡期用 `bridgeDbSessionToClientSession(tx, 'main')` 同 `packages/service/core/chat/delete.ts:109`）同事务原子提交。
 
 ### 3.5 软删 / 硬删联动（`packages/service/core/chat/delete.ts`）

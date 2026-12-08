@@ -143,7 +143,7 @@ export const dispatchYourNode = async (props: Props): Promise<YourNodeResponse> 
 
 - **确定 `continuationMode`**：
   - `'submit'`（如 `userSelect`、`userInput`、`paymentPause`）：用户提交后走 `updateInteractiveChat`，原位合并更新最新 AI 消息的卡片 `status: 'submitted'` 及已提交参数快照，不产生独立的新一轮问答气泡。
-  - `'query'`（如 `agentAsk`）：用户回复作为新一轮 `Human` 消息保存，不覆写前一条 AI 消息。
+  - `'query'`（如 `agentAsk`）：用户回复作为新一轮 `Human`/`AI` 轮次保存，同时将前一条 AI 消息中原卡片的 `status` 原子更新为 `'submitted'`（不覆写原 AI 文本与工具内容）。
 - 检查 `packages/service/core/chat/saveChat.ts`（`updateInteractiveChat`）、`packages/service/core/chat/completionMessage.ts`（非流式响应 `{ type, params }` 投影）和 `packages/global/core/chat/adapt.ts`（`chats2GPTMessages` 对历史卡片的处理）是否需要针对新 `type` 补充已提交结果回填或上下文序列化逻辑。
 
 ### 步骤 5：创建前端渲染组件与提交逻辑

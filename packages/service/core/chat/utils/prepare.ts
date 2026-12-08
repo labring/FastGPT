@@ -3,6 +3,7 @@ import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSou
 import { updateChatPublishSource } from '../publishSource/service';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
@@ -12,7 +13,11 @@ import { isModerationBlockErrorMessage } from '@fastgpt/global/core/plugin/moder
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type { WorkflowCheckpointDomainDTO } from '@fastgpt/dal/db/repos/workflowCheckpoint/repo.type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
-import type { InteractiveAction } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type {
+  InteractiveAction,
+  InteractiveCardStatus
+} from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientSession } from '../../../common/mongo';
 import { mongoSessionRun } from '../../../common/mongo/sessionRun';
 import { writePrimary } from '../../../common/mongo/utils';
 import { MongoChatItem } from '../chatItemSchema';
@@ -24,6 +29,7 @@ import { tryStartChatGenerationLease } from '../generationLease';
 import { createChatStopController, delAgentRuntimeStopSign } from '../stop';
 import { checkEntryModeration, markEntryModerationChecked } from '../../plugin/moderation/entry';
 import { persistChatFiles } from './persistChatFiles';
+import { normalizeChatItemsInteractive } from '../interactiveCard';
 import {
   WORKFLOW_INTERRUPT_EXPIRED_ERROR,
   workflowCheckpointService,
@@ -191,6 +197,12 @@ export const prepareChatRound = async (
 
     shouldGenerateTitle = canWriteGeneratedTitle(previousChat);
 
+    await sealLegacyTailInteractiveInTx({
+      ...chatSource,
+      chatId,
+      session
+    });
+
     await MongoChatItem.create(
       [
         {
@@ -224,49 +236,103 @@ export const prepareChatRound = async (
   };
 };
 
-const markSubmitInteractiveCardCancelled = async ({
+/** 追加新普通轮次前仅投影交互子字段定格尾部升级前无 status 旧卡，按下标更新以保留兄弟字段并避免大字段回传。 */
+export const sealLegacyTailInteractiveInTx = async ({
+  sourceType,
+  sourceId,
+  chatId,
+  session
+}: ChatSourceParams & { chatId: string; session?: ClientSession }) => {
+  const tailItem = await MongoChatItem.findOne(
+    { ...buildChatSourceQuery({ sourceType, sourceId }), chatId, deleteTime: null },
+    { _id: 1, dataId: 1, obj: 1, 'value.interactive': 1, 'value.displayOnly': 1 }
+  )
+    .sort({ _id: -1 })
+    .session(session ?? null)
+    .lean();
+  if (
+    tailItem?.obj !== ChatRoleEnum.AI ||
+    !Array.isArray(tailItem.value) ||
+    !tailItem.value.some(
+      (item) => isPlainRecord(item.interactive) && typeof item.interactive.status !== 'string'
+    )
+  ) {
+    return;
+  }
+
+  const [sealed] = normalizeChatItemsInteractive({ histories: [tailItem], hasMoreNext: false });
+  if (sealed?.obj !== ChatRoleEnum.AI) return;
+
+  const $set: Record<string, unknown> = {};
+  const $unset: Record<string, ''> = {};
+  tailItem.value.forEach((item, idx) => {
+    if (!isPlainRecord(item.interactive) || typeof item.interactive.status === 'string') return;
+    const nextCard = sealed.value[idx]?.interactive;
+    if (nextCard) {
+      $set[`value.${idx}.interactive`] = nextCard;
+    } else {
+      $unset[`value.${idx}.interactive`] = '';
+    }
+  });
+  const update = {
+    ...(Object.keys($set).length > 0 ? { $set } : {}),
+    ...(Object.keys($unset).length > 0 ? { $unset } : {})
+  };
+  if (Object.keys(update).length > 0) {
+    await MongoChatItem.updateOne({ _id: tailItem._id }, update, { session });
+  }
+};
+
+/** 按 aiChatItemDataId 与 interruptIds 原子更新持久化交互卡片状态（支持事务 session，免整条消息读写）。 */
+export const updateChatItemInteractiveCardStatus = async ({
   sourceType,
   sourceId,
   chatId,
   aiChatItemDataId,
-  interruptIds
+  interruptIds,
+  fromStatus,
+  toStatus,
+  pendingInterruptCount,
+  session
 }: ChatSourceParams & {
   chatId: string;
   aiChatItemDataId: string;
   interruptIds: readonly string[];
+  fromStatus: InteractiveCardStatus;
+  toStatus: InteractiveCardStatus;
+  pendingInterruptCount?: number;
+  session?: ClientSession;
 }) => {
   if (interruptIds.length === 0) return;
-  const targetIds = new Set(interruptIds);
-  const aiItem = await MongoChatItem.findOne({
-    ...buildChatSourceQuery({ sourceType, sourceId }),
-    chatId,
-    dataId: aiChatItemDataId,
-    obj: ChatRoleEnum.AI,
-    deleteTime: null
-  });
-  if (!aiItem || aiItem.obj !== ChatRoleEnum.AI || !Array.isArray(aiItem.value)) return;
-
-  let changed = false;
-  aiItem.value = aiItem.value.map((valueItem) => {
-    const card = valueItem.interactive;
-    if (!card || !targetIds.has(card.interruptId) || card.status !== 'pending') {
-      return valueItem;
+  await MongoChatItem.updateOne(
+    {
+      ...buildChatSourceQuery({ sourceType, sourceId }),
+      chatId,
+      dataId: aiChatItemDataId,
+      obj: ChatRoleEnum.AI,
+      deleteTime: null
+    },
+    pendingInterruptCount && pendingInterruptCount > 1
+      ? {
+          $set: {
+            'value.$[card].interactive.status': toStatus,
+            'value.$[card].interactive.pendingInterruptCount': pendingInterruptCount
+          }
+        }
+      : {
+          $set: { 'value.$[card].interactive.status': toStatus },
+          $unset: { 'value.$[card].interactive.pendingInterruptCount': '' }
+        },
+    {
+      arrayFilters: [
+        {
+          'card.interactive.interruptId': { $in: [...interruptIds] },
+          'card.interactive.status': fromStatus
+        }
+      ],
+      session
     }
-    changed = true;
-    const { pendingInterruptCount: _omit, ...restCard } = card;
-    return {
-      ...valueItem,
-      interactive: {
-        ...restCard,
-        status: 'cancelled' as const
-      }
-    };
-  });
-
-  if (changed) {
-    aiItem.markModified('value');
-    await aiItem.save();
-  }
+  );
 };
 
 /**
@@ -456,19 +522,17 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
         interruptId: params.interruptId,
         interruptAction: 'cancel'
       });
-      if (
-        cancelResult.kind === 'cancelled' &&
-        cancelResult.cancelledCheckpoint &&
-        cancelResult.cancelledInterrupt?.continuationMode === 'submit'
-      ) {
-        await markSubmitInteractiveCardCancelled({
+      if (cancelResult.kind === 'cancelled' && cancelResult.cancelledCheckpoint) {
+        await updateChatItemInteractiveCardStatus({
           sourceType: params.sourceType,
           sourceId: params.sourceId,
           chatId,
           aiChatItemDataId: cancelResult.cancelledCheckpoint.aiChatItemDataId,
           interruptIds: cancelResult.cancelledCheckpoint.pendingInterrupts.map(
             (entry) => entry.interruptId
-          )
+          ),
+          fromStatus: 'pending',
+          toStatus: 'cancelled'
         });
       }
     }

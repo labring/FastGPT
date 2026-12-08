@@ -1,3 +1,4 @@
+import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
@@ -37,7 +38,22 @@ const WORKFLOW_CHECKPOINT_PROJECTION = {
   expiresAt: 1
 } as const;
 
+const WORKFLOW_CHECKPOINT_HEAD_INTERRUPT_PROJECTION = {
+  _id: 0,
+  'pendingInterrupts.interruptId': 1
+} as const;
+
+const WorkflowCheckpointHeadInterruptReadSchema = z.object({
+  pendingInterrupts: z.array(z.object({ interruptId: z.string().min(1) })).optional()
+});
+
 const ONE_ACTIVE_UNIQUE_FIELDS = ['sourceType', 'sourceId', 'chatId'] as const;
+
+type ActiveChatLookupParams = WorkflowCheckpointChatScope &
+  DbReadOptions & {
+    teamId?: string;
+    now?: Date;
+  };
 
 /** WorkflowCheckpoint 仓储的 MongoDB 策略实现。 */
 export class MongoWorkflowCheckpointRepository
@@ -52,20 +68,13 @@ export class MongoWorkflowCheckpointRepository
     });
   }
 
-  async findActiveByChat({
+  private buildActiveChatFilter({
     sourceType,
     sourceId,
     chatId,
     teamId,
-    now,
-    tx,
-    useReadReplica
-  }: WorkflowCheckpointChatScope &
-    DbReadOptions & {
-      teamId?: string;
-      now?: Date;
-    }): Promise<WorkflowCheckpointDomainDTO | null> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
+    now
+  }: ActiveChatLookupParams) {
     const sourceOid = this.tryOid(sourceId);
     const teamOid = teamId !== undefined ? this.tryOid(teamId) : undefined;
     if (sourceOid === null || teamOid === null || !chatId) {
@@ -73,22 +82,39 @@ export class MongoWorkflowCheckpointRepository
     }
 
     const cutoff = now !== undefined ? PersistedDateSchema.parse(now) : new Date();
-    const doc = await this.model
-      .findOne(
-        {
-          sourceType,
-          sourceId: sourceOid,
-          chatId,
-          status: 'active',
-          expiresAt: { $gt: cutoff },
-          ...(teamOid !== undefined ? { teamId: teamOid } : {})
-        },
-        WORKFLOW_CHECKPOINT_PROJECTION,
-        readOpts
-      )
-      .lean();
+    return {
+      sourceType,
+      sourceId: sourceOid,
+      chatId,
+      status: 'active' as const,
+      expiresAt: { $gt: cutoff },
+      ...(teamOid !== undefined ? { teamId: teamOid } : {})
+    };
+  }
 
+  async findActiveByChat(
+    params: ActiveChatLookupParams
+  ): Promise<WorkflowCheckpointDomainDTO | null> {
+    const readOpts = this.readOpts(params);
+    const filter = this.buildActiveChatFilter(params);
+    if (!filter) return null;
+
+    const doc = await this.model.findOne(filter, WORKFLOW_CHECKPOINT_PROJECTION, readOpts).lean();
     return this.parseNullable(doc);
+  }
+
+  async findActiveHeadInterruptIdByChat(params: ActiveChatLookupParams): Promise<string | null> {
+    const readOpts = this.readOpts(params);
+    const filter = this.buildActiveChatFilter(params);
+    if (!filter) return null;
+
+    const doc = await this.model
+      .findOne(filter, WORKFLOW_CHECKPOINT_HEAD_INTERRUPT_PROJECTION, readOpts)
+      .lean();
+    return (
+      this.parseNullable(doc, WorkflowCheckpointHeadInterruptReadSchema)?.pendingInterrupts?.[0]
+        ?.interruptId ?? null
+    );
   }
 
   async upsertActive({

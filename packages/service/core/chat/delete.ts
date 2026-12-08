@@ -14,6 +14,7 @@ import {
   bridgeDbSessionToClientSession
 } from '../../common/mongo/sessionRun';
 import { workflowCheckpointService } from '../workflow/checkpoint/service';
+import { updateChatItemInteractiveCardStatus } from './utils/prepare';
 
 /**
  * 软删除指定消息并同事务严格按 3 步联动工作流断点：
@@ -51,8 +52,8 @@ export const softDeleteChatItems = async (
       tx
     });
 
-    // 步骤 3：仅在原提问仍未软删且其后已无更晚可见 AI 时，重开被删回复对应的 query consumed 断点
-    await workflowCheckpointService.reopenConsumedOnSoftDelete({
+    // 步骤 3：仅在原提问仍未软删且其后已无更晚可见 AI 时，重开被删回复对应的 query consumed 断点并恢复原卡 pending 状态
+    const reopenedCheckpoint = await workflowCheckpointService.reopenConsumedOnSoftDelete({
       sourceType,
       sourceId,
       chatId,
@@ -84,6 +85,21 @@ export const softDeleteChatItems = async (
         return !newerVisibleAi;
       }
     });
+
+    const reopenedHeadId = reopenedCheckpoint?.pendingInterrupts[0]?.interruptId;
+    if (reopenedCheckpoint && reopenedHeadId) {
+      await updateChatItemInteractiveCardStatus({
+        sourceType,
+        sourceId,
+        chatId,
+        aiChatItemDataId: reopenedCheckpoint.aiChatItemDataId,
+        interruptIds: [reopenedHeadId],
+        fromStatus: 'submitted',
+        toStatus: 'pending',
+        pendingInterruptCount: reopenedCheckpoint.pendingInterrupts.length,
+        session: mongoSession
+      });
+    }
   };
 
   if (session) {

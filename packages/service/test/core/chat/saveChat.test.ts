@@ -7,6 +7,8 @@ import {
   updateInteractiveChat
 } from '@fastgpt/service/core/chat/saveChat';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
+import { softDeleteChatItems } from '@fastgpt/service/core/chat/delete';
+import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
 import { buildAgentLoopCoreRequestMessages } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/application/context/messages';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
 import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
@@ -1100,6 +1102,43 @@ describe('pushChatRecords', () => {
   });
 
   describe('updateInteractiveChat function', () => {
+    const findActiveCkpt = (chatId: string) =>
+      workflowCheckpointService.findActiveByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId
+      });
+    const findConsumedCkpt = (chatId: string, dataId: string) =>
+      injectRepo(WorkflowCheckpointRepoToken).findLatestConsumedByAnsweredDataIds({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId,
+        answeredByDataIds: [dataId],
+        now: new Date()
+      });
+    const createAiChatItem = async (
+      chatId: string,
+      dataId: string,
+      value: any[],
+      extra: Record<string, unknown> = {}
+    ) => {
+      await MongoChat.updateOne(
+        { sourceType: ChatSourceTypeEnum.app, appId: testAppId, chatId },
+        { $setOnInsert: { teamId: testTeamId, tmbId: testTmbId, source: ChatSourceEnum.online } },
+        { upsert: true }
+      );
+      return MongoChatItem.create({
+        chatId,
+        dataId,
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId: testAppId,
+        obj: ChatRoleEnum.AI,
+        value,
+        ...extra
+      });
+    };
     const createCheckpointAndInterrupt = async ({
       chatId = 'test-chat-id',
       aiChatItemDataId,
@@ -1108,7 +1147,8 @@ describe('pushChatRecords', () => {
       continuationMode = prompt.type === 'agentAsk' || prompt.type === 'workflowBuilderPreview'
         ? 'query'
         : 'submit',
-      parentToolCallId
+      parentToolCallId,
+      extraInterrupts = []
     }: {
       chatId?: string;
       aiChatItemDataId: string;
@@ -1116,6 +1156,7 @@ describe('pushChatRecords', () => {
       prompt: PendingInterruptEntry['prompt'];
       continuationMode?: 'submit' | 'query';
       parentToolCallId?: string;
+      extraInterrupts?: PendingInterruptEntry[];
     }) => {
       const answeringInterrupt: PendingInterruptEntry = {
         interruptId,
@@ -1127,6 +1168,7 @@ describe('pushChatRecords', () => {
         ...(parentToolCallId ? { parentToolCallId } : {}),
         prompt
       };
+      const pendingInterrupts = [answeringInterrupt, ...extraInterrupts];
       const activeCheckpoint = await workflowCheckpointService.saveSuspendedCheckpoint({
         teamId: testTeamId,
         sourceType: ChatSourceTypeEnum.app,
@@ -1134,7 +1176,7 @@ describe('pushChatRecords', () => {
         chatId,
         aiChatItemDataId,
         scopes: {},
-        pendingInterrupts: [answeringInterrupt]
+        pendingInterrupts
       });
       const card: ClientInteractiveCard = {
         ...prompt,
@@ -1142,7 +1184,8 @@ describe('pushChatRecords', () => {
         continuationMode,
         status: 'pending',
         sourceNodeId: 'node_1',
-        ...(parentToolCallId ? { parentToolCallId } : {})
+        ...(parentToolCallId ? { parentToolCallId } : {}),
+        ...(pendingInterrupts.length > 1 ? { pendingInterruptCount: pendingInterrupts.length } : {})
       };
       return { activeCheckpoint, answeringInterrupt, card };
     };
@@ -1161,20 +1204,12 @@ describe('pushChatRecords', () => {
           params: { description: '', userSelectOptions: [{ key: 'continue', value: 'Continue' }] }
         }
       });
-      await MongoChatItem.create({
-        chatId: 'test-chat-id',
-        teamId: testTeamId,
-        tmbId: testTmbId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        obj: ChatRoleEnum.AI,
-        dataId: 'memory-submit',
+      await createAiChatItem('test-chat-id', 'memory-submit', [{ interactive: card }], {
         memories: {
           [rootKey]: rootMemory,
           [legacyChildKey]: { stale: true },
           'agentLoopMemory-child_agent': { providerState: { old: true } }
-        },
-        value: [{ interactive: card }]
+        }
       });
       const props = createMockProps(
         {
@@ -1209,22 +1244,8 @@ describe('pushChatRecords', () => {
         [scopedChildKey]: { updated: true }
       });
       // submit 完成后必须立即物理删除断点，DB 零残留
-      expect(
-        await workflowCheckpointService.findActiveByChat({
-          sourceType: ChatSourceTypeEnum.app,
-          sourceId: testAppId,
-          chatId: props.chatId
-        })
-      ).toBeNull();
-      expect(
-        await injectRepo(WorkflowCheckpointRepoToken).findLatestConsumedByAnsweredDataIds({
-          sourceType: ChatSourceTypeEnum.app,
-          sourceId: testAppId,
-          chatId: props.chatId,
-          answeredByDataIds: ['memory-submit'],
-          now: new Date()
-        })
-      ).toBeNull();
+      expect(await findActiveCkpt(props.chatId)).toBeNull();
+      expect(await findConsumedCkpt(props.chatId, 'memory-submit')).toBeNull();
     });
 
     it('increments active app_chat_logs bucket metrics on interactive continuation without creating a new bucket', async () => {
@@ -1431,17 +1452,12 @@ describe('pushChatRecords', () => {
           }
         }
       });
-      await MongoChatItem.create({
-        chatId: 'test-chat-id',
-        teamId: testTeamId,
-        tmbId: testTmbId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        obj: ChatRoleEnum.AI,
-        dataId: 'data-id-1',
-        durationSeconds: 1.5,
-        value: [{ text: { content: 'First response' } }, { interactive: card }]
-      });
+      await createAiChatItem(
+        'test-chat-id',
+        'data-id-1',
+        [{ text: { content: 'First response' } }, { interactive: card }],
+        { durationSeconds: 1.5 }
+      );
 
       const props = createMockProps(
         {
@@ -1512,16 +1528,7 @@ describe('pushChatRecords', () => {
           }
         }
       });
-      await MongoChatItem.create({
-        chatId: 'test-chat-id',
-        teamId: testTeamId,
-        tmbId: testTmbId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        obj: ChatRoleEnum.AI,
-        dataId: 'data-id-1',
-        value: [{ interactive: card }]
-      });
+      await createAiChatItem('test-chat-id', 'data-id-1', [{ interactive: card }]);
 
       const props = createMockProps(
         {
@@ -1626,16 +1633,7 @@ describe('pushChatRecords', () => {
           }
         }
       });
-      await MongoChatItem.create({
-        chatId: 'test-chat-id',
-        teamId: testTeamId,
-        tmbId: testTmbId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        obj: ChatRoleEnum.AI,
-        dataId: 'plan-ask-data-id',
-        value: [{ interactive: card }]
-      });
+      await createAiChatItem('test-chat-id', 'plan-ask-data-id', [{ interactive: card }]);
 
       const props = createMockProps(
         {
@@ -1697,20 +1695,16 @@ describe('pushChatRecords', () => {
           interruptId: prompt.params.toolCallId,
           prompt
         });
-        const select = {
-          type: prompt.type,
-          questions: [
-            {
-              question: action === 'agentAsk' ? '方向？' : '确认方案？',
-              value: {
-                agentAsk: 'rust',
-                confirm: 'Confirm',
-                revise: '增加审核分支',
-                cancel: 'Cancel'
-              }[action]
-            }
-          ]
-        };
+        const select =
+          action === 'agentAsk'
+            ? { type: 'agentAsk' as const, questions: [{ question: '方向？', value: 'rust' }] }
+            : action === 'revise'
+              ? {
+                  type: 'workflowBuilderPreview' as const,
+                  action: 'revise' as const,
+                  reviseText: '增加审核分支'
+                }
+              : { type: 'workflowBuilderPreview' as const, action };
         const props = createMockProps(
           {
             userContent: { obj: ChatRoleEnum.Human, value: [{ select }] },
@@ -1730,13 +1724,12 @@ describe('pushChatRecords', () => {
           tmbId: testTmbId
         };
         await MongoChat.create({ ...source, source: props.source, title: 'Test' });
-        const previous = await MongoChatItem.create({
+        await MongoChatItem.create({
           ...source,
           obj: ChatRoleEnum.AI,
           dataId: 'previous-ai',
           value: [{ interactive: card }]
         });
-        const original = structuredClone(previous.toObject().value);
         const prepared = await preChatRound({
           ...props,
           userContent: props.userContent,
@@ -1759,28 +1752,14 @@ describe('pushChatRecords', () => {
             ChatRoleEnum.Human,
             ChatRoleEnum.AI
           ]);
-          expect(records[0].value).toEqual(original);
+          expect(records[0].value).toEqual([{ interactive: { ...card, status: 'submitted' } }]);
           expect(records[1].value).toEqual([{ select }]);
           expect(records[1].dataId).toBe('new-round');
           expect(records[2].value[0].text?.content).toBe('Continued');
 
           // query 完成后断点转为 consumed（保留 24h 支持删回复重开）
-          expect(
-            await workflowCheckpointService.findActiveByChat({
-              sourceType: ChatSourceTypeEnum.app,
-              sourceId: testAppId,
-              chatId: props.chatId
-            })
-          ).toBeNull();
-          const storedCheckpoint = await injectRepo(
-            WorkflowCheckpointRepoToken
-          ).findLatestConsumedByAnsweredDataIds({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: testAppId,
-            chatId: props.chatId,
-            answeredByDataIds: ['new-round'],
-            now: new Date()
-          });
+          expect(await findActiveCkpt(props.chatId)).toBeNull();
+          const storedCheckpoint = await findConsumedCkpt(props.chatId, 'new-round');
           expect(storedCheckpoint?._id).toBe(activeCheckpoint._id);
           expect(storedCheckpoint?.status).toBe('consumed');
           expect(storedCheckpoint?.answeredByDataId).toBe('new-round');
@@ -1805,17 +1784,6 @@ describe('pushChatRecords', () => {
       response,
       ...extra
     });
-    const createAiChatItem = (chatId: string, dataId: string, value: any[]) =>
-      MongoChatItem.create({
-        chatId,
-        dataId,
-        teamId: testTeamId,
-        tmbId: testTmbId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        obj: ChatRoleEnum.AI,
-        value
-      });
 
     it('should merge child interactive tool response and co-located plan:null into existing values', async () => {
       const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
@@ -2026,13 +1994,7 @@ describe('pushChatRecords', () => {
         }
         expect(chatItem.value.some((v) => v.interactive !== undefined)).toBe(false);
         expect(chatItem.value.at(-1)?.text?.content).toBe('Resumed after top-up');
-        expect(
-          await workflowCheckpointService.findActiveByChat({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: testAppId,
-            chatId
-          })
-        ).toBeNull();
+        expect(await findActiveCkpt(chatId)).toBeNull();
       }
     );
 
@@ -2122,11 +2084,7 @@ describe('pushChatRecords', () => {
         });
 
         if (!isLast) {
-          const refreshed = await workflowCheckpointService.findActiveByChat({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: testAppId,
-            chatId
-          });
+          const refreshed = await findActiveCkpt(chatId);
           expect(refreshed).not.toBeNull();
           currentCheckpoint = refreshed!;
           currentInterrupt = refreshed!.pendingInterrupts[0];
@@ -2134,13 +2092,7 @@ describe('pushChatRecords', () => {
       }
 
       // 10 轮完成后：断点彻底物理删除，单条 ChatItem 文档体积控制在几 KB 内且零运行态字段
-      expect(
-        await workflowCheckpointService.findActiveByChat({
-          sourceType: ChatSourceTypeEnum.app,
-          sourceId: testAppId,
-          chatId
-        })
-      ).toBeNull();
+      expect(await findActiveCkpt(chatId)).toBeNull();
       const finalAi = await MongoChatItem.findOne({ appId: testAppId, chatId, dataId }).lean();
       if (!finalAi || finalAi.obj !== ChatRoleEnum.AI) throw new Error('Expected final AI');
       const serialized = JSON.stringify(finalAi.value);
@@ -2173,12 +2125,27 @@ describe('pushChatRecords', () => {
           })
         }
       };
-      const { activeCheckpoint, answeringInterrupt } = await createCheckpointAndInterrupt({
+      const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
         chatId,
         aiChatItemDataId: 'ai-turn-1',
         interruptId: 'ask-mixed-1',
-        prompt: askPrompt
+        prompt: askPrompt,
+        extraInterrupts: [
+          {
+            interruptId: 'select-queued-sibling',
+            scopePath: 'root/sibling',
+            continuationMode: 'submit',
+            priority: 1,
+            rootEntryNodeId: 'select_sibling',
+            sourceNodeId: 'select_sibling',
+            prompt: {
+              type: 'userSelect',
+              params: { description: 'Sibling', userSelectOptions: [{ key: 's', value: 'S' }] }
+            }
+          }
+        ]
       });
+      await createAiChatItem(chatId, 'ai-turn-1', [{ interactive: card }]);
       const baseProps = createMockProps(
         {
           chatId,
@@ -2225,53 +2192,302 @@ describe('pushChatRecords', () => {
         await prepared.releaseGenerationLease?.();
       }
 
-      const nextActive = await workflowCheckpointService.findActiveByChat({
-        sourceType: ChatSourceTypeEnum.app,
-        sourceId: testAppId,
-        chatId
+      const scope = { sourceType: ChatSourceTypeEnum.app, sourceId: testAppId, chatId };
+      expect(await workflowCheckpointService.findActiveByChat(scope)).toMatchObject({
+        aiChatItemDataId: 'ai-turn-2',
+        pendingInterrupts: [expect.objectContaining({ interruptId: 'select-mixed-2' })]
       });
-      expect(nextActive?.aiChatItemDataId).toBe('ai-turn-2');
-      expect(nextActive?.pendingInterrupts[0]?.interruptId).toBe('select-mixed-2');
+      const readAiTurn1Card = async () => {
+        const doc = await MongoChatItem.findOne({
+          appId: testAppId,
+          chatId,
+          dataId: 'ai-turn-1',
+          obj: ChatRoleEnum.AI
+        }).lean();
+        return doc?.obj === ChatRoleEnum.AI ? doc.value[0]?.interactive : undefined;
+      };
+      expect(await readAiTurn1Card()).toMatchObject({ status: 'submitted' });
+      expect((await readAiTurn1Card())?.pendingInterruptCount).toBeUndefined();
+
+      // 软删回答轮次（ai-turn-2）：删 C2、重开并行原 Ask 断点 C1 并恢复 pending 与 pendingInterruptCount=2
+      await softDeleteChatItems({ ...scope, contentIds: ['ai-turn-2'] });
+      expect(await workflowCheckpointService.findActiveByChat(scope)).toMatchObject({
+        _id: activeCheckpoint._id,
+        aiChatItemDataId: 'ai-turn-1',
+        pendingInterrupts: [
+          expect.objectContaining({ interruptId: 'ask-mixed-1' }),
+          expect.objectContaining({ interruptId: 'select-queued-sibling' })
+        ]
+      });
+      expect(await readAiTurn1Card()).toMatchObject({
+        status: 'pending',
+        pendingInterruptCount: 2
+      });
     });
 
-    it('immediately deletes active checkpoint when stopped=true during resume', async () => {
-      const chatId = 'stopped-resume-chat';
-      const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
-        chatId,
-        aiChatItemDataId: 'ai-stop-1',
-        interruptId: 'int-stop-1',
-        prompt: {
-          type: 'userSelect',
-          params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+    it('seals pre-upgrade unanswered legacy Ask as expired across reads while keeping pre-upgrade answered Ask submitted', async () => {
+      const legacyAsk = {
+        type: 'agentAsk',
+        entryNodeIds: ['agent_legacy'],
+        params: {
+          toolCallId: 'legacy-ask-1',
+          arguments: JSON.stringify({
+            reason: '',
+            blockerType: 'user_choice',
+            questions: [
+              {
+                question: 'Env?',
+                options: [
+                  { summary: 'Prod', value: 'prod' },
+                  { summary: 'Dev', value: 'dev' }
+                ]
+              }
+            ]
+          })
         }
-      });
-      await createAiChatItem(chatId, 'ai-stop-1', [{ interactive: card }]);
-
-      await updateInteractiveChat({
-        ...createMockProps(
-          { chatId, stopped: true },
+      };
+      const seed = (
+        chatId: string,
+        rows: Array<{ dataId: string; obj: ChatRoleEnum; value: unknown[] }>
+      ) =>
+        MongoChatItem.create(
+          rows.map((r) => ({
+            teamId: testTeamId,
+            tmbId: testTmbId,
+            sourceType: ChatSourceTypeEnum.app,
+            appId: testAppId,
+            chatId,
+            ...r
+          }))
+        );
+      const appendRound = async (
+        chatId: string,
+        dataId: string,
+        text: string,
+        directPush = false
+      ) => {
+        const props = createMockProps(
+          {
+            chatId,
+            userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: text } }] },
+            aiContent: { obj: ChatRoleEnum.AI, dataId, value: [{ text: { content: 'Answer' } }] }
+          },
           { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
-        ),
-        activeCheckpoint,
-        answeringInterrupt
-      });
-
-      expect(
-        await workflowCheckpointService.findActiveByChat({
-          sourceType: ChatSourceTypeEnum.app,
-          sourceId: testAppId,
-          chatId
-        })
-      ).toBeNull();
-      expect(
-        await injectRepo(WorkflowCheckpointRepoToken).findLatestConsumedByAnsweredDataIds({
+        );
+        if (directPush) return pushChatRecords(props);
+        const prepared = await preChatRound({ ...props, responseChatItemId: dataId });
+        try {
+          await finalizeChatRound(props);
+        } finally {
+          await prepared.releaseGenerationLease?.();
+        }
+      };
+      const load = async (chatId: string) => {
+        const { histories } = await getChatItems({
           sourceType: ChatSourceTypeEnum.app,
           sourceId: testAppId,
           chatId,
-          answeredByDataIds: ['ai-stop-1'],
-          now: new Date()
+          field: 'obj value',
+          limit: 10
+        });
+        return {
+          histories,
+          status:
+            histories[0]?.obj === ChatRoleEnum.AI
+              ? histories[0].value.find((v) => v.interactive)?.interactive?.status
+              : undefined
+        };
+      };
+
+      // 1) 未回答旧尾卡（preChatRound 与 pushChatRecords）：窄投影读回且按下标更新保留兄弟元素与兄弟字段
+      await seed('legacy-exp', [
+        {
+          dataId: 'old-ai',
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              tools: [
+                {
+                  id: 'tc-sibling',
+                  toolName: 'search',
+                  params: '{}',
+                  response: 'sibling-tool-result'
+                }
+              ]
+            },
+            { text: { content: 'sibling-text' }, interactive: legacyAsk }
+          ]
+        }
+      ]);
+      expect((await load('legacy-exp')).status).toBe('expired');
+      const findOneSpy = vi.spyOn(MongoChatItem, 'findOne');
+      try {
+        await appendRound('legacy-exp', 'r2', 'New normal question');
+      } finally {
+        expect(findOneSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ chatId: 'legacy-exp', deleteTime: null }),
+          { _id: 1, dataId: 1, obj: 1, 'value.interactive': 1, 'value.displayOnly': 1 }
+        );
+        findOneSpy.mockRestore();
+      }
+      const after = await load('legacy-exp');
+      expect(after.status).toBe('expired');
+      expect(
+        after.histories[0]?.obj === ChatRoleEnum.AI && after.histories[0].value[0]
+      ).toMatchObject({
+        tools: [expect.objectContaining({ id: 'tc-sibling', response: 'sibling-tool-result' })]
+      });
+      expect(
+        after.histories[0]?.obj === ChatRoleEnum.AI && after.histories[0].value[1]?.text
+      ).toEqual({
+        content: 'sibling-text'
+      });
+      const gptMsgs = chats2GPTMessages({
+        messages: after.histories,
+        reserveId: false,
+        reserveTool: true
+      });
+      expect(gptMsgs).toContainEqual(
+        expect.objectContaining({
+          role: 'tool',
+          tool_call_id: 'legacy-ask-1',
+          content: 'Prompt expired or cancelled by user.'
         })
-      ).toBeNull();
+      );
+      expect(gptMsgs).toContainEqual(
+        expect.objectContaining({ role: 'user', content: 'New normal question' })
+      );
+
+      await seed('legacy-push', [
+        { dataId: 'old-ai', obj: ChatRoleEnum.AI, value: [{ interactive: legacyAsk }] }
+      ]);
+      await appendRound('legacy-push', 'r2', 'Hi', true);
+      expect((await load('legacy-push')).status).toBe('expired');
+
+      // 2) 升级前已回答旧 Ask：追加新普通轮后仍保持 submitted
+      await seed('legacy-ans', [
+        { dataId: 'old-ai', obj: ChatRoleEnum.AI, value: [{ interactive: legacyAsk }] },
+        { dataId: 'old-r2', obj: ChatRoleEnum.Human, value: [{ text: { content: 'prod' } }] },
+        { dataId: 'old-r2', obj: ChatRoleEnum.AI, value: [{ text: { content: 'Done' } }] }
+      ]);
+      await appendRound('legacy-ans', 'r3', 'Follow-up');
+      expect((await load('legacy-ans')).status).toBe('submitted');
+    });
+
+    it('deletes checkpoint on stopped=true and never rebuilds checkpoints on soft-deleted chats across save boundaries', async () => {
+      const selectPrompt: PendingInterruptEntry['prompt'] = {
+        type: 'userSelect',
+        params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+      };
+      const makeSuspend = (interruptId: string) => {
+        const entry: PendingInterruptEntry = {
+          interruptId,
+          scopePath: 'root/select_1',
+          continuationMode: 'submit',
+          priority: 1,
+          rootEntryNodeId: 'select_1',
+          sourceNodeId: 'select_1',
+          prompt: selectPrompt
+        };
+        return {
+          pendingInterrupts: [entry],
+          clientCard: {
+            ...selectPrompt,
+            interruptId,
+            continuationMode: 'submit' as const,
+            status: 'pending' as const,
+            sourceNodeId: 'select_1'
+          },
+          scopes: {}
+        };
+      };
+
+      // 1) stopped=true：立即物理删除且不留 consumed
+      const stoppedSeed = await createCheckpointAndInterrupt({
+        chatId: 'stopped-resume-chat',
+        aiChatItemDataId: 'ai-stop-1',
+        interruptId: 'int-stop-1',
+        prompt: selectPrompt
+      });
+      await createAiChatItem('stopped-resume-chat', 'ai-stop-1', [
+        { interactive: stoppedSeed.card }
+      ]);
+      await updateInteractiveChat({
+        ...createMockProps(
+          { chatId: 'stopped-resume-chat', stopped: true },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        ),
+        activeCheckpoint: stoppedSeed.activeCheckpoint,
+        answeringInterrupt: stoppedSeed.answeringInterrupt
+      });
+      expect(await findActiveCkpt('stopped-resume-chat')).toBeNull();
+      expect(await findConsumedCkpt('stopped-resume-chat', 'ai-stop-1')).toBeNull();
+
+      // 2) 软删后迟到暂停：finalizeChatRound / pushChatRecords / updateInteractiveChat 均不得重建断点
+      for (const boundary of ['finalize', 'push', 'updateInteractive'] as const) {
+        const chatId = `deleted-late-${boundary}`;
+        const dataId = `ai-late-${boundary}`;
+        const props = createMockProps(
+          {
+            chatId,
+            aiContent: { obj: ChatRoleEnum.AI, dataId, value: [] },
+            workflowSuspendResult: makeSuspend(`int-late-${boundary}`)
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        );
+        if (boundary === 'finalize') {
+          const prepared = await preChatRound({ ...props, responseChatItemId: dataId });
+          try {
+            await MongoChat.updateOne(
+              { appId: testAppId, chatId },
+              { $set: { deleteTime: new Date() } }
+            );
+            await finalizeChatRound(props);
+          } finally {
+            await prepared.releaseGenerationLease?.();
+          }
+        } else if (boundary === 'push') {
+          await createAiChatItem(chatId, `${dataId}-seed`, []);
+          await MongoChat.updateOne(
+            { appId: testAppId, chatId },
+            { $set: { deleteTime: new Date() } }
+          );
+          await pushChatRecords(props);
+        } else {
+          const seeded = await createCheckpointAndInterrupt({
+            chatId,
+            aiChatItemDataId: dataId,
+            interruptId: 'int-before-del',
+            prompt: selectPrompt
+          });
+          await createAiChatItem(chatId, dataId, [{ interactive: seeded.card }]);
+          await MongoChat.updateOne(
+            { appId: testAppId, chatId },
+            { $set: { deleteTime: new Date() } }
+          );
+          await updateInteractiveChat({
+            ...props,
+            activeCheckpoint: seeded.activeCheckpoint,
+            answeringInterrupt: seeded.answeringInterrupt
+          });
+        }
+        expect(await findActiveCkpt(chatId)).toBeNull();
+      }
+
+      // 3) 正常未删除新会话 pushChatRecords upsert 仍正常写入活跃断点
+      await pushChatRecords(
+        createMockProps(
+          {
+            chatId: 'active-upsert-suspend-chat',
+            aiContent: { obj: ChatRoleEnum.AI, dataId: 'ai-upsert-1', value: [] },
+            workflowSuspendResult: makeSuspend('int-upsert-1')
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      );
+      expect(await findActiveCkpt('active-upsert-suspend-chat')).toMatchObject({
+        aiChatItemDataId: 'ai-upsert-1'
+      });
     });
 
     it('should update interactive chat with node responses already owned by the existing AI item', async () => {
@@ -2289,16 +2505,7 @@ describe('pushChatRecords', () => {
           }
         }
       });
-      await MongoChatItem.create({
-        chatId: 'test-chat-id',
-        teamId: testTeamId,
-        tmbId: testTmbId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        obj: ChatRoleEnum.AI,
-        dataId: 'data-id-1',
-        value: [{ interactive: card }]
-      });
+      await createAiChatItem('test-chat-id', 'data-id-1', [{ interactive: card }]);
 
       // Create an existing response
       await insertChatItemResponseDocs([

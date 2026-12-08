@@ -44,7 +44,9 @@ import type { WorkflowRuntimeSummaryType } from '../workflow/dispatch/type';
 import {
   getPreparedRoundDataIds,
   isSkipSaveChatId,
-  stripUserContentFileUrls
+  sealLegacyTailInteractiveInTx,
+  stripUserContentFileUrls,
+  updateChatItemInteractiveCardStatus
 } from './utils/prepare';
 import { persistChatFiles } from './utils/persistChatFiles';
 import { buildChatSourceQuery, buildChatSourceWriteFields, type ChatSourceParams } from './source';
@@ -136,7 +138,58 @@ const syncWorkflowCheckpointInTx = async ({
     return;
   }
 
-  if (workflowSuspendResult && workflowSuspendResult.pendingInterrupts.length > 0) {
+  const hasNextSuspend = Boolean(
+    workflowSuspendResult && workflowSuspendResult.pendingInterrupts.length > 0
+  );
+  if (!activeCheckpoint && !hasNextSuspend) {
+    return;
+  }
+
+  const mongoSession = bridgeDbSessionToClientSession(tx, 'main');
+  // 同一事务内校验会话仍未删除（与上方 MongoChat.updateOne 串行化）；软删/硬删优先于迟到的断点写入。
+  const activeChatExists = await MongoChat.exists({
+    ...buildChatSourceQuery({ sourceType, sourceId }),
+    chatId,
+    deleteTime: null
+  }).session(mongoSession ?? null);
+  if (!activeChatExists) {
+    await workflowCheckpointService.deleteByChat({ sourceType, sourceId, chatId, tx });
+    return;
+  }
+
+  const answeredMode = activeCheckpoint
+    ? (answeringInterrupt?.continuationMode ??
+      activeCheckpoint.pendingInterrupts[0]?.continuationMode ??
+      'submit')
+    : undefined;
+  const answeredInterruptId =
+    answeringInterrupt?.interruptId ?? activeCheckpoint?.pendingInterrupts[0]?.interruptId;
+
+  // query 模式真实回答后同事务将原 AI 提问卡落盘为 submitted，确保过期/取消与真实答复可严格区分。
+  if (activeCheckpoint && answeredMode === 'query' && answeredInterruptId) {
+    await updateChatItemInteractiveCardStatus({
+      sourceType,
+      sourceId,
+      chatId,
+      aiChatItemDataId: activeCheckpoint.aiChatItemDataId,
+      interruptIds: [answeredInterruptId],
+      fromStatus: 'pending',
+      toStatus: 'submitted',
+      session: mongoSession
+    });
+  }
+
+  if (hasNextSuspend && workflowSuspendResult) {
+    // 回答 query 断点后紧接着再次暂停：先将原断点转为 24h consumed（释放单活槽位），再写入新活跃断点，
+    // 保证软删本轮回答后仍可重开原 Ask 断点。
+    if (activeCheckpoint && answeredMode === 'query') {
+      await workflowCheckpointService.completeCheckpoint({
+        checkpoint: activeCheckpoint,
+        continuationMode: 'query',
+        answeredByDataId: aiChatItemDataId,
+        tx
+      });
+    }
     await workflowCheckpointService.saveSuspendedCheckpoint({
       teamId,
       sourceType,
@@ -154,7 +207,7 @@ const syncWorkflowCheckpointInTx = async ({
   if (activeCheckpoint) {
     await workflowCheckpointService.completeCheckpoint({
       checkpoint: activeCheckpoint,
-      continuationMode: answeringInterrupt?.continuationMode,
+      continuationMode: answeredMode,
       answeredByDataId: aiChatItemDataId,
       tx
     });
@@ -668,6 +721,11 @@ export const pushChatRecords = async (props: Props) => {
     await runInTransaction(
       async (tx) => {
         const session = bridgeDbSessionToClientSession(tx, 'main');
+        await sealLegacyTailInteractiveInTx({
+          ...chatSource,
+          chatId,
+          session
+        });
         const [{ _id: chatItemIdHuman }, { _id: chatItemIdAi }] = await MongoChatItem.create(
           processedContent.map((item) => ({
             chatId,
@@ -774,7 +832,7 @@ export const pushChatRecords = async (props: Props) => {
 /**
  * 保存交互回复：
  * - query 模式（agentAsk / workflowBuilderPreview）：委托 finalizeChatRound 完成新 Human/AI 轮次，
- *   不回写原 AI 消息，同事务将断点标为 consumed（24h）或在再次挂起时刷新 aiChatItemDataId；
+ *   同事务将原 AI 提问卡落盘为 submitted 并将原断点转为 consumed（24h），若本轮再次挂起则再写入新活跃断点；
  * - submit 模式（userSelect / userInput / paymentPause）：按 activeCheckpoint.aiChatItemDataId
  *   （deleteTime: null）与 answeringInterrupt.interruptId 精确更新卡片、合并续跑结果，
  *   并同事务物理删除已完成断点或原位覆写新挂起断点。

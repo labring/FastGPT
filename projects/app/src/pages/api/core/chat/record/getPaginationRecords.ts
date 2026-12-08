@@ -100,12 +100,12 @@ export async function handler(req: ApiRequestProps): Promise<GetPaginationRecord
     nodeResponseMode: isPlugin ? 'full' : 'preview'
   });
 
-  // 尾页对仍为 pending 的交互卡片执行至多 1 次 O(1) 权威断点对账，非尾页零查询投影。
+  // 尾页对仍为 pending 的交互卡片执行至多 1 次 O(1) 轻量队首 interruptId 对账，非尾页零查询投影。
   const sourceHistories = await reconcilePendingInteractiveCards({
     histories: rawHistories,
     hasMoreNext,
-    loadActiveCheckpoint: () =>
-      workflowCheckpointService.findActiveByChat({
+    loadActiveInterruptId: () =>
+      workflowCheckpointService.findActiveHeadInterruptIdByChat({
         sourceType: resolvedSourceType,
         sourceId: resolvedSourceId,
         chatId

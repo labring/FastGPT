@@ -71,6 +71,15 @@ export type WorkflowCheckpointRepository = {
       }
   ) => Promise<WorkflowCheckpointDomainDTO | null>;
 
+  /** 轻量读取指定会话当前未过期 active 断点的队首 interruptId（显式窄投影，不读取 scopes 等大字段）。 */
+  findActiveHeadInterruptIdByChat: (
+    params: WorkflowCheckpointChatScope &
+      DbReadOptions & {
+        teamId?: string;
+        now?: Date;
+      }
+  ) => Promise<string | null>;
+
   /** 原位覆写或创建指定会话的唯一 active 断点，同步重置 answeredByDataId 与 expiresAt。 */
   upsertActive: (
     params: DbWriteOptions & {

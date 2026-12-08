@@ -734,96 +734,141 @@ describe('prepare chat round', () => {
     expect(statuses.get(params.chatId!)).toBe(ChatGenerateStatusEnum.done);
   });
 
-  it('cancels active submit checkpoint on interruptAction=cancel, marks card cancelled, and starts fresh round', async () => {
-    const params = createPreChatRoundParams(
-      {
-        chatId: 'cancel-interrupt-chat',
-        responseChatItemId: 'fresh-round-after-cancel',
-        interruptId: 'int-cancel-1',
-        interruptAction: 'cancel'
-      },
-      { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
-    );
-    await MongoChat.create({
-      appId: testAppId,
-      chatId: params.chatId,
-      teamId: testTeamId,
-      tmbId: testTmbId,
-      sourceType: ChatSourceTypeEnum.app,
-      source: params.source
-    });
-    await MongoChatItem.create({
-      teamId: testTeamId,
-      tmbId: testTmbId,
-      sourceType: ChatSourceTypeEnum.app,
-      appId: testAppId,
-      chatId: params.chatId,
-      dataId: 'prior-ai-cancel',
-      obj: ChatRoleEnum.AI,
-      value: [
-        {
-          interactive: {
-            type: 'userSelect',
-            interruptId: 'int-cancel-1',
-            continuationMode: 'submit',
-            status: 'pending',
-            params: {
-              description: 'Pick',
-              userSelectOptions: [{ key: 'a', value: 'A' }]
+  it.each(['submit', 'query'] as const)(
+    'cancels active %s checkpoint on interruptAction=cancel, persists cancelled status, and rejects stale cancel',
+    async (mode) => {
+      const chatId = `cancel-interrupt-chat-${mode}`;
+      const prompt =
+        mode === 'query'
+          ? {
+              type: 'agentAsk' as const,
+              params: {
+                toolCallId: 'ask-cancel-1',
+                arguments: JSON.stringify({
+                  reason: '',
+                  blockerType: 'user_choice',
+                  questions: [
+                    {
+                      question: 'Pick?',
+                      options: [
+                        { summary: 'A', value: 'a' },
+                        { summary: 'B', value: 'b' }
+                      ]
+                    }
+                  ]
+                })
+              }
             }
-          }
-        }
-      ]
-    });
-    await workflowCheckpointService.saveSuspendedCheckpoint({
-      teamId: testTeamId,
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: testAppId,
-      chatId: params.chatId!,
-      aiChatItemDataId: 'prior-ai-cancel',
-      scopes: {},
-      pendingInterrupts: [
-        {
-          interruptId: 'int-cancel-1',
-          scopePath: 'root',
-          continuationMode: 'submit',
-          priority: 1,
-          rootEntryNodeId: 'select_1',
-          sourceNodeId: 'select_1',
-          prompt: {
-            type: 'userSelect',
-            params: {
-              description: 'Pick',
-              userSelectOptions: [{ key: 'a', value: 'A' }]
-            }
-          }
-        }
-      ]
-    });
+          : {
+              type: 'userSelect' as const,
+              params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+            };
+      const base = { appId: testAppId, teamId: testTeamId, tmbId: testTmbId };
 
-    const prepared = await preChatRound(params);
-    try {
-      expect(prepared.shouldFinalizePreparedRound).toBe(true);
-      expect(prepared.activeCheckpoint).toBeUndefined();
-      expect(prepared.responseChatItemId).toBe('fresh-round-after-cancel');
+      await MongoChat.create({
+        ...base,
+        chatId,
+        sourceType: ChatSourceTypeEnum.app,
+        source: ChatSourceEnum.online
+      });
+      await MongoChatItem.create({
+        ...base,
+        sourceType: ChatSourceTypeEnum.app,
+        chatId,
+        dataId: 'prior-ai-cancel',
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            interactive: {
+              ...prompt,
+              interruptId: 'int-cancel-1',
+              continuationMode: mode,
+              status: 'pending'
+            }
+          }
+        ]
+      });
+      await workflowCheckpointService.saveSuspendedCheckpoint({
+        teamId: testTeamId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId,
+        aiChatItemDataId: 'prior-ai-cancel',
+        scopes: {},
+        pendingInterrupts: [
+          {
+            interruptId: 'int-cancel-1',
+            scopePath: 'root',
+            continuationMode: mode,
+            priority: 1,
+            rootEntryNodeId: 'n1',
+            sourceNodeId: 'n1',
+            prompt
+          }
+        ]
+      });
+
+      await expect(
+        preChatRound(
+          createPreChatRoundParams(
+            {
+              chatId,
+              responseChatItemId: 'stale-round',
+              interruptId: 'stale-id',
+              interruptAction: 'cancel'
+            },
+            base
+          )
+        )
+      ).rejects.toThrow(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
+      expect(await MongoChatItem.countDocuments({ appId: testAppId, chatId })).toBe(1);
       expect(
-        await workflowCheckpointService.findActiveByChat({
-          sourceType: ChatSourceTypeEnum.app,
-          sourceId: testAppId,
-          chatId: params.chatId!
-        })
-      ).toBeNull();
-      const updatedPrior = await MongoChatItem.findOne({
-        appId: testAppId,
-        chatId: params.chatId,
-        dataId: 'prior-ai-cancel'
-      }).lean();
-      if (updatedPrior?.obj !== ChatRoleEnum.AI) throw new Error('Expected AI item');
-      expect(updatedPrior.value[0].interactive?.status).toBe('cancelled');
-    } finally {
-      await prepared.releaseGenerationLease?.();
+        (
+          await workflowCheckpointService.findActiveByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: testAppId,
+            chatId
+          })
+        )?.pendingInterrupts[0]?.interruptId
+      ).toBe('int-cancel-1');
+
+      const prepared = await preChatRound(
+        createPreChatRoundParams(
+          {
+            chatId,
+            responseChatItemId: 'fresh-round-after-cancel',
+            interruptId: 'int-cancel-1',
+            interruptAction: 'cancel'
+          },
+          base
+        )
+      );
+      try {
+        expect(prepared).toMatchObject({
+          shouldFinalizePreparedRound: true,
+          responseChatItemId: 'fresh-round-after-cancel'
+        });
+        expect(prepared.activeCheckpoint).toBeUndefined();
+        expect(
+          await workflowCheckpointService.findActiveByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: testAppId,
+            chatId
+          })
+        ).toBeNull();
+        const updatedPrior = await MongoChatItem.findOne({
+          appId: testAppId,
+          chatId,
+          dataId: 'prior-ai-cancel'
+        }).lean();
+        expect(
+          updatedPrior?.obj === ChatRoleEnum.AI && updatedPrior.value[0].interactive?.status
+        ).toBe('cancelled');
+      } finally {
+        await prepared.releaseGenerationLease?.();
+      }
     }
-  });
+  );
 
   it.each([
     { sourceType: ChatSourceTypeEnum.app, nested: true },

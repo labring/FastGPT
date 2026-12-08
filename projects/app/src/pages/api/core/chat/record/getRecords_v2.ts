@@ -104,12 +104,12 @@ async function handler(req: ApiRequestProps): Promise<GetRecordsV2ResponseType> 
     nodeResponseMode: isPlugin ? 'full' : 'preview'
   });
 
-  // 尾页对仍为 pending 的交互卡片执行至多 1 次 O(1) 权威断点对账，消除 7d TTL 过期或 query 完成锁死 UI。
+  // 尾页对仍为 pending 的交互卡片执行至多 1 次 O(1) 轻量队首 interruptId 对账，不读取完整执行快照。
   result.histories = await reconcilePendingInteractiveCards({
     histories: result.histories,
     hasMoreNext: result.hasMoreNext,
-    loadActiveCheckpoint: () =>
-      workflowCheckpointService.findActiveByChat({
+    loadActiveInterruptId: () =>
+      workflowCheckpointService.findActiveHeadInterruptIdByChat({
         sourceType: resolvedSourceType,
         sourceId: resolvedSourceId,
         chatId

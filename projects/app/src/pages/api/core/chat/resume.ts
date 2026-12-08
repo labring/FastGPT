@@ -176,8 +176,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     const reconciledHistories = await reconcilePendingInteractiveCards({
       histories: result.histories,
       hasMoreNext: result.hasMoreNext,
-      loadActiveCheckpoint: () =>
-        workflowCheckpointService.findActiveByChat({
+      loadActiveInterruptId: () =>
+        workflowCheckpointService.findActiveHeadInterruptIdByChat({
           sourceType,
           sourceId: resolvedSourceId,
           chatId

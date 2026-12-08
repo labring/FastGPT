@@ -41,7 +41,6 @@ export type ResolveActiveCheckpointResult =
   | {
       kind: 'cancelled';
       cancelledCheckpoint?: WorkflowCheckpointDomainDTO;
-      cancelledInterrupt?: PendingInterruptEntry;
     }
   | {
       kind: 'resume';
@@ -91,6 +90,19 @@ export class WorkflowCheckpointService {
     });
   }
 
+  /** 轻量查询会话当前未过期 active 断点的队首 interruptId（不搬运 scopes 执行态）。 */
+  async findActiveHeadInterruptIdByChat(
+    params: WorkflowCheckpointChatScope &
+      DbReadOptions & {
+        teamId?: string;
+      }
+  ): Promise<string | null> {
+    return this.checkpointRepo.findActiveHeadInterruptIdByChat({
+      ...params,
+      now: this.now()
+    });
+  }
+
   /**
    * 持 Redis generationLease 后解析本次请求的权威断点：
    * - interruptAction === 'cancel'：删除匹配的 active 断点并通知上层按普通新轮次执行；
@@ -128,13 +140,13 @@ export class WorkflowCheckpointService {
         normalizedInterruptId &&
         !active.pendingInterrupts.some((entry) => entry.interruptId === normalizedInterruptId)
       ) {
-        return { kind: 'cancelled' };
+        // 旧页面取消过期卡时会话已有另一张活跃卡：拒绝并终止请求，保留当前卡且不创建新消息轮次。
+        throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
       }
       await this.checkpointRepo.deleteById({ id: active._id, tx });
       return {
         kind: 'cancelled',
-        cancelledCheckpoint: active,
-        cancelledInterrupt: active.pendingInterrupts[0]
+        cancelledCheckpoint: active
       };
     }
 
@@ -269,7 +281,7 @@ export class WorkflowCheckpointService {
     DbWriteOptions & {
       deletedDataIds: readonly string[];
       canReopen?: (checkpoint: WorkflowCheckpointDomainDTO) => Promise<boolean> | boolean;
-    }): Promise<void> {
+    }): Promise<WorkflowCheckpointDomainDTO | null> {
     const now = this.now();
     const candidate = await this.checkpointRepo.findLatestConsumedByAnsweredDataIds({
       sourceType,
@@ -280,20 +292,21 @@ export class WorkflowCheckpointService {
       tx
     });
     if (!candidate) {
-      return;
+      return null;
     }
 
     if (canReopen && !(await canReopen(candidate))) {
-      return;
+      return null;
     }
 
     const expiresAt = new Date(now.getTime() + this.activeTtlMs);
-    await this.checkpointRepo.reopenConsumed({
+    const reopened = await this.checkpointRepo.reopenConsumed({
       id: candidate._id,
       expiresAt,
       now,
       tx
     });
+    return reopened ? candidate : null;
   }
 
   /** 按会话列表批量删除断点。 */

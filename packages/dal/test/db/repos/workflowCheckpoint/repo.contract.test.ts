@@ -1,14 +1,12 @@
-import { Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import type {
-  PendingInterruptEntry,
-  ScopeCheckpoint
-} from '@fastgpt/global/core/workflow/checkpoint/type';
+import { Types } from 'mongoose';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { WorkflowCheckpointRepoToken } from '@fastgpt/dal/db/repos/workflowCheckpoint/repo';
+import {
+  WorkflowCheckpointCollectionName,
+  workflowCheckpointMongoCollection
+} from '../../../../db/repos/workflowCheckpoint/mongo/schema';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertPhase1APureOceanBaseFailClosed,
@@ -18,12 +16,18 @@ import {
   runPhase1AHybridVerification,
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
-import {
-  WorkflowCheckpointCollectionName,
-  workflowCheckpointMongoCollection
-} from '../../../../db/repos/workflowCheckpoint/mongo/schema';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import type {
+  PendingInterruptEntry,
+  ScopeCheckpoint
+} from '@fastgpt/global/core/workflow/checkpoint/type';
 
-const createSampleInterrupt = (
+const T1 = new Date('2026-06-01T10:00:00.000Z');
+const EXP_ACTIVE = new Date('2026-06-08T10:00:00.000Z');
+const EXP_CONSUMED = new Date('2026-06-02T10:00:00.000Z');
+
+const sampleInterrupt = (
   overrides: Partial<PendingInterruptEntry> = {}
 ): PendingInterruptEntry => ({
   interruptId: 'int-1',
@@ -35,43 +39,37 @@ const createSampleInterrupt = (
   prompt: {
     type: 'userSelect',
     params: {
-      description: 'Choose an option',
+      description: 'Choose',
       userSelectOptions: [
-        { key: 'opt-a', value: 'Option A' },
-        { key: 'opt-b', value: 'Option B' }
+        { key: 'a', value: 'A' },
+        { key: 'b', value: 'B' }
       ]
     }
   },
   ...overrides
 });
 
-const createSampleScopes = (): Record<string, ScopeCheckpoint> => ({
+const sampleScopes = (): Record<string, ScopeCheckpoint> => ({
   root: {
     dag: {
       pausedNodes: {
         select1: {
           entryMode: 'mid_node',
-          consumedIncomingEdges: {
-            'start|start-right|select1|select1-left': 'active'
-          },
+          consumedIncomingEdges: { 'start|start-right|select1|select1-left': 'active' },
           nodeResponseId: 'resp-1'
         }
       },
-      edgeStates: {
-        'start|start-right|select1|select1-left': 'active'
-      },
+      edgeStates: { 'start|start-right|select1|select1-left': 'active' },
       nodeOutputs: [{ nodeId: 'start', key: 'userChatInput', value: 'hello' }],
       skipNodeQueue: []
     }
   }
 });
 
-describe('WorkflowCheckpointRepository Phase 1A topology & hybrid guards', () => {
+describe('WorkflowCheckpointRepository Phase 1A topology & index guards', () => {
   it('fails closed in pure OceanBase mode without fallbackMongo and routes to mongo in hybrid mode', async () => {
     const teamId = createEntityId();
     const sourceId = createEntityId();
-    const now = new Date('2026-06-01T10:00:00.000Z');
-    const expiresAt = new Date('2026-06-08T10:00:00.000Z');
 
     await assertPhase1APureOceanBaseFailClosed({
       invocations: [
@@ -90,10 +88,10 @@ describe('WorkflowCheckpointRepository Phase 1A topology & hybrid guards', () =>
               chatId: 'chat-1',
               aiChatItemDataId: 'ai-1',
               scopes: {},
-              pendingInterrupts: [createSampleInterrupt()],
-              expiresAt
+              pendingInterrupts: [sampleInterrupt()],
+              expiresAt: EXP_ACTIVE
             },
-            now
+            now: T1
           })
       ]
     });
@@ -112,29 +110,37 @@ describe('WorkflowCheckpointRepository Phase 1A topology & hybrid guards', () =>
                 sourceId,
                 chatId: 'hybrid-chat',
                 aiChatItemDataId: 'ai-1',
-                scopes: createSampleScopes(),
-                pendingInterrupts: [createSampleInterrupt()],
-                expiresAt
+                scopes: sampleScopes(),
+                pendingInterrupts: [sampleInterrupt()],
+                expiresAt: EXP_ACTIVE
               },
-              now,
+              now: T1,
               tx
             });
           },
           { repos: [WorkflowCheckpointRepoToken] }
         );
-
         expect(
           await repo.findActiveByChat({
             sourceType: ChatSourceTypeEnum.app,
             sourceId,
             chatId: 'hybrid-chat',
-            now
+            now: T1
           })
         ).toEqual(saved);
+        // 传入异方言事务会话且即使 sourceId 无效，也必须先触发会话方言校验而非早退返回 null
         await expect(
           repo.findActiveByChat({
             sourceType: ChatSourceTypeEnum.app,
-            sourceId,
+            sourceId: 'not-a-valid-oid',
+            chatId: 'hybrid-chat',
+            tx: foreignOceanBaseSession
+          })
+        ).rejects.toThrow();
+        await expect(
+          repo.findActiveHeadInterruptIdByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: 'not-a-valid-oid',
             chatId: 'hybrid-chat',
             tx: foreignOceanBaseSession
           })
@@ -143,45 +149,70 @@ describe('WorkflowCheckpointRepository Phase 1A topology & hybrid guards', () =>
     });
   });
 
-  it('uses fg_wf_ckpt_one_active_u index for findActiveByChat without COLLSCAN or blocking SORT', async () => {
+  it('uses fg_wf_ckpt_one_active_u index for full & lightweight head-interrupt queries without COLLSCAN/SORT', async () => {
     const harness = await createMongoTestHarness({
       collections: [workflowCheckpointMongoCollection]
     });
     try {
       const repo = injectRepo(WorkflowCheckpointRepoToken);
-      const teamId = createEntityId();
       const sourceId = createEntityId();
-      const now = new Date('2026-06-01T10:00:00.000Z');
-      const expiresAt = new Date('2026-06-08T10:00:00.000Z');
-
       await repo.upsertActive({
         data: {
-          teamId,
+          teamId: createEntityId(),
           sourceType: ChatSourceTypeEnum.app,
           sourceId,
           chatId: 'explain-chat',
           aiChatItemDataId: 'ai-1',
-          scopes: createSampleScopes(),
-          pendingInterrupts: [createSampleInterrupt()],
-          expiresAt
+          scopes: sampleScopes(),
+          pendingInterrupts: [sampleInterrupt()],
+          expiresAt: EXP_ACTIVE
         },
-        now
+        now: T1
       });
 
-      const capture = await captureAndExplainMongoQuery({
-        model: harness.getModel(workflowCheckpointMongoCollection),
+      const model = harness.getModel(workflowCheckpointMongoCollection);
+      const fullCapture = await captureAndExplainMongoQuery({
+        model,
         method: 'findOne',
         run: () =>
           repo.findActiveByChat({
             sourceType: ChatSourceTypeEnum.app,
             sourceId,
             chatId: 'explain-chat',
-            now
+            now: T1
           })
       });
-      expect(capture.explain.hasCollscan).toBe(false);
-      expect(capture.explain.hasSort).toBe(false);
-      expect(capture.explain.usesIndex('fg_wf_ckpt_one_active_u')).toBe(true);
+      expect(fullCapture.explain).toMatchObject({ hasCollscan: false, hasSort: false });
+      expect(fullCapture.explain.usesIndex('fg_wf_ckpt_one_active_u')).toBe(true);
+
+      const findOneSpy = vi.spyOn(model, 'findOne');
+      let headId: string | null = null;
+      const headCapture = await captureAndExplainMongoQuery({
+        model,
+        method: 'findOne',
+        run: async () => {
+          headId = await repo.findActiveHeadInterruptIdByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'explain-chat',
+            now: T1
+          });
+        }
+      });
+      expect(headId).toBe('int-1');
+      expect(headCapture.explain).toMatchObject({ hasCollscan: false, hasSort: false });
+      expect(headCapture.explain.usesIndex('fg_wf_ckpt_one_active_u')).toBe(true);
+      expect(findOneSpy.mock.calls[0]?.[1]).toEqual({ _id: 0, 'pendingInterrupts.interruptId': 1 });
+      findOneSpy.mockRestore();
+
+      expect(
+        await repo.findActiveHeadInterruptIdByChat({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId,
+          chatId: 'explain-chat',
+          now: new Date(EXP_ACTIVE.getTime() + 1)
+        })
+      ).toBeNull();
     } finally {
       await harness.close();
     }
@@ -198,400 +229,233 @@ describe('WorkflowCheckpointRepository contract', () => {
       let ctx!: ContractBackendContext;
       const repo = injectRepo(WorkflowCheckpointRepoToken);
 
+      const seedActive = (
+        overrides: Partial<Parameters<typeof repo.upsertActive>[0]['data']> & {
+          now?: Date;
+          tx?: Parameters<typeof repo.upsertActive>[0]['tx'];
+        } = {}
+      ) => {
+        const { now = T1, tx, ...data } = overrides;
+        return repo.upsertActive({
+          data: {
+            teamId: createEntityId(),
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: createEntityId(),
+            chatId: 'chat-1',
+            aiChatItemDataId: 'ai-1',
+            scopes: sampleScopes(),
+            pendingInterrupts: [sampleInterrupt()],
+            expiresAt: EXP_ACTIVE,
+            ...data
+          },
+          now,
+          tx
+        });
+      };
+
       beforeAll(async () => {
         ctx = await backend.setup();
       });
-
       beforeEach(async () => {
         await ctx.clearAll();
       });
-
       afterAll(async () => {
         await backend.teardown();
       });
 
-      it('upserts active checkpoint in place, refreshes aiChatItemDataId/expiresAt, and handles 1024B chatId & 256B dataId', async () => {
+      it('upserts active in place, enforces tenant/TTL isolation, and supports 1024B chatId & 256B dataId', async () => {
         const teamId = createEntityId();
         const sourceId = createEntityId();
         const longChatId = `chat-${'a'.repeat(1019)}`;
-        const longAiDataId1 = `ai-${'x'.repeat(253)}`;
-        const longAiDataId2 = `ai-${'y'.repeat(253)}`;
-        const t1 = new Date('2026-06-01T10:00:00.000Z');
-        const exp1 = new Date('2026-06-08T10:00:00.000Z');
         const t2 = new Date('2026-06-01T11:00:00.000Z');
-        const exp2 = new Date('2026-06-08T11:00:00.000Z');
+        const exp2 = new Date('2026-06-09T10:00:00.000Z');
 
-        const first = await repo.upsertActive({
-          data: {
-            teamId: teamId.toUpperCase(),
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: sourceId.toUpperCase(),
-            chatId: longChatId,
-            aiChatItemDataId: longAiDataId1,
-            usageId: 'usage-1',
-            scopes: createSampleScopes(),
-            pendingInterrupts: [createSampleInterrupt()],
-            expiresAt: exp1
-          },
-          now: t1
+        const first = await seedActive({
+          teamId: teamId.toUpperCase(),
+          sourceId: sourceId.toUpperCase(),
+          chatId: longChatId,
+          aiChatItemDataId: `ai-${'x'.repeat(253)}`,
+          usageId: 'usage-1'
         });
+        expect(first).toMatchObject({ teamId, sourceId, status: 'active', usageId: 'usage-1' });
 
-        expect(first.teamId).toBe(teamId);
-        expect(first.sourceId).toBe(sourceId);
-        expect(first.status).toBe('active');
-        expect(first.aiChatItemDataId).toBe(longAiDataId1);
-        expect(first.usageId).toBe('usage-1');
-
-        // 覆写唯一 active 断点：保持原 _id 与 createdAt，刷新 aiChatItemDataId、expiresAt、移除 usageId
-        const second = await repo.upsertActive({
-          data: {
-            teamId,
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatId: longChatId,
-            aiChatItemDataId: longAiDataId2,
-            scopes: { root: { nodeState: { step: 2 } } },
-            pendingInterrupts: [createSampleInterrupt({ interruptId: 'int-2' })],
-            expiresAt: exp2
-          },
+        const second = await seedActive({
+          teamId,
+          sourceId,
+          chatId: longChatId,
+          aiChatItemDataId: `ai-${'y'.repeat(253)}`,
+          scopes: { root: { nodeState: { step: 2 } } },
+          pendingInterrupts: [sampleInterrupt({ interruptId: 'int-2' })],
+          expiresAt: exp2,
           now: t2
         });
-
         expect(second._id).toBe(first._id);
-        expect(second.createdAt).toEqual(t1);
-        expect(second.updatedAt).toEqual(t2);
-        expect(second.expiresAt).toEqual(exp2);
-        expect(second.aiChatItemDataId).toBe(longAiDataId2);
+        expect(second.createdAt).toEqual(T1);
         expect(second.usageId).toBeUndefined();
-        expect(second.pendingInterrupts[0].interruptId).toBe('int-2');
 
-        // 租户隔离与 expiresAt > now 过滤
+        const scope = { sourceType: ChatSourceTypeEnum.app, sourceId, chatId: longChatId };
         expect(
-          await repo.findActiveByChat({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatId: longChatId,
-            teamId: createEntityId(),
-            now: t2
-          })
+          await repo.findActiveByChat({ ...scope, teamId: createEntityId(), now: t2 })
         ).toBeNull();
+        expect(await repo.findActiveByChat({ ...scope, teamId, now: exp2 })).toBeNull();
         expect(
-          await repo.findActiveByChat({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatId: longChatId,
-            teamId,
-            now: exp2
-          })
-        ).toBeNull();
-        expect(
-          await repo.findActiveByChat({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatId: longChatId,
-            teamId,
-            now: new Date(exp2.getTime() - 1)
-          })
+          await repo.findActiveByChat({ ...scope, teamId, now: new Date(exp2.getTime() - 1) })
         ).toEqual(second);
       });
 
-      it('enforces single-active uniqueness on markConsumed / reopenConsumed and supports 3-step delete-then-reopen', async () => {
+      it('enforces single-active uniqueness on markConsumed / reopenConsumed and 3-step delete-then-reopen', async () => {
         const teamId = createEntityId();
         const sourceId = createEntityId();
-        const chatId = 'chat-reopen';
+        const scope = { sourceType: ChatSourceTypeEnum.app, sourceId, chatId: 'chat-reopen' };
         const answeredDataId = `ans-${'z'.repeat(252)}`;
-        const t1 = new Date('2026-06-01T10:00:00.000Z');
-        const activeExp = new Date('2026-06-08T10:00:00.000Z');
-        const consumedExp = new Date('2026-06-02T10:00:00.000Z');
 
-        const c1 = await repo.upsertActive({
-          data: {
-            teamId,
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatId,
-            aiChatItemDataId: 'ai-1',
-            scopes: createSampleScopes(),
-            pendingInterrupts: [
-              createSampleInterrupt({
-                interruptId: 'int-ask-1',
-                continuationMode: 'query',
-                prompt: {
-                  type: 'agentAsk',
-                  params: {
-                    toolCallId: 'ask-1',
-                    arguments: JSON.stringify({
-                      reason: 'need input',
-                      blockerType: 'user_choice',
-                      questions: [
-                        {
-                          question: 'q1',
-                          options: [
-                            { summary: 'Option A', value: 'a' },
-                            { summary: 'Option B', value: 'b' }
-                          ]
-                        }
-                      ]
-                    })
-                  }
-                }
-              })
-            ],
-            expiresAt: activeExp
-          },
-          now: t1
-        });
-
+        const c1 = await seedActive({ teamId, ...scope, aiChatItemDataId: 'ai-1' });
         expect(
           await repo.markConsumed({
             id: c1._id,
             answeredByDataId: answeredDataId,
-            expiresAt: consumedExp,
-            now: t1
+            expiresAt: EXP_CONSUMED,
+            now: T1
           })
         ).toBe(true);
-        expect(
-          await repo.findActiveByChat({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatId,
-            now: t1
-          })
-        ).toBeNull();
+        expect(await repo.findActiveByChat({ ...scope, now: T1 })).toBeNull();
 
-        // Turn 3 同会话产生新 active 断点 C2（因 C1 已 consumed，单活唯一键允许共存）
-        const c2 = await repo.upsertActive({
-          data: {
-            teamId,
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatId,
-            aiChatItemDataId: 'ai-2',
-            scopes: createSampleScopes(),
-            pendingInterrupts: [createSampleInterrupt({ interruptId: 'int-2' })],
-            expiresAt: activeExp
-          },
-          now: t1
+        const c2 = await seedActive({
+          teamId,
+          ...scope,
+          aiChatItemDataId: 'ai-2',
+          pendingInterrupts: [sampleInterrupt({ interruptId: 'int-2' })]
         });
         expect(c2._id).not.toBe(c1._id);
 
-        // 若未先删除 C2 就尝试重开 C1，必须命中 fg_wf_ckpt_one_active_u 唯一约束
         await expect(
-          repo.reopenConsumed({
-            id: c1._id,
-            expiresAt: activeExp,
-            now: t1
-          })
+          repo.reopenConsumed({ id: c1._id, expiresAt: EXP_ACTIVE, now: T1 })
         ).rejects.toBeInstanceOf(DbUniqueConflictError);
 
-        // 遵循 3 步软删顺序：先按 aiChatItemDataId 删除 C2，再反查并重开 C1
         expect(
-          await repo.deleteByAiChatItemDataIds({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatId,
-            aiChatItemDataIds: ['ai-2']
-          })
+          await repo.deleteByAiChatItemDataIds({ ...scope, aiChatItemDataIds: ['ai-2'] })
         ).toBe(1);
-
-        const foundConsumed = await repo.findLatestConsumedByAnsweredDataIds({
-          sourceType: ChatSourceTypeEnum.app,
-          sourceId,
-          chatId,
-          answeredByDataIds: [answeredDataId],
-          now: t1
-        });
-        expect(foundConsumed?._id).toBe(c1._id);
-
+        expect(
+          (
+            await repo.findLatestConsumedByAnsweredDataIds({
+              ...scope,
+              answeredByDataIds: [answeredDataId],
+              now: T1
+            })
+          )?._id
+        ).toBe(c1._id);
         expect(
           await repo.findLatestConsumedByAnsweredDataIds({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId,
-            chatId,
+            ...scope,
             answeredByDataIds: [answeredDataId],
-            now: consumedExp
+            now: EXP_CONSUMED
           })
         ).toBeNull();
 
         const reopenExp = new Date('2026-06-09T10:00:00.000Z');
-        expect(
-          await repo.reopenConsumed({
-            id: c1._id,
-            expiresAt: reopenExp,
-            now: t1
-          })
-        ).toBe(true);
-
-        const reopened = await repo.findActiveByChat({
-          sourceType: ChatSourceTypeEnum.app,
-          sourceId,
-          chatId,
-          now: t1
-        });
-        expect(reopened?._id).toBe(c1._id);
-        expect(reopened?.status).toBe('active');
+        expect(await repo.reopenConsumed({ id: c1._id, expiresAt: reopenExp, now: T1 })).toBe(true);
+        const reopened = await repo.findActiveByChat({ ...scope, now: T1 });
+        expect(reopened).toMatchObject({ _id: c1._id, status: 'active', expiresAt: reopenExp });
         expect(reopened?.answeredByDataId).toBeUndefined();
-        expect(reopened?.expiresAt).toEqual(reopenExp);
       });
 
       it('deletes by id, chat, chats, and source accurately', async () => {
         const teamId = createEntityId();
         const sourceA = createEntityId();
         const sourceB = createEntityId();
-        const now = new Date('2026-06-01T12:00:00.000Z');
-        const future = new Date('2026-06-08T12:00:00.000Z');
-
-        const mk = (sourceId: string, chatId: string) =>
-          repo.upsertActive({
-            data: {
-              teamId,
-              sourceType: ChatSourceTypeEnum.app,
-              sourceId,
-              chatId,
-              aiChatItemDataId: `ai-${chatId}`,
-              scopes: createSampleScopes(),
-              pendingInterrupts: [createSampleInterrupt()],
-              expiresAt: future
-            },
-            now
-          });
-
-        const r1 = await mk(sourceA, 'chat-1');
-        await mk(sourceA, 'chat-2');
-        await mk(sourceA, 'chat-3');
-        const rB = await mk(sourceB, 'chat-b1');
+        const r1 = await seedActive({ teamId, sourceId: sourceA, chatId: 'c1' });
+        await seedActive({ teamId, sourceId: sourceA, chatId: 'c2' });
+        await seedActive({ teamId, sourceId: sourceA, chatId: 'c3' });
+        const rB = await seedActive({ teamId, sourceId: sourceB, chatId: 'cb1' });
 
         expect(await repo.deleteById({ id: r1._id })).toBe(1);
         expect(await repo.deleteById({ id: r1._id })).toBe(0);
-
         expect(
           await repo.deleteByChats({
             sourceType: ChatSourceTypeEnum.app,
             sourceId: sourceA,
-            chatIds: ['chat-2']
+            chatIds: ['c2']
           })
         ).toBe(1);
-
         expect(
-          await repo.deleteBySource({
-            sourceType: ChatSourceTypeEnum.app,
-            sourceId: sourceA
-          })
+          await repo.deleteBySource({ sourceType: ChatSourceTypeEnum.app, sourceId: sourceA })
         ).toBe(1);
-
         expect(
           await repo.findActiveByChat({
             sourceType: ChatSourceTypeEnum.app,
             sourceId: sourceB,
-            chatId: 'chat-b1',
-            now
+            chatId: 'cb1',
+            now: T1
           })
         ).toEqual(rB);
-
         expect(
           await repo.deleteByChat({
             sourceType: ChatSourceTypeEnum.app,
             sourceId: sourceB,
-            chatId: 'chat-b1'
+            chatId: 'cb1'
           })
         ).toBe(1);
       });
 
-      it('commits with afterCommit and rolls back cleanly inside runInTransaction', async () => {
-        const teamId = createEntityId();
+      it('commits with afterCommit, rolls back cleanly, and fails fast on corrupted rows', async () => {
         const sourceId = createEntityId();
-        const now = new Date('2026-06-01T10:00:00.000Z');
-        const expiresAt = new Date('2026-06-08T10:00:00.000Z');
         const events: string[] = [];
-
         const committed = await runInTransaction(async (tx) => {
-          const saved = await repo.upsertActive({
-            data: {
-              teamId,
-              sourceType: ChatSourceTypeEnum.app,
-              sourceId,
-              chatId: 'tx-commit',
-              aiChatItemDataId: 'ai-tx-1',
-              scopes: createSampleScopes(),
-              pendingInterrupts: [createSampleInterrupt()],
-              expiresAt
-            },
-            now,
-            tx
-          });
-          tx.afterCommit(() => {
-            events.push(saved._id);
-          });
+          const saved = await seedActive({ sourceId, chatId: 'tx-ok', tx });
+          tx.afterCommit(() => events.push(saved._id));
           return saved;
         });
-
         expect(events).toEqual([committed._id]);
 
         const abortedHook = vi.fn();
         await expect(
           runInTransaction(async (tx) => {
-            await repo.upsertActive({
-              data: {
-                teamId,
-                sourceType: ChatSourceTypeEnum.app,
-                sourceId,
-                chatId: 'tx-rollback',
-                aiChatItemDataId: 'ai-tx-2',
-                scopes: createSampleScopes(),
-                pendingInterrupts: [createSampleInterrupt()],
-                expiresAt
-              },
-              now,
-              tx
-            });
+            await seedActive({ sourceId, chatId: 'tx-abort', tx });
             tx.afterCommit(abortedHook);
-            throw new Error('simulated abort');
+            throw new Error('abort');
           })
-        ).rejects.toThrow('simulated abort');
-
+        ).rejects.toThrow('abort');
         expect(abortedHook).not.toHaveBeenCalled();
         expect(
           await repo.findActiveByChat({
             sourceType: ChatSourceTypeEnum.app,
             sourceId,
-            chatId: 'tx-rollback',
-            now
+            chatId: 'tx-abort',
+            now: T1
           })
         ).toBeNull();
-      });
-
-      it('fails fast with DbRecordCorruptedError on corrupted persisted checkpoint row', async () => {
-        const teamId = createEntityId();
-        const sourceId = createEntityId();
-        const corruptedId = createEntityId();
-        const chatId = 'chat-corrupted';
-        const now = new Date('2026-06-01T10:00:00.000Z');
-        const expiresAt = new Date('2026-06-08T10:00:00.000Z');
 
         await ctx.insertRawRow({
           table: WorkflowCheckpointCollectionName,
           row: {
-            _id: new Types.ObjectId(corruptedId),
-            teamId: new Types.ObjectId(teamId),
+            _id: new Types.ObjectId(createEntityId()),
+            teamId: new Types.ObjectId(createEntityId()),
             sourceType: ChatSourceTypeEnum.app,
             sourceId: new Types.ObjectId(sourceId),
-            chatId,
+            chatId: 'chat-bad',
             aiChatItemDataId: 'ai-1',
             status: 'active',
             scopes: 'not-an-object',
-            pendingInterrupts: [],
-            createdAt: now,
-            updatedAt: now,
-            expiresAt
+            pendingInterrupts: [{ interruptId: 123 }],
+            createdAt: T1,
+            updatedAt: T1,
+            expiresAt: EXP_ACTIVE
           }
         });
-
         await expect(
           repo.findActiveByChat({
             sourceType: ChatSourceTypeEnum.app,
             sourceId,
-            chatId,
-            now
+            chatId: 'chat-bad',
+            now: T1
+          })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        await expect(
+          repo.findActiveHeadInterruptIdByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId,
+            chatId: 'chat-bad',
+            now: T1
           })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
       });

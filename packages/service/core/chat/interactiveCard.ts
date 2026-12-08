@@ -1,3 +1,4 @@
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { AIChatItemValueItemType, ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
@@ -20,9 +21,6 @@ const LEGACY_CHILD_WRAPPER_TYPES = new Set([
   'loopInteractive',
   'loopRunInteractive'
 ]);
-
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const normalizeUserInputLeaf = (raw: Record<string, unknown>): Record<string, unknown> => {
   if (raw.type !== 'userInput' || !isPlainRecord(raw.params)) {
@@ -285,22 +283,21 @@ export type ActiveCheckpointSummary = {
 };
 
 /**
- * 读侧 `status === 'pending'` 权威对账（消除 query 模式不回写 AI_1 与 7d TTL 过期锁死 UI 问题）：
+ * 读侧 `status === 'pending'` 权威对账（消除 7d TTL 过期锁死 UI 与模型历史误消费问题）：
  * - 页内无 pending 卡片时直接零查询返回；
- * - hasMoreNext === true（非尾页翻页）：无需查库，query 投影为 'submitted'，submit 投影为 'expired'；
- * - hasMoreNext === false（尾页）：至多执行 1 次 O(1) active checkpoint 点查，仅与队首 interruptId 匹配者维持 'pending'，
- *   其余 query 且后接 Human 投影为 'submitted'，其余统一投影为 'expired'。
+ * - 真实回答与显式取消已持久化为 'submitted' / 'cancelled'，旧格式存量卡已在 toClientInteractiveCard 完成推导；
+ * - 因此剩余 status === 'pending' 的卡片仅在与尾页活跃断点队首 interruptId 匹配时维持 'pending'，其余一律投影为 'expired'。
  */
 export const reconcilePendingInteractiveCards = async <T extends ChatItemMiniType>({
   histories,
   hasMoreNext,
   activeCheckpoint,
-  loadActiveCheckpoint
+  loadActiveInterruptId
 }: {
   histories: readonly T[];
   hasMoreNext: boolean;
   activeCheckpoint?: ActiveCheckpointSummary | null;
-  loadActiveCheckpoint?: () => Promise<ActiveCheckpointSummary | null>;
+  loadActiveInterruptId?: () => Promise<string | null>;
 }): Promise<T[]> => {
   const hasPendingCard = histories.some(
     (item) =>
@@ -314,16 +311,15 @@ export const reconcilePendingInteractiveCards = async <T extends ChatItemMiniTyp
 
   let activeHeadInterruptId: string | undefined;
   if (!hasMoreNext) {
-    const resolvedActive =
+    activeHeadInterruptId =
       activeCheckpoint !== undefined
-        ? activeCheckpoint
-        : loadActiveCheckpoint
-          ? await loadActiveCheckpoint()
-          : null;
-    activeHeadInterruptId = resolvedActive?.pendingInterrupts[0]?.interruptId;
+        ? activeCheckpoint?.pendingInterrupts[0]?.interruptId
+        : loadActiveInterruptId
+          ? ((await loadActiveInterruptId()) ?? undefined)
+          : undefined;
   }
 
-  return histories.map((item, itemIndex) => {
+  return histories.map((item) => {
     if (item.obj !== ChatRoleEnum.AI) {
       return item;
     }
@@ -333,38 +329,22 @@ export const reconcilePendingInteractiveCards = async <T extends ChatItemMiniTyp
       return item;
     }
 
-    const hasFollowingHuman =
-      itemIndex < histories.length - 1 && histories[itemIndex + 1]?.obj === ChatRoleEnum.Human;
-
     const nextValues = item.value.map((value) => {
       const card = value.interactive;
       if (!card || card.status !== 'pending') {
         return value;
       }
 
-      if (hasMoreNext) {
-        const nextStatus: InteractiveCardStatus =
-          card.continuationMode === 'query' ? 'submitted' : 'expired';
-        return {
-          ...value,
-          interactive: {
-            ...card,
-            status: nextStatus
-          }
-        };
-      }
-
-      if (activeHeadInterruptId && card.interruptId === activeHeadInterruptId) {
+      if (!hasMoreNext && activeHeadInterruptId && card.interruptId === activeHeadInterruptId) {
         return value;
       }
 
-      const nextStatus: InteractiveCardStatus =
-        card.continuationMode === 'query' && hasFollowingHuman ? 'submitted' : 'expired';
+      const { pendingInterruptCount: _omit, ...restCard } = card;
       return {
         ...value,
         interactive: {
-          ...card,
-          status: nextStatus
+          ...restCard,
+          status: 'expired' as const
         }
       };
     });

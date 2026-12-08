@@ -183,6 +183,7 @@ export class WorkflowQueue {
   private suspendedPausedNodes = new Map<string, PausedNodeCursor>();
   private suspendedInterrupts: PendingInterruptEntry[] = [];
   private preExecutePaymentNodeIds: string[] = [];
+  private preExecutePaymentInterruptId?: string;
   memoryContext: WorkflowMemoryContext;
   customFeedbackList: string[] = []; // Custom feedbacks collected from nodes
 
@@ -266,7 +267,19 @@ export class WorkflowQueue {
       edgeIndex: this.edgeIndex
     });
 
-    if (!this.isDebugMode && priorDagCursor) {
+    if (this.isDebugMode) {
+      const debugResumeNodeIds =
+        data.debugResumeNodeIds && data.debugResumeNodeIds.length > 0
+          ? data.debugResumeNodeIds
+          : [
+              ...new Set(
+                this.checkpointContext.initialPendingInterrupts.map((item) => item.rootEntryNodeId)
+              )
+            ];
+      if (debugResumeNodeIds.length > 0) {
+        this.restoreDebugCarryover(debugResumeNodeIds);
+      }
+    } else if (priorDagCursor) {
       this.restoreFromDagCursor(priorDagCursor);
     }
 
@@ -372,6 +385,99 @@ export class WorkflowQueue {
     if (isSelfPaymentPause) {
       this.data.histories = removeUnfinishedInteractiveHistories(this.data.histories);
     }
+  }
+
+  /**
+   * 调试模式单步续跑时，按 answeringInterrupt 拆分上次暂停的根节点：
+   * 仅命中本次回答目标的节点照常派发，其余未决兄弟节点记作 carryover 跳过执行，
+   * 并保留其中断、暂停入口、子作用域与画布交互卡。
+   */
+  private restoreDebugCarryover(debugResumeNodeIds: readonly string[]) {
+    const currentScope = this.checkpointContext.scopePath;
+    const answering = this.checkpointContext.answeringInterrupt;
+    const isSelfPaymentPause = answering?.priority === 0 && answering.scopePath === currentScope;
+    const selfPaymentInterrupt = this.checkpointContext.initialPendingInterrupts.find(
+      (entry) => entry.priority === 0 && entry.scopePath === currentScope
+    );
+    const seenInterruptIds = new Set<string>();
+
+    for (const nodeId of debugResumeNodeIds) {
+      if (!this.runtimeNodesMap.has(nodeId)) continue;
+      const nodeScope = `${currentScope}/${encodeScopeSegment(nodeId)}`;
+      const subtreeInterrupts = this.checkpointContext.initialPendingInterrupts.filter(
+        (entry) => entry.scopePath === nodeScope || entry.scopePath.startsWith(`${nodeScope}/`)
+      );
+
+      const shouldResume = (() => {
+        if (!answering) return false;
+        if (isSelfPaymentPause) {
+          return subtreeInterrupts.length === 0;
+        }
+        return answering.scopePath === nodeScope || answering.scopePath.startsWith(`${nodeScope}/`);
+      })();
+
+      if (shouldResume) {
+        if (isSelfPaymentPause) {
+          this.dispatchedPausedNodes.set(nodeId, {
+            entryMode: 'pre_execute',
+            consumedIncomingEdges: {}
+          });
+        }
+        continue;
+      }
+
+      const nodeInterrupts =
+        subtreeInterrupts.length > 0
+          ? subtreeInterrupts
+          : !isSelfPaymentPause && selfPaymentInterrupt
+            ? [selfPaymentInterrupt]
+            : [];
+      if (nodeInterrupts.length === 0) continue;
+
+      (this.debugPausedNodeIds ??= new Set()).add(nodeId);
+      this.carryoverPausedNodes.set(nodeId, {
+        entryMode: subtreeInterrupts.length > 0 ? 'mid_node' : 'pre_execute',
+        consumedIncomingEdges: {}
+      });
+      for (const entry of nodeInterrupts) {
+        if (!seenInterruptIds.has(entry.interruptId)) {
+          seenInterruptIds.add(entry.interruptId);
+          this.carryoverInterrupts.push(entry);
+        }
+      }
+      const sortedNodeInterrupts = sortPendingInterrupts(nodeInterrupts);
+      if (sortedNodeInterrupts[0]) {
+        this.debugNodeResponses[nodeId] = {
+          nodeId,
+          type: 'run',
+          interactiveResponse: buildClientInteractiveCardFromInterrupt({
+            entry: sortedNodeInterrupts[0],
+            pendingInterruptCount: sortedNodeInterrupts.length
+          })
+        };
+      }
+    }
+
+    if (isSelfPaymentPause) {
+      this.data.histories = removeUnfinishedInteractiveHistories(this.data.histories);
+    }
+  }
+
+  /** 是否已从本层先前的 DagCursor 恢复（用于避免 carryover 暂停节点场景误回退到 entryNodes 重跑）。 */
+  hasPriorDagCursor(): boolean {
+    return this.hadPriorDagCursor;
+  }
+
+  /** 本层合并后的欠费暂停中断共用同一个 interruptId（确保调试节点卡与 debugCheckpoint 一致）。 */
+  private getPreExecutePaymentInterruptId(): string {
+    if (!this.preExecutePaymentInterruptId) {
+      const currentScope = this.checkpointContext.scopePath;
+      const existingSelfPayment = this.carryoverInterrupts.find(
+        (entry) => entry.priority === 0 && entry.scopePath === currentScope
+      );
+      this.preExecutePaymentInterruptId = existingSelfPayment?.interruptId ?? getNanoid();
+    }
+    return this.preExecutePaymentInterruptId;
   }
 
   /** 返回本层从断点恢复时应当直接派发的入口节点 ID（含根无出边简单 Agent 轻量化恢复）。 */
@@ -1800,25 +1906,50 @@ export class WorkflowQueue {
       let nodeInterrupts: PendingInterruptEntry[];
 
       if (interactiveResponse.type === 'paymentPause' && nodeRunResult.runStatus === 'pause') {
-        // 节点执行前欠费暂停：记录为 pre_execute，本层多节点欠费会在收尾时合并为单条 priority=0 中断。
+        // 节点执行前欠费暂停：
+        // - 若当前节点正处于 mid_node 续跑入口（尚未进入 nodeRunWithActive），保留 mid_node 游标及子树原中断，
+        //   充值恢复后接回原迭代/子流程位置而不从头重跑；若子树本身已在等更深层 paymentPause 则直接沿用避免双弹；
+        // - 否则记为 pre_execute；本层多节点欠费统一在收尾时合并为单条 priority=0 中断并共用同一 interruptId。
         this.suspendedPausedNodes.set(node.nodeId, {
-          entryMode: 'pre_execute',
-          consumedIncomingEdges: preRunIncomingEdgeStates
+          entryMode: allowResumeScope ? 'mid_node' : 'pre_execute',
+          consumedIncomingEdges: preRunIncomingEdgeStates,
+          ...(allowResumeScope && priorPaused?.nodeResponseId
+            ? { nodeResponseId: priorPaused.nodeResponseId }
+            : {})
         });
-        if (!this.preExecutePaymentNodeIds.includes(node.nodeId)) {
-          this.preExecutePaymentNodeIds.push(node.nodeId);
-        }
-        nodeInterrupts = [
-          {
-            interruptId: getNanoid(),
+        const nodeScope = `${this.checkpointContext.scopePath}/${encodeScopeSegment(node.nodeId)}`;
+        const subtreeInterrupts = allowResumeScope
+          ? this.checkpointContext.initialPendingInterrupts.filter(
+              (entry) =>
+                entry.scopePath === nodeScope || entry.scopePath.startsWith(`${nodeScope}/`)
+            )
+          : [];
+        const hasSubtreePaymentPause = subtreeInterrupts.some((entry) => entry.priority === 0);
+
+        if (hasSubtreePaymentPause) {
+          this.suspendedInterrupts.push(...subtreeInterrupts);
+          nodeInterrupts = subtreeInterrupts;
+        } else {
+          if (!this.preExecutePaymentNodeIds.includes(node.nodeId)) {
+            this.preExecutePaymentNodeIds.push(node.nodeId);
+          }
+          const paymentInterrupt: PendingInterruptEntry = {
+            interruptId: this.getPreExecutePaymentInterruptId(),
             scopePath: this.checkpointContext.scopePath,
             continuationMode: 'submit',
             priority: 0,
             rootEntryNodeId: node.nodeId,
             sourceNodeId: node.nodeId,
             prompt: interactiveResponse
+          };
+          const answeringId = this.checkpointContext.answeringInterrupt?.interruptId;
+          for (const entry of subtreeInterrupts) {
+            this.suspendedInterrupts.push(
+              entry.interruptId === answeringId ? { ...entry, interruptId: getNanoid() } : entry
+            );
           }
-        ];
+          nodeInterrupts = [paymentInterrupt];
+        }
       } else if (interactiveResponse.type === 'suspended') {
         // 容器节点已完成其自身及子作用域的 scopes 写入，直接收集轻量中断列表。
         this.suspendedPausedNodes.set(node.nodeId, {
@@ -1944,11 +2075,11 @@ export class WorkflowQueue {
       .filter(([, cursor]) => cursor.entryMode === 'pre_execute')
       .map(([nodeId]) => nodeId);
 
-    if (preExecutePausedNodeIds.length > 0) {
+    if (preExecutePausedNodeIds.length > 0 || this.preExecutePaymentNodeIds.length > 0) {
       const primaryNodeId = this.preExecutePaymentNodeIds[0] ?? preExecutePausedNodeIds[0];
       combinedInterrupts.push(
         existingSelfPaymentCarryover ?? {
-          interruptId: getNanoid(),
+          interruptId: this.getPreExecutePaymentInterruptId(),
           scopePath: currentScope,
           continuationMode: 'submit',
           priority: 0,

@@ -60,21 +60,24 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
   const workflowChatConfig = chatConfig ?? (await getAppDraftWorkflow(appId, app)).chatConfig;
 
   const normalizedInterruptId = interruptId?.trim() || undefined;
-  const answeringInterrupt = debugCheckpoint
-    ? normalizedInterruptId
-      ? debugCheckpoint.pendingInterrupts.find(
-          (entry) => entry.interruptId === normalizedInterruptId
-        )
-      : debugCheckpoint.pendingInterrupts[0]
-    : undefined;
+  // 未显式传 interruptId 且 query 为空时表示用户在调试画布点击非交互节点的「下一步」，仅保留 carryover 不误消费队列头中断。
+  const shouldAnswerInterrupt = Boolean(normalizedInterruptId || query.length > 0);
+  const answeringInterrupt =
+    debugCheckpoint && shouldAnswerInterrupt
+      ? normalizedInterruptId
+        ? debugCheckpoint.pendingInterrupts.find(
+            (entry) => entry.interruptId === normalizedInterruptId
+          )
+        : debugCheckpoint.pendingInterrupts[0]
+      : undefined;
   if (normalizedInterruptId && !answeringInterrupt) {
     throw new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR);
   }
   const checkpointContext = createWorkflowCheckpointContext(
-    debugCheckpoint && answeringInterrupt
+    debugCheckpoint
       ? {
           checkpoint: debugCheckpoint,
-          answeringInterrupt
+          answeringInterrupt: answeringInterrupt ?? null
         }
       : undefined
   );
@@ -170,9 +173,16 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
         ([scopePath]) => scopePath !== ROOT_WORKFLOW_SCOPE_PATH
       )
     );
-    const pausedRootNodeIds = Object.keys(
-      workflowSuspendResult.scopes[ROOT_WORKFLOW_SCOPE_PATH]?.dag?.pausedNodes ?? {}
-    );
+    const pausedRootNodeIds = [
+      ...new Set([
+        ...Object.keys(
+          workflowSuspendResult.scopes[ROOT_WORKFLOW_SCOPE_PATH]?.dag?.pausedNodes ?? {}
+        ),
+        ...Object.entries(debugResponse?.nodeResponses ?? {})
+          .filter(([, item]) => Boolean(item.interactiveResponse))
+          .map(([nodeId]) => nodeId)
+      ])
+    ];
     const nextResumeNodeIds =
       pausedRootNodeIds.length > 0
         ? pausedRootNodeIds

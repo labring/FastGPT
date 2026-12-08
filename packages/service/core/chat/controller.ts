@@ -422,9 +422,9 @@ export async function getChatItems({
   });
 
   if (shouldReadNodeResponse !== 'none' && normalizedHistories.length > 0) {
-    const chatItemDataIds = normalizedHistories
-      .filter((item) => item.obj === ChatRoleEnum.AI)
-      .map((item) => item.dataId);
+    const chatItemDataIds = normalizedHistories.flatMap((item) =>
+      item.obj === ChatRoleEnum.AI && item.dataId ? [item.dataId] : []
+    );
 
     if (chatItemDataIds.length > 0) {
       const groupByChatItemDataId = <T extends { chatItemDataId: string }>(rows: T[]) => {

@@ -542,6 +542,8 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
                   resumeNodeIds.forEach((nodeId) => {
                     workflowQueue.addActiveNode(nodeId);
                   });
+                } else if (workflowQueue.hasPriorDagCursor()) {
+                  resolve(workflowQueue);
                 } else if (entryNodes.length > 0) {
                   const debugResumeNodeIds =
                     runtimeControl.mode === 'debug' ? data.debugResumeNodeIds : undefined;
