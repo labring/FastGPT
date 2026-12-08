@@ -306,6 +306,30 @@ describe('runFastAgentMainLoop', () => {
         id: 'call_set_plan'
       })
     );
+    expect(events.some((event) => event.type === 'plan_status')).toBe(false);
+
+    // 参数校验失败时仅发 plan_operation(success: false)，不发任何中间态事件
+    const failedEvents: Array<{ type: string }> = [];
+    mockCreateLLMResponseQueue(createLLMResponseMock, [
+      toolCall({ id: 'call_bad_plan', name: 'set_plan', args: {} }),
+      text({ requestId: 'req_after_bad_plan', content: '   ' })
+    ]);
+    const failedResult = await runFastAgentMainLoop({
+      runtime: createRuntime({ emitEvent: (event: { type: string }) => failedEvents.push(event) }),
+      input: {
+        messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'Bad plan' }]
+      }
+    });
+    expect(failedResult.activePlan).toBeUndefined();
+    expect(failedEvents).toContainEqual(
+      expect.objectContaining({
+        type: 'plan_operation',
+        operation: 'set_plan',
+        success: false,
+        id: 'call_bad_plan'
+      })
+    );
+    expect(failedEvents.some((event) => event.type === 'plan_status')).toBe(false);
   });
 
   it('passes context checkpoint from base loop to fastAgent result', async () => {

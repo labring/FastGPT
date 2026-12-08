@@ -246,8 +246,7 @@ const ChatItem = (props: Props) => {
 
       {/* content */}
       {displayGroups.map((group, i) => {
-        const isPlanCard =
-          group.type === 'ai' && group.values.some((item) => item.plan || item.planStatus);
+        const isPlanCard = group.type === 'ai' && group.values.some((item) => Boolean(item.plan));
 
         const renderCommonFooter = () =>
           i === (isHumanMessage ? displayGroups.length - 1 : lastAiGroupIndex) ? (

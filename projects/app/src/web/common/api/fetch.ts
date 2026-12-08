@@ -201,7 +201,6 @@ export function handleEventSourceData(params: HandleEventSourceDataParams) {
       case SseResponseEventEnum.toolResponse:
       case SseResponseEventEnum.interactive:
       case SseResponseEventEnum.plan:
-      case SseResponseEventEnum.planStatus:
       case SseResponseEventEnum.skillCall: {
         onmessage({ responseValueId, event, ...obj });
         break;

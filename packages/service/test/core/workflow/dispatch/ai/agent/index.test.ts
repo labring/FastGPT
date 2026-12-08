@@ -1328,7 +1328,6 @@ describe('dispatchRunAgent user context', () => {
     runAgentLoopMock.mockImplementationOnce(async ({ runtime }) => {
       runtime.emitEvent({ type: 'reasoning_delta', text: 'hidden reasoning' });
       runtime.emitEvent({ type: 'answer_delta', text: 'hidden answer' });
-      runtime.emitEvent({ type: 'plan_status', status: 'generating' });
       runtime.emitEvent({
         type: 'plan_operation',
         operation: 'set_plan',

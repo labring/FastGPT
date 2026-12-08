@@ -10,11 +10,16 @@ import {
   runtimePrompt2ChatsValue,
   getSystemPrompt_ChatItemType,
   mergeAssistantFieldMessages,
-  normalizeAIChatValue
+  normalizeAIChatValue,
+  compactAssistantPlanSnapshots
 } from '@fastgpt/global/core/chat/adapt';
 import { ChatRoleEnum, ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
-import { ChatItemMiniSchema, type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import {
+  ChatItemMiniSchema,
+  type AIChatItemValueItemType,
+  type ChatItemMiniType
+} from '@fastgpt/global/core/chat/type';
 import {
   ChatCompletionMessageParamSchema,
   type ChatCompletionMessageParam,
@@ -1055,6 +1060,195 @@ describe('normalizeAIChatValue', () => {
         text: { content: 'answer 2' }
       }
     ]);
+  });
+
+  it('should preserve plan:null and metadata/version fields instead of treating them as pure text', () => {
+    const values: AIChatItemValueItemType[] = [
+      { text: { content: 'A' } },
+      { text: { content: '' }, plan: null },
+      { text: { content: 'Cancelled' }, plan: null },
+      { text: { content: '' }, toolCallIds: ['c1'] },
+      {
+        text: { content: '' },
+        workflowBuilderVersion: {
+          versionNo: 1,
+          name: 'v1',
+          filename: 'v1.json',
+          checksum: `sha256:${'0'.repeat(64)}`,
+          generatedAt: '2026-08-12T10:00:00.000Z'
+        }
+      },
+      { text: { content: '' }, chatAgentBuilderVersion: { s3Key: 'k', expiresAt: '2099-01-01' } }
+    ];
+    expect(normalizeAIChatValue(values)).toEqual(values);
+  });
+});
+
+describe('compactAssistantPlanSnapshots', () => {
+  const plan = (planId: string, status: 'in_progress' | 'done' = 'in_progress', name = planId) => ({
+    planId,
+    name,
+    steps: [{ id: `s_${planId || name}`, name: 'Step', status }]
+  });
+  const mkTool = (id: string, hideInUI: boolean) => ({
+    id,
+    toolName: 'Plan',
+    toolAvatar: '',
+    functionName: 'update_plan',
+    params: '{}',
+    response: 'Done',
+    hideInUI
+  });
+  const [hiddenTool, visibleTool] = [mkTool('call_plan', true), mkTool('call_vis', false)];
+
+  it('anchors each planId at its first snapshot, retains completed plans, and keeps non-destructive plan:null boundaries', () => {
+    const [p1, p1Done, p2] = [plan('p1'), plan('p1', 'done'), plan('p2')];
+    expect(
+      compactAssistantPlanSnapshots([
+        { text: { content: 'start' } },
+        { plan: p1 },
+        { text: { content: 'mid' } },
+        {
+          plan: p1Done,
+          text: { content: '' },
+          modelResponseId: 'r1',
+          askId: 'a1',
+          hideInUI: false
+        },
+        { plan: p1Done, toolResponses: [] },
+        { plan: p1Done, tools: [hiddenTool] },
+        { plan: p2 }
+      ])
+    ).toEqual([
+      { text: { content: 'start' } },
+      { plan: p1Done },
+      { text: { content: 'mid' } },
+      { hideInUI: true, tools: [hiddenTool] },
+      { plan: p2 }
+    ]);
+    expect(compactAssistantPlanSnapshots([{ plan: p1Done, tools: [hiddenTool] }])).toEqual([
+      { plan: p1Done, tools: [hiddenTool] }
+    ]);
+    expect(
+      compactAssistantPlanSnapshots([{ plan: p1, tools: [hiddenTool] }, { plan: null }])
+    ).toEqual([{ plan: p1, tools: [hiddenTool] }, { plan: null }]);
+  });
+
+  it('preserves visible siblings and hides internal-only siblings on stripped snapshots', () => {
+    const p1Done = plan('p1', 'done');
+    const wfVersion = {
+      versionNo: 1,
+      name: 'v1',
+      filename: 'v1.json',
+      checksum: `sha256:${'0'.repeat(64)}`,
+      generatedAt: '2026-08-12T10:00:00.000Z'
+    };
+    const agentVersion = { s3Key: 'k', expiresAt: '2099-01-01' };
+    const planUpdate = { id: 'u1', functionName: 'update_plan', params: '{}', response: 'ok' };
+    const cases: Array<[AIChatItemValueItemType, boolean]> = [
+      [{ tools: [visibleTool] }, false],
+      [{ reasoning: { content: 'v' } }, false],
+      [{ tool: visibleTool }, false],
+      [{ workflowBuilderVersion: wfVersion, inputContext: { content: 'u' } }, false],
+      [{ chatAgentBuilderVersion: agentVersion, inputContext: { content: 'u' } }, false],
+      [{ reasoning: { content: 's' }, hideReason: true }, true],
+      [{ inputContext: { content: 'u' } }, true],
+      [{ tool: hiddenTool }, true],
+      [{ agentPlanUpdate: planUpdate, text: { content: '' }, hideInUI: false }, true],
+      [{ toolResponses: [{ id: 'c1', response: 'r' }] }, true]
+    ];
+
+    expect(
+      compactAssistantPlanSnapshots([
+        { plan: plan('p1') },
+        ...cases.map(([sibling]) => ({ plan: p1Done, ...sibling }))
+      ])
+    ).toEqual([
+      { plan: p1Done },
+      ...cases.map(([sibling, hide]) => (hide ? { ...sibling, hideInUI: true } : sibling))
+    ]);
+  });
+
+  it('enforces idempotent plan:null boundaries, interleaved recovery sentinels, displayOnly parity, and legacy eviction', () => {
+    const [p1, p1Done, p2, p2Done] = [
+      plan('p1'),
+      plan('p1', 'done'),
+      plan('p2'),
+      plan('p2', 'done')
+    ];
+    const [l1, l2, v1, v2] = [
+      plan('', 'done', 'l1'),
+      plan('', 'in_progress', 'l2'),
+      plan('', 'in_progress', 'v1'),
+      plan('', 'done', 'v2')
+    ];
+    const p1Updated = plan('p1', 'in_progress', 'p1-v2');
+    const cases: Array<[AIChatItemValueItemType[], AIChatItemValueItemType[]]> = [
+      [
+        [
+          { plan: p1, displayOnly: true },
+          { plan: p1Done },
+          { plan: p2 },
+          { plan: null },
+          { plan: null },
+          { plan: p1 },
+          { plan: v1 },
+          { text: { content: 'mid' } },
+          { plan: v2 }
+        ],
+        [
+          { plan: p1, displayOnly: true },
+          { plan: p1Done },
+          { plan: p2 },
+          { plan: null },
+          { plan: p1 },
+          { plan: v2 },
+          { text: { content: 'mid' } }
+        ]
+      ],
+      [
+        [{ plan: p1 }, { plan: p2 }, { plan: p1Done }],
+        [{ plan: p1Done }, { plan: p2 }, { plan: p1Done, hideInUI: true }]
+      ],
+      [
+        [{ plan: p1 }, { plan: p2 }, { plan: p1Updated, tools: [hiddenTool] }],
+        [
+          { plan: p1Updated },
+          { plan: p2 },
+          { tools: [hiddenTool], plan: p1Updated, hideInUI: true }
+        ]
+      ],
+      [
+        [{ plan: p1 }, { plan: p2 }, { plan: p1Done, text: { content: 'end' } }],
+        [
+          { plan: p1Done },
+          { plan: p2 },
+          { plan: p1Done, hideInUI: true },
+          { text: { content: 'end' } }
+        ]
+      ],
+      [
+        [{ plan: p1 }, { plan: p2 }, { plan: p1Updated }, { plan: null }],
+        [{ plan: p1Updated }, { plan: p2 }, { plan: null }]
+      ]
+    ];
+    for (const [input, expected] of cases) {
+      expect(compactAssistantPlanSnapshots(input)).toEqual(expected);
+      expect(compactAssistantPlanSnapshots(expected)).toEqual(expected);
+    }
+    // 后续 p2 接管时自动清理旧恢复哨兵
+    expect(compactAssistantPlanSnapshots([...cases[1][1], { plan: p2Done }])).toEqual([
+      { plan: p1Done },
+      { plan: p2Done }
+    ]);
+    const unchangedCases: AIChatItemValueItemType[][] = [
+      [{ plan: p1Done }, { text: { content: 'done' } }, { plan: null }, { plan: p1 }],
+      [{ plan: l1 }, { plan: p2Done }, { plan: l2 }],
+      [{ plan: null }]
+    ];
+    for (const unchanged of unchangedCases) {
+      expect(compactAssistantPlanSnapshots(unchanged)).toEqual(unchanged);
+    }
   });
 });
 

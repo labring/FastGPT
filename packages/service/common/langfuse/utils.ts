@@ -126,7 +126,6 @@ const isPureLangfuseTextItem = (item: AIChatItemValueItemType) =>
   !item.skills &&
   !item.interactive &&
   !item.plan &&
-  !item.planStatus &&
   !item.tool;
 
 const isPureLangfuseReasoningItem = (item: AIChatItemValueItemType) =>
@@ -136,7 +135,6 @@ const isPureLangfuseReasoningItem = (item: AIChatItemValueItemType) =>
   !item.skills &&
   !item.interactive &&
   !item.plan &&
-  !item.planStatus &&
   !item.tool;
 
 /**
@@ -292,7 +290,6 @@ const projectLangfuseTraceOutputItem = (
   if (item.reasoning) projected.reasoning = item.reasoning;
   if (item.skills) projected.skills = item.skills;
   if (item.plan) projected.plan = item.plan;
-  if (item.planStatus) projected.planStatus = item.planStatus;
   if (item.tools) projected.tools = item.tools.map(projectLangfuseToolItem);
   if (item.tool) projected.tool = projectLangfuseToolItem(item.tool);
   const projectedInteractive = projectLangfuseInteractive(item.interactive);

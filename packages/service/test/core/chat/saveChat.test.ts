@@ -1900,129 +1900,40 @@ describe('pushChatRecords', () => {
       }
     );
 
-    it('should merge child interactive tool response and plan snapshot into existing values', async () => {
-      await MongoChatItem.create({
-        chatId: 'test-chat-id',
+    const mkPlan = (planId: string, status: 'pending' | 'in_progress' | 'done') => ({
+      planId,
+      name: `Plan ${planId}`,
+      description: null,
+      steps: [{ id: `s_${planId}`, name: 'Step', status }]
+    });
+    const mkTool = (id: string, response: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      toolName: id,
+      toolAvatar: '',
+      functionName: id,
+      params: '{}',
+      response,
+      ...extra
+    });
+    const createAiChatItem = (chatId: string, dataId: string, value: any[]) =>
+      MongoChatItem.create({
+        chatId,
+        dataId,
         teamId: testTeamId,
         tmbId: testTmbId,
         sourceType: ChatSourceTypeEnum.app,
         appId: testAppId,
         obj: ChatRoleEnum.AI,
-        dataId: 'tool-child-data-id',
-        value: [
-          {
-            id: 'call_select_1',
-            tools: [
-              {
-                id: 'call_select_1',
-                toolName: '收集问题',
-                toolAvatar: 'core/workflow/template/userSelect',
-                functionName: 'select_tool',
-                params: '{"reason":"need selection"}',
-                response: 'none'
-              }
-            ]
-          },
-          {
-            plan: {
-              planId: 'plan_1',
-              name: 'Interactive plan',
-              description: null,
-              steps: [
-                {
-                  id: 'step_1',
-                  name: 'Wait for selection',
-                  status: 'in_progress'
-                }
-              ]
-            }
-          },
-          {
-            interactive: {
-              type: 'toolChildrenInteractive',
-              params: {
-                childrenResponse: {
-                  type: 'userSelect',
-                  params: {
-                    description: '请选择',
-                    userSelectOptions: [
-                      { key: 'A', value: 'Option A' },
-                      { key: 'B', value: 'Option B' }
-                    ]
-                  },
-                  entryNodeIds: [],
-                  memoryEdges: [],
-                  nodeOutputs: []
-                },
-                toolCallId: 'call_select_1'
-              }
-            }
-          }
-        ]
+        value
       });
 
-      const props = createMockProps(
-        {
-          userContent: {
-            obj: ChatRoleEnum.Human,
-            value: [
-              {
-                text: { content: 'A' }
-              }
-            ]
-          },
-          aiContent: {
-            obj: ChatRoleEnum.AI,
-            value: [
-              {
-                id: 'call_select_1',
-                tools: [
-                  {
-                    id: 'call_select_1',
-                    toolName: '',
-                    toolAvatar: '',
-                    functionName: '',
-                    params: '',
-                    response: 'A'
-                  }
-                ]
-              },
-              {
-                plan: null
-              },
-              {
-                id: 'call_plan_done',
-                agentPlanUpdate: {
-                  id: 'call_plan_done',
-                  functionName: 'update_plan',
-                  params: '{"action":"update_steps"}',
-                  response: 'completed'
-                }
-              },
-              {
-                text: {
-                  content: '已继续执行'
-                }
-              }
-            ],
-            responseData: []
-          }
-        },
-        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
-      );
-
+    it('should merge child interactive tool response and co-located plan:null into existing values', async () => {
       const interactive = {
         type: 'toolChildrenInteractive' as const,
         params: {
           childrenResponse: {
             type: 'userSelect' as const,
-            params: {
-              description: '请选择',
-              userSelectOptions: [
-                { key: 'A', value: 'Option A' },
-                { key: 'B', value: 'Option B' }
-              ]
-            },
+            params: { description: '请选择', userSelectOptions: [{ key: 'A', value: 'Option A' }] },
             entryNodeIds: [],
             memoryEdges: [],
             nodeOutputs: []
@@ -2033,53 +1944,142 @@ describe('pushChatRecords', () => {
         memoryEdges: [],
         nodeOutputs: []
       };
+      await createAiChatItem('test-chat-id', 'tool-child-data-id', [
+        {
+          id: 'call_select_1',
+          tools: [
+            mkTool('call_select_1', 'none', { toolName: '收集问题', functionName: 'select_tool' })
+          ]
+        },
+        { plan: mkPlan('plan_1', 'in_progress') },
+        { interactive }
+      ]);
 
-      await updateInteractiveChat({ interactive, ...props });
+      await updateInteractiveChat({
+        interactive,
+        ...createMockProps(
+          {
+            userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'A' } }] },
+            aiContent: {
+              obj: ChatRoleEnum.AI,
+              value: [
+                {
+                  id: 'call_select_1',
+                  tools: [
+                    mkTool('call_select_1', 'A', { toolName: '', functionName: '', params: '' })
+                  ],
+                  plan: null
+                },
+                { text: { content: '已继续执行' } }
+              ],
+              responseData: []
+            }
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      });
 
       const chatItem = await MongoChatItem.findOne({
         appId: testAppId,
-        chatId: props.chatId,
+        chatId: 'test-chat-id',
         obj: ChatRoleEnum.AI,
         dataId: 'tool-child-data-id'
       });
+      if (chatItem?.obj !== ChatRoleEnum.AI) throw new Error('chatItem does not have AI value');
 
-      if (chatItem?.obj !== ChatRoleEnum.AI) {
-        throw new Error('chatItem does not have AI value');
-      }
-
-      expect(chatItem.value[0].tools?.[0]).toEqual(
-        expect.objectContaining({
-          id: 'call_select_1',
-          toolName: '收集问题',
-          functionName: 'select_tool',
-          response: 'A'
-        })
-      );
       expect(chatItem.value).toHaveLength(5);
-      expect(chatItem.value.filter((item) => item.tools?.[0]?.id === 'call_select_1')).toHaveLength(
-        1
-      );
+      expect(chatItem.value[0].tools?.[0]).toMatchObject({
+        id: 'call_select_1',
+        toolName: '收集问题',
+        functionName: 'select_tool',
+        response: 'A'
+      });
+      expect(chatItem.value[1].plan).toMatchObject({ planId: 'plan_1' });
+      expect(chatItem.value[3]).toEqual({ id: 'call_select_1', plan: null });
+      expect(chatItem.value[4].text?.content).toBe('已继续执行');
+    });
+
+    it('should compact resumed plans by planId while preserving displayOnly, dropping empty-text shells, and hiding hidden tools', async () => {
+      const chatId = 'plan-compact-interactive-chat';
+      const [displayOnlyPlan, plan1Done, plan2] = [
+        mkPlan('plan_1', 'pending'),
+        mkPlan('plan_1', 'done'),
+        mkPlan('plan_2', 'in_progress')
+      ];
+      const interactive = {
+        type: 'userSelect' as const,
+        params: { description: 'Confirm?', userSelectOptions: [{ key: 'yes', value: 'Yes' }] },
+        entryNodeIds: [],
+        memoryEdges: [],
+        nodeOutputs: []
+      };
+      await createAiChatItem(chatId, 'plan-compact-data-id', [
+        { plan: displayOnlyPlan, displayOnly: true },
+        { id: 'call_empty', tools: [mkTool('call_empty', 'pending')] },
+        { id: 'call_mixed', tools: [mkTool('call_mixed', 'pending')] },
+        { plan: mkPlan('plan_1', 'in_progress') },
+        { interactive }
+      ]);
+
+      await updateInteractiveChat({
+        interactive,
+        ...createMockProps(
+          {
+            chatId,
+            userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'yes' } }] },
+            aiContent: {
+              obj: ChatRoleEnum.AI,
+              value: [
+                {
+                  id: 'call_empty',
+                  modelResponseId: 'r_empty_text',
+                  text: { content: '' },
+                  tools: [mkTool('call_empty', 'merged-empty')]
+                },
+                {
+                  tools: [
+                    mkTool('call_mixed', 'merged-mixed'),
+                    mkTool('call_hidden_after_merge', 'hidden', { hideInUI: true })
+                  ]
+                },
+                { plan: plan1Done, text: { content: '' }, modelResponseId: 'meta_only' },
+                { plan: plan1Done, tools: [mkTool('call_plan_done', 'done', { hideInUI: true })] },
+                { plan: plan2 }
+              ],
+              responseData: []
+            }
+          },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        )
+      });
+
+      const updated = await MongoChatItem.findOne({
+        appId: testAppId,
+        chatId,
+        dataId: 'plan-compact-data-id'
+      });
+      if (updated?.obj !== ChatRoleEnum.AI) throw new Error('chatItem does not have AI value');
+
+      expect(updated.value).toHaveLength(8);
+      expect(updated.value[0]).toMatchObject({ plan: displayOnlyPlan, displayOnly: true });
+      expect(updated.value[1].tools?.[0].response).toBe('merged-empty');
+      expect(updated.value[2].tools?.[0].response).toBe('merged-mixed');
+      expect(updated.value[3].plan).toEqual(plan1Done);
+      expect(updated.value[3].hideInUI).not.toBe(true);
       expect(
-        chatItem.value.some(
-          (item) =>
-            item.id === 'call_select_1' &&
-            !item.tools?.length &&
-            !item.text &&
-            !item.plan &&
-            !item.interactive
+        updated.value.some(
+          (v) => v.modelResponseId === 'r_empty_text' || v.modelResponseId === 'meta_only'
         )
       ).toBe(false);
-      expect(chatItem.value.find((item) => 'plan' in item)?.plan).toBeNull();
-      const completedPlanUpdate = chatItem.value.find(
-        (item) => item.agentPlanUpdate?.id === 'call_plan_done'
-      )?.agentPlanUpdate;
-      expect(completedPlanUpdate).toEqual(
-        expect.objectContaining({
-          id: 'call_plan_done',
-          response: 'completed'
-        })
-      );
-      expect(chatItem.value[4].text?.content).toBe('已继续执行');
+      expect(updated.value[5]).toMatchObject({
+        hideInUI: true,
+        tools: [{ id: 'call_hidden_after_merge', response: 'hidden', hideInUI: true }]
+      });
+      expect(updated.value[6]).toMatchObject({
+        hideInUI: true,
+        tools: [{ id: 'call_plan_done', response: 'done', hideInUI: true }]
+      });
+      expect(updated.value[7].plan).toEqual(plan2);
     });
 
     it('should remove paymentPause interactive value', async () => {

@@ -1,5 +1,6 @@
+import { compactAssistantPlanSnapshots } from '@fastgpt/global/core/chat/adapt';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
-import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import type { AIChatItemValueItemType, ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { readAgentLoopCoreActivePlan } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/application/context/activePlan';
 import { describe, expect, it } from 'vitest';
 
@@ -66,6 +67,31 @@ describe('readAgentLoopCoreActivePlan', () => {
     ];
 
     expect(readAgentLoopCoreActivePlan({ histories })).toBeUndefined();
+    expect(
+      readAgentLoopCoreActivePlan({
+        histories: [
+          {
+            obj: ChatRoleEnum.AI,
+            value: [...histories[0].value, ...histories[1].value, { text: { content: 'summary' } }]
+          }
+        ]
+      })
+    ).toBeUndefined();
+
+    // 交错多计划经 compactAssistantPlanSnapshots 锚定后，逆序恢复语义与压缩前一致
+    const mk = (id: string, status: 'in_progress' | 'done', name = id) => ({
+      plan: { planId: id, name, steps: [{ id: `${id}_1`, name: 's', status }] }
+    });
+    const planAV2 = mk('plan_a', 'in_progress', 'plan_a_v2');
+    const read = (value: AIChatItemValueItemType[]) =>
+      readAgentLoopCoreActivePlan({ histories: [{ obj: ChatRoleEnum.AI, value }] });
+    for (const [raw, expected] of [
+      [[mk('plan_a', 'in_progress'), mk('plan_b', 'in_progress'), mk('plan_a', 'done')], undefined],
+      [[mk('plan_a', 'in_progress'), mk('plan_b', 'done'), planAV2], planAV2.plan]
+    ] as const) {
+      expect(read([...raw])).toEqual(expected);
+      expect(read(compactAssistantPlanSnapshots([...raw]))).toEqual(expected);
+    }
   });
 
   it('ignores child display plans after a parent terminal marker', () => {
@@ -88,7 +114,7 @@ describe('readAgentLoopCoreActivePlan', () => {
     expect(readAgentLoopCoreActivePlan({ histories })).toBeUndefined();
   });
 
-  it('ignores agentPlanUpdate records when reading runtime state', () => {
+  it('ignores agentPlanUpdate and undefined plan placeholders when reading runtime state', () => {
     const histories: ChatItemMiniType[] = [
       createPlanHistory({
         planId: 'plan_1',
@@ -105,7 +131,8 @@ describe('readAgentLoopCoreActivePlan', () => {
               params: '{}',
               response: 'updated'
             }
-          }
+          },
+          { plan: undefined, text: { content: 'follow-up' } }
         ]
       }
     ];

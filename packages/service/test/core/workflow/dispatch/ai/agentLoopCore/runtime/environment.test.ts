@@ -70,7 +70,7 @@ describe('createAgentLoopCoreRuntimeEnvironment', () => {
     expect(workflowStreamResponse.mock.calls.map(([event]) => event.id)).toEqual([
       'call_search',
       'call_search',
-      'agent-plan-stream'
+      'plan_1'
     ]);
     expect(nodeResponses).toEqual([
       expect.objectContaining({
