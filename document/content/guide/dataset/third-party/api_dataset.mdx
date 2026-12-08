@@ -111,7 +111,7 @@ curl --location --request POST '{{baseURL}}/v1/file/list' \
 <Alert icon=" " context="success">
 
 - `data` 必须是该目录下**完整**的文件数组，FastGPT 一次请求即获取全部文件。暂不支持分页：分页结果在多页读取期间可能不一致，缺失的文件会被同步侧误判为已删除，因此未启用分页。
-- 列表中的文件若不再出现，FastGPT 会再调用 `/v1/file/detail` 复核：只有远端明确表示文件不存在（HTTP 404、`{ success: false, code: "NOT_FOUND" }` 或 `{ success: true, data: null }`）才会删除本地集合；超时、限流、5xx、无 `NOT_FOUND` 的业务失败等无法确认的情况一律保留到下一轮。单轮最多复核 200 个远端节点，未轮到的候选与复核失败者顺延到下一轮，已删除的候选会退出集合，大批量删除可以逐轮完成。
+- 列表里不再出现的文件视为远端已删除，FastGPT 会删除对应的本地集合；仍被本地存活节点（如用户自建目录或本轮新增失败的子项）引用的目录会保留，避免产生孤儿。
 
 </Alert>
 
@@ -231,8 +231,6 @@ curl --location --request GET '{{baseURL}}/v1/file/detail?id=xx' \
 - type - 文件类型，file 或 folder
 - updateTime - 更新时间，可选。同样会用于手动「同步」时的增量预筛，未变化时不拉取正文
 - createTime - 创建时间，可选。
-
-`/v1/file/detail` 同时用于同步删除前的存在性复核：文件已删除时请返回 HTTP `404`、`{ success: false, code: "NOT_FOUND" }` 或 `{ success: true, data: null }`；普通业务失败（没有 `NOT_FOUND` 的 `success: false`、5xx、超时）表示暂时无法确认，FastGPT 会保留本地记录并在下一轮重试。
 
 </Alert>
 

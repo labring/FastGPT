@@ -3,7 +3,6 @@ import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constant
 import {
   buildApiFileParentUpdates,
   createApiFileSourceResolver,
-  isApiFileMissing,
   LEGACY_SYSTEM_ROOT_API_FILE_ID,
   planLegacyApiFileFolders,
   getApiFileSyncRootIds,
@@ -28,20 +27,6 @@ const collection = (overrides: Partial<ApiFileLocalCollection> = {}): ApiFileLoc
   type: DatasetCollectionTypeEnum.apiFile,
   parentId: null,
   ...overrides
-});
-
-describe('isApiFileMissing', () => {
-  it('结构化 NOT_FOUND 或成功但无详情视为已删除', () => {
-    expect(isApiFileMissing({ success: false, code: 'NOT_FOUND', message: 'gone' })).toBe(true);
-    expect(isApiFileMissing({ success: true, data: null })).toBe(true);
-  });
-
-  it('详情仍在或普通业务失败时不判为删除', () => {
-    expect(isApiFileMissing({ success: true, data: { id: 'file' } })).toBe(false);
-    for (const code of ['NETWORK_ERROR', 'UNKNOWN_ERROR', 'RATE_LIMIT', 'SERVER_ERROR'] as const) {
-      expect(isApiFileMissing({ success: false, code, message: code })).toBe(false);
-    }
-  });
 });
 
 describe('resolveApiFileRecordParent', () => {

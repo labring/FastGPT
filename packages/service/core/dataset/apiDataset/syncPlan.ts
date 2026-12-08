@@ -134,7 +134,7 @@ export const buildApiFileSyncPlan = <T extends ApiFileLocalCollection & { name: 
 /**
  * 用结构操作后的实际快照筛选删除候选。
  * ID 和远端身份必须同时匹配，避免沿用旧快照删除已经替换的记录。
- * 只做候选筛选、不做祖先保护：详情复核可能保留部分候选，保护必须在复核后的最终集合上运行。
+ * 只做候选筛选、不做祖先保护：保护需要基于执行后的完整快照单独运行。
  */
 export const selectApiFileSyncDeleteCandidates = <T extends ApiFileLocalCollection>({
   candidates,
@@ -171,52 +171,8 @@ export const selectApiFileSyncDeleteCandidates = <T extends ApiFileLocalCollecti
 };
 
 /**
- * 给有界复核窗口排出叶子优先顺序：候选只按 _id 读取得出确定性顺序时，目录总排在子文件前，
- * 固定窗口会每轮重复复核同一批目录，未被复核的子项又在最终祖先保护里把它们全部保住，永远轮不到子项。
- * 按候选内部的父子关系做 Kahn 后序（子全部出队后父才入队），父节点随后代一起被窗口覆盖；
- * 已删记录退出候选，删除因此从叶向根逐轮收敛。环中节点无法出队，按输入顺序追加到末尾，保证不漏项。
- * 初始队列与追加顺序都沿用输入顺序，输出确定；迭代实现，深树不爆栈。
- */
-export const orderApiFileDeleteVerification = <T extends ApiFileLocalCollection>(
-  items: T[]
-): T[] => {
-  const itemById = new Map(items.map((item) => [String(item._id), item]));
-  const childCount = new Map(items.map((item) => [String(item._id), 0]));
-  const parentById = new Map<string, string>();
-  for (const item of items) {
-    const id = String(item._id);
-    const parentId = item.parentId ? String(item.parentId) : null;
-    if (parentId === null || parentId === id || !childCount.has(parentId)) continue;
-    childCount.set(parentId, childCount.get(parentId)! + 1);
-    parentById.set(id, parentId);
-  }
-
-  const queue = items.filter((item) => childCount.get(String(item._id)) === 0);
-  const ordered: T[] = [];
-  const emitted = new Set<string>();
-  for (let index = 0; index < queue.length; index++) {
-    const item = queue[index];
-    ordered.push(item);
-    emitted.add(String(item._id));
-    const parentId = parentById.get(String(item._id));
-    if (!parentId) continue;
-    const remaining = childCount.get(parentId)! - 1;
-    childCount.set(parentId, remaining);
-    if (remaining === 0) {
-      const parent = itemById.get(parentId);
-      if (parent) queue.push(parent);
-    }
-  }
-  for (const item of items) {
-    if (!emitted.has(String(item._id))) ordered.push(item);
-  }
-  return ordered;
-};
-
-/**
  * 移除所有存活节点仍引用的祖先。部分目录/移动失败或用户目录仍挂在旧树时不能删掉其父级；
  * 迭代遍历也能安全处理历史环。
- * deletes 必须是复核后的最终待删集合：被复核保留的子项要能保护它的父级和派生目录。
  */
 export const applyApiFileDeleteAncestorProtection = <T extends ApiFileLocalCollection>({
   deletes,

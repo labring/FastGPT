@@ -111,7 +111,7 @@ curl --location --request POST '{{baseURL}}/v1/file/list' \
 <Alert icon=" " context="success">
 
 - `data` must be the **complete** array of files in the directory; FastGPT fetches all of them in one request. Pagination is not supported for now: pages read at different times may be inconsistent, and a missing file would be treated as deleted by the sync, so it stays disabled.
-- When a listed file disappears from the tree, FastGPT calls `/v1/file/detail` to confirm: it deletes the local collection only when the remote service explicitly reports the file as missing (HTTP `404`, `{ success: false, code: "NOT_FOUND" }`, or `{ success: true, data: null }`). Timeouts, rate limits, 5xx and ordinary business failures without a `NOT_FOUND` code keep the file for the next round. Each run verifies at most 200 remote nodes; candidates beyond the limit and failed verifications are deferred to the next round, while confirmed deletions leave the candidate set, so large deletions converge across rounds.
+- A file that no longer appears in the list is treated as deleted remotely, and FastGPT deletes the corresponding local collection. A directory still referenced by a live local node (such as a user-created folder or a child that failed to be created this round) is kept so no orphan is left behind.
 
 </Alert>
 
@@ -232,8 +232,6 @@ curl --location --request GET '{{baseURL}}/v1/file/detail?id=xx' \
 - `type`: `file` or `folder`.
 - `updateTime`: Optional last update time. Also used to pre-filter manual "Sync": unchanged files are not fetched.
 - `createTime`: Optional creation time.
-
-`/v1/file/detail` is also used to confirm a file's existence before sync deletes it. When a file no longer exists, return HTTP `404`, `{ success: false, code: "NOT_FOUND" }`, or `{ success: true, data: null }`. Ordinary business failures (a `success: false` without a `NOT_FOUND` code, 5xx, timeouts) mean the file cannot be confirmed as missing; FastGPT keeps the local record and retries on the next round.
 
 </Alert>
 

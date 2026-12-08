@@ -4,7 +4,6 @@ import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constant
 import {
   applyApiFileDeleteAncestorProtection,
   buildApiFileSyncPlan,
-  orderApiFileDeleteVerification,
   selectApiFileSyncDeleteCandidates
 } from '@fastgpt/service/core/dataset/apiDataset/syncPlan';
 import type { ApiFileRecord } from '@fastgpt/service/core/dataset/apiDataset/tree';
@@ -313,70 +312,19 @@ describe('候选筛选 + 祖先保护的组合语义', () => {
   });
 });
 
-describe('orderApiFileDeleteVerification', () => {
-  const node = (id: string, parentId: string | null = null) => ({
-    _id: id,
-    apiFileId: id,
-    type: DatasetCollectionTypeEnum.folder,
-    parentId
-  });
-
-  it('父在子前输入时输出子先于父，父在全部候选子项之后入队，同级保持输入顺序', () => {
-    const root = node('root');
-    const a = node('a', 'root');
-    const b = node('b', 'root');
-    const ordered = orderApiFileDeleteVerification([root, a, b]);
-    expect(ordered.map((row) => row._id)).toEqual(['a', 'b', 'root']);
-  });
-
-  it('多层树上逐层向根推进，父级不在候选内的节点直接视为叶子', () => {
-    const grand = node('grand');
-    const parent = node('parent', 'grand');
-    const child = node('child', 'parent');
-    const outside = node('outside', 'kept');
-    expect(
-      orderApiFileDeleteVerification([grand, parent, child, outside]).map((row) => row._id)
-    ).toEqual(['child', 'outside', 'parent', 'grand']);
-  });
-
-  it('历史环无法出队时按输入顺序追加到末尾，不漏项', () => {
-    const a = node('a', 'b');
-    const b = node('b', 'a');
-    const leaf = node('leaf');
-    expect(orderApiFileDeleteVerification([a, b, leaf]).map((row) => row._id)).toEqual([
-      'leaf',
-      'a',
-      'b'
-    ]);
-    const before = JSON.stringify([a, b, leaf]);
-    orderApiFileDeleteVerification([a, b, leaf]);
-    expect(JSON.stringify([a, b, leaf])).toBe(before);
-  });
-
-  it('万层链以迭代方式输出叶到根，不修改输入', () => {
-    const rows = Array.from({ length: 10000 }, (_, i) => node(String(i), i ? String(i - 1) : null));
-    const before = JSON.stringify(rows);
-    const ordered = orderApiFileDeleteVerification(rows);
-    expect(ordered).toHaveLength(rows.length);
-    expect(ordered[0]._id).toBe('9999');
-    expect(ordered[ordered.length - 1]._id).toBe('0');
-    expect(JSON.stringify(rows)).toBe(before);
-  });
-});
-
 describe('selectApiFileSyncDeleteCandidates / applyApiFileDeleteAncestorProtection', () => {
-  it('候选筛选不做父级保护，保护必须使用复核后的最终保留集合', () => {
+  it('候选筛选不做父级保护，保护阶段保留仍有存活后代的目录', () => {
     const parent = local('parent');
     const child = local('child', {
       type: DatasetCollectionTypeEnum.apiFile,
       parentId: parent._id
     });
 
-    // 子项仍在本地时，候选筛选阶段父级仍是候选，是否保留交给复核后的保护阶段
+    // 子项仍在本地时，候选筛选阶段父级仍是候选，是否保留交给后续保护阶段
     expect(
       selectApiFileSyncDeleteCandidates({ candidates: [parent], collections: [parent, child] })
     ).toEqual([parent]);
-    // 详情复核保留子项（暂时查不到）后，父级必须一起保留，避免留下孤儿
+    // 子项不在候选内：父级必须一起保留，避免留下孤儿
     expect(
       applyApiFileDeleteAncestorProtection({ deletes: [parent], collections: [parent, child] })
     ).toEqual([]);
@@ -403,7 +351,7 @@ describe('selectApiFileSyncDeleteCandidates / applyApiFileDeleteAncestorProtecti
     ).toEqual([directory]);
   });
 
-  it('整棵复核删除时全部删除，幸存子项保护整条祖先链', () => {
+  it('整棵候选被删除时全部删除，幸存子项保护整条祖先链', () => {
     const ancestor = local('ancestor');
     const old = local('old', { parentId: ancestor._id });
     const child = local(undefined, { parentId: old._id });
