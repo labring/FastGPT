@@ -1,5 +1,5 @@
 import type { FilterQuery } from 'mongoose';
-import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/entityId';
+import { createEntityId, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
@@ -119,7 +119,7 @@ export class MongoMemberGroupRepository
     const txOpts = this.txOpts(tx);
     const primaryReadOpts =
       txOpts.session !== undefined ? txOpts : { readPreference: 'primary' as const };
-    const normalizedTeamId = EntityIdSchema.parse(teamId);
+    const normalizedTeamId = EntityIdStringSchema.parse(teamId);
     const teamOid = this.oid(normalizedTeamId);
     const filter: FilterQuery<MemberGroupMongoDoc> = {
       teamId: teamOid,

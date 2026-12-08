@@ -8,7 +8,10 @@ import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/e
 import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
-import type { MemberGroupRepository } from '@fastgpt/dal/db/repos/memberGroup/repo.type';
+import {
+  CreateMemberGroupWriteSchema,
+  type MemberGroupRepository
+} from '@fastgpt/dal/db/repos/memberGroup/repo.type';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -436,6 +439,29 @@ describe('MemberGroupRepository MongoDB-specific indexes, explain, transaction c
         run: () => repo.listByIds({ teamId, groupIds: [group._id] })
       });
       expect(byIds.explain.hasCollscan).toBe(false);
+
+      const byTeam = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listByTeam({ teamId })
+      });
+      expect(byTeam.explain.hasCollscan).toBe(false);
+      expect(byTeam.explain.usesIndex('teamId_1_name_1')).toBe(true);
+
+      const byTeamPage = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.findPageByTeam({ teamId, offset: 0, limit: 10 })
+      });
+      expect(byTeamPage.explain.hasCollscan).toBe(false);
+
+      // WriteSchema 严进校验：拒绝运行时 ObjectId 等非字符串实体 ID
+      expect(
+        CreateMemberGroupWriteSchema.safeParse({
+          teamId: new Types.ObjectId(),
+          name: 'RejectObjectId'
+        }).success
+      ).toBe(false);
 
       // 活跃事务内模拟默认组初始化竞态（事务内先读为空，随后事务外抢先写入，再在事务内触发 E11000）：
       // 必须转抛 DbTransactionConflictError（而非 251 NoSuchTransaction），由外层 runInTransaction 重试收敛。

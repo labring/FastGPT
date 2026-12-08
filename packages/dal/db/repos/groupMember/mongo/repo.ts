@@ -1,5 +1,5 @@
 import type { FilterQuery } from 'mongoose';
-import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/entityId';
+import { createEntityId, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { DbConfigurationError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
@@ -188,7 +188,7 @@ export class MongoGroupMemberRepository
       );
     }
 
-    const normalizedGroupId = EntityIdSchema.parse(groupId);
+    const normalizedGroupId = EntityIdStringSchema.parse(groupId);
     const parsedMembers = members.map((item) => ReplaceGroupMemberItemWriteSchema.parse(item));
     const groupOid = this.oid(normalizedGroupId);
 
@@ -223,8 +223,8 @@ export class MongoGroupMemberRepository
       );
     }
 
-    const groupOid = this.oid(EntityIdSchema.parse(groupId));
-    const newOwnerOid = this.oid(EntityIdSchema.parse(newOwnerTmbId));
+    const groupOid = this.oid(EntityIdStringSchema.parse(groupId));
+    const newOwnerOid = this.oid(EntityIdStringSchema.parse(newOwnerTmbId));
 
     await this.model.updateMany(
       {
@@ -273,8 +273,8 @@ export class MongoGroupMemberRepository
       );
     }
 
-    const normalizedFrom = EntityIdSchema.parse(fromTmbId);
-    const normalizedTo = EntityIdSchema.parse(toTmbId);
+    const normalizedFrom = EntityIdStringSchema.parse(fromTmbId);
+    const normalizedTo = EntityIdStringSchema.parse(toTmbId);
     const groupOids = this.validUniqueOids(groupIds);
     if (groupOids.length === 0 || normalizedFrom === normalizedTo) {
       return 0;

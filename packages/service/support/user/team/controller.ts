@@ -286,7 +286,7 @@ export async function createDefaultTeam({
       ],
       { session }
     );
-    await createTeamDefaultGroup({ teamId: newMember.teamId, avatar, session });
+    await createTeamDefaultGroup({ teamId: String(newMember.teamId), avatar, session });
     await createRootOrg({ teamId: newMember.teamId, session });
     logger.info('Default team created', { userId, teamId: newMember.teamId, tmbId: newMember._id });
     return newMember;

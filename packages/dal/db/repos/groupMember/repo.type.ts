@@ -1,14 +1,14 @@
 import z from 'zod';
-import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
+import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { nullishToDefault } from '../../parse';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
-export const GroupMemberRoleValues = Object.values(GroupMemberRole) as [
+const GROUP_MEMBER_ROLE_VALUES = Object.values(GroupMemberRole) as [
   `${GroupMemberRole}`,
   ...`${GroupMemberRole}`[]
 ];
-export const GroupMemberRoleSchema = z.enum(GroupMemberRoleValues);
+export const GroupMemberRoleSchema = z.enum(GROUP_MEMBER_ROLE_VALUES);
 export type GroupMemberRoleValue = z.infer<typeof GroupMemberRoleSchema>;
 
 /**
@@ -26,15 +26,15 @@ export type GroupMemberDTO = z.infer<typeof GroupMemberReadSchema>;
 
 /** 新建群组成员关系严进写模型。 */
 export const CreateGroupMemberWriteSchema = z.object({
-  groupId: EntityIdSchema,
-  tmbId: EntityIdSchema,
+  groupId: EntityIdStringSchema,
+  tmbId: EntityIdStringSchema,
   role: GroupMemberRoleSchema.default(GroupMemberRole.member)
 });
 export type CreateGroupMemberWriteInput = z.input<typeof CreateGroupMemberWriteSchema>;
 
 /** 替换群组全量成员时的单条成员严进写模型。 */
 export const ReplaceGroupMemberItemWriteSchema = z.object({
-  tmbId: EntityIdSchema,
+  tmbId: EntityIdStringSchema,
   role: GroupMemberRoleSchema
 });
 export type ReplaceGroupMemberItemWriteInput = z.input<typeof ReplaceGroupMemberItemWriteSchema>;

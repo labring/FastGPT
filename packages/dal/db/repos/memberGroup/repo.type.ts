@@ -1,5 +1,5 @@
 import z from 'zod';
-import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
+import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
@@ -34,7 +34,7 @@ export type MemberGroupUpdateBeforeDTO = z.infer<typeof MemberGroupUpdateBeforeR
 
 /** 新建成员分组严进写模型。 */
 export const CreateMemberGroupWriteSchema = z.object({
-  teamId: EntityIdSchema,
+  teamId: EntityIdStringSchema,
   name: z.string().min(1),
   avatar: z.string().optional()
 });

@@ -7,7 +7,11 @@ import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
-import type { GroupMemberRepository } from '@fastgpt/dal/db/repos/groupMember/repo.type';
+import {
+  CreateGroupMemberWriteSchema,
+  ReplaceGroupMemberItemWriteSchema,
+  type GroupMemberRepository
+} from '@fastgpt/dal/db/repos/groupMember/repo.type';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -341,6 +345,20 @@ describe('GroupMemberRepository MongoDB-specific indexes, explain, active-tx gua
       expect(byGroup.explain.hasCollscan).toBe(false);
       expect(byGroup.explain.hasSort).toBe(false);
       expect(byGroup.explain.usesIndex('groupId_1')).toBe(true);
+
+      // WriteSchema 严进校验：拒绝运行时 ObjectId 等非字符串实体 ID
+      expect(
+        CreateGroupMemberWriteSchema.safeParse({
+          groupId: new Types.ObjectId(),
+          tmbId
+        }).success
+      ).toBe(false);
+      expect(
+        ReplaceGroupMemberItemWriteSchema.safeParse({
+          tmbId: new Types.ObjectId(),
+          role: GroupMemberRole.member
+        }).success
+      ).toBe(false);
 
       // 未开启事务的普通 ClientSession 必须被多步写强事务守卫拒绝
       const normalSession = await harness.client.startSession();
