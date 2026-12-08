@@ -17,7 +17,8 @@ export const SANDBOX_READ_FILE_TOOL: ChatCompletionTool = {
 不要直接读取 PDF、Word、Excel、PPT、图片、音视频、压缩包等二进制文件。本工具不解析这些格式，直接读取会产生乱码或原始数据；应先使用 sandbox_shell 调用对应程序处理，需要文本内容时先提取为 UTF-8 文本再读取。
 非 UTF-8 编码的文本需先转码为 UTF-8。
 输出每行带有行号前缀（如 1→内容），仅用于定位，不属于文件原始内容。
-输出最多 2000 行或 50 KiB，可通过 offset/limit 分段读取。`,
+输出最多 2000 行或 50 KiB，可通过 offset/limit 分段读取。
+单行 JSON 超过 50 KiB 无法按行翻页时，改用 byteOffset（0-based）和 byteLimit 按字节窗口读取，返回内容不附加行号。`,
     parameters: {
       type: 'object',
       properties: {
@@ -33,6 +34,17 @@ export const SANDBOX_READ_FILE_TOOL: ChatCompletionTool = {
         limit: {
           type: 'number',
           description: '最大读取行数，可选。不传则读取到文件末尾或输出上限',
+          minimum: 1
+        },
+        byteOffset: {
+          type: 'number',
+          description:
+            '按字节读取时的起始偏移，0-based，可选。用于单行超过 50 KiB 的 JSON/日志；与 offset/limit 行模式互斥',
+          minimum: 0
+        },
+        byteLimit: {
+          type: 'number',
+          description: '按字节读取的最大字节数，可选。超过 50 KiB 时按 50 KiB 截断',
           minimum: 1
         }
       },

@@ -44,6 +44,7 @@ import {
   type FileClassificationContext
 } from '../../../../../../../common/file/classification';
 import {
+  createPollingAbortSignal,
   isStopRequested,
   raceWithLeafStopGrace,
   STOPPED_TOOL_RESPONSE_TEXT,
@@ -64,6 +65,7 @@ type RunAgentCallProps<TChildrenResponse = unknown> = {
   spilToolResponse?: (e: {
     callId: string;
     content: string;
+    signal?: AbortSignal;
   }) => Promise<{ path: string } | { error: string }>;
   body: CreateLLMResponseProps['body'] & {
     tools: ChatCompletionTool[];
@@ -250,31 +252,57 @@ export const onCompressContext = async ({
 /**
  * 构造结构摘要后的“原文位置”提示。
  *
- * 未注入落盘能力、落盘失败、成功三种情况都给模型一句可执行的话，避免模型默认原文还在上下文里。
+ * 停止、未注入落盘能力、落盘失败、成功四种情况都给模型一句可执行的话，避免模型默认原文还在上下文里。
  */
 const buildToolResponseSpilNote = async ({
   spilToolResponse,
   callId,
   content,
-  originalCharacters
+  originalCharacters,
+  signal,
+  isStopping
 }: {
-  spilToolResponse?: (e: { callId: string; content: string }) => Promise<{ path: string } | { error: string }>;
+  spilToolResponse?: (e: {
+    callId: string;
+    content: string;
+    signal?: AbortSignal;
+  }) => Promise<{ path: string } | { error: string }>;
   callId: string;
   content: string;
   originalCharacters: number;
+  signal?: AbortSignal;
+  isStopping: () => boolean;
 }) => {
   const prefix = `Original tool output (${originalCharacters} chars) was replaced by the structural summary above.`;
+
+  // 结构摘要计算期间可能收到停止信号；进入建目录/写入前必须先复核，不能产生迟到副作用。
+  if (isStopping()) {
+    return `${prefix} Its full text was not saved because the run was stopped.`;
+  }
 
   if (!spilToolResponse) {
     return `${prefix} Run the tool again with narrower arguments if you need exact values.`;
   }
 
-  const result = await spilToolResponse({ callId, content });
-  if ('path' in result) {
-    return `${prefix} Its full text is saved at ${result.path}; read it with the ${SANDBOX_READ_FILE_TOOL_NAME} tool when you need exact values.`;
-  }
+  const { signal: spillSignal, cleanup } = createPollingAbortSignal({
+    stopSignal: signal,
+    checkIsStopping: isStopping,
+    pollIntervalMs: 100
+  });
+  try {
+    const result = await spilToolResponse({
+      callId,
+      content,
+      ...(spillSignal ? { signal: spillSignal } : {})
+    });
+    if ('path' in result) {
+      return `${prefix} Its full text is saved at ${result.path}; read it with the ${SANDBOX_READ_FILE_TOOL_NAME} tool when you need exact values.`;
+    }
 
-  return `${prefix} Its full text could not be saved (${result.error}); run the tool again with narrower arguments if you need exact values.`;
+    return `${prefix} Its full text could not be saved (${result.error}); run the tool again with narrower arguments if you need exact values.`;
+  } finally {
+    cleanup();
+  }
 };
 
 export const runAgentLoop = async <TChildrenResponse = unknown>({
@@ -883,7 +911,9 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
                   spilToolResponse,
                   callId: tool.id,
                   content: response,
-                  originalCharacters: originalOutputCharacters ?? response.length
+                  originalCharacters: originalOutputCharacters ?? response.length,
+                  signal: stopSignal,
+                  isStopping
                 })
               : '';
             const normalizedCompressedContext = normalizeToolResponseContent(

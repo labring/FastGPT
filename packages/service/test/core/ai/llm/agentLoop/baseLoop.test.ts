@@ -858,6 +858,96 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     });
   });
 
+  it('does not start spilling the original response when stop arrives during compression', async () => {
+    const stopController = new AbortController();
+    compressToolResponseMock.mockImplementation(async ({ response }) => {
+      stopController.abort();
+      return {
+        compressed: '{"structural":"summary"}',
+        structuralSummary: true,
+        originalOutputCharacters: response.length
+      };
+    });
+    const spilToolResponse = vi.fn(async () => ({
+      path: '.fastgpt/tool-results/should-not-exist.json'
+    }));
+
+    mockCreateLLMResponseQueue(createLLMResponseMock, [
+      toolCall({ id: 'call_stop_during_compress', name: 'search', args: { q: 'slow' } })
+    ]);
+
+    await runAgentLoop({
+      maxRunAgentTimes: 5,
+      body: {
+        model: modelData,
+        stream: true,
+        messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'search' }],
+        tools: [searchTool]
+      },
+      isAborted: () => stopController.signal.aborted,
+      stopSignal: stopController.signal,
+      spilToolResponse,
+      onRunTool: async () => ({
+        response: 'large search result',
+        assistantMessages: [],
+        usages: []
+      }),
+      onRunInteractiveTool: vi.fn()
+    });
+
+    expect(compressToolResponseMock).toHaveBeenCalledTimes(1);
+    // 停止信号可能在结构摘要计算期间到达；进入沙箱写入前必须复核，不能继续建目录/落盘。
+    expect(spilToolResponse).not.toHaveBeenCalled();
+    expect(createLLMResponseMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('appends the sandbox-relative reference returned by the spill writer to the structural summary', async () => {
+    const response = JSON.stringify({ orders: [{ id: 'WO-1', body: 'original body' }] });
+    compressToolResponseMock.mockResolvedValueOnce({
+      compressed: '{"structural":"summary"}',
+      structuralSummary: true,
+      originalOutputCharacters: response.length
+    });
+    const spilToolResponse = vi.fn(async () => ({
+      path: '.fastgpt/tool-results/call_with_spill-unique.json'
+    }));
+
+    mockCreateLLMResponseQueue(createLLMResponseMock, [
+      toolCall({ id: 'call_with_spill', name: 'search', args: { q: 'orders' } }),
+      text({ requestId: 'req_after_spill', content: 'done' })
+    ]);
+
+    await runAgentLoop({
+      maxRunAgentTimes: 5,
+      body: {
+        model: modelData,
+        stream: true,
+        messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'search' }],
+        tools: [searchTool]
+      },
+      isAborted: () => false,
+      spilToolResponse,
+      onRunTool: async () => ({
+        response,
+        assistantMessages: [],
+        usages: []
+      }),
+      onRunInteractiveTool: vi.fn()
+    });
+
+    expect(spilToolResponse).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callId: 'call_with_spill',
+        content: response
+      })
+    );
+    expect(createLLMResponseMock.mock.calls[1][0].body.messages).toContainEqual({
+      role: 'tool',
+      tool_call_id: 'call_with_spill',
+      content: expect.stringContaining('saved at .fastgpt/tool-results/call_with_spill-unique.json')
+    });
+  });
+
   it('normalizes empty tool response to none before feeding the next LLM request', async () => {
     const onRunTool = vi.fn(async () => ({
       response: '',

@@ -19,7 +19,7 @@ import { toSandboxToolName } from '../../../domain/systemTool/sandbox';
 import { patchDatasetSearchParams } from '../../../domain/systemTool/datasetSearch';
 import { AgentUsageModuleName } from '../../../domain/usage';
 import { runSandboxTools } from '../../../../../sandbox/application/toolCall';
-import { spillToolResponseToSandbox } from '../../../domain/systemTool/sandbox/spill';
+import { spillToolResponseToSandbox } from '../../../../../sandbox/application/file';
 import {
   isModerationBlockErrorMessage,
   MODERATION_BLOCKED_REPLACE_TEXT
@@ -210,10 +210,10 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
     getCheckpointContext: runtime.getCheckpointContext,
     batchToolSize: runtime.batchToolSize ?? 5,
     // 结构摘要丢掉的值需要能读回来：把原文落到本次运行的沙盒里，路径随摘要一起交给模型。
-    spilToolResponse: async ({ callId, content }) => {
-      const sandbox = runtime.sandboxToolContext?.client?.opensandbox;
+    spilToolResponse: async ({ callId, content, signal }) => {
+      const sandbox = runtime.sandboxToolContext?.client;
       if (!sandbox) return { error: 'this run has no sandbox' };
-      return spillToolResponseToSandbox({ sandbox, callId, content });
+      return spillToolResponseToSandbox({ sandbox, callId, content, signal });
     },
     fileContext: runtime.fileContext,
     childrenInteractiveParams: input.childrenInteractiveParams,

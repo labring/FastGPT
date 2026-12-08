@@ -4,14 +4,20 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
 const sliceLines = (
   content: string | Uint8Array,
-  options?: { offset?: number; limit?: number }
+  options?: { range?: string; offset?: number; limit?: number }
 ): Uint8Array => {
-  const start = (options?.offset ?? 1) - 1;
-  if (content instanceof Uint8Array) {
-    return start === 0 ? content : Buffer.alloc(0);
+  const buffer = typeof content === 'string' ? Buffer.from(content, 'utf8') : Buffer.from(content);
+  if (options?.range) {
+    const matched = /^bytes=(\d+)-(\d+)$/.exec(options.range);
+    if (!matched) throw new Error(`invalid range: ${options.range}`);
+    return buffer.subarray(Number(matched[1]), Number(matched[2]) + 1);
   }
-  if (!content) return Buffer.alloc(0);
-  const lines = content.split('\n');
+  const start = (options?.offset ?? 1) - 1;
+  if (!buffer.byteLength) return Buffer.alloc(0);
+  if (content instanceof Uint8Array) {
+    return start === 0 ? buffer : Buffer.alloc(0);
+  }
+  const lines = (content as string).split('\n');
   const slice =
     options?.limit === undefined ? lines.slice(start) : lines.slice(start, start + options.limit);
   return slice.length > 0 ? Buffer.from(slice.join('\n'), 'utf8') : Buffer.alloc(0);
@@ -27,24 +33,26 @@ const createSandboxInstance = (
       path.startsWith('/') ? path : `/workspace/sessions/chat_1/${path}`
     ),
     opensandbox: {
-      readFileStream: vi.fn((_path: string, options?: { offset?: number; limit?: number }) => {
-        const sliced = sliceLines(content, options);
-        return (async function* () {
-          if (!chunkSize) {
-            if (sliced.byteLength > 0) yield sliced;
-            return;
-          }
-          for (let i = 0; i < sliced.byteLength; i += chunkSize) {
-            yield sliced.subarray(i, i + chunkSize);
-          }
-        })();
-      })
+      readFileStream: vi.fn(
+        (_path: string, options?: { range?: string; offset?: number; limit?: number }) => {
+          const sliced = sliceLines(content, options);
+          return (async function* () {
+            if (!chunkSize) {
+              if (sliced.byteLength > 0) yield sliced;
+              return;
+            }
+            for (let i = 0; i < sliced.byteLength; i += chunkSize) {
+              yield sliced.subarray(i, i + chunkSize);
+            }
+          })();
+        }
+      )
     }
   }) as any;
 
 const executeRead = (
   sandboxInstance: any,
-  params: { path: string; offset?: number; limit?: number }
+  params: { path: string; offset?: number; limit?: number; byteOffset?: number; byteLimit?: number }
 ) =>
   sandboxReadFileTool.execute({
     sourceType: ChatSourceTypeEnum.app,
@@ -218,6 +226,37 @@ describe('sandboxReadFileTool', () => {
     );
     expect(byLimit.response).toContain(`1→${chunk}\n2→${chunk}`);
     expect(byLimit.response).toContain('[Showing lines 1-2. Use offset=3 to continue.]');
+  });
+
+  it('reads a middle byte window from a single-line JSON and points at the next byte offset', async () => {
+    const orders = Array.from({ length: 1000 }, (_, index) => ({
+      id: `WO-${String(index).padStart(4, '0')}`,
+      status: index % 2 === 0 ? 'open' : 'closed',
+      body: `body for order ${index}`
+    }));
+    const content = JSON.stringify({ orders });
+    expect(Buffer.byteLength(content, 'utf8')).toBeGreaterThan(50 * 1024);
+    const target = orders[500];
+    const byteOffset = Buffer.byteLength(content.slice(0, content.indexOf(target.id)), 'utf8');
+    const sandboxInstance = createSandboxInstance(content);
+
+    const result = await executeRead(sandboxInstance, {
+      path: 'orders.json',
+      byteOffset,
+      byteLimit: 256
+    });
+
+    expect(result.response).toContain(
+      `[Bytes ${byteOffset}-${byteOffset + 256 - 1} of orders.json]`
+    );
+    expect(result.response).toContain(target.id);
+    expect(result.response).toContain(target.body);
+    expect(result.response).toContain(`Use byteOffset=${byteOffset + 256}`);
+    expect(result.response).not.toContain('→');
+    expect(sandboxInstance.opensandbox.readFileStream).toHaveBeenCalledWith(
+      '/workspace/sessions/chat_1/orders.json',
+      { range: `bytes=${byteOffset}-${byteOffset + 256}` }
+    );
   });
 
   it('wraps stream errors with cause preserved', async () => {

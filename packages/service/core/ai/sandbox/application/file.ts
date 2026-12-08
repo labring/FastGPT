@@ -5,6 +5,7 @@
  */
 import { MAX_ARCHIVE_DEPTH } from '../constants';
 import type { OpenSandboxClient } from '../infrastructure/opensandbox/opensandbox';
+import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { Readable } from 'node:stream';
 import type { SandboxClient } from './runtime/client';
@@ -16,6 +17,9 @@ import {
   assertDockerSandboxWorkspaceWritable,
   rethrowSandboxDiskQuotaExceededError
 } from './quota';
+import { getErrText } from '@fastgpt/global/common/error/utils';
+import { throwIfAborted } from '@fastgpt/global/common/system/utils';
+import { raceSandboxWithAbortSignal } from '../utils';
 
 export type SandboxUrlFile = {
   path: string;
@@ -27,6 +31,90 @@ export type SandboxInputFileReader = (url: string) => Promise<Buffer>;
 type SandboxDirectoryArchive = {
   append: (source: Readable, data: { name: string }) => unknown;
 };
+
+/** 工具原文快照目录固定在会话工作目录内，读写工具共用同一个相对引用。 */
+const TOOL_RESPONSE_SPILL_DIRECTORY = '.fastgpt/tool-results';
+
+/** 落盘结果：成功时返回会话相对路径，失败时返回可直接展示给模型的原因。 */
+export type ToolResponseSpillResult = { path: string } | { error: string };
+
+/** 快照写入只需要路径解析和文件原语；生产 SandboxClient 另带连接自愈，可注入时一并复用。 */
+export type SandboxToolResponseSpillTarget = Pick<
+  SandboxClient,
+  'resolveRuntimePath' | 'opensandbox'
+> &
+  Partial<Pick<SandboxClient, 'runWithRecovery'>>;
+
+/** 只保留文件名安全字符；随机后缀保证不同调用即使复用供应商 call id 也不会互相覆盖。 */
+const buildToolResponseSpillFileName = (callId: string) => {
+  const safeCallId = callId.replace(/[^\w-]/g, '_').slice(0, 80) || 'tool-response';
+  return `${safeCallId}-${randomUUID()}.json`;
+};
+
+/**
+ * 把被结构摘要替换的工具原文写入当前会话沙箱，并返回可直接交给 sandbox_read_file 的相对路径。
+ *
+ * 路径解析、快照命名、Docker 写前配额和写后采样都收敛在沙箱文件层，agent-loop 只消费引用。
+ * 写入/建目录失败或运行被停止时不抛出，让压缩流程继续，由调用方把失败原因写回模型。
+ */
+export async function spillToolResponseToSandbox({
+  sandbox,
+  callId,
+  content,
+  signal
+}: {
+  sandbox: SandboxToolResponseSpillTarget;
+  callId: string;
+  content: string;
+  signal?: AbortSignal;
+}): Promise<ToolResponseSpillResult> {
+  const relativePath = `${TOOL_RESPONSE_SPILL_DIRECTORY}/${buildToolResponseSpillFileName(callId)}`;
+  let writeStarted = false;
+  const runSandboxOperation = <T>(operation: () => Promise<T>) =>
+    sandbox.runWithRecovery ? sandbox.runWithRecovery(operation, { signal }) : operation();
+
+  try {
+    throwIfAborted(signal);
+    // 与附件写入共用 Docker 工作区软限门禁，超限时沿用“原文未保存”的提示路径。
+    await assertDockerSandboxWorkspaceWritable(sandbox.opensandbox);
+    throwIfAborted(signal);
+
+    // 相对路径必须由当前 SandboxClient 解析到 sessionWorkDirectory，避免写入 workspaceRoot 裸路径。
+    const directoryPath = sandbox.resolveRuntimePath(TOOL_RESPONSE_SPILL_DIRECTORY, {
+      allowAbsolutePath: true
+    });
+    const providerPath = sandbox.resolveRuntimePath(relativePath, { allowAbsolutePath: true });
+
+    await runSandboxOperation(() => sandbox.opensandbox.createDirectories([directoryPath]));
+    // 建目录期间可能收到停止信号，落盘前必须再复核，不能继续产生文件副作用。
+    throwIfAborted(signal);
+
+    writeStarted = true;
+    const [result] = await runSandboxOperation(() =>
+      raceSandboxWithAbortSignal(
+        sandbox.opensandbox.writeFiles([{ path: providerPath, data: content }]),
+        signal
+      )
+    );
+    if (!result || result.error) {
+      return {
+        error: result?.error?.message ?? 'unknown write error'
+      };
+    }
+
+    return { path: relativePath };
+  } catch (error) {
+    return {
+      error: signal?.aborted
+        ? 'the run was stopped before the response could be saved'
+        : getErrText(error, 'unknown write error')
+    };
+  } finally {
+    if (writeStarted) {
+      enqueueSandboxDiskCheck(sandbox.opensandbox);
+    }
+  }
+}
 
 /** 读取准备写入 Sandbox 的远程文件，禁止相对 URL 回环访问本机 API。 */
 export const readSandboxUrlFile = async (url: string) => {
