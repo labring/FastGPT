@@ -1,11 +1,17 @@
+import type { SandboxInstanceRepository } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const sandboxRepoOverrides = vi.hoisted(
+  (): Partial<Pick<SandboxInstanceRepository, 'existsBySandboxId' | 'touchRunning'>> => ({})
+);
+
 const mocks = vi.hoisted(() => ({
-  existsSandboxInstanceBySandboxId: vi.fn(),
-  assertSandboxSourceActive: vi.fn(),
-  touchRunningSandboxInstance: vi.fn(),
-  enqueueSandboxDiskCheck: vi.fn()
+  existsBySandboxId: vi.fn<SandboxInstanceRepository['existsBySandboxId']>(),
+  assertSandboxSourceActive: vi.fn<() => Promise<void>>(),
+  touchRunning: vi.fn<SandboxInstanceRepository['touchRunning']>(),
+  enqueueSandboxDiskCheck: vi.fn<() => void>()
 }));
 
 vi.mock('@fastgpt/service/core/ai/sandbox/application/diskCheck', () => ({
@@ -16,10 +22,17 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/sourceGuard', () => ({
   assertSandboxSourceActive: mocks.assertSandboxSourceActive
 }));
 
-vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/instance/repository', () => ({
-  existsSandboxInstanceBySandboxId: mocks.existsSandboxInstanceBySandboxId,
-  touchRunningSandboxInstance: mocks.touchRunningSandboxInstance
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'SandboxInstanceRepository',
+    overrides: sandboxRepoOverrides
+  });
+});
 
 import {
   checkSandboxSessionExist,
@@ -28,7 +41,7 @@ import {
 
 const query = {
   sandboxId: 'sandbox-1',
-  sourceType: ChatSourceTypeEnum.app,
+  sourceType: ChatSourceTypeEnum.app as const,
   sourceId: 'app-1',
   userId: 'user-1',
   chatId: 'chat-1'
@@ -37,22 +50,33 @@ const query = {
 describe('sandbox session interface', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.existsSandboxInstanceBySandboxId.mockResolvedValue(true);
+    resetDalRepoOverrides(sandboxRepoOverrides);
+    sandboxRepoOverrides.existsBySandboxId = mocks.existsBySandboxId;
+    sandboxRepoOverrides.touchRunning = mocks.touchRunning;
+    mocks.existsBySandboxId.mockResolvedValue(true);
     mocks.assertSandboxSourceActive.mockResolvedValue(undefined);
-    mocks.touchRunningSandboxInstance.mockResolvedValue({
+    mocks.touchRunning.mockResolvedValue({
+      _id: '68ad85a7463006c963799a01',
+      provider: 'opensandbox',
       sandboxId: query.sandboxId,
       sourceType: query.sourceType,
-      storage: { volumes: [{ name: 'workspace', claimName: 'claim-1' }] }
+      sourceId: query.sourceId,
+      userId: query.userId,
+      status: 'running',
+      lastActiveAt: new Date('2026-01-01T00:00:00.000Z'),
+      storage: {
+        volumes: [{ name: 'workspace', claimName: 'claim-1', mountPath: '/home/sandbox' }]
+      }
     });
   });
 
   it('checks local session existence without touching runtime active timestamp', async () => {
     await expect(checkSandboxSessionExist(query)).resolves.toBe(true);
 
-    expect(mocks.existsSandboxInstanceBySandboxId).toHaveBeenCalledWith({
+    expect(mocks.existsBySandboxId).toHaveBeenCalledWith({
       sandboxId: query.sandboxId
     });
-    expect(mocks.touchRunningSandboxInstance).not.toHaveBeenCalled();
+    expect(mocks.touchRunning).not.toHaveBeenCalled();
   });
 
   it('refreshes lastActiveAt in Mongo and enqueues async disk check without opening remote connections', async () => {
@@ -62,7 +86,7 @@ describe('sandbox session interface', () => {
       sourceType: query.sourceType,
       sourceId: query.sourceId
     });
-    expect(mocks.touchRunningSandboxInstance).toHaveBeenCalledWith({
+    expect(mocks.touchRunning).toHaveBeenCalledWith({
       sandboxId: query.sandboxId,
       sourceType: query.sourceType,
       sourceId: query.sourceId,
@@ -76,7 +100,7 @@ describe('sandbox session interface', () => {
   });
 
   it('returns cleanly as a no-op when the sandbox record is not running (stopped/archived)', async () => {
-    mocks.touchRunningSandboxInstance.mockResolvedValueOnce(null);
+    mocks.touchRunning.mockResolvedValueOnce(null);
 
     await expect(keepaliveSandboxSession(query)).resolves.toBeUndefined();
     expect(mocks.enqueueSandboxDiskCheck).not.toHaveBeenCalled();
@@ -86,7 +110,7 @@ describe('sandbox session interface', () => {
     mocks.assertSandboxSourceActive.mockRejectedValueOnce(new Error('source deleted'));
 
     await expect(keepaliveSandboxSession(query)).rejects.toThrow('source deleted');
-    expect(mocks.touchRunningSandboxInstance).not.toHaveBeenCalled();
+    expect(mocks.touchRunning).not.toHaveBeenCalled();
     expect(mocks.enqueueSandboxDiskCheck).not.toHaveBeenCalled();
   });
 });

@@ -4,13 +4,11 @@
  * 本文件收口 chat source 到 sandbox runtime 的寻址转换；ticket 签发和 API 鉴权仍
  * 保留在 App API 边界，后续再逐步迁移。
  */
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
 import { enqueueSandboxDiskCheck } from '../application/diskCheck';
 import { assertSandboxSourceActive } from '../application/sourceGuard';
 import type { SandboxClientQuery } from '../application/runtime/type';
-import {
-  existsSandboxInstanceBySandboxId,
-  touchRunningSandboxInstance
-} from '../infrastructure/instance/repository';
 import { getSessionVolumeClaimName } from '../infrastructure/volume/service';
 
 /**
@@ -19,7 +17,7 @@ import { getSessionVolumeClaimName } from '../infrastructure/volume/service';
  * 该查询只读本地实例表，不会拉起或恢复远端 sandbox。
  */
 export async function checkSandboxSessionExist(query: SandboxClientQuery): Promise<boolean> {
-  return existsSandboxInstanceBySandboxId({ sandboxId: query.sandboxId });
+  return injectRepo(SandboxInstanceRepoToken).existsBySandboxId({ sandboxId: query.sandboxId });
 }
 
 /**
@@ -32,7 +30,7 @@ export async function keepaliveSandboxSession(query: SandboxClientQuery): Promis
     sourceType: query.sourceType,
     sourceId: query.sourceId
   });
-  const touched = await touchRunningSandboxInstance({
+  const touched = await injectRepo(SandboxInstanceRepoToken).touchRunning({
     sandboxId: query.sandboxId,
     sourceType: query.sourceType,
     sourceId: query.sourceId,

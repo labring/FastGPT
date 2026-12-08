@@ -4,7 +4,18 @@
  * - 单实例详情按需并发探测远端容器、execd CPU/内存、IDE Agent 磁盘与 volume-manager 持久卷；
  * - 单实例管控动作严格复用既有 `withSandboxLease` 与生命周期状态机，冷归档统一走异步运行记录模型。
  */
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import type {
+  SandboxInstanceDTO,
+  SandboxOpsStaleErrorPolicy
+} from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { sandboxArchiveRunCache } from '@fastgpt/dal/redis/caches/sandboxArchiveRun';
+import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
+import {
+  getSandboxImageStoredForms,
+  resolveSandboxImage
+} from '@fastgpt/global/core/ai/sandbox/image';
 import type {
   OpenSandboxRuntime,
   SandboxArchiveRun,
@@ -35,13 +46,11 @@ import {
   isAgentSandboxEnabled,
   isAgentSandboxOpenSandboxConfigured
 } from '../config';
-import { SandboxInstanceStatusEnum } from '../constants';
 import {
-  findSandboxInstanceBySandboxId,
-  findSandboxOpsInstancesPage,
-  getSandboxOpsOverviewStats,
-  type SandboxResourceDoc
-} from '../infrastructure/instance/repository';
+  SANDBOX_CREATE_UNCERTAIN_TIMEOUT_MS,
+  SANDBOX_IN_FLIGHT_CREATE_PHASES,
+  SANDBOX_STALE_OPERATION_TIMEOUT_MS
+} from '../constants';
 import {
   connectToOpenSandbox,
   createOpenSandboxResourceClient,
@@ -58,11 +67,16 @@ import { getSandboxDiskUsage, getSandboxFilesystemUsage } from './ideAgent';
 import { SandboxLifecycleStateError } from './lifecycle/error';
 import { canResumeSandboxOperation } from './lifecycle/utils';
 import { deleteSandboxResource, stopSandboxResource } from './resource';
-import { getSandboxImageStoredForms, resolveSandboxImage } from './runtime/image';
 
 const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
 
 const OPS_DETAIL_PROBE_TIMEOUT_MS = 5_000;
+
+const OPS_STALE_ERROR_POLICY: SandboxOpsStaleErrorPolicy = {
+  staleOperationTimeoutMs: SANDBOX_STALE_OPERATION_TIMEOUT_MS,
+  createUncertainTimeoutMs: SANDBOX_CREATE_UNCERTAIN_TIMEOUT_MS,
+  inFlightCreatePhases: SANDBOX_IN_FLIGHT_CREATE_PHASES
+};
 
 function sanitizeOpsError(error: unknown, secrets = getAgentSandboxSecrets()): string {
   return sanitizeSandboxError({ error, secrets });
@@ -99,7 +113,7 @@ export type RawSandboxOpsOverviewData = Omit<GetAgentSandboxOpsOverviewResponse,
 
 /** 将 Mongo 实例文档归一化为运维视图 DTO（不含跨集合反查名称）。 */
 function formatRawSandboxOpsInstance(params: {
-  doc: SandboxResourceDoc;
+  doc: SandboxInstanceDTO;
   currentImage?: string;
   now: Date;
   secrets: ReadonlyArray<string | undefined>;
@@ -194,8 +208,9 @@ export async function getAgentSandboxOpsOverviewData(
   const currentImageForms = getSandboxImageStoredForms(currentImage);
   const maxPerTeam = common.maxPerTeam ?? null;
 
-  const stats = await getSandboxOpsOverviewStats({
+  const stats = await injectRepo(SandboxInstanceRepoToken).getOpsOverviewStats({
     now,
+    staleErrorPolicy: OPS_STALE_ERROR_POLICY,
     currentImageForms,
     maxPerTeam,
     topTeamsLimit: 10
@@ -248,7 +263,7 @@ export async function listAgentSandboxOpsInstancesData(params: {
   const currentImageForms = getSandboxImageStoredForms(currentImage);
   const secrets = getAgentSandboxSecrets();
 
-  const page = await findSandboxOpsInstancesPage({
+  const page = await injectRepo(SandboxInstanceRepoToken).findOpsInstancesPage({
     status: params.status,
     sourceType: params.sourceType,
     teamId: params.teamId,
@@ -256,6 +271,7 @@ export async function listAgentSandboxOpsInstancesData(params: {
     onlyError: params.onlyError,
     onlyOutdatedImage: params.onlyOutdatedImage,
     currentImageForms,
+    staleErrorPolicy: OPS_STALE_ERROR_POLICY,
     offset: params.offset,
     pageSize: params.pageSize,
     now
@@ -297,7 +313,7 @@ function isRemoteStateDrifted(params: {
 
 /** 探测单实例远端 OpenSandbox 容器信息（严格只读，不触发创建或唤醒，共享 5s 截止信号）。 */
 async function probeRemoteContainer(
-  doc: SandboxResourceDoc,
+  doc: SandboxInstanceDTO,
   secrets: ReadonlyArray<string | undefined>
 ): Promise<ProbeResult<AgentSandboxRemoteInfoProbeData>> {
   if (!isAgentSandboxOpenSandboxConfigured()) {
@@ -359,7 +375,7 @@ async function probeRemoteContainer(
 
 /** 对 running 实例复用单次直连句柄并发探测 execd 指标与 IDE Agent 磁盘用量，共享同一 5s 截止信号。 */
 async function probeRunningMetricsAndDisk(params: {
-  doc: SandboxResourceDoc;
+  doc: SandboxInstanceDTO;
   runtime: OpenSandboxRuntime;
   secrets: ReadonlyArray<string | undefined>;
 }): Promise<{
@@ -431,7 +447,7 @@ async function probeRunningMetricsAndDisk(params: {
 
 /** 探测 volume-manager 持久卷状态；404 视为明确缺失（exists: false），不误报探针异常。 */
 async function probeSessionVolume(
-  doc: SandboxResourceDoc,
+  doc: SandboxInstanceDTO,
   secrets: ReadonlyArray<string | undefined>
 ): Promise<ProbeResult<AgentSandboxVolumeProbeData>> {
   const claimName = getSessionVolumeClaimName(doc.storage);
@@ -472,7 +488,9 @@ export async function getAgentSandboxOpsInstanceDetailData(params: {
   now?: Date;
 }): Promise<RawSandboxOpsInstanceDetailData> {
   const now = params.now ?? new Date();
-  const doc = await findSandboxInstanceBySandboxId({ sandboxId: params.sandboxId });
+  const doc = await injectRepo(SandboxInstanceRepoToken).findBySandboxId({
+    sandboxId: params.sandboxId
+  });
   if (!doc) {
     throw new ApiHttpError(404, `Sandbox instance not found: ${params.sandboxId}`);
   }
@@ -525,7 +543,8 @@ export async function executeAgentSandboxOpsAction(params: {
   action: AgentSandboxOpsActionType;
 }): Promise<AgentSandboxOpsActionResponse> {
   const { sandboxId, action } = params;
-  const current = await findSandboxInstanceBySandboxId({ sandboxId });
+  const sandboxRepo = injectRepo(SandboxInstanceRepoToken);
+  const current = await sandboxRepo.findBySandboxId({ sandboxId });
   if (!current) {
     throw new ApiHttpError(404, `Sandbox instance not found: ${sandboxId}`);
   }
@@ -553,7 +572,7 @@ export async function executeAgentSandboxOpsAction(params: {
       assertSandboxProvidersConfigured({ openSandbox: true });
 
       await stopSandboxResource({ sandboxId }, { waitTimeoutMs: 0 });
-      const latest = await findSandboxInstanceBySandboxId({ sandboxId });
+      const latest = await sandboxRepo.findBySandboxId({ sandboxId });
       if (latest?.status === SandboxInstanceStatusEnum.stopped) {
         return {
           sandboxId,
@@ -577,7 +596,7 @@ export async function executeAgentSandboxOpsAction(params: {
       volumeManager: Boolean(getSessionVolumeClaimName(current.storage))
     });
     await deleteSandboxResource({ sandboxId }, { waitTimeoutMs: 0 });
-    const latest = await findSandboxInstanceBySandboxId({ sandboxId });
+    const latest = await sandboxRepo.findBySandboxId({ sandboxId });
     if (!latest) {
       return {
         sandboxId,
@@ -607,7 +626,9 @@ export async function dispatchAgentSandboxOpsArchive(
 ): Promise<AgentSandboxOpsArchiveResponse> {
   try {
     if (body.scope === 'instance') {
-      const current = await findSandboxInstanceBySandboxId({ sandboxId: body.sandboxId });
+      const current = await injectRepo(SandboxInstanceRepoToken).findBySandboxId({
+        sandboxId: body.sandboxId
+      });
       if (!current) {
         throw new ApiHttpError(404, `Sandbox instance not found: ${body.sandboxId}`);
       }

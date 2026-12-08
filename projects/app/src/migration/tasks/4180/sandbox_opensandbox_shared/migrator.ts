@@ -1,10 +1,12 @@
+import {
+  SANDBOX_PROVIDER,
+  SandboxInstanceStatusEnum
+} from '@fastgpt/global/core/ai/sandbox/constants';
 import { getS3SandboxSource } from '@fastgpt/service/common/s3/sources/sandbox';
 import { withSandboxLease } from '@fastgpt/service/core/ai/sandbox/application/lease';
-import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
-import { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
 import { getSessionVolumeClaimName } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
 import { LEGACY_DEVBOX_PROVIDER } from '@fastgpt/service/core/ai/sandbox/legacy';
-import { SANDBOX_PROVIDER } from '@fastgpt/service/core/ai/sandbox/type';
+import { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/legacy/mongo/v2Collection';
 import { migrateSealosDevboxWithinLease } from './devboxMigrator';
 import { migrateLegacyOpenSandboxVolumeWithinLease } from './openSandboxVolumeMigrator';
 import type { SealosMigrationClient } from './sealosClient';

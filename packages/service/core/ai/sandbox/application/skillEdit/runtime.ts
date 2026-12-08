@@ -9,6 +9,8 @@ import { pipeline } from 'node:stream/promises';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import type { AgentSkillsVersionDTO } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo.type';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import type { OpenSandboxClient } from '../../infrastructure/opensandbox/opensandbox';
 import type { SandboxCreateSpec } from '../../infrastructure/opensandbox/type';
 import { MongoAgentSkills } from '../../../skill/model/schema';
@@ -40,13 +42,7 @@ import {
 } from '../../infrastructure/opensandbox/opensandbox';
 import type { SandboxClient } from '../runtime/client';
 import { getSandboxClient } from '../runtime/client';
-import {
-  findSandboxInstanceBySandboxIdAndSource,
-  findSandboxInstanceBySource,
-  hasPendingLegacySandboxInstance,
-  updateSandboxInstanceRecordBySandboxId,
-  type SandboxResourceDoc
-} from '../../infrastructure/instance/repository';
+import { hasPendingLegacySandboxInstance } from '../../infrastructure/instance/legacy';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import { getSkillPackageMaxBytes } from '../../config';
 import type { SandboxStatusItemType } from '@fastgpt/global/core/chat/type';
@@ -75,7 +71,7 @@ export type SkillEditRuntimeContext = {
   currentVersion: AgentSkillsVersionDTO;
   sessionId: string;
   targetVersionId: string;
-  existingInstance: SandboxResourceDoc | null;
+  existingInstance: SandboxInstanceDTO | null;
 };
 
 export type InitSkillEditRuntimeSandboxParams = {
@@ -135,7 +131,7 @@ export async function getSkillEditRuntimeContext(params: {
     }
   });
 
-  const existingInstance = await findSandboxInstanceBySource({
+  const existingInstance = await injectRepo(SandboxInstanceRepoToken).findBySource({
     sourceType: ChatSourceTypeEnum.skillEdit,
     sourceId: skillId,
     userId: ChatSourceTypeEnum.skillEdit
@@ -248,7 +244,8 @@ export async function initSkillEditRuntimeSandbox({
           runtimeState.client = client;
           lease.assertValid();
 
-          const latestInstance = await findSandboxInstanceBySandboxIdAndSource({
+          const sandboxRepo = injectRepo(SandboxInstanceRepoToken);
+          const latestInstance = await sandboxRepo.findBySandboxIdAndSource({
             sandboxId: sessionId,
             sourceType: ChatSourceTypeEnum.skillEdit,
             sourceId: skillId
@@ -266,7 +263,7 @@ export async function initSkillEditRuntimeSandbox({
           if (shouldUnzipFromS3) {
             if (shouldCleanWorkspaceBeforeDeploy && effectiveInstance?.versionId) {
               // 清空工作区前先置空已部署版本标记，防止清空后解压失败导致回切旧版本跳过重解压。
-              await updateSandboxInstanceRecordBySandboxId({
+              await sandboxRepo.updateRunningBySandboxId({
                 sandboxId: sessionId,
                 sourceType: ChatSourceTypeEnum.skillEdit,
                 sourceId: skillId,
@@ -302,7 +299,7 @@ export async function initSkillEditRuntimeSandbox({
           }
 
           lease.assertValid();
-          const newSandboxDoc = await updateSandboxInstanceRecordBySandboxId({
+          const newSandboxDoc = await sandboxRepo.updateRunningBySandboxId({
             sandboxId: sessionId,
             sourceType: ChatSourceTypeEnum.skillEdit,
             sourceId: skillId,
@@ -551,7 +548,7 @@ export async function packageAndUploadSkillTarZstInSandbox(params: {
  * 查询当前正在运行的 OpenSandbox Skill Edit sandbox。
  */
 export async function getRunningSkillEditSandbox(params: { skillId: string; teamId: string }) {
-  const sandboxInfo = await findSandboxInstanceBySandboxIdAndSource({
+  const sandboxInfo = await injectRepo(SandboxInstanceRepoToken).findBySandboxIdAndSource({
     sandboxId: getEditDebugSandboxId(params.skillId),
     sourceType: ChatSourceTypeEnum.skillEdit,
     sourceId: params.skillId,
