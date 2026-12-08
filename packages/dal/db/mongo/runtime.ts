@@ -80,13 +80,21 @@ const resolveMongoOpName = (context: any, fallbackOp?: string): string => {
   return typeof context?.constructor?.name === 'string' ? context.constructor.name : 'unknown';
 };
 
-const isMongoReadReplicaContext = (context: any): boolean => {
-  const pref = context?.options?.readPreference;
+const isMongoReadReplicaContext = (context: unknown): boolean => {
+  if (typeof context !== 'object' || context === null || !('options' in context)) {
+    return false;
+  }
+  const options = Reflect.get(context, 'options');
+  if (typeof options !== 'object' || options === null || !('readPreference' in options)) {
+    return false;
+  }
+  const pref = Reflect.get(options, 'readPreference');
   if (pref === 'secondaryPreferred' || pref === 'secondary') {
     return true;
   }
   if (typeof pref === 'object' && pref !== null && 'mode' in pref) {
-    return pref.mode === 'secondaryPreferred' || pref.mode === 'secondary';
+    const mode = Reflect.get(pref, 'mode');
+    return mode === 'secondaryPreferred' || mode === 'secondary';
   }
   return false;
 };

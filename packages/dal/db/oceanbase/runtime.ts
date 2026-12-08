@@ -21,6 +21,7 @@ import {
   DbConfigurationError,
   DbTransactionOutcomeUnknownError,
   DbTransactionTimeoutError,
+  hasDbErrorCode,
   isDbTransactionOutcomeUnknownError
 } from '../errors';
 import { getConfiguredDbRuntime, type DbRuntime } from '../runtime';
@@ -129,9 +130,9 @@ const assertNonNegativeIntOption = (name: string, value: number): number => {
   return value;
 };
 
-const parseUrlSearchParamsSafe = (url: string): URLSearchParams | undefined => {
+const parseUrlSafe = (url: string): URL | undefined => {
   try {
-    return new URL(url).searchParams;
+    return new URL(url);
   } catch {
     return undefined;
   }
@@ -142,7 +143,8 @@ const parseUrlSearchParamsSafe = (url: string): URLSearchParams | undefined => {
  * - 默认开启 TCP KeepAlive（10s 初次探测）、20s 建连超时、60s 空闲回收；
  * - 当 `connectionLimit > 1` 且未显式指定 `maxIdle` 时默认设为 `Math.max(1, Math.floor(connectionLimit / 2))`，
  *   确保满足 `mysql2` 的 `maxIdle < connectionLimit` 触发条件以真实激活 `idleTimeout` 空闲连接回收定时器；
- * - 未显式传入代码级调优参数时，允许 URI 查询串参数（如 `?idleTimeout=...`）覆盖默认值。
+ * - 未显式传入代码级调优参数时，允许 URI 查询串参数（如 `?idleTimeout=...`）覆盖默认值；
+ * - 对已由代码定稿的键（含 `enableKeepAlive` 与显式 `0`）从传给 `mysql2` 的 `uri` 中剥离，规避 `mysql2` truthy 合并覆盖。
  */
 export const buildOceanBaseMysqlPoolOptions = ({
   url,
@@ -162,7 +164,8 @@ export const buildOceanBaseMysqlPoolOptions = ({
   queueLimit?: number;
 }): OceanBaseMysqlPoolOptions => {
   const connectionLimit = assertPositiveIntOption('maxConnections', maxConnections);
-  const queryParams = parseUrlSearchParamsSafe(url);
+  const parsedUrl = parseUrlSafe(url);
+  const queryParams = parsedUrl?.searchParams;
 
   const resolvedConnectTimeout =
     connectTimeoutMs !== undefined
@@ -204,8 +207,42 @@ export const buildOceanBaseMysqlPoolOptions = ({
   const rawEnableKeepAlive = queryParams?.get('enableKeepAlive')?.trim().toLowerCase();
   const enableKeepAlive = rawEnableKeepAlive !== 'false' && rawEnableKeepAlive !== '0';
 
+  // mysql2 的 ConnectionConfig 合并 uri 查询参数时采用 truthy 判断（if (options[key]) continue），
+  // 会把 falsy 配置（enableKeepAlive: false、maxIdle: 0、queueLimit: 0、keepAliveInitialDelay: 0）
+  // 静默覆写为 URI 原始值（例如 ?enableKeepAlive=0 会变成数字 0，再因 0 !== false 反转回 true）。
+  // 凡已由代码侧定稿的选项键均从传给 mysql2 的 uri 查询串中剥离，确保最终 PoolConfig 与返回值严格一致。
+  let normalizedUri = url;
+  if (parsedUrl !== undefined) {
+    let mutated = false;
+    const stripParam = (key: string): void => {
+      if (parsedUrl.searchParams.has(key)) {
+        parsedUrl.searchParams.delete(key);
+        mutated = true;
+      }
+    };
+    stripParam('enableKeepAlive');
+    if (resolvedConnectTimeout !== undefined) {
+      stripParam('connectTimeout');
+    }
+    if (resolvedIdleTimeout !== undefined) {
+      stripParam('idleTimeout');
+    }
+    if (resolvedMaxIdle !== undefined) {
+      stripParam('maxIdle');
+    }
+    if (resolvedKeepAliveDelay !== undefined) {
+      stripParam('keepAliveInitialDelay');
+    }
+    if (resolvedQueueLimit !== undefined) {
+      stripParam('queueLimit');
+    }
+    if (mutated) {
+      normalizedUri = parsedUrl.toString();
+    }
+  }
+
   return {
-    uri: url,
+    uri: normalizedUri,
     connectionLimit,
     waitForConnections: true,
     enableKeepAlive,
@@ -357,24 +394,7 @@ const isOkPacket = (
 ): value is { insertId?: number | string; affectedRows?: number; changedRows?: number } =>
   typeof value === 'object' && value !== null && 'insertId' in value && 'affectedRows' in value;
 
-const readErrorNumberField = (
-  error: unknown,
-  field: 'errno' | 'code'
-): number | string | undefined => {
-  if (typeof error !== 'object' || error === null || !(field in error)) {
-    return undefined;
-  }
-  const value = Reflect.get(error, field);
-  return typeof value === 'number' || typeof value === 'string' ? value : undefined;
-};
-
-const isOceanBaseErrno = (error: unknown, expected: number): boolean => {
-  const errno = readErrorNumberField(error, 'errno');
-  const code = readErrorNumberField(error, 'code');
-  return errno === expected || code === expected || code === String(expected);
-};
-
-const COMMIT_NETWORK_UNKNOWN_CODES = new Set([
+const COMMIT_NETWORK_UNKNOWN_CODES = [
   'PROTOCOL_CONNECTION_LOST',
   'PROTOCOL_SEQUENCE_TIMEOUT',
   'ECONNRESET',
@@ -382,12 +402,10 @@ const COMMIT_NETWORK_UNKNOWN_CODES = new Set([
   'EPIPE',
   'ECONNABORTED',
   'ERR_SOCKET_CLOSED'
-]);
+] as const;
 
-const isCommitNetworkUnknownError = (error: unknown): boolean => {
-  const code = readErrorNumberField(error, 'code');
-  return typeof code === 'string' && COMMIT_NETWORK_UNKNOWN_CODES.has(code);
-};
+const isCommitNetworkUnknownError = (error: unknown): boolean =>
+  COMMIT_NETWORK_UNKNOWN_CODES.some((code) => hasDbErrorCode(error, code));
 
 const queryRawConnection = (
   connection: PoolConnection,
@@ -409,6 +427,26 @@ const destroyRawConnectionSafely = (connection: PoolConnection): void => {
     connection.destroy();
   } catch {
     // 连接已销毁或底层 socket 已关闭时忽略清理异常
+  }
+  // mysql2 的 connection.destroy() 仅执行 stream.end()（TCP 半关闭），在途长查询期间不会立刻释放底层 fd；
+  // 补调 stream.destroy() 立即关闭 TCP socket，触发服务端回滚并防止半开连接滞留。
+  if ('stream' in connection) {
+    const stream = Reflect.get(connection, 'stream');
+    if (
+      typeof stream === 'object' &&
+      stream !== null &&
+      'destroy' in stream &&
+      typeof stream.destroy === 'function'
+    ) {
+      const alreadyDestroyed = 'destroyed' in stream && Reflect.get(stream, 'destroyed') === true;
+      if (!alreadyDestroyed) {
+        try {
+          Reflect.apply(stream.destroy, stream, []);
+        } catch {
+          // 底层 socket 已关闭时忽略清理异常
+        }
+      }
+    }
   }
 };
 
@@ -530,34 +568,92 @@ const createManagedOceanBasePool = ({
   };
 };
 
+type SingleConnectionTransactionHandle = {
+  trx: Kysely<any>;
+  close: (reason?: Error) => void;
+};
+
 /**
  * 将单条已钉住的 `mysql2` 物理连接封装为仅供单次事务使用的 `Kysely` 实例：
  * - 内部串行化并发查询请求，防止同一物理连接上出现协议交错；
- * - 事务结束（提交、回滚或超时销毁）后立即拒绝残留异步引用，杜绝跨事务污染已归还连接。
+ * - 事务结束（提交、回滚或超时销毁）时由 `close(reason)` 一次性中断在途查询/流并清空全部等待者，
+ *   既避免 `mysql2` `connection.destroy()` 不触发在途回调导致指标与业务 `finally` 永不闭环，也杜绝多并发排队死锁。
  */
 const createSingleConnectionTransactionKysely = ({
   connection,
-  log,
-  isClosed
+  log
 }: {
   connection: PoolConnection;
   log: (event: LogEvent) => void;
-  isClosed: () => boolean;
-}): Kysely<any> => {
+}): SingleConnectionTransactionHandle => {
+  let closedReason: Error | undefined;
+  let locked = false;
+  const waiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  const activeCancels = new Set<(reason: Error) => void>();
+
   const assertTxActive = (): void => {
-    if (isClosed()) {
-      throw new DbConfigurationError('OceanBase transaction is no longer active');
+    if (closedReason !== undefined) {
+      throw closedReason;
+    }
+  };
+
+  const close = (reason?: Error): void => {
+    if (closedReason !== undefined) {
+      return;
+    }
+    const finalReason =
+      reason ?? new DbConfigurationError('OceanBase transaction is no longer active');
+    closedReason = finalReason;
+    locked = false;
+
+    const cancels = [...activeCancels];
+    activeCancels.clear();
+    for (const cancel of cancels) {
+      cancel(finalReason);
+    }
+
+    const pendingWaiters = waiters.splice(0, waiters.length);
+    for (const waiter of pendingWaiters) {
+      waiter.reject(finalReason);
     }
   };
 
   const dbConnection: DatabaseConnection = {
     executeQuery: async <R>(compiledQuery: CompiledQuery): Promise<QueryResult<R>> => {
       assertTxActive();
-      const result = await queryRawConnection(
-        connection,
-        compiledQuery.sql,
-        compiledQuery.parameters
-      );
+      const result = await new Promise<unknown>((resolve, reject) => {
+        let settled = false;
+        const onCancel = (reason: Error): void => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          activeCancels.delete(onCancel);
+          reject(reason);
+        };
+        activeCancels.add(onCancel);
+
+        try {
+          connection.query(compiledQuery.sql, [...compiledQuery.parameters], (err, queryResult) => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            activeCancels.delete(onCancel);
+            if (err) {
+              reject(err);
+            } else {
+              resolve(queryResult);
+            }
+          });
+        } catch (syncError) {
+          if (!settled) {
+            settled = true;
+            activeCancels.delete(onCancel);
+            reject(syncError);
+          }
+        }
+      });
       if (!isOkPacket(result)) {
         return {
           rows: Array.isArray(result) ? (result as R[]) : []
@@ -588,25 +684,52 @@ const createSingleConnectionTransactionKysely = ({
       const stream = connection
         .query(compiledQuery.sql, [...compiledQuery.parameters])
         .stream({ objectMode: true });
-      for await (const row of stream) {
-        assertTxActive();
-        yield { rows: [row as R] };
+      let cancelReason: Error | undefined;
+      const onCancel = (reason: Error): void => {
+        cancelReason = reason;
+        try {
+          stream.destroy(reason);
+        } catch {
+          // 流已结束时忽略
+        }
+      };
+      activeCancels.add(onCancel);
+      try {
+        for await (const row of stream) {
+          assertTxActive();
+          yield { rows: [row as R] };
+        }
+        if (cancelReason !== undefined) {
+          throw cancelReason;
+        }
+      } catch (error) {
+        if (cancelReason !== undefined) {
+          throw cancelReason;
+        }
+        throw error;
+      } finally {
+        activeCancels.delete(onCancel);
       }
     }
   };
-
-  let locked = false;
-  const waiters: Array<() => void> = [];
 
   const driver: Driver = {
     init: async () => undefined,
     acquireConnection: async () => {
       assertTxActive();
       if (locked) {
-        await new Promise<void>((resolve) => {
-          waiters.push(resolve);
+        await new Promise<void>((resolve, reject) => {
+          waiters.push({ resolve, reject });
         });
-        assertTxActive();
+        if (closedReason !== undefined) {
+          // 防御性清理：若关闭后仍有残留等待者，确保立即释放锁与队列，避免任何调用挂死
+          locked = false;
+          const remaining = waiters.splice(0, waiters.length);
+          for (const waiter of remaining) {
+            waiter.reject(closedReason);
+          }
+          throw closedReason;
+        }
       }
       locked = true;
       return dbConnection;
@@ -619,9 +742,17 @@ const createSingleConnectionTransactionKysely = ({
     commitTransaction: async () => undefined,
     rollbackTransaction: async () => undefined,
     releaseConnection: async () => {
+      if (closedReason !== undefined) {
+        locked = false;
+        const remaining = waiters.splice(0, waiters.length);
+        for (const waiter of remaining) {
+          waiter.reject(closedReason);
+        }
+        return;
+      }
       const next = waiters.shift();
       if (next !== undefined) {
-        next();
+        next.resolve();
       } else {
         locked = false;
       }
@@ -629,7 +760,7 @@ const createSingleConnectionTransactionKysely = ({
     destroy: async () => undefined
   };
 
-  return new Kysely<any>({
+  const trx = new Kysely<any>({
     dialect: {
       createAdapter: () => new MysqlAdapter(),
       createDriver: () => driver,
@@ -638,6 +769,8 @@ const createSingleConnectionTransactionKysely = ({
     },
     log
   });
+
+  return { trx, close };
 };
 
 type OceanBasePoolHandle = {
@@ -713,7 +846,7 @@ const createOceanBasePoolHandle = ({
     const pool = await ensureManagedPool();
     const connection = await pool.acquireRawConnection();
 
-    let txClosed = false;
+    let closeTrx: ((reason?: Error) => void) | undefined;
     let mustDestroy = false;
     let connectionDestroyed = false;
     let txBegun = false;
@@ -744,7 +877,9 @@ const createOceanBasePoolHandle = ({
         }
       }
 
-      // 2. 开启物理事务，并在同一物理连接上建立单连接 Kysely 事务执行器（与普通池共享观测 logger）。
+      // 2. 在发送 BEGIN 之前锚定本地截止时间，确保本地 deadline 不晚于服务端 ob_trx_timeout 计时起点，
+      //    规避网络 RTT 窗口内服务端先触发超时返回 6002 却被本地误判为预算内写冲突并重试。
+      const deadlineAt = Date.now() + effectiveTrxTimeoutMs;
       try {
         await queryRawConnection(connection, 'BEGIN');
         txBegun = true;
@@ -753,15 +888,23 @@ const createOceanBasePoolHandle = ({
         throw error;
       }
 
-      const deadlineAt = Date.now() + effectiveTrxTimeoutMs;
+      const remainingAfterBeginMs = deadlineAt - Date.now();
+      if (remainingAfterBeginMs <= 0) {
+        destroyConnectionOnce();
+        throw new DbTransactionTimeoutError({
+          message: `OceanBase transaction timed out after ${effectiveTrxTimeoutMs}ms before commit`,
+          timeoutMs: effectiveTrxTimeoutMs
+        });
+      }
+
       let timedOutBeforeCommit = false;
       let executeCompleted = false;
 
-      const trx = createSingleConnectionTransactionKysely({
+      const txHandle = createSingleConnectionTransactionKysely({
         connection,
-        log,
-        isClosed: () => txClosed
+        log
       });
+      closeTrx = txHandle.close;
 
       const timeoutPromise = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
@@ -769,28 +912,28 @@ const createOceanBasePoolHandle = ({
             return;
           }
           timedOutBeforeCommit = true;
-          txClosed = true;
-          // 立即销毁物理连接：断开 TCP 会话触发 OceanBase 服务端回滚未提交事务，同时解除 mysql2 在途查询阻塞。
+          const timeoutError = new DbTransactionTimeoutError({
+            message: `OceanBase transaction timed out after ${effectiveTrxTimeoutMs}ms before commit`,
+            timeoutMs: effectiveTrxTimeoutMs
+          });
+          // 先销毁物理连接与底层 TCP socket 触发 OceanBase 服务端回滚，再立即关闭单连接事务执行器，
+          // 让在途 Kysely 查询日志/OTel 指标、排队等待者与业务 try/finally 同步闭环。
           destroyConnectionOnce();
-          reject(
-            new DbTransactionTimeoutError({
-              message: `OceanBase transaction timed out after ${effectiveTrxTimeoutMs}ms before commit`,
-              timeoutMs: effectiveTrxTimeoutMs
-            })
-          );
-        }, effectiveTrxTimeoutMs);
+          txHandle.close(timeoutError);
+          reject(timeoutError);
+        }, remainingAfterBeginMs);
         timer.unref?.();
       });
 
       let result!: T;
       try {
-        const executePromise = Promise.resolve().then(() => execute(trx));
+        const executePromise = Promise.resolve().then(() => execute(txHandle.trx));
         // 若客户端超时分支先胜出，抑制已中断业务分支后续抛出的连接关闭异常，防止触发未捕获 Rejection。
         executePromise.catch(() => undefined);
         result = await Promise.race([executePromise, timeoutPromise]);
         executeCompleted = true;
       } catch (error) {
-        txClosed = true;
+        txHandle.close();
         if (timer !== undefined) {
           clearTimeout(timer);
           timer = undefined;
@@ -800,17 +943,25 @@ const createOceanBasePoolHandle = ({
           throw error;
         }
 
+        const isPreCommitTimeout =
+          hasDbErrorCode(error, 4012) || (hasDbErrorCode(error, 6002) && Date.now() >= deadlineAt);
+
         if (txBegun && !mustDestroy) {
-          try {
-            await queryRawConnection(connection, 'ROLLBACK');
-          } catch {
-            mustDestroy = true;
+          if (isPreCommitTimeout) {
+            // 提交前已超时：直接销毁连接以 0 RTT 触发服务端回滚，避免向异常连接再发无超时 ROLLBACK。
+            destroyConnectionOnce();
+          } else {
+            try {
+              await queryRawConnection(connection, 'ROLLBACK');
+            } catch {
+              mustDestroy = true;
+            }
           }
         }
 
-        // COMMIT 尚未发送且已完成回滚（或已销毁连接），命中 OceanBase 4012 超时时归类为确定已回滚的超时异常，
-        // 避免上层误将其当作提交结果未知或瞬态冲突盲目重放。
-        if (isOceanBaseErrno(error, 4012)) {
+        // COMMIT 尚未发送且已完成回滚（或已销毁连接），命中 OceanBase 4012 或过截止时间 6002 时
+        // 统一归类为确定已回滚的超时异常，避免上层经 cause 链误判为提交结果未知或瞬态冲突盲目重放。
+        if (isPreCommitTimeout) {
           throw new DbTransactionTimeoutError({
             message: `OceanBase transaction timed out after ${effectiveTrxTimeoutMs}ms before commit`,
             timeoutMs: effectiveTrxTimeoutMs,
@@ -825,15 +976,11 @@ const createOceanBasePoolHandle = ({
         timer = undefined;
       }
 
-      // 3. 业务回调完成后、发送 COMMIT 前复核预算：若已耗尽则直接回滚，绝不冒然提交或触发 6002 误重试。
+      // 3. 业务回调完成后立即封闭事务执行器并复核预算：若已耗尽则直接 0 RTT 销毁连接回滚，绝不冒然提交。
+      txHandle.close();
       const remainingBeforeCommitMs = deadlineAt - Date.now();
       if (remainingBeforeCommitMs <= 0) {
-        txClosed = true;
-        try {
-          await queryRawConnection(connection, 'ROLLBACK');
-        } catch {
-          mustDestroy = true;
-        }
+        destroyConnectionOnce();
         throw new DbTransactionTimeoutError({
           message: `OceanBase transaction timed out after ${effectiveTrxTimeoutMs}ms before commit`,
           timeoutMs: effectiveTrxTimeoutMs
@@ -841,7 +988,6 @@ const createOceanBasePoolHandle = ({
       }
 
       // 4. 提交阶段：严禁在 COMMIT 异常后叠加 ROLLBACK 掩盖歧义错误；超时、4012/6225 或断链一律上报结果未知。
-      txClosed = true;
       let commitTimedOut = false;
       const commitTimeoutPromise = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
@@ -877,7 +1023,7 @@ const createOceanBasePoolHandle = ({
         }
         // SeekDB / OceanBase 在事务超过 ob_trx_timeout 后收到 COMMIT 会返回 6002（Transaction rollbacked）；
         // 若已超过本地 timeoutMs 预算，归类为不可重试的超时异常，防止 runInTransaction 将其当作写冲突叠加重试 3 次。
-        if (isOceanBaseErrno(commitError, 6002) && Date.now() >= deadlineAt) {
+        if (hasDbErrorCode(commitError, 6002) && Date.now() >= deadlineAt) {
           throw new DbTransactionTimeoutError({
             message: `OceanBase transaction timed out after ${effectiveTrxTimeoutMs}ms`,
             timeoutMs: effectiveTrxTimeoutMs,
@@ -889,7 +1035,7 @@ const createOceanBasePoolHandle = ({
 
       return result;
     } finally {
-      txClosed = true;
+      closeTrx?.();
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;

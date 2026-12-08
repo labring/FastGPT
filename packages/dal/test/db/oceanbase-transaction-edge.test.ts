@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  DbConfigurationError,
   DbTransactionOutcomeUnknownError,
   DbTransactionTimeoutError
 } from '@fastgpt/dal/db/errors';
@@ -13,6 +14,11 @@ type FakeConn = {
   queries: string[];
   released: number;
   destroyed: number;
+  streamDestroyed: number;
+  stream: {
+    destroyed: boolean;
+    destroy: () => void;
+  };
   query: (sqlText: string, params: unknown[], cb: (err: unknown, result?: unknown) => void) => void;
   release: () => void;
   destroy: () => void;
@@ -51,6 +57,14 @@ const mysql2Mocks = vi.hoisted(() => {
         queries: [],
         released: 0,
         destroyed: 0,
+        streamDestroyed: 0,
+        stream: {
+          destroyed: false,
+          destroy() {
+            conn.stream.destroyed = true;
+            conn.streamDestroyed += 1;
+          }
+        },
         query(sqlText, _params, queryCb) {
           conn.queries.push(sqlText);
           handler(sqlText, conn, queryCb);
@@ -218,13 +232,180 @@ describe('@fastgpt/dal/db/oceanbase fault-injection edge cases', () => {
     // 首次失败连接被销毁，避免异常事务态回到连接池
     expect(mysql2Mocks.createdConnections[0]?.destroyed).toBe(1);
 
-    // 2. COMMIT 耗时跨越本地 deadline 后服务端返回 6002 -> 归类为不可重试的 DbTransactionTimeoutError
+    // 2. COMMIT 跨越本地 deadline 后服务端同步返回 6002（commitTimeoutPromise 未抢先）-> 严格归类为 DbTransactionTimeoutError
     await closeDbRuntime();
-    mysql2Mocks.reset((sqlText, _conn, cb) => {
-      if (sqlText === 'COMMIT') {
-        setTimeout(() => {
+    let fakeNow = 1_000_000;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    try {
+      mysql2Mocks.reset((sqlText, _conn, cb) => {
+        if (sqlText === 'COMMIT') {
+          // 模拟 COMMIT RTT 内时钟越过 deadlineAt 后服务端返回 6002（早于客户端 commitTimeoutPromise）
+          fakeNow += 6_000;
           cb(Object.assign(new Error('Transaction rollbacked'), { errno: 6002 }));
-        }, 120);
+          return;
+        }
+        cb(null, []);
+      });
+
+      const deps2 = createOceanBaseRuntimeDeps({
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+      });
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        ...deps2
+      });
+
+      let attempts2 = 0;
+      await expect(
+        runInTransaction(
+          async () => {
+            attempts2 += 1;
+            fakeNow += 50;
+          },
+          { timeoutMs: 5_000, retryBackoffBaseMs: 0 }
+        )
+      ).rejects.toBeInstanceOf(DbTransactionTimeoutError);
+      expect(attempts2).toBe(1);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+  });
+
+  it('classifies wrapped cause 4012 and post-deadline 6002 inside execute() as DbTransactionTimeoutError with 0-RTT destroy', async () => {
+    // 1. 业务层把驱动 4012 包装在 cause 链中抛出：不得漏判或误判为 DbTransactionOutcomeUnknownError
+    mysql2Mocks.reset((_sqlText, _conn, cb) => cb(null, []));
+    const deps1 = createOceanBaseRuntimeDeps({
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+    });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      ...deps1
+    });
+
+    let attempts1 = 0;
+    await expect(
+      runInTransaction(
+        async () => {
+          attempts1 += 1;
+          throw new Error('repo query wrapped timeout', {
+            cause: Object.assign(new Error('Timeout'), { errno: 4012 })
+          });
+        },
+        { timeoutMs: 5_000, retryBackoffBaseMs: 0 }
+      )
+    ).rejects.toBeInstanceOf(DbTransactionTimeoutError);
+    expect(attempts1).toBe(1);
+    expect(mysql2Mocks.createdConnections[0]?.destroyed).toBe(1);
+    expect(mysql2Mocks.createdConnections[0]?.queries).not.toContain('ROLLBACK');
+
+    // 2. execute() 内语句在超过 deadlineAt 后返回 6002：归类为不可重试的 DbTransactionTimeoutError
+    await closeDbRuntime();
+    let fakeNow = 2_000_000;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    try {
+      mysql2Mocks.reset((_sqlText, _conn, cb) => cb(null, []));
+      const deps2 = createOceanBaseRuntimeDeps({
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+      });
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        ...deps2
+      });
+
+      let attempts2 = 0;
+      await expect(
+        runInTransaction(
+          async () => {
+            attempts2 += 1;
+            fakeNow += 6_000;
+            throw Object.assign(new Error('Transaction rollbacked'), { errno: 6002 });
+          },
+          { timeoutMs: 5_000, retryBackoffBaseMs: 0 }
+        )
+      ).rejects.toBeInstanceOf(DbTransactionTimeoutError);
+      expect(attempts2).toBe(1);
+      expect(mysql2Mocks.createdConnections[0]?.destroyed).toBe(1);
+      expect(mysql2Mocks.createdConnections[0]?.queries).not.toContain('ROLLBACK');
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+  });
+
+  it('settles hung in-flight query and queued waiters on timeout and early tx completion without deadlock', async () => {
+    // 1. 模拟 mysql2 connection.destroy() 不触发在途 query 回调：
+    //    3 个并发查询 (q1 在途挂起，q2/q3 在 waiters 排队) 遇超时必须全部立即 settle、释放 TCP stream、上报错误指标并执行 finally
+    const metricEvents: Array<{ operation: string; success: boolean }> = [];
+    mysql2Mocks.reset((sqlText, _conn, cb) => {
+      if (sqlText.includes('HUNG_SQL')) {
+        // 刻意永不回调，还原 mysql2 connection.destroy() 在途回调静默行为
+        return;
+      }
+      cb(null, []);
+    });
+
+    const deps1 = createOceanBaseRuntimeDeps({
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+    });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      metrics: {
+        operationCompleted: (metric) => {
+          metricEvents.push({ operation: metric.operation, success: metric.success });
+        }
+      },
+      ...deps1
+    });
+
+    let settledAll: PromiseSettledResult<unknown>[] = [];
+    let finallyRan = false;
+    let settledPromise: Promise<void> | undefined;
+
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          const nativeTx = unwrapNativeDbSession<
+            ReturnType<typeof deps1.oceanBaseExecutorResolver>
+          >(tx, { dialect: 'oceanbase', datasource: 'main' })!;
+          settledPromise = (async () => {
+            try {
+              settledAll = await Promise.allSettled([
+                sql`SELECT 'HUNG_SQL'`.execute(nativeTx),
+                sql`SELECT 2`.execute(nativeTx),
+                sql`SELECT 3`.execute(nativeTx)
+              ]);
+            } finally {
+              finallyRan = true;
+            }
+          })();
+          await settledPromise;
+        },
+        { timeoutMs: 80 }
+      )
+    ).rejects.toBeInstanceOf(DbTransactionTimeoutError);
+
+    await settledPromise;
+    expect(finallyRan).toBe(true);
+    expect(settledAll).toHaveLength(3);
+    for (const item of settledAll) {
+      expect(item.status).toBe('rejected');
+      if (item.status === 'rejected') {
+        expect(item.reason).toBeInstanceOf(DbTransactionTimeoutError);
+      }
+    }
+    expect(mysql2Mocks.createdConnections[0]?.destroyed).toBe(1);
+    expect(mysql2Mocks.createdConnections[0]?.streamDestroyed).toBe(1);
+    expect(metricEvents).toContainEqual({ operation: 'select', success: false });
+
+    // 2. 事务回调提前返回时，仍排队在 waiters 中的多并发查询必须全部以 DbConfigurationError settle 而非永久挂起
+    await closeDbRuntime();
+    let releaseFirstQuery: (() => void) | undefined;
+    mysql2Mocks.reset((sqlText, _conn, cb) => {
+      if (sqlText.includes('FIRST_SLOW')) {
+        releaseFirstQuery = () => cb(null, []);
         return;
       }
       cb(null, []);
@@ -239,20 +420,33 @@ describe('@fastgpt/dal/db/oceanbase fault-injection edge cases', () => {
       ...deps2
     });
 
-    let attempts2 = 0;
-    await expect(
-      runInTransaction(
-        async () => {
-          attempts2 += 1;
-          await new Promise((resolve) => setTimeout(resolve, 60));
-        },
-        { timeoutMs: 100, retryBackoffBaseMs: 0 }
-      )
-    ).rejects.toSatisfy(
-      (err: unknown) =>
-        err instanceof DbTransactionTimeoutError || err instanceof DbTransactionOutcomeUnknownError
-    );
-    expect(attempts2).toBe(1);
+    let detachedPromises: Promise<unknown>[] = [];
+    const txRes = await runInTransaction(async (tx) => {
+      const nativeTx = unwrapNativeDbSession<ReturnType<typeof deps2.oceanBaseExecutorResolver>>(
+        tx,
+        { dialect: 'oceanbase', datasource: 'main' }
+      )!;
+      // 发起 3 个并发查询但不 await，模拟业务提前返回导致事务关闭
+      detachedPromises = [
+        sql`SELECT 'FIRST_SLOW'`.execute(nativeTx),
+        sql`SELECT 2`.execute(nativeTx),
+        sql`SELECT 3`.execute(nativeTx)
+      ];
+      // 等待一拍让 q1 持锁、q2/q3 进入 waiters 队列
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return 'early-return';
+    });
+
+    expect(txRes).toBe('early-return');
+    const detachedResults = await Promise.allSettled(detachedPromises);
+    releaseFirstQuery?.();
+    expect(detachedResults).toHaveLength(3);
+    for (const item of detachedResults) {
+      expect(item.status).toBe('rejected');
+      if (item.status === 'rejected') {
+        expect(item.reason).toBeInstanceOf(DbConfigurationError);
+      }
+    }
   });
 
   it('destroys connection when restoring default session timeouts fails after overridden transaction commits', async () => {

@@ -427,7 +427,7 @@ describe('@fastgpt/dal/db/oceanbase runtime, read replica & Kysely observability
       }).maxIdle
     ).toBe(1);
 
-    // 2. 未显式传代码覆盖项时允许 URI 查询串参数接管；显式参数优先覆盖 URI
+    // 2. 未显式传代码覆盖项时允许 URI 查询串参数接管；显式参数（含 0）与 ?enableKeepAlive=0 穿透真实 mysql2 PoolConfig
     const uriOverrideOpts = buildOceanBaseMysqlPoolOptions({
       url: 'mysql://root@127.0.0.1:2881/fastgpt?connectTimeout=5000&idleTimeout=15000&maxIdle=2&keepAliveInitialDelay=3000&queueLimit=25&enableKeepAlive=false'
     });
@@ -437,6 +437,73 @@ describe('@fastgpt/dal/db/oceanbase runtime, read replica & Kysely observability
     expect(uriOverrideOpts.maxIdle).toBeUndefined();
     expect(uriOverrideOpts.keepAliveInitialDelay).toBeUndefined();
     expect(uriOverrideOpts.queueLimit).toBeUndefined();
+
+    const inspectMysql2PoolConfig = async (
+      opts: ReturnType<typeof buildOceanBaseMysqlPoolOptions>
+    ) => {
+      const pool = createPool(opts);
+      const rawConfig: unknown = Reflect.get(pool, 'config');
+      const connConfig: unknown =
+        typeof rawConfig === 'object' && rawConfig !== null
+          ? Reflect.get(rawConfig, 'connectionConfig')
+          : undefined;
+      const snapshot = {
+        connectionLimit:
+          typeof rawConfig === 'object' && rawConfig !== null
+            ? Reflect.get(rawConfig, 'connectionLimit')
+            : undefined,
+        maxIdle:
+          typeof rawConfig === 'object' && rawConfig !== null
+            ? Reflect.get(rawConfig, 'maxIdle')
+            : undefined,
+        idleTimeout:
+          typeof rawConfig === 'object' && rawConfig !== null
+            ? Reflect.get(rawConfig, 'idleTimeout')
+            : undefined,
+        queueLimit:
+          typeof rawConfig === 'object' && rawConfig !== null
+            ? Reflect.get(rawConfig, 'queueLimit')
+            : undefined,
+        enableKeepAlive:
+          typeof connConfig === 'object' && connConfig !== null
+            ? Reflect.get(connConfig, 'enableKeepAlive')
+            : undefined,
+        keepAliveInitialDelay:
+          typeof connConfig === 'object' && connConfig !== null
+            ? Reflect.get(connConfig, 'keepAliveInitialDelay')
+            : undefined,
+        connectTimeout:
+          typeof connConfig === 'object' && connConfig !== null
+            ? Reflect.get(connConfig, 'connectTimeout')
+            : undefined
+      };
+      await pool.promise().end();
+      return snapshot;
+    };
+
+    expect(await inspectMysql2PoolConfig(uriOverrideOpts)).toMatchObject({
+      maxIdle: 2,
+      idleTimeout: 15_000,
+      queueLimit: 25,
+      enableKeepAlive: false,
+      keepAliveInitialDelay: 3_000,
+      connectTimeout: 5_000
+    });
+
+    // ?enableKeepAlive=0 与显式 0 调优参数不得被 mysql2 truthy 合并规则静默覆写
+    const zeroAndDisableKeepAliveOpts = buildOceanBaseMysqlPoolOptions({
+      url: 'mysql://root@127.0.0.1:2881/fastgpt?enableKeepAlive=0&maxIdle=4&queueLimit=25&keepAliveInitialDelay=3000',
+      maxIdle: 0,
+      queueLimit: 0,
+      keepAliveInitialDelayMs: 0
+    });
+    expect(zeroAndDisableKeepAliveOpts.enableKeepAlive).toBe(false);
+    expect(await inspectMysql2PoolConfig(zeroAndDisableKeepAliveOpts)).toMatchObject({
+      enableKeepAlive: false,
+      maxIdle: 0,
+      queueLimit: 0,
+      keepAliveInitialDelay: 0
+    });
 
     const explicitOverrideOpts = buildOceanBaseMysqlPoolOptions({
       url: 'mysql://root@127.0.0.1:2881/fastgpt?connectTimeout=5000&idleTimeout=15000&maxIdle=2',
@@ -454,6 +521,15 @@ describe('@fastgpt/dal/db/oceanbase runtime, read replica & Kysely observability
       idleTimeout: 45_000,
       keepAliveInitialDelay: 5_000,
       queueLimit: 100
+    });
+    expect(await inspectMysql2PoolConfig(explicitOverrideOpts)).toMatchObject({
+      connectionLimit: 8,
+      maxIdle: 3,
+      connectTimeout: 12_000,
+      idleTimeout: 45_000,
+      keepAliveInitialDelay: 5_000,
+      queueLimit: 100,
+      enableKeepAlive: true
     });
 
     // 3. 非法数值参数构造期即 fail-closed
@@ -751,6 +827,7 @@ describe('@fastgpt/dal/db/oceanbase live SeekDB / OceanBase pool, timeout & RO r
       `CREATE DATABASE IF NOT EXISTS \`${dbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
     );
 
+    const txMetrics: Array<{ operation: string; success: boolean }> = [];
     const mainWriteUrl = withDatabaseNameInUrl(liveOceanBaseUri, dbName);
     // maxConnections=1 强制复用同一物理连接，精确验证覆盖后归还时会话超时恢复与断链替换
     const deps = createOceanBaseRuntimeDeps({
@@ -764,6 +841,11 @@ describe('@fastgpt/dal/db/oceanbase live SeekDB / OceanBase pool, timeout & RO r
       configureDbRuntime({
         dialect: 'oceanbase',
         mainWriteUrl,
+        metrics: {
+          operationCompleted: (metric) => {
+            txMetrics.push({ operation: metric.operation, success: metric.success });
+          }
+        },
         ...deps
       });
       const db = deps.oceanBaseExecutorResolver({ datasource: 'main', useReadReplica: false });
@@ -823,27 +905,37 @@ describe('@fastgpt/dal/db/oceanbase live SeekDB / OceanBase pool, timeout & RO r
       expect(Number(restoredAfterLong.rows[0]?.qt)).toBe(5_000_000);
       expect(Number(restoredAfterLong.rows[0]?.tt)).toBe(10_000_000);
 
-      // 3. 事务内慢 SQL 触发 timeoutMs：立即中断回滚（零落库）、抛 DbTransactionTimeoutError 且不叠加重试
+      // 3. 事务内慢 SQL 触发 timeoutMs：立即中断回滚（零落库）、业务 finally 与错误指标正常闭环且不叠加重试
       const teamId = createEntityId();
       const tmbId = createEntityId();
       const slowSqlAppId = createEntityId();
       let slowSqlAttempts = 0;
+      let slowSqlFinallyRan = false;
+      txMetrics.length = 0;
       const t0 = Date.now();
       await expect(
         runInTransaction(
           async (tx) => {
             slowSqlAttempts += 1;
-            await repo.create({ data: { teamId, tmbId, appId: slowSqlAppId }, tx });
-            const nativeTx = unwrapNativeDbSession<
-              ReturnType<typeof deps.oceanBaseExecutorResolver>
-            >(tx, { dialect: 'oceanbase', datasource: 'main' })!;
-            await sql`SELECT SLEEP(2)`.execute(nativeTx);
+            try {
+              await repo.create({ data: { teamId, tmbId, appId: slowSqlAppId }, tx });
+              const nativeTx = unwrapNativeDbSession<
+                ReturnType<typeof deps.oceanBaseExecutorResolver>
+              >(tx, { dialect: 'oceanbase', datasource: 'main' })!;
+              await sql`SELECT SLEEP(2)`.execute(nativeTx);
+            } finally {
+              slowSqlFinallyRan = true;
+            }
           },
           { timeoutMs: 300 }
         )
       ).rejects.toBeInstanceOf(DbTransactionTimeoutError);
       expect(Date.now() - t0).toBeLessThan(1_800);
       expect(slowSqlAttempts).toBe(1);
+      // 等待微任务刷新，验证在途查询已立即 reject 触发 Kysely error log 与业务 finally
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(slowSqlFinallyRan).toBe(true);
+      expect(txMetrics).toContainEqual({ operation: 'select', success: false });
       expect(await repo.findByTeamAndApp({ teamId, appId: slowSqlAppId })).toBeNull();
 
       // 4. 事务内 JS 等待超过 timeoutMs（覆盖提交前超时）：确定回滚零落库，不误按 6002 重试

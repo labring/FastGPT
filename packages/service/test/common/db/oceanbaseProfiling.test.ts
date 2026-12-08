@@ -1,12 +1,14 @@
 import { createPool } from 'mysql2';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
 import { buildWorkerIsolatedDatabaseName } from '@fastgpt/dal/testing';
 import type { RequestProfilePayload } from '@fastgpt/service/common/profiling';
 
 const liveOceanBaseUri = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
+const requireLiveOceanBase = process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1';
 
 const withDatabaseNameInUrl = (rawUri: string, dbName: string): string => {
   const parsed = new URL(rawUri);
@@ -68,8 +70,16 @@ describe('OceanBase dual-engine Request Profiling & OTel DB metrics (live SeekDB
     vi.resetModules();
   });
 
+  if (requireLiveOceanBase && liveOceanBaseUri.length === 0) {
+    it('fails closed when FASTGPT_TEST_REQUIRED_OCEANBASE=1 without FASTGPT_TEST_OCEANBASE_URI', () => {
+      throw new DbConfigurationError(
+        'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires a non-empty FASTGPT_TEST_OCEANBASE_URI'
+      );
+    });
+    return;
+  }
+
   if (liveOceanBaseUri.length === 0) {
-    it.skip('requires FASTGPT_TEST_OCEANBASE_URI to run live SeekDB profiling verification', () => {});
     return;
   }
 

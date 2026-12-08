@@ -168,6 +168,16 @@ const collectErrorCodes = (error: unknown, depth = 0): Array<string | number> =>
   return codes;
 };
 
+/**
+ * 递归检查错误及其 `cause` 链（最多 3 层）是否包含目标数据库错误码（兼容数值与字符串形式）。
+ * 供各引擎运行时与本模块共用同一错误码采集口径，避免 `cause` 包装导致超时/冲突归类分裂。
+ */
+export const hasDbErrorCode = (error: unknown, expected: string | number): boolean => {
+  const codes = collectErrorCodes(error);
+  const expectedStr = String(expected);
+  return codes.some((code) => code === expected || String(code) === expectedStr);
+};
+
 const collectErrorMessages = (error: unknown, depth = 0): string[] => {
   if (depth > 3) {
     return [];
