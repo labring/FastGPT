@@ -328,14 +328,15 @@ Agent Sandbox 对 Kubernetes 与 Docker 两种运行时实现**热路径统一 0
   - 创建使用 Redis Lua 原子脚本同时完成过期索引淘汰、配额检查与写入：**单 session TTL 固定 `2 小时`（`7200s`），单 Sandbox 最多 `500` 个活跃 session**；超出抛出 `SandboxPreviewSessionLimitError`。
   - **安全语义**：preview URL 本质是针对该 Sandbox Workspace 的**短期只读 Bearer Capability**（Redis 中只保存业务寻址上下文，不存沙盒 IP 或 IDE Agent 口令）；支持 `GET`、`HEAD`、`ETag` 与单段 `Range`；禁止目录列表、路径穿越与逃逸 Workspace 软链；响应强制附加 `Referrer-Policy: no-referrer`、`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-store`，且预览代理必须与主站不同源隔离；HTML 产物内必须使用 `./assets/...` 等相对资源路径（`/assets/...` 根路径会丢失 `/preview/<sessionId>` 前缀）。
 
-### 8.2 可用性降级、`hasAgentSandbox` 与删除清理边界
+### 8.2 可用性降级、根应用 UI 边界与删除清理边界
 
 - **可用性判断（[`application/availability.ts`](../../../../../packages/service/core/ai/sandbox/application/availability.ts)）**：
   - **App / WorkflowBuilder（优雅降级）**：`resolveAppSandboxAvailability` 按系统开关 -> 应用开关 -> 团队套餐（查询异常亦降级）顺序返回 `available: false` 及 `systemDisabled` / `appDisabled` / `teamPlanUnavailable`。不可用时跳过沙盒 system prompt、沙盒工具、依赖沙盒的 Skill、runtime 准备与 entrypoint，**不中断普通问答**。页面初始化不主动弹错误，仅点击虚拟环境入口或触发文件接口时提示；所有文件/Ticket/预览接口在服务端重新鉴权，不依赖前端拦截。
   - **Skill Edit / 显式调试（强依赖）**：调用 `assertSandboxAvailable` 在系统关闭或套餐不支持时直接返回 `510000` 权限错误。
-- **工作流 `hasAgentSandbox` 传播与流式时序（[`workflow/dispatch/ai/sandbox.ts`](../../../../../packages/service/core/workflow/dispatch/ai/sandbox.ts)、[`access.ts`](../../../../../projects/app/src/service/core/sandbox/access.ts)）**：
-  - 工作流中节点准备就绪后，`ensureWorkflowSandboxReadyForUse` **先落库更新 `Chat.summary.hasAgentSandbox = true`，再发送 SSE `ready` 事件**，保证本轮流式生成期间即可立即发起独立文件/Ticket API 鉴权；该标记只增不减，并经由子应用、插件、循环与并行节点向上层工作流摘要汇总（详情见 [Agent 节点设计](../../workflow/agent-node.md)）。
-  - 会话级入口（`resolveSandboxSessionAvailability`）按 `Chat.summary.hasAgentSandbox` → `Chat Test metadata`（仅表达本轮根节点开关，忽略子流程）→ 应用持久化节点配置优先级校验，且始终叠加系统与团队套餐实时校验。
+- **根应用单一事实源与子流程 UI 隔离（[`workflow/dispatch/ai/sandbox.ts`](../../../../../packages/service/core/workflow/dispatch/ai/sandbox.ts)、[`access.ts`](../../../../../projects/app/src/service/core/sandbox/access.ts)、[`checkExist.ts`](../../../../../projects/app/src/pages/api/core/ai/sandbox/checkExist.ts)）**：
+  - 物理层继续在嵌套子应用、插件与工具子 Agent 间复用根会话共享容器（`WorkflowSandboxContext`）；`sandbox_get_file_url` 签发的只读预览链接继续通过 Redis preview session 与 `verifyTicket` 独立工作。
+  - UI 与文件/IDE 入口以**根应用自身沙盒配置**为唯一事实源：`resolveSandboxSessionAvailability` 对 App Chat 按 `Chat Test metadata`（`chatTest` 在执行工作流前即写入本轮节点开关）→ 应用草稿/已发布版本节点配置校验，始终叠加系统与团队套餐实时校验；`checkExist` 在 `!availability.available` 时固定返回 `{ exists: false, unavailableReason }`，避免物理容器复用跨会话污染空白对话。
+  - `ensureWorkflowSandboxReadyForUse` 在子应用/插件（`isChildApp`）内跳过根级 `sandboxStatus` SSE；`createAgentLoopCoreEventStream` 在工具子调用（`runtimeControl.isToolCall`）下为实时 `toolCall` 附加 `displayOnly: true`，与落库行为一致，不点亮根应用沙盒入口（详情见 [Agent 节点设计](../../workflow/agent-node.md)）。
 - **错误码约定（[`packages/global/common/error/code/sandbox.ts`](../../../../../packages/global/common/error/code/sandbox.ts)）**：
   - `510000` `agentSandboxPermissionDenied`
   - `510001` `agentSandboxInitializing`（409，租约等待超时）

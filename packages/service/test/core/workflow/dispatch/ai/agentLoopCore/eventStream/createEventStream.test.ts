@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { createAgentLoopCoreEventStream } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/adapter/eventStream';
+import {
+  createTestRuntimeControl,
+  createTestWorkflowFileContext,
+  runWithTestWorkflowContext
+} from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 
 const createCall = (overrides: Record<string, any> = {}) =>
   ({
@@ -183,5 +188,30 @@ describe('createAgentLoopCoreEventStream', () => {
 
     expect(workflowStreamResponse).toHaveBeenCalledTimes(1);
     expect(workflowStreamResponse.mock.calls[0][0].data.tool.response).toBe(response);
+  });
+
+  it('marks streamed toolCall events as displayOnly inside tool-call subflows', async () => {
+    const workflowStreamResponse = vi.fn();
+    const stream = createAgentLoopCoreEventStream({
+      workflowStreamResponse,
+      getToolInfo: () => ({ name: 'Sandbox', avatar: '' })
+    });
+
+    await runWithTestWorkflowContext(
+      {
+        checkIsStopping: () => false,
+        mcpClientMemory: {},
+        fileContext: await createTestWorkflowFileContext(),
+        runtimeControl: createTestRuntimeControl({ isToolCall: true })
+      },
+      () => stream.streamToolCall(createCall())
+    );
+
+    expect(workflowStreamResponse).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: SseResponseEventEnum.toolCall,
+        data: expect.objectContaining({ displayOnly: true })
+      })
+    );
   });
 });

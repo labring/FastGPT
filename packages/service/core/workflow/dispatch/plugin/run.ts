@@ -375,7 +375,6 @@ export const dispatchRunPlugin = async (props: RunPluginProps): Promise<RunPlugi
       ...(shouldStoreChildNodeResponses
         ? { citeCollectionIds: runtimeSummary.citeCollectionIds }
         : {}),
-      hasAgentSandbox: runtimeSummary.hasAgentSandbox,
       ...(getWorkflowContext().runtimeControl.isToolCall && runtimeSummary.hasModerationBlock
         ? { hasModerationBlock: true }
         : {}),

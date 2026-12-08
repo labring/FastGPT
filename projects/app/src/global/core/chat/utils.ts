@@ -39,6 +39,7 @@ const hasSandboxToolInChatValue = (historyItem: ChatItemMiniType) => {
   if (historyItem.obj !== ChatRoleEnum.AI) return false;
 
   return historyItem.value.some((item) => {
+    if (item.displayOnly) return false;
     if (isSandboxChatTool(item.tool)) return true;
 
     return item.tools?.some(isSandboxChatTool) === true;
@@ -206,59 +207,51 @@ export function addStatisticalDataToHistoryItem(historyItem: ChatItemMiniType) {
   );
 
   // Flat children
-  const flatResData = getFlatAppResponses(historyItem.responseData || []);
+  const flatResData = getFlatAppResponses(historyItem.responseData);
 
   // get llm module account and history preview length and total quote list and external link list and error text
-  const {
-    useAgentSandbox: resolvedUseAgentSandbox,
-    llmModuleAccount,
-    historyPreviewLength,
-    totalQuoteList,
-    toolCiteLinks
-  } = flatResData.reduce(
-    (acc, item) => {
-      // LLM
-      if (isLLMNode(item)) {
-        acc.llmModuleAccount = acc.llmModuleAccount + 1;
-        if (acc.historyPreviewLength === undefined) {
-          acc.historyPreviewLength = item.historyPreview?.length;
+  const { llmModuleAccount, historyPreviewLength, totalQuoteList, toolCiteLinks } =
+    flatResData.reduce(
+      (acc, item) => {
+        // LLM
+        if (isLLMNode(item)) {
+          acc.llmModuleAccount = acc.llmModuleAccount + 1;
+          if (acc.historyPreviewLength === undefined) {
+            acc.historyPreviewLength = item.historyPreview?.length;
+          }
         }
-      }
 
-      // Dataset search result
-      if (item.moduleType === FlowNodeTypeEnum.datasetSearchNode && item.quoteList) {
-        acc.totalQuoteList.push(...item.quoteList.filter(Boolean));
-      }
+        // Dataset search result
+        if (item.moduleType === FlowNodeTypeEnum.datasetSearchNode && item.quoteList) {
+          acc.totalQuoteList.push(...item.quoteList.filter(Boolean));
+        }
 
-      // Tool call
-      if (item.moduleType === FlowNodeTypeEnum.tool) {
-        const citeLinks = item?.toolRes?.citeLinks;
-        if (citeLinks && Array.isArray(citeLinks)) {
-          citeLinks.forEach(({ name = '', url = '' }: ToolCiteLinksType) => {
-            if (url) {
-              const key = `${name}::${url}`;
-              if (!acc.linkDedupe.has(key)) {
-                acc.linkDedupe.add(key);
-                acc.toolCiteLinks.push({ name, url });
+        // Tool call
+        if (item.moduleType === FlowNodeTypeEnum.tool) {
+          const citeLinks = item?.toolRes?.citeLinks;
+          if (citeLinks && Array.isArray(citeLinks)) {
+            citeLinks.forEach(({ name = '', url = '' }: ToolCiteLinksType) => {
+              if (url) {
+                const key = `${name}::${url}`;
+                if (!acc.linkDedupe.has(key)) {
+                  acc.linkDedupe.add(key);
+                  acc.toolCiteLinks.push({ name, url });
+                }
               }
-            }
-          });
-        } else if (isSandboxToolId(item.toolId)) {
-          acc.useAgentSandbox = true;
+            });
+          }
         }
-      }
 
-      return acc;
-    },
-    {
-      useAgentSandbox,
-      totalQuoteList: [] as SearchDataResponseQuoteListItemType[],
-      toolCiteLinks: [...existingToolCiteLinks] as ToolCiteLinksType[],
-      linkDedupe: initialLinkDedupe,
-      llmModuleAccount: 0,
-      historyPreviewLength: undefined as number | undefined
-    }
-  );
+        return acc;
+      },
+      {
+        totalQuoteList: [] as SearchDataResponseQuoteListItemType[],
+        toolCiteLinks: [...existingToolCiteLinks] as ToolCiteLinksType[],
+        linkDedupe: initialLinkDedupe,
+        llmModuleAccount: 0,
+        historyPreviewLength: undefined as number | undefined
+      }
+    );
   const errorText = getChatItemErrorText(historyItem.responseData) ?? historyItem.errorText;
 
   // Filter new quote list to only include citations actually referenced in the response text,
@@ -283,7 +276,7 @@ export function addStatisticalDataToHistoryItem(historyItem: ChatItemMiniType) {
 
   return {
     ...historyItem,
-    useAgentSandbox: resolvedUseAgentSandbox,
+    useAgentSandbox,
     totalQuoteList: filteredQuoteList,
     ...(toolCiteLinks.length ? { toolCiteLinks } : {}),
     ...(errorText ? { errorText } : {}),

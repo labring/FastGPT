@@ -314,14 +314,11 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
           sourceType: sandboxSourceType,
           sourceId: sandboxSourceId,
           userId: sandboxContext.userId,
-          chatId: sandboxContext.chatId,
-          teamId: sandboxContext.teamId,
+          isChildApp:
+            Boolean(runningAppInfo.isChildApp) || runningAppInfo.sourceId !== sandboxSourceId,
           prepareRuntime
         })
       : await prepareRuntime();
-    if (effectiveUseAgentSandbox) {
-      props.nodeSummary?.mergeNodeSummary({ hasAgentSandbox: true });
-    }
 
     // 获取请求上下文
     const { rewrittenHistories, currentUserMessage } = await userContext.getCurrentMessages({

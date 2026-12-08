@@ -207,6 +207,7 @@ export const useChatGenerate = ({
         status,
         name,
         tool,
+        displayOnly,
         interactive,
         plan,
         planStatus,
@@ -416,7 +417,8 @@ export const useChatGenerate = ({
         if (event === SseResponseEventEnum.toolCall && tool) {
           const val: AIChatItemValueItemType = {
             id: responseValueId || tool.id,
-            tools: [tool]
+            tools: [tool],
+            ...(displayOnly ? { displayOnly: true } : {})
           };
           return {
             ...item,

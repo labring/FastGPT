@@ -78,7 +78,6 @@ const {
   getAgentSkillInfosMock,
   injectAgentSkillFilesToSandboxMock,
   checkTeamSandboxPermissionMock,
-  markChatSandboxEnabledMock,
   authSkillByTmbIdMock,
   getLLMModelDataMock
 } = vi.hoisted(() => ({
@@ -103,7 +102,6 @@ const {
   getAgentSkillInfosMock: vi.fn(),
   injectAgentSkillFilesToSandboxMock: vi.fn(),
   checkTeamSandboxPermissionMock: vi.fn(),
-  markChatSandboxEnabledMock: vi.fn(),
   authSkillByTmbIdMock: vi.fn(),
   getLLMModelDataMock: vi.fn()
 }));
@@ -183,9 +181,6 @@ vi.mock(
 
 vi.mock('@fastgpt/service/support/permission/teamLimit', () => ({
   checkTeamSandboxPermission: checkTeamSandboxPermissionMock
-}));
-vi.mock('@fastgpt/service/core/chat/sandbox/service', () => ({
-  markChatSandboxEnabled: markChatSandboxEnabledMock
 }));
 
 vi.mock('@fastgpt/service/common/api/axios', async (importOriginal) => {
@@ -370,7 +365,6 @@ describe('dispatchRunAgent user context', () => {
       }
     }));
     checkTeamSandboxPermissionMock.mockResolvedValue(undefined);
-    markChatSandboxEnabledMock.mockResolvedValue(undefined);
     getTestInstanceConfig().subservice.agentSandbox.enabled = true;
     sandboxCreateDirectoriesMock.mockResolvedValue(undefined);
     sandboxListDirectoryMock.mockResolvedValue([]);
@@ -2169,7 +2163,7 @@ describe('dispatchRunAgent user context', () => {
     });
   });
 
-  it('reuses the parent conversation sandbox when running as a nested child agent', async () => {
+  it('reuses the parent conversation sandbox without emitting root sandboxStatus when running as a nested child agent', async () => {
     const props = createProps();
     props.params.useAgentSandbox = true;
     props.runningAppInfo = {
@@ -2185,6 +2179,7 @@ describe('dispatchRunAgent user context', () => {
     runWithContext(
       {
         mcpClientMemory: {},
+        workflowStreamResponse: props.workflowStreamResponse,
         sandboxContext: {
           sourceType: ChatSourceTypeEnum.app,
           sourceId: 'parent_app_id',
@@ -2208,13 +2203,11 @@ describe('dispatchRunAgent user context', () => {
       onUpgrade: expect.any(Function),
       onUpgradeComplete: expect.any(Function)
     });
-    expect(props.nodeSummary.hasAgentSandbox).toBe(true);
-    expect(markChatSandboxEnabledMock).toHaveBeenCalledWith({
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: 'parent_app_id',
-      chatId: 'chat_1',
-      teamId: 'team_1'
-    });
+    expect(
+      props.workflowStreamResponse.mock.calls.filter(
+        ([event]: [{ event?: string }]) => event?.event === 'sandboxStatus'
+      )
+    ).toEqual([]);
   });
 
   it('filters inherited tools against the Agent runtime', async () => {

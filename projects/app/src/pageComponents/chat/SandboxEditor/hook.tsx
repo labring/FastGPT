@@ -253,8 +253,8 @@ export const useSandboxEditor = ({
  * 职责：负责 checkSandboxExist 的网络同步及 SandboxEntryIcon 的显示控制。
  * 同步模式：
  *   1. 历史记录（ChatRecordContext）：useMemo 派生，无副作用。
- *   2. 网络请求：单一 useEffect，在参数变化时触发 1 次。
- *   3. API 与本地历史取并集，避免首次 API=false 压住本轮对话新出现的 sandbox。
+ *   2. 网络请求：单一 useEffect，在参数变化或 unavailable 后新出现根沙盒工具记录时触发。
+ *   3. API 与本地历史取并集，服务端明确返回 unavailableReason 时以当前可用性为准隐藏顶栏入口。
  */
 export const useSandboxStatus = ({
   appId,
@@ -273,7 +273,8 @@ export const useSandboxStatus = ({
   const [apiSandboxStatus, setApiSandboxStatus] = useState({
     targetId: '',
     chatId: '',
-    exists: false
+    exists: false,
+    unavailable: false
   });
   const sandboxTarget = useMemo(
     () => (enabled ? tryResolveSandboxTarget({ appId, chatTarget }) : undefined),
@@ -281,30 +282,52 @@ export const useSandboxStatus = ({
   );
   const sandboxTargetId = sandboxTarget ? getSandboxTargetId(sandboxTarget) : '';
 
-  const chatRecords = useContextSelector(ChatRecordContext, (v) => {
-    return v.chatRecords;
-  });
+  const chatRecords = useContextSelector(ChatRecordContext, (v) => v.chatRecords);
   const isChatRecordsLoaded = useContextSelector(ChatRecordContext, (v) => v.isChatRecordsLoaded);
 
-  const hasSandboxInHistory = useMemo(() => {
-    if (!isChatRecordsLoaded) return false;
-    return chatRecords.some((record) => {
-      const enriched = addStatisticalDataToHistoryItem(record);
-      return enriched.useAgentSandbox === true;
-    });
-  }, [chatRecords, isChatRecordsLoaded]);
+  const sandboxRecordsKey = useMemo(
+    () =>
+      isChatRecordsLoaded
+        ? chatRecords
+            .flatMap((record, index) =>
+              addStatisticalDataToHistoryItem(record).useAgentSandbox === true
+                ? [record.dataId || String(index)]
+                : []
+            )
+            .join(',')
+        : '',
+    [chatRecords, isChatRecordsLoaded]
+  );
+  const lastCheckRef = useRef<{ baseKey: string; unavailable: boolean; recordsKey: string } | null>(
+    null
+  );
 
   useEffect(() => {
-    if (!sandboxTarget || !sandboxTargetId || !chatId) return;
+    if (!sandboxTarget || !sandboxTargetId || !chatId) {
+      lastCheckRef.current = null;
+      return;
+    }
+    const baseKey = `${sandboxTargetId}:${chatId}:${outLinkAuthData?.shareId ?? ''}:${outLinkAuthData?.outLinkUid ?? ''}`;
+    const last = lastCheckRef.current;
+    // 同一目标已校验过时，仅在服务端返回 unavailable 且新出现根沙盒工具记录时复查（覆盖同会话 OFF → ON）。
+    if (
+      last?.baseKey === baseKey &&
+      (!last.unavailable || !sandboxRecordsKey || last.recordsKey === sandboxRecordsKey)
+    ) {
+      return;
+    }
     let cancelled = false;
     checkSandboxExist({ ...sandboxTarget, chatId, outLinkAuthData })
       .then((result) => {
-        if (!cancelled)
-          setApiSandboxStatus({
-            targetId: sandboxTargetId,
-            chatId,
-            exists: result.exists
-          });
+        if (cancelled) return;
+        const unavailable = Boolean(result.unavailableReason);
+        lastCheckRef.current = { baseKey, unavailable, recordsKey: sandboxRecordsKey };
+        setApiSandboxStatus({
+          targetId: sandboxTargetId,
+          chatId,
+          exists: result.exists,
+          unavailable
+        });
       })
       .catch((error) => {
         console.error('Failed to check sandbox status:', error);
@@ -318,14 +341,16 @@ export const useSandboxStatus = ({
     sandboxTargetId,
     chatId,
     outLinkAuthData?.shareId,
-    outLinkAuthData?.outLinkUid
+    outLinkAuthData?.outLinkUid,
+    sandboxRecordsKey
   ]);
 
-  const apiSandboxExists =
-    apiSandboxStatus.targetId === sandboxTargetId &&
-    apiSandboxStatus.chatId === chatId &&
-    apiSandboxStatus.exists;
-  const sandboxExists = !!sandboxTarget && (apiSandboxExists || hasSandboxInHistory);
+  const isCurrentApiStatus =
+    apiSandboxStatus.targetId === sandboxTargetId && apiSandboxStatus.chatId === chatId;
+  const sandboxExists =
+    !!sandboxTarget &&
+    !(isCurrentApiStatus && apiSandboxStatus.unavailable) &&
+    ((isCurrentApiStatus && apiSandboxStatus.exists) || !!sandboxRecordsKey);
   const { onOpenSandbox } = useSandboxOpenGuard({
     appId,
     chatTarget,
@@ -336,7 +361,7 @@ export const useSandboxStatus = ({
 
   const setSandboxExists = useCallback(
     (exists: boolean) => {
-      setApiSandboxStatus({ targetId: sandboxTargetId, chatId, exists });
+      setApiSandboxStatus({ targetId: sandboxTargetId, chatId, exists, unavailable: false });
     },
     [sandboxTargetId, chatId]
   );

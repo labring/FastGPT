@@ -50,14 +50,17 @@ export type generatingMessageProps =
   | (BaseGeneratingMessageProps & {
       event: SseResponseEventEnum.toolCall;
       tool?: ToolModuleResponseItemType;
+      displayOnly?: boolean;
     })
   | (BaseGeneratingMessageProps & {
       event: SseResponseEventEnum.toolParams | SseResponseEventEnum.toolResponse;
       tool?: WorkflowToolDeltaType;
+      displayOnly?: never;
     })
   | (BaseGeneratingMessageProps & {
       event: Exclude<SseResponseEventEnum | AuxiliaryGenerationEventEnum, ToolStreamEvent>;
       tool?: never;
+      displayOnly?: never;
     });
 
 export type StartChatFnProps = {

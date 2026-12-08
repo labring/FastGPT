@@ -2,6 +2,7 @@ import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -256,6 +257,38 @@ describe('updateChatPublishSource', () => {
     } finally {
       create.mockRestore();
     }
+  });
+
+  it('仅对 test 来源在创建与更新时同步 appSandboxEnabled 且保留其他 metadata 字段', async () => {
+    await updateChatPublishSource({
+      ...scope,
+      chatId,
+      source: ChatSourceEnum.test,
+      appSandboxEnabled: true
+    });
+    expect((await MongoChat.findOne({ chatId }).lean())?.metadata).toEqual({
+      [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: true
+    });
+
+    await MongoChat.updateOne({ chatId }, { $set: { 'metadata.custom': 'keep' } });
+    await updateChatPublishSource({
+      ...scope,
+      chatId,
+      source: ChatSourceEnum.test,
+      appSandboxEnabled: false
+    });
+    expect((await MongoChat.findOne({ chatId }).lean())?.metadata).toEqual({
+      [APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]: false,
+      custom: 'keep'
+    });
+
+    await updateChatPublishSource({
+      ...scope,
+      chatId: 'online-chat',
+      source: ChatSourceEnum.online,
+      appSandboxEnabled: true
+    });
+    expect((await MongoChat.findOne({ chatId: 'online-chat' }).lean())?.metadata).toBeUndefined();
   });
 });
 

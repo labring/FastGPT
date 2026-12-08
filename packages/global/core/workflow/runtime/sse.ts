@@ -26,7 +26,10 @@ export type WorkflowSsePayloadMap = {
     name: string;
   };
   [SseResponseEventEnum.flowNodeResponse]: ChatHistoryItemResType;
-  [SseResponseEventEnum.toolCall]: { tool: ToolModuleResponseItemType };
+  [SseResponseEventEnum.toolCall]: {
+    tool: ToolModuleResponseItemType;
+    displayOnly?: boolean;
+  };
   [SseResponseEventEnum.toolParams]: { tool: WorkflowToolDeltaType };
   [SseResponseEventEnum.toolResponse]: { tool: WorkflowToolDeltaType };
   [SseResponseEventEnum.flowResponses]: Record<string, any>;

@@ -850,7 +850,7 @@ describe('agent sub app dispatchApp', () => {
     ).toBe('internal default');
   });
 
-  it('forwards fileUrlList into child query and propagates sandbox usage', async () => {
+  it('forwards fileUrlList into child query and runs child workflow in tool-call scope', async () => {
     const fileUrl = 'https://files.example.com/input.pdf';
     mocks.getAppVersionById.mockResolvedValue({
       resources: [],
@@ -861,10 +861,7 @@ describe('agent sub app dispatchApp', () => {
     mocks.runWorkflow.mockResolvedValue({
       assistantResponses: [{ text: { content: 'final child agent answer' } }],
       flowUsages: [],
-      workflowRuntimeSummary: {
-        ...summarizeRuntimeNodeResponses(undefined, []),
-        hasAgentSandbox: true
-      }
+      workflowRuntimeSummary: summarizeRuntimeNodeResponses(undefined, [])
     });
 
     const result = await dispatchApp({
@@ -896,8 +893,8 @@ describe('agent sub app dispatchApp', () => {
         expect.objectContaining({ text: { content: 'analyze this file' } })
       ])
     );
+    expect(getCapturedTestWorkflowContext(callArgs).runtimeControl.isToolCall).toBe(true);
     expect(result.response).toBe('final child agent answer');
-    expect(result.nodeSummary?.hasAgentSandbox).toBe(true);
   });
 });
 
