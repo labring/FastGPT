@@ -1,5 +1,6 @@
 import { getTestInstanceConfig, setTestLicenseActive } from '@test/utils/instanceConfigSnapshot';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
+import type { IssuedSessionCredentials as Credentials } from '@fastgpt/global/support/user/session/type';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import type { UpdatePasswordBody } from '@fastgpt/global/openapi/support/user/account/password/api';
@@ -13,12 +14,27 @@ import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSc
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
 import updatePasswordApi from '@/pages/api/support/user/account/password/update';
 import { Call } from '@test/utils/request';
-import { delUserAllSession } from '@fastgpt/service/support/user/session';
+import { delUserAllSession, rekeyUserSession } from '@fastgpt/service/support/user/session';
 
 vi.mock('@fastgpt/service/support/user/session', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
+  const now = Date.now();
   return {
     ...actual,
+    rekeyUserSession: vi.fn().mockResolvedValue({
+      token: 'rekeyed-session',
+      refreshToken: 'rt.rekeyed-session',
+      session: {
+        sessionId: 'current-session',
+        serverTime: now,
+        createdAt: now,
+        accessExpiresAt: now + 900_000,
+        refreshExpiresAt: now + 604_800_000,
+        absoluteExpiresAt: now + 2_592_000_000,
+        generation: 2,
+        contextVersion: 2
+      }
+    }),
     delUserAllSession: vi.fn().mockResolvedValue(undefined)
   };
 });
@@ -95,9 +111,9 @@ describe('password/update API', () => {
     ).sessionId
   });
 
-  it('updates an existing password and its update time', async () => {
+  it('updates an existing password, rekeys the current session, and sets update time', async () => {
     const body = await getBody();
-    const response = await Call<UpdatePasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
       updatePasswordApi,
       {
         body,
@@ -106,6 +122,12 @@ describe('password/update API', () => {
     );
 
     expect(response.code).toBe(200);
+    expect(response.data).toMatchObject({
+      token: 'rekeyed-session',
+      session: expect.objectContaining({ sessionId: 'current-session', contextVersion: 2 })
+    });
+    expect(response.data).not.toHaveProperty('refreshToken');
+    expect(rekeyUserSession).toHaveBeenCalledWith({ sessionId: 'current-session' });
     expect(mocks.assertPasswordUpdateRateLimit).toHaveBeenCalledWith({
       account: String(testUser._id),
       limit: expect.any(Number)
@@ -120,7 +142,7 @@ describe('password/update API', () => {
     const body = await getBody();
     mocks.assertPasswordUpdateRateLimit.mockRejectedValueOnce(new Error('rate limited'));
 
-    const response = await Call<UpdatePasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
       updatePasswordApi,
       { body, auth: getAuth() }
     );
@@ -134,13 +156,13 @@ describe('password/update API', () => {
 
   it('consumes the session after a successful password update', async () => {
     const body = await getBody();
-    const response = await Call<UpdatePasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
       updatePasswordApi,
       { body, auth: getAuth() }
     );
 
     expect(response.code).toBe(200);
-    const reuseResponse = await Call<UpdatePasswordBody, Record<string, never>, undefined>(
+    const reuseResponse = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
       updatePasswordApi,
       { body, auth: getAuth() }
     );
@@ -148,7 +170,7 @@ describe('password/update API', () => {
   });
   it('rejects a session issued for a different login Session', async () => {
     const body = await getBody();
-    const response = await Call<UpdatePasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
       updatePasswordApi,
       {
         body,
@@ -168,7 +190,7 @@ describe('password/update API', () => {
       filter: { data: { userId: String(testUser._id), loginSessionId: 'current-session' } }
     });
 
-    const response = await Call<UpdatePasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
       updatePasswordApi,
       { body, auth: getAuth() }
     );
@@ -183,7 +205,7 @@ describe('password/update API', () => {
     const body = await getBody({ newPsw: hashStr('retried-password') });
     await MongoUser.updateOne({ _id: testUser._id }, { status: UserStatusEnum.forbidden });
 
-    const rejectedResponse = await Call<UpdatePasswordBody, Record<string, never>, undefined>(
+    const rejectedResponse = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
       updatePasswordApi,
       { body, auth: getAuth() }
     );
@@ -192,7 +214,7 @@ describe('password/update API', () => {
 
     await MongoUser.updateOne({ _id: testUser._id }, { status: UserStatusEnum.active });
 
-    const retryResponse = await Call<UpdatePasswordBody, Record<string, never>, undefined>(
+    const retryResponse = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
       updatePasswordApi,
       { body, auth: getAuth() }
     );
@@ -207,7 +229,7 @@ describe('password/update API', () => {
     const userWithoutPassword = await MongoUser.create({ username: 'password-first-set-user' });
     const body = await getBody({ userId: String(userWithoutPassword._id) });
 
-    const response = await Call<UpdatePasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
       updatePasswordApi,
       {
         body,
@@ -224,7 +246,7 @@ describe('password/update API', () => {
   });
 
   it('allows reusing the current password when a stored password exists', async () => {
-    const response = await Call<UpdatePasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
       updatePasswordApi,
       {
         body: await getBody({ newPsw: hashStr(OLD_PASSWORD) }),
@@ -241,7 +263,7 @@ describe('password/update API', () => {
   });
 
   it('rejects a token issued for another user', async () => {
-    const response = await Call<UpdatePasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
       updatePasswordApi,
       {
         body: await getBody({ userId: 'another-user' }),
@@ -256,7 +278,7 @@ describe('password/update API', () => {
   });
 
   it('rejects a missing password change session', async () => {
-    const response = await Call<any, Record<string, never>, undefined>(updatePasswordApi, {
+    const response = await Call<any, Record<string, never>, Credentials>(updatePasswordApi, {
       body: { newPsw: hashStr('new-password') },
       auth: getAuth()
     });
@@ -268,7 +290,7 @@ describe('password/update API', () => {
   });
 
   it('rejects non-string password input', async () => {
-    const invalidPasswordResponse = await Call<any, Record<string, never>, undefined>(
+    const invalidPasswordResponse = await Call<any, Record<string, never>, Credentials>(
       updatePasswordApi,
       {
         body: {
@@ -289,7 +311,7 @@ describe('password/update API', () => {
 
   it('allows root to change password with a valid password change session', async () => {
     const body = await getBody();
-    const response = await Call<UpdatePasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
       updatePasswordApi,
       {
         body,
@@ -305,7 +327,7 @@ describe('password/update API', () => {
   });
 
   it('rejects requests without a current Session', async () => {
-    const response = await Call<UpdatePasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
       updatePasswordApi,
       {
         body: await getBody()
@@ -322,7 +344,7 @@ describe('password/update API', () => {
     getTestInstanceConfig().auth.sso.disablePasswordForSsoUsers = true;
     vi.mocked(delUserAllSession).mockClear();
 
-    const response = await Call<UpdatePasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdatePasswordBody, Record<string, never>, Credentials>(
       updatePasswordApi,
       {
         body: await getBody(),

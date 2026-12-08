@@ -1,3 +1,4 @@
+import { SESSION_ACCESS_COOKIE_NAME } from '@fastgpt/global/support/user/session/constants';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import NextHead from '@/components/common/NextHead';
 import { Box, Flex } from '@chakra-ui/react';
@@ -299,7 +300,9 @@ export default Render;
 
 export async function getServerSideProps(context: any) {
   const appId = context?.query?.appId || '';
-  const shouldInitUserInfo = !!context.req?.cookies?.fastgpt_token;
+  // Access Cookie 的 Max-Age 与 Refresh 对齐；即使 Access 已过 15 分钟，仍触发 SSR 初始化并由 RT 静默续约。
+  const cookies = context.req?.cookies;
+  const shouldInitUserInfo = Boolean(cookies?.[SESSION_ACCESS_COOKIE_NAME]);
 
   const chatQuoteReaderConfig = await (async () => {
     try {

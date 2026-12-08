@@ -3,7 +3,7 @@ import { isAxiosError } from 'axios';
 import { getSafeHttpErrorLog } from '../api/httpError';
 import type { NodeApiResponse, NodeHttpResponse } from '../../types/http';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
-import { proxyError, ERROR_RESPONSE, ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
+import { proxyError, ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { replaceSensitiveText } from '@fastgpt/global/common/string/tools';
 import {
   getErrorMessage,
@@ -11,7 +11,6 @@ import {
   isUserConfigError,
   UserError
 } from '@fastgpt/global/common/error/utils';
-import { clearCookie } from '../../support/permission/auth/common';
 import type { ZodError } from 'zod';
 import type Stream from 'node:stream';
 import { getLogger, LogCategories } from '../logger';
@@ -37,7 +36,6 @@ export type ProcessedError = {
   code: number;
   statusText: string;
   message: string;
-  shouldClearCookie: boolean;
   httpStatus: number;
   data?: any;
   zodError?: any;
@@ -117,7 +115,6 @@ export function processError(params: {
 
   // 1. 处理特定的业务错误（ERROR_RESPONSE）
   if (ERROR_RESPONSE[errResponseKey]) {
-    const shouldClearCookie = errResponseKey === ERROR_ENUM.unAuthorization;
     const message =
       error instanceof UserError && error.displayMessage
         ? replaceSensitiveText(error.displayMessage)
@@ -168,8 +165,7 @@ export function processError(params: {
       statusText: ERROR_RESPONSE[errResponseKey].statusText || 'error',
       message,
       data,
-      httpStatus: resolvedHttpStatus,
-      shouldClearCookie
+      httpStatus: resolvedHttpStatus
     };
   }
 
@@ -212,7 +208,6 @@ export function processError(params: {
     code: defaultResolvedCode,
     statusText: 'error',
     message: replaceSensitiveText(msg),
-    shouldClearCookie: false,
     httpStatus: defaultResolvedCode,
     zodError
   };
@@ -233,12 +228,6 @@ export const jsonRes = <T = any>(
   // 如果有错误，使用统一的错误处理逻辑
   if (error) {
     const processedError = processError({ error, url, defaultCode: code });
-
-    // 如果需要清除 cookie
-    if (processedError.shouldClearCookie) {
-      clearCookie(res);
-    }
-
     const httpStatus = resolveHttpStatusForApiError(processedError, { code, error });
 
     res.status(httpStatus).json({
@@ -263,10 +252,13 @@ export const jsonRes = <T = any>(
 };
 
 export const sseErrRes = (res: NodeHttpResponse, error: any) => {
-  const { event, data, shouldClearCookie } = getSseErrorResponse(error, res);
-  if (shouldClearCookie) {
-    clearCookie(res);
+  // 鉴权/校验在建流前失败时响应头尚未写入，补齐 SSE 头，
+  // 让前端 fetchWithSession 按 text/event-stream 首帧识别过期并触发续约重试。
+  if (!res.headersSent && typeof res.setHeader === 'function') {
+    res.setHeader('Content-Type', 'text/event-stream;charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
   }
+  const { event, data } = getSseErrorResponse(error, res);
   responseWrite({
     res,
     event,
@@ -280,7 +272,6 @@ export const getSseErrorResponse = (
 ): {
   event: SseResponseEventEnum.error;
   data: string;
-  shouldClearCookie: boolean;
 } => {
   // SSE 错误按协议以 HTTP 200 正常结束，共享入口只能按状态码/断流判断成败，
   // 因此在这个唯一的 SSE 错误载荷出口标记采集失败（v1、v2、pro 等入口共享）。
@@ -301,15 +292,13 @@ export const getSseErrorResponse = (
         message: translateApiMessage(processedError.message, res),
         data: processedError.data,
         httpStatus: processedError.httpStatus
-      }),
-      shouldClearCookie: processedError.shouldClearCookie
+      })
     };
   }
 
   return {
     event: SseResponseEventEnum.error,
-    data: JSON.stringify({ message: translateApiMessage(processedError.message, res) }),
-    shouldClearCookie: processedError.shouldClearCookie
+    data: JSON.stringify({ message: translateApiMessage(processedError.message, res) })
   };
 };
 
@@ -341,9 +330,7 @@ export function responseWrite({
   event?: string;
   data: string;
 }) {
-  const Write = res?.write;
-
-  if (!Write) return;
+  if (!res?.write) return;
 
   // 直接写出 error 事件（如 workflowSseEvent.error）同样意味着请求失败；
   // 与 getSseErrorResponse 的标记互为兜底，重复调用只保留第一个错误。
@@ -352,9 +339,9 @@ export function responseWrite({
   }
 
   if (event) {
-    Write(`event: ${event}\n`);
+    res.write(`event: ${event}\n`);
   }
-  Write(`data: ${data}\n\n`);
+  res.write(`data: ${data}\n\n`);
 }
 
 export const responseWriteNodeStatus = ({

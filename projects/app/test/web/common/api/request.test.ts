@@ -1,3 +1,11 @@
+import {
+  getPublicModelCatalog,
+  getPublicModelList,
+  getUserModelCatalog
+} from '@/web/core/ai/model/catalogApi';
+import { SESSION_CONTEXT_HEADER_NAME } from '@fastgpt/global/support/user/session/constants';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
+import { browserSession } from '@fastgpt/web/common/auth/session';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import {
   maxQuantityMap,
@@ -6,6 +14,7 @@ import {
   requestFinish,
   checkRes,
   responseError,
+  responseSuccess,
   AUTH_ERROR_EVENT_NAME,
   GET,
   POST,
@@ -63,9 +72,11 @@ vi.mock('../../../../src/web/common/system/useSystemStore', () => ({
 
 // Mock window.location
 const mockLocation = {
+  origin: 'https://fastgpt.test',
   pathname: '/test',
   replace: vi.fn(),
-  search: ''
+  search: '',
+  reload: vi.fn()
 };
 const dispatchEventMock = vi.fn();
 const tokenErrorCode = Number(Object.keys(TOKEN_ERROR_CODE)[0]);
@@ -77,6 +88,22 @@ vi.stubGlobal('window', {
 vi.stubGlobal('location', mockLocation);
 
 describe('request utils', () => {
+  const makeSession = (sessionId = 'test:device', overrides: Record<string, number> = {}) => {
+    const now = Date.now();
+    return {
+      sessionId,
+      contextVersion: 1,
+      generation: 1,
+      serverTime: now,
+      createdAt: now,
+      accessExpiresAt: now + 900_000,
+      refreshExpiresAt: now + 604_800_000,
+      absoluteExpiresAt: now + 2_592_000_000,
+      ...overrides
+    };
+  };
+  const resetSession = () => browserSession.observe(makeSession(), { login: true });
+
   beforeEach(() => {
     vi.clearAllMocks();
     Object.keys(maxQuantityMap).forEach((key) => delete maxQuantityMap[key]);
@@ -84,6 +111,120 @@ describe('request utils', () => {
     resetLogoutState();
     mockLocation.pathname = '/test';
     dispatchEventMock.mockReturnValue(true);
+    resetSession();
+  });
+
+  it('bypasses session coordination for public routes while blocking private ones when stopped', async () => {
+    browserSession.stop();
+    const catalog = { models: [{ model: 'public-model' }], providers: [] };
+    const send = vi
+      .spyOn(instance, 'request')
+      .mockResolvedValue({ data: { code: 200, data: catalog } });
+    try {
+      await expect(getPublicModelCatalog()).resolves.toEqual(catalog);
+      await expect(getPublicModelList()).resolves.toEqual(catalog.models);
+      expect(send).toHaveBeenCalledTimes(2);
+      await expect(getUserModelCatalog()).rejects.toBeInstanceOf(ToastHandledError);
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      send.mockRestore();
+    }
+  });
+
+  it.each([false, true])(
+    'fences a retried request failure without another replay (newLogin=%s)',
+    async (newLogin) => {
+      mockLocation.pathname = '/test-route/chat';
+      const session = makeSession('old:device');
+      browserSession.observe(session, { login: true });
+      let failRetry!: (error: unknown) => void;
+      let started!: () => void;
+      const retryStarted = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const refresh = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(
+          new Response(
+            JSON.stringify({ code: 200, data: { session: { ...session, generation: 2 } } })
+          )
+        );
+      const send = vi
+        .spyOn(instance, 'request')
+        .mockRejectedValueOnce({ code: 401, statusText: SessionErrEnum.accessExpired })
+        .mockImplementationOnce(
+          () =>
+            new Promise((_, reject) => {
+              failRetry = reject;
+              started();
+            })
+        );
+      const pending = GET({ url: '/test/retried' }).catch((error) => error);
+      try {
+        await retryStarted;
+        if (newLogin) {
+          browserSession.stop();
+          browserSession.observe({ ...session, sessionId: 'new:device' }, { login: true });
+        }
+        failRetry({ code: 401, statusText: SessionErrEnum.revoked });
+        const result = await pending;
+        expect(result instanceof ToastHandledError).toBe(newLogin);
+        expect(dispatchEventMock).toHaveBeenCalledTimes(newLogin ? 0 : 1);
+        expect(refresh).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledTimes(2);
+      } finally {
+        send.mockRestore();
+        refresh.mockRestore();
+      }
+    }
+  );
+
+  it('ignores an old 401 arriving after a password rekey response updates session metadata', async () => {
+    const initial = makeSession('user:rekey');
+    browserSession.observe(initial, { login: true });
+    let failOld!: (reason: unknown) => void;
+    let oldArrived!: () => void;
+    const oldStarted = new Promise<void>((resolve) => {
+      oldArrived = resolve;
+    });
+    const send = vi.spyOn(instance, 'request').mockImplementation(async (config) => {
+      if (config.url === '/test/old')
+        return new Promise((_, reject) => {
+          failOld = reject;
+          oldArrived();
+        });
+      if (config.url?.endsWith('/password/update')) {
+        return responseSuccess({
+          status: 200,
+          statusText: 'OK',
+          data: { code: 200, data: 'changed' },
+          config: config as Parameters<typeof responseSuccess>[0]['config'],
+          headers: {
+            'x-fastgpt-session': JSON.stringify({ ...initial, contextVersion: 2, generation: 2 })
+          }
+        });
+      }
+      return { data: { code: 200, data: 'current' } };
+    });
+    const old = GET({ url: '/test/old' }).then(
+      () => undefined,
+      (error) => error
+    );
+    await oldStarted;
+    try {
+      await expect(POST({ url: '/support/user/account/password/update', data: {} })).resolves.toBe(
+        'changed'
+      );
+      failOld({ code: 401, statusText: 'unAuthorization' });
+      expect(await old).toBeInstanceOf(ToastHandledError);
+      expect(clearToken).not.toHaveBeenCalled();
+      expect(mockLocation.replace).not.toHaveBeenCalled();
+      await expect(GET({ url: '/test/current' })).resolves.toBe('current');
+    } finally {
+      failOld({ code: 401, statusText: 'unAuthorization' });
+      await Promise.allSettled([old]);
+      send.mockRestore();
+    }
   });
 
   it('preserves inclusive date boundaries and milliseconds in GET and POST requests', async () => {
@@ -96,7 +237,7 @@ describe('request utils', () => {
       await GET({ url: '/test', params: { dateStart: start, dateEnd: end } });
       await POST({ url: '/test', data: { dateStart: start, dateEnd: end } });
       const [get, post] = spy.mock.calls.slice(-2).map(([config]) => config);
-      for (const body of [get.params, post.data]) {
+      for (const body of [get.params, post.data] as Array<{ dateStart: string; dateEnd: string }>) {
         expect(body.dateStart).toMatch(/T00:00:00\.000[+-]\d{2}:\d{2}$/);
         expect(body.dateEnd).toMatch(/T23:59:59\.999[+-]\d{2}:\d{2}$/);
         expect(new Date(body.dateStart).getTime()).toBe(start.getTime());
@@ -125,10 +266,12 @@ describe('request utils', () => {
       };
       const oldList = getUserUsages(body).catch((error) => error);
       const oldDashboard = getDashboardData(body).catch((error) => error);
+      await vi.waitFor(() => expect(pending).toHaveLength(2));
       expect(pending.map(({ signal }) => signal.aborted)).toEqual([false, false]);
 
       const latestList = getUserUsages(body);
       const latestDashboard = getDashboardData(body);
+      await vi.waitFor(() => expect(pending).toHaveLength(4));
       expect(pending.map(({ signal }) => signal.aborted)).toEqual([true, true, false, false]);
       await expect(oldList).resolves.toMatchObject({ code: 'ERR_CANCELED' });
       await expect(oldDashboard).resolves.toMatchObject({ code: 'ERR_CANCELED' });
@@ -166,7 +309,7 @@ describe('request utils', () => {
       });
 
       expect(firstRequest).toBe(secondRequest);
-      expect(requestSpy).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(requestSpy).toHaveBeenCalledTimes(1));
 
       resolveRequest?.({ data: { code: 200, data: 'shared result', message: 'success' } });
       await expect(firstRequest).resolves.toBe('shared result');
@@ -501,6 +644,34 @@ describe('request utils', () => {
     it('should handle string data error', async () => {
       const err = { response: { data: 'error string' } };
       await expect(responseError(err)).rejects.toBe('error string');
+    });
+
+    it('sends page session context header on POST and reloads silently without retry on 409 contextChanged', async () => {
+      browserSession.observe(makeSession('user:tab-a'), { login: true });
+      const requestSpy = vi.spyOn(instance, 'request').mockRejectedValueOnce({
+        code: 409,
+        statusText: SessionErrEnum.contextChanged,
+        message: 'context changed'
+      });
+
+      const error = await POST({
+        url: '/core/app/create',
+        data: { name: 'stale-team-app' }
+      }).catch((e) => e);
+
+      expect(error).toBeInstanceOf(ToastHandledError);
+      expect(requestSpy).toHaveBeenCalledTimes(1);
+      expect(requestSpy.mock.calls[0]?.[0]).toMatchObject({
+        url: '/core/app/create',
+        method: 'POST',
+        data: { name: 'stale-team-app' },
+        headers: expect.objectContaining({
+          [SESSION_CONTEXT_HEADER_NAME]: 'user:tab-a:1'
+        })
+      });
+      expect(mockLocation.reload).toHaveBeenCalledTimes(1);
+      requestSpy.mockRestore();
+      browserSession.stop();
     });
   });
 });

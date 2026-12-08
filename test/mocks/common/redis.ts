@@ -156,6 +156,16 @@ const createRedisStorage = () => {
         return typeof active === 'string' && active.includes(String(marker));
       };
 
+      if (
+        _script.includes("redis.call('EXISTS', KEYS[1]) == 1") &&
+        _script.includes("redis.call('HSET', KEYS[1], 'data', ARGV[1])")
+      ) {
+        if (!isExpired(key) && hasKey(key)) return 0;
+        storage.set(key, { data: String(argv[0]) });
+        expiryMap.set(key, Number(argv[1]));
+        return 1;
+      }
+
       if (_script.includes('redis.call("DEL", KEYS[1], KEYS[2])')) {
         storage.delete(keys[0]);
         expiryMap.delete(keys[0]);

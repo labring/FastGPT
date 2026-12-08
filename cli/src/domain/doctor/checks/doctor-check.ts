@@ -1,22 +1,21 @@
 import type {
   CliConfigFile,
+  CliProfileConfig,
   ConfigLoadResult,
   ConfigRepository
 } from '../../../infra/config/config-repository';
-import type {
-  FastGptHttpClient,
-  HttpClientFactory,
-  HttpRequestAuth
-} from '../../../infra/http/fastgpt-http-client';
+import type { FastGptHttpClient, HttpClientFactory } from '../../../infra/http/fastgpt-http-client';
 import type { SecretStore } from '../../../infra/secrets/types';
 import {
   getCliVersion,
   type GlobalCliOptions,
+  type HttpRequestAuth,
   type ResolvedCredential
 } from '../../../shared/types';
 
 export type DoctorResolvedAuth = {
   profileName: string;
+  profile?: Pick<CliProfileConfig, 'baseUrl'>;
   baseUrl: string;
   credential?: ResolvedCredential;
   warnings: string[];
@@ -243,6 +242,9 @@ export function createIdentityProbeCheck(): DoctorCheck {
       }
       const client = ctx.createHttpClient({
         baseUrl: ctx.resolved.baseUrl,
+        profileBaseUrl: ctx.resolved.profile?.baseUrl,
+        profileName:
+          ctx.resolved.credential.source === 'profile' ? ctx.resolved.profileName : undefined,
         insecure: ctx.global.insecure,
         caCertPath: ctx.global.caCert
       });
@@ -250,10 +252,7 @@ export function createIdentityProbeCheck(): DoctorCheck {
       try {
         const probeResult = await ctx.authPort.probeIdentity({
           client,
-          auth: {
-            authType: ctx.resolved.credential.authType,
-            secret: ctx.resolved.credential.secret
-          }
+          auth: ctx.resolved.credential
         });
         ctx.probeResult = probeResult;
         ctx.warnings.push(...probeResult.warnings);

@@ -1,3 +1,12 @@
+import {
+  encodeSessionCredential,
+  decodeSessionCredential,
+  isSameSessionContext
+} from './session-credentials';
+import { prepareLockedProfileAuth, runWithSessionRenewal } from './session-client';
+import { withCredentialLock } from '../../infra/secrets/credential-lock';
+import { SESSION_REFRESH_HEADER_NAME } from '@fastgpt/global/support/user/session/constants';
+import { SessionCredentialsSchema } from '@fastgpt/global/support/user/session/type';
 import { DEFAULT_PROFILE_NAME, type ConfigRepository } from '../../infra/config/config-repository';
 import type { HttpClientFactory } from '../../infra/http/fastgpt-http-client';
 import type { SecretStore } from '../../infra/secrets/types';
@@ -237,22 +246,34 @@ export function createAuthService({
         auth
       });
 
-      const { backend } = await secretStore.setSecret(profileName, auth.secret);
-      const nextProfile = buildProfileFromProbe({
-        existing: existingProfile,
-        baseUrl,
-        allowInsecureHttp,
-        secret: auth.secret,
-        probe,
-        storageMode: backend
+      const { backend, nextProfile, nextConfig } = await withCredentialLock({
+        configDir: configRepo.getConfigDir(),
+        fn: async (assertValid) => {
+          const latest = (await configRepo.read()).config;
+          assertValid();
+          const { backend } = await secretStore.setSecret(
+            profileName,
+            encodeSessionCredential(auth)
+          );
+          const nextProfile = buildProfileFromProbe({
+            existing: existingProfile,
+            baseUrl,
+            allowInsecureHttp,
+            secret: auth.secret,
+            probe,
+            storageMode: backend
+          });
+          const nextConfig = upsertProfileInConfig({
+            config: latest,
+            profileName,
+            profile: nextProfile,
+            setAsCurrent: input.noSwitch !== true
+          });
+          assertValid();
+          await configRepo.write(nextConfig);
+          return { backend, nextProfile, nextConfig };
+        }
       });
-      const nextConfig = upsertProfileInConfig({
-        config,
-        profileName,
-        profile: nextProfile,
-        setAsCurrent: input.noSwitch !== true
-      });
-      await configRepo.write(nextConfig);
 
       return {
         changed: true,
@@ -278,92 +299,104 @@ export function createAuthService({
       };
     },
 
-    logout: async ({ global, local, purge }) => {
-      const { config, warnings } = await configRepo.read();
-      const profileName = assertValidProfileName(
-        global.profile ?? env.FASTGPT_PROFILE ?? config.currentProfile ?? DEFAULT_PROFILE_NAME
-      );
-      const profile = config.profiles[profileName];
-      const nextWarnings = [...warnings];
+    logout: async ({ global, local, purge }) =>
+      withCredentialLock({
+        configDir: configRepo.getConfigDir(),
+        fn: async (assertValid) => {
+          const { config, warnings } = await configRepo.read();
+          const profileName = assertValidProfileName(
+            global.profile ?? env.FASTGPT_PROFILE ?? config.currentProfile ?? DEFAULT_PROFILE_NAME
+          );
+          const profile = config.profiles[profileName];
+          const nextWarnings = [...warnings];
 
-      let serverRevoked = false;
-      if (profile?.authType === 'token' && !local) {
-        const token = await secretStore.getSecret(profileName);
-        if (token) {
-          try {
-            const client = createHttpClient({
-              baseUrl: profile.baseUrl,
-              insecure: global.insecure,
-              caCertPath: global.caCert
-            });
-            await client.request({
-              method: 'GET',
-              path: '/support/user/account/loginout',
-              auth: { authType: 'token', secret: token }
-            });
-            serverRevoked = true;
-          } catch (error) {
-            nextWarnings.push(
-              `Failed to revoke server session (${error instanceof Error ? error.message : String(error)}); local credentials were still removed.`
-            );
-          }
-        }
-      } else if (profile?.authType === 'apikey') {
-        nextWarnings.push(
-          'API Key was removed locally. To invalidate the key on the server, delete it in the FastGPT console.'
-        );
-      }
-
-      await secretStore.deleteSecret(profileName);
-
-      if (profile) {
-        const nextConfig = (() => {
-          if (purge) {
-            const remaining = { ...config.profiles };
-            delete remaining[profileName];
-            const fallbackCurrent =
-              config.currentProfile === profileName
-                ? (Object.keys(remaining)[0] ?? DEFAULT_PROFILE_NAME)
-                : config.currentProfile;
-            return {
-              ...config,
-              currentProfile: fallbackCurrent,
-              profiles: remaining
-            };
-          }
-          return {
-            ...config,
-            profiles: {
-              ...config.profiles,
-              [profileName]: {
-                baseUrl: profile.baseUrl,
-                ...(profile.allowInsecureHttp ? { allowInsecureHttp: true } : {}),
-                updatedAt: Date.now()
+          let serverRevoked = false;
+          if (profile?.authType === 'token' && !local) {
+            const token = await secretStore.getSecret(profileName);
+            if (token) {
+              try {
+                const auth = decodeSessionCredential(token);
+                const client = createHttpClient({
+                  baseUrl: profile.baseUrl,
+                  insecure: global.insecure,
+                  caCertPath: global.caCert
+                });
+                await client.request({
+                  method: 'POST',
+                  path: '/support/user/account/session/logout',
+                  ...(auth.refreshToken
+                    ? { headers: { [SESSION_REFRESH_HEADER_NAME]: auth.refreshToken } }
+                    : {}),
+                  auth
+                });
+                serverRevoked = true;
+              } catch (error) {
+                nextWarnings.push(
+                  `Failed to revoke server session (${error instanceof Error ? error.message : String(error)}); local credentials were still removed.`
+                );
               }
             }
-          };
-        })();
-        await configRepo.write(nextConfig);
-      }
+          } else if (profile?.authType === 'apikey') {
+            nextWarnings.push(
+              'API Key was removed locally. To invalidate the key on the server, delete it in the FastGPT console.'
+            );
+          }
 
-      return {
-        changed: Boolean(profile),
-        message: profile
-          ? `Logged out profile "${profileName}".`
-          : `Profile "${profileName}" has no stored credentials.`,
-        data: {
-          profile: profileName,
-          purged: Boolean(purge && profile),
-          serverRevoked
-        },
-        warnings: nextWarnings
-      };
-    },
+          assertValid();
+          await secretStore.deleteSecret(profileName);
+
+          if (profile) {
+            const nextConfig = (() => {
+              if (purge) {
+                const remaining = { ...config.profiles };
+                delete remaining[profileName];
+                const fallbackCurrent =
+                  config.currentProfile === profileName
+                    ? (Object.keys(remaining)[0] ?? DEFAULT_PROFILE_NAME)
+                    : config.currentProfile;
+                return {
+                  ...config,
+                  currentProfile: fallbackCurrent,
+                  profiles: remaining
+                };
+              }
+              return {
+                ...config,
+                profiles: {
+                  ...config.profiles,
+                  [profileName]: {
+                    baseUrl: profile.baseUrl,
+                    ...(profile.allowInsecureHttp ? { allowInsecureHttp: true } : {}),
+                    updatedAt: Date.now()
+                  }
+                }
+              };
+            })();
+            assertValid();
+            await configRepo.write(nextConfig);
+          }
+
+          return {
+            changed: Boolean(profile),
+            message: profile
+              ? `Logged out profile "${profileName}".`
+              : `Profile "${profileName}" has no stored credentials.`,
+            data: {
+              profile: profileName,
+              purged: Boolean(purge && profile),
+              serverRevoked
+            },
+            warnings: nextWarnings
+          };
+        }
+      }),
 
     whoami: async ({ global, resolved, noCacheUpdate }) => {
       const credential = resolved.credential!;
       const client = createHttpClient({
         baseUrl: resolved.baseUrl,
+        profileBaseUrl: resolved.profile?.baseUrl,
+        profileName: credential.source === 'profile' ? resolved.profileName : undefined,
         insecure: global.insecure,
         caCertPath: global.caCert
       });
@@ -372,30 +405,55 @@ export function createAuthService({
         handlers: probeHandlers,
         requireWhoami: true,
         client,
-        auth: {
-          authType: credential.authType,
-          secret: credential.secret
-        }
+        auth: credential
       });
 
       if (credential.source === 'profile' && !noCacheUpdate) {
-        const { config } = await configRepo.read();
-        const storageMode = resolved.profile?.storageMode ?? (await secretStore.getBackendName());
-        const refreshed = buildProfileFromProbe({
-          existing: resolved.profile,
-          baseUrl: resolved.baseUrl,
-          allowInsecureHttp: resolved.allowInsecureHttp,
-          secret: credential.secret,
-          probe,
-          storageMode
+        await withCredentialLock({
+          configDir: configRepo.getConfigDir(),
+          fn: async (assertValid) => {
+            const { config } = await configRepo.read();
+            const profile = config.profiles[resolved.profileName];
+            const stored = await secretStore.getSecret(resolved.profileName);
+            // URL 覆盖只作用于网络地址；缓存提交检查原始 Profile 快照，不把覆盖地址写回配置。
+            if (
+              !profile ||
+              !stored ||
+              profile.baseUrl !== resolved.profile?.baseUrl ||
+              profile.authType !== credential.authType
+            )
+              return;
+            const current =
+              credential.authType === 'token'
+                ? decodeSessionCredential(stored)
+                : { secret: stored };
+            // 普通刷新可更新 Token 摘要；切团队 / 新登录后的旧探测结果不能覆盖缓存。
+            if (!isSameSessionContext(credential.secret, current.secret)) return;
+            const lifecycle = 'session' in current ? current.session : undefined;
+            const storageMode = profile.storageMode ?? (await secretStore.getBackendName());
+            const refreshed = buildProfileFromProbe({
+              existing: profile,
+              baseUrl: profile.baseUrl,
+              allowInsecureHttp: resolved.allowInsecureHttp,
+              secret: current.secret,
+              probe,
+              storageMode
+            });
+            assertValid();
+            await configRepo.write(
+              upsertProfileInConfig({
+                config,
+                profileName: resolved.profileName,
+                profile: {
+                  ...refreshed,
+                  ...(lifecycle ? { sessionExpiresAt: lifecycle.refreshExpiresAt } : {}),
+                  refreshRetryAt: profile.refreshRetryAt
+                },
+                setAsCurrent: false
+              })
+            );
+          }
         });
-        const nextConfig = upsertProfileInConfig({
-          config,
-          profileName: resolved.profileName,
-          profile: refreshed,
-          setAsCurrent: false
-        });
-        await configRepo.write(nextConfig);
       }
 
       const data = (() => {
@@ -493,16 +551,15 @@ export function createAuthService({
 
       const client = createHttpClient({
         baseUrl: resolved.baseUrl,
+        profileBaseUrl: resolved.profile?.baseUrl,
+        profileName: resolved.credential.source === 'profile' ? resolved.profileName : undefined,
         insecure: global.insecure,
         caCertPath: global.caCert
       });
       const probe = await runWhoamiProbeChain({
         handlers: probeHandlers,
         client,
-        auth: {
-          authType: resolved.credential.authType,
-          secret: resolved.credential.secret
-        }
+        auth: resolved.credential
       });
 
       const liveIdentity = probe.detail
@@ -533,73 +590,118 @@ export function createAuthService({
         );
       }
 
-      const client = createHttpClient({
-        baseUrl: resolved.baseUrl,
-        insecure: global.insecure,
-        caCertPath: global.caCert
-      });
+      const initialAuth = resolved.credential!;
+      const run = async (assertValid: () => void) => {
+        const client = createHttpClient({
+          baseUrl: resolved.baseUrl,
+          insecure: global.insecure,
+          caCertPath: global.caCert
+        });
 
-      const nextToken = await client.request<string>({
-        method: 'PUT',
-        path: '/proApi/support/user/team/switch',
-        body: { teamId: normalizedTeamId },
-        auth: {
-          authType: 'token',
-          secret: resolved.credential!.secret
-        }
-      });
+        const result = await runWithSessionRenewal({
+          prepare: async (current, force) => {
+            if (initialAuth.source !== 'profile') return { auth: current ?? initialAuth };
+            return prepareLockedProfileAuth({
+              client,
+              profileBaseUrl: resolved.profile?.baseUrl ?? resolved.baseUrl,
+              profileName: resolved.profileName,
+              configRepo,
+              secretStore,
+              requested: current ?? initialAuth,
+              force,
+              assertValid
+            });
+          },
+          send: (auth) =>
+            client.request<unknown>({
+              method: 'PUT',
+              path: '/proApi/support/user/team/switch',
+              body: { teamId: normalizedTeamId },
+              auth
+            })
+        });
+        const pair = SessionCredentialsSchema.parse(result);
+        const nextAuth = {
+          authType: 'token' as const,
+          secret: pair.token,
+          refreshToken: pair.refreshToken,
+          session: pair.session
+        };
 
-      if (typeof nextToken !== 'string' || !nextToken.trim()) {
-        throw new CliArgumentError(
-          'Server did not return a valid session token after switching team.'
-        );
-      }
-
-      const probe = await runWhoamiProbeChain({
-        handlers: probeHandlers,
-        client,
-        auth: { authType: 'token', secret: nextToken }
-      });
-
-      const storageMode = await (async () => {
-        if (resolved.credential!.source === 'profile') {
+        let clearedConfig: Awaited<ReturnType<ConfigRepository['read']>>['config'] | undefined;
+        let storageMode = resolved.profile?.storageMode;
+        if (initialAuth.source === 'profile') {
           const { config } = await configRepo.read();
-          const saved = await secretStore.setSecret(resolved.profileName, nextToken);
-          const nextProfile = buildProfileFromProbe({
-            existing: resolved.profile,
-            baseUrl: resolved.baseUrl,
-            allowInsecureHttp: resolved.allowInsecureHttp,
-            secret: nextToken,
-            probe,
-            storageMode: saved.backend
-          });
-          const nextConfig = upsertProfileInConfig({
+          const profile = config.profiles[resolved.profileName];
+          assertValid();
+          const saved = await secretStore.setSecret(
+            resolved.profileName,
+            encodeSessionCredential(nextAuth)
+          );
+          storageMode = saved.backend;
+          clearedConfig = upsertProfileInConfig({
             config,
             profileName: resolved.profileName,
-            profile: nextProfile,
+            profile: {
+              ...profile,
+              team: undefined,
+              maskedSecret: maskSecret(nextAuth.secret),
+              sessionExpiresAt: nextAuth.session.refreshExpiresAt,
+              refreshRetryAt: undefined,
+              updatedAt: Date.now()
+            },
             setAsCurrent: false
           });
-          await configRepo.write(nextConfig);
-          return saved.backend;
+          assertValid();
+          await configRepo.write(clearedConfig);
         }
-        return resolved.profile?.storageMode;
-      })();
 
-      return {
-        changed: true,
-        message: `Switched active team to "${normalizedTeamId}".`,
-        data: {
-          profile: resolved.profileName,
-          teamId: normalizedTeamId,
-          ...(probe.detail && probe.detail.authType === 'token'
-            ? { team: probe.detail.team }
-            : probe.fallbackInfo
-              ? { teamId: probe.fallbackInfo.teamId, teamName: probe.fallbackInfo.teamName }
-              : {}),
-          ...(storageMode ? { storageMode } : {})
-        },
-        warnings: [...resolved.warnings, ...probe.warnings]
+        const probe = await runWhoamiProbeChain({
+          handlers: probeHandlers,
+          client,
+          auth: nextAuth
+        });
+
+        if (initialAuth.source === 'profile' && clearedConfig && storageMode) {
+          const profile = clearedConfig.profiles[resolved.profileName];
+          assertValid();
+          await configRepo.write(
+            upsertProfileInConfig({
+              config: clearedConfig,
+              profileName: resolved.profileName,
+              profile: buildProfileFromProbe({
+                existing: profile,
+                baseUrl: profile.baseUrl,
+                allowInsecureHttp: resolved.allowInsecureHttp,
+                secret: nextAuth.secret,
+                probe,
+                storageMode
+              }),
+              setAsCurrent: false
+            })
+          );
+        }
+
+        return {
+          changed: true,
+          message: `Switched active team to "${normalizedTeamId}".`,
+          data: {
+            profile: resolved.profileName,
+            teamId: normalizedTeamId,
+            ...(probe.detail && probe.detail.authType === 'token'
+              ? { team: probe.detail.team }
+              : probe.fallbackInfo
+                ? { teamId: probe.fallbackInfo.teamId, teamName: probe.fallbackInfo.teamName }
+                : {}),
+            ...(storageMode ? { storageMode } : {})
+          },
+          warnings: [...resolved.warnings, ...probe.warnings]
+        };
       };
+
+      return initialAuth.source === 'profile'
+        ? withCredentialLock({ configDir: configRepo.getConfigDir(), fn: run })
+        : run(() => {});
     }
   };
 }

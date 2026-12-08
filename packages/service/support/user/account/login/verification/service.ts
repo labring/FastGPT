@@ -64,7 +64,7 @@ export const isLoginVerificationEnabled = async () => {
 
   try {
     const config = await GET<LoginVerificationConfigResponseType>({
-      url: '/support/user/account/login/verification/config'
+      url: '/support/user/account/session/login/verification/config'
     });
     return LoginVerificationConfigResponseSchema.parse(config).enabled;
   } catch {
@@ -87,7 +87,7 @@ export const resolveLoginVerification = async ({
   username: string;
 }): Promise<LoginVerificationResolveResponseType> => {
   const result = await POST<LoginVerificationResolveResponseType>({
-    url: '/support/user/account/login/verification/resolve',
+    url: '/support/user/account/session/login/verification/resolve',
     data: { username }
   });
 
@@ -175,7 +175,7 @@ export const createLoginVerificationCaptcha = async ({
   await assertLoginVerificationEnabled();
   const { challengeHash } = await getLoginChallenge({ challenge });
   const result = await POST<LoginVerificationCaptchaResponseType>({
-    url: '/support/user/account/login/verification/captcha',
+    url: '/support/user/account/session/login/verification/captcha',
     data: { challengeHash }
   });
 
@@ -193,7 +193,7 @@ export const sendLoginVerificationCode = async ({
   await assertLoginVerificationEnabled();
   const { challengeHash, material } = await getLoginChallenge({ challenge });
   const result = await POST<LoginVerificationSendCodeResponseType>({
-    url: '/support/user/account/login/verification/sendCode',
+    url: '/support/user/account/session/login/verification/sendCode',
     data: {
       challengeHash,
       target: material.target,

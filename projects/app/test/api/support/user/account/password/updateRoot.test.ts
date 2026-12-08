@@ -1,5 +1,6 @@
 import { getTestInstanceConfig, setTestLicenseActive } from '@test/utils/instanceConfigSnapshot';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
+import type { IssuedSessionCredentials as Credentials } from '@fastgpt/global/support/user/session/type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import type { UpdateRootPasswordBody } from '@fastgpt/global/openapi/support/user/account/password/api';
@@ -10,12 +11,27 @@ import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSc
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
 import updateRootPasswordApi from '@/pages/api/support/user/account/password/updateRoot';
 import { Call } from '@test/utils/request';
-import { delUserAllSession } from '@fastgpt/service/support/user/session';
+import { delUserAllSession, rekeyUserSession } from '@fastgpt/service/support/user/session';
 
 vi.mock('@fastgpt/service/support/user/session', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
+  const now = Date.now();
   return {
     ...actual,
+    rekeyUserSession: vi.fn().mockResolvedValue({
+      token: 'rekeyed-session',
+      refreshToken: 'rt.rekeyed-session',
+      session: {
+        sessionId: 'current-session',
+        serverTime: now,
+        createdAt: now,
+        accessExpiresAt: now + 900_000,
+        refreshExpiresAt: now + 604_800_000,
+        absoluteExpiresAt: now + 2_592_000_000,
+        generation: 2,
+        contextVersion: 2
+      }
+    }),
     delUserAllSession: vi.fn().mockResolvedValue(undefined)
   };
 });
@@ -76,7 +92,7 @@ describe('password/updateRoot API', () => {
 
   it('updates the root password in OSS when the old password matches', async () => {
     const newPsw = hashStr('new-root-password');
-    const response = await Call<UpdateRootPasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdateRootPasswordBody, Record<string, never>, Credentials>(
       updateRootPasswordApi,
       {
         body: {
@@ -88,13 +104,19 @@ describe('password/updateRoot API', () => {
     );
 
     expect(response.code).toBe(200);
+    expect(response.data).toMatchObject({
+      token: 'rekeyed-session',
+      session: expect.objectContaining({ sessionId: 'current-session', contextVersion: 2 })
+    });
+    expect(response.data).not.toHaveProperty('refreshToken');
+    expect(rekeyUserSession).toHaveBeenCalledWith({ sessionId: 'current-session' });
     expect(await MongoUser.exists({ _id: rootUser._id, password: newPsw })).toBeTruthy();
     expect(delUserAllSession).toHaveBeenCalledWith(String(rootUser._id), ['current-session']);
   });
 
   it('allows reusing the current root password when the old password matches', async () => {
     const currentPsw = hashStr(OLD_PASSWORD);
-    const response = await Call<UpdateRootPasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdateRootPasswordBody, Record<string, never>, Credentials>(
       updateRootPasswordApi,
       {
         body: {
@@ -113,7 +135,7 @@ describe('password/updateRoot API', () => {
   });
 
   it('requires the old password when root already has a stored password', async () => {
-    const response = await Call<UpdateRootPasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdateRootPasswordBody, Record<string, never>, Credentials>(
       updateRootPasswordApi,
       {
         body: { newPsw: hashStr('new-root-password') },
@@ -129,7 +151,7 @@ describe('password/updateRoot API', () => {
   });
 
   it('rejects a wrong old password', async () => {
-    const response = await Call<UpdateRootPasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdateRootPasswordBody, Record<string, never>, Credentials>(
       updateRootPasswordApi,
       {
         body: {
@@ -154,7 +176,7 @@ describe('password/updateRoot API', () => {
       password: hashStr(OLD_PASSWORD)
     });
 
-    const response = await Call<UpdateRootPasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdateRootPasswordBody, Record<string, never>, Credentials>(
       updateRootPasswordApi,
       {
         body: {
@@ -174,7 +196,7 @@ describe('password/updateRoot API', () => {
   it('rejects requests when commercial edition (isPlus) is active', async () => {
     setTestLicenseActive(true);
 
-    const response = await Call<UpdateRootPasswordBody, Record<string, never>, undefined>(
+    const response = await Call<UpdateRootPasswordBody, Record<string, never>, Credentials>(
       updateRootPasswordApi,
       {
         body: {

@@ -20,7 +20,24 @@ import {
 
 vi.unmock('@fastgpt/service/common/middle/tracks/utils');
 vi.mock('@fastgpt/service/support/user/session', () => ({
-  createUserSession: vi.fn(async () => 'mock-session-token')
+  createUserSession: vi.fn(async ({ userId }: { userId: string }) => {
+    const now = Date.now();
+    const sessionId = `${String(userId)}:track-device`;
+    return {
+      token: `at.${sessionId}.1.1.${'a'.repeat(43)}`,
+      refreshToken: `rt.${sessionId}.1.1.${'b'.repeat(43)}`,
+      session: {
+        sessionId,
+        serverTime: now,
+        createdAt: now,
+        accessExpiresAt: now + 900_000,
+        refreshExpiresAt: now + 604_800_000,
+        absoluteExpiresAt: now + 2_592_000_000,
+        generation: 1,
+        contextVersion: 1
+      }
+    };
+  })
 }));
 vi.mock('@fastgpt/service/support/permission/auth/common', () => ({
   setCookie: vi.fn()

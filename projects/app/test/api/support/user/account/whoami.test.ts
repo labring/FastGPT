@@ -1,11 +1,10 @@
 import { setTestLicenseActive } from '@test/utils/instanceConfigSnapshot';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 vi.unmock('@fastgpt/service/support/permission/auth/common');
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import whoamiDefaultHandler, { handler } from '@/pages/api/support/user/account/whoami';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
-import { SESSION_TTL_SECONDS } from '@fastgpt/dal/redis/caches';
-import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/constants';
@@ -14,7 +13,7 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import { createOpenApiKeys } from '@test/utils/openApiFixture';
-import { TokenName } from '@fastgpt/service/support/permission/auth/common';
+import { SESSION_ACCESS_COOKIE_NAME } from '@fastgpt/global/support/user/session/constants';
 import * as sessionService from '@fastgpt/service/support/user/session';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getFakeUsers } from '@test/datas/users';
@@ -33,20 +32,34 @@ describe('GET /api/support/user/account/whoami', () => {
     global.feConfigs = originalFeConfigs;
   });
 
-  it('authenticates Session Token from token header and Cookie without recording DAU tracking', async () => {
+  it('authenticates Session Token from token header and scoped Cookie without recording DAU tracking', async () => {
     const { owner } = await getFakeUsers(1);
     const createdAt = 1_762_752_000_000;
+    const sessionId = `${owner.userId}:device-1`;
+    const lifecycle = {
+      sessionId,
+      serverTime: createdAt,
+      createdAt,
+      accessExpiresAt: createdAt + 900_000,
+      refreshExpiresAt: createdAt + 7 * 24 * 60 * 60 * 1000,
+      absoluteExpiresAt: createdAt + 30 * 24 * 60 * 60 * 1000,
+      generation: 1,
+      contextVersion: 1
+    };
+    const accessToken = `at.${sessionId}.1.1.${'a'.repeat(43)}`;
     const authSessionSpy = vi.spyOn(sessionService, 'authUserSession').mockResolvedValue({
       userId: owner.userId,
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       isRoot: false,
-      createdAt
+      createdAt,
+      sessionId,
+      session: lifecycle
     });
 
     const tokenRes = await Call(whoamiDefaultHandler, {
       headers: {
-        token: `${owner.userId}:cli-token`
+        token: accessToken
       }
     });
 
@@ -57,8 +70,8 @@ describe('GET /api/support/user/account/whoami', () => {
       team: { teamId: owner.teamId, tmbId: owner.tmbId, role: 'owner' },
       isRoot: false,
       session: {
-        createdAt,
-        expiresAt: createdAt + SESSION_TTL_SECONDS * 1000
+        ...lifecycle,
+        expiresAt: lifecycle.refreshExpiresAt
       }
     });
     expect(authSessionSpy).toHaveBeenCalledTimes(1);
@@ -66,7 +79,7 @@ describe('GET /api/support/user/account/whoami', () => {
 
     const cookieRes = await Call(whoamiDefaultHandler, {
       headers: {
-        cookie: `${TokenName}=${owner.userId}:cookie-token`
+        cookie: `${SESSION_ACCESS_COOKIE_NAME}=${accessToken}`
       }
     });
     expect(cookieRes.code).toBe(200);
@@ -74,6 +87,15 @@ describe('GET /api/support/user/account/whoami', () => {
       authType: 'token',
       team: { teamId: owner.teamId }
     });
+
+    // 旧 fastgpt_token Cookie 不再被识别。
+    const legacyCookieRes = await Call(whoamiDefaultHandler, {
+      headers: {
+        cookie: `fastgpt_token=${owner.userId}:legacy-token`
+      }
+    });
+    expect(legacyCookieRes.code).toBe(500);
+    expect(legacyCookieRes.error).toEqual(new Error(SessionErrEnum.accessMissing));
   });
 
   it('authenticates personal and app API Keys via Authorization Bearer header', async () => {
@@ -200,7 +222,7 @@ describe('GET /api/support/user/account/whoami', () => {
 
     const unauthRes = await Call(whoamiDefaultHandler, { headers: {} });
     expect(unauthRes.code).toBe(500);
-    expect(unauthRes.error).toBe(ERROR_ENUM.unAuthorization);
+    expect(unauthRes.error).toEqual(new Error(SessionErrEnum.accessMissing));
 
     setTestLicenseActive(true);
     await expect(
@@ -220,11 +242,22 @@ describe('GET /api/support/user/account/whoami', () => {
       teamId: member.teamId,
       tmbId: member.tmbId,
       isRoot: false,
-      createdAt: 1000
+      createdAt: 1000,
+      sessionId: `${member.userId}:cancelled`,
+      session: {
+        sessionId: `${member.userId}:cancelled`,
+        serverTime: 1000,
+        createdAt: 1000,
+        accessExpiresAt: 901_000,
+        refreshExpiresAt: 604_801_000,
+        absoluteExpiresAt: 2_592_001_000,
+        generation: 1,
+        contextVersion: 1
+      }
     });
 
     await expect(
-      handler({ headers: { token: `${member.userId}:cancelled-token` } } as any)
+      handler({ headers: { token: `at.${member.userId}:cancelled.1.1.${'c'.repeat(43)}` } } as any)
     ).rejects.toThrow();
 
     await expect(

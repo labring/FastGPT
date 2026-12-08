@@ -103,7 +103,7 @@ export async function runLifecycleOperation({ input, load, mongo, db }) {
       memberships.every((row) => String(row.teamId) === teamId),
       '注销服务不能涉及清单外团队'
     );
-    const { delUserAllSession } = load('packages/service/support/user/session.ts');
+    const { delUserAllSession } = load('packages/service/support/user/session/index.ts');
     const { cleanupAccountCancellationTeams } = load(
       'pro/admin/src/service/support/user/account/cancellation/finalize/cleanupTeams.ts'
     );
