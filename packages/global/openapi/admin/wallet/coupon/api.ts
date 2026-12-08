@@ -1,9 +1,10 @@
 import z from 'zod';
 import { IntSchema, NumSchema } from '../../../../common/zod';
 import { CouponTypeEnum } from '../../../../support/wallet/sub/coupon/constants';
+import { PartialCustomSubConfigSchema } from '../../../../support/wallet/sub/coupon/type';
 import { StandardSubLevelEnum, SubTypeEnum } from '../../../../support/wallet/sub/constants';
 
-export const CreateCouponSubscriptionSchema = z.object({
+const CouponSubscriptionBaseSchema = z.object({
   type: z.enum(SubTypeEnum).meta({
     description: '套餐类型',
     example: SubTypeEnum.standard
@@ -23,8 +24,11 @@ export const CreateCouponSubscriptionSchema = z.object({
   totalPoints: IntSchema.optional().meta({
     description: '额外积分或套餐积分，非负整数',
     example: 5000
-  }),
-  customConfig: z.any().optional().meta({
+  })
+});
+
+export const CreateCouponSubscriptionSchema = CouponSubscriptionBaseSchema.extend({
+  customConfig: PartialCustomSubConfigSchema.meta({
     description: '自定义套餐配置'
   })
 });
@@ -94,12 +98,23 @@ export const CreateCouponResponseSchema = z
   });
 export type CreateCouponResponseType = z.infer<typeof CreateCouponResponseSchema>;
 
+// 列表读契约需兼容历史库中的小数积分或旧结构 customConfig，避免阻断管理端查询。
+const ListCouponSubscriptionSchema = CouponSubscriptionBaseSchema.extend({
+  totalPoints: z.number().optional().meta({
+    description: '额外积分或套餐积分',
+    example: 5000
+  }),
+  customConfig: z.any().optional().meta({
+    description: '自定义套餐配置'
+  })
+});
+
 export const ListCouponItemSchema = z.object({
   key: z.string().meta({
     description: '兑换码',
     example: 'AbCdEfGhIjKlMnOpQrStUvWx'
   }),
-  subscriptions: z.array(CreateCouponSubscriptionSchema).meta({
+  subscriptions: z.array(ListCouponSubscriptionSchema).meta({
     description: '兑换码包含的套餐列表'
   }),
   expiredAt: z.coerce.date().meta({
