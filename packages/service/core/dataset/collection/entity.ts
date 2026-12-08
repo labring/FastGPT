@@ -3,7 +3,11 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { Types } from '../../../common/mongo';
 import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
 import { MongoDatasetCollection } from './schema';
-import { API_FILE_UPDATE_TIME_METADATA_KEY } from '../apiDataset/utils';
+import {
+  API_FILE_UPDATE_TIME_METADATA_KEY,
+  API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY,
+  type ApiFileUpdateTimeMetadata
+} from '../apiDataset/utils';
 import { UserError } from '@fastgpt/global/common/error/utils';
 
 /**
@@ -115,7 +119,7 @@ export const readChunkImagePrefixIdForRebuild = async ({
 };
 
 /**
- * 同步收敛时更新单个 collection 的名称与已确认的远端时间。
+ * 同步收敛时更新单个 collection 的名称与已确认的远端标记。
  * 用 updateOne 而非 save，避免并发覆盖其它字段；条件固定 `_id + teamId + datasetId`，
  * 防止跨团队/跨库误写。两者都没有可写值时不发空更新。
  */
@@ -124,21 +128,23 @@ export const updateApiFileCollectionSyncMetadata = async ({
   teamId,
   datasetId,
   name,
-  updateTimeMs,
+  apiFileUpdateTime,
   tx
 }: {
   collectionId: string;
   teamId: string;
   datasetId: string;
   name?: string;
-  updateTimeMs?: number;
+  /** 远端时间与来源指纹成对写入：只有时间没有来源的标记不可信，不允许出现中间态。 */
+  apiFileUpdateTime?: ApiFileUpdateTimeMetadata;
   /** 调用方事务：需要和名称/时间同批提交时传入；独立写调用可省略。 */
   tx?: DbSession;
 }) => {
   const $set: Record<string, unknown> = {};
   if (name !== undefined) $set.name = name;
-  if (updateTimeMs !== undefined) {
-    $set[`metadata.${API_FILE_UPDATE_TIME_METADATA_KEY}`] = updateTimeMs;
+  if (apiFileUpdateTime !== undefined) {
+    $set[`metadata.${API_FILE_UPDATE_TIME_METADATA_KEY}`] = apiFileUpdateTime.updateTimeMs;
+    $set[`metadata.${API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY}`] = apiFileUpdateTime.sourceKey;
   }
   if (Object.keys($set).length === 0) return;
 
@@ -150,33 +156,6 @@ export const updateApiFileCollectionSyncMetadata = async ({
       datasetId: new Types.ObjectId(datasetId)
     },
     { $set },
-    session ? { session } : undefined
-  );
-};
-
-/**
- * 远端来源（地址/目录起点）变化后清理全库已确认时间：旧时间只对旧来源的正文成立，
- * 首轮同步必须重新拉正文比对，避免同 ID、同时间、不同内容被跳过。
- */
-export const clearApiFileUpdateTimeMetadata = async ({
-  teamId,
-  datasetId,
-  tx
-}: {
-  teamId: string;
-  datasetId: string;
-  /** 与配置更新同事务提交，不产生「新配置 + 旧标记」窗口。 */
-  tx?: DbSession;
-}) => {
-  const session = bridgeDbSessionToClientSession(tx);
-  await MongoDatasetCollection.updateMany(
-    {
-      teamId: new Types.ObjectId(teamId),
-      datasetId: new Types.ObjectId(datasetId),
-      type: DatasetCollectionTypeEnum.apiFile,
-      [`metadata.${API_FILE_UPDATE_TIME_METADATA_KEY}`]: { $exists: true }
-    },
-    { $unset: { [`metadata.${API_FILE_UPDATE_TIME_METADATA_KEY}`]: '' } },
     session ? { session } : undefined
   );
 };

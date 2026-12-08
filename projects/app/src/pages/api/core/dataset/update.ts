@@ -16,8 +16,6 @@ import {
 } from '@fastgpt/service/common/mongo/sessionRun';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { delDatasetRelevantData } from '@fastgpt/service/core/dataset/controller';
-import { clearApiFileUpdateTimeMetadata } from '@fastgpt/service/core/dataset/collection/entity';
-import { getApiFileUpdateTimeSourceKey } from '@fastgpt/service/core/dataset/apiDataset/utils';
 import {
   removeDatasetSyncJobScheduler,
   upsertDatasetSyncJobScheduler
@@ -266,18 +264,8 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       }
     }
 
-    // 远端地址/目录起点变化后，旧确认时间只对旧来源的正文成立：同事务清空，首轮同步重新比对。
-    // 仅改名称/模型/开关时来源指纹相同，不清空，避免无谓的全库重读。
-    if (
-      getApiFileUpdateTimeSourceKey(lockedDataset.apiDatasetServer) !==
-      getApiFileUpdateTimeSourceKey(lockedApiDatasetServer)
-    ) {
-      await clearApiFileUpdateTimeMetadata({
-        teamId: datasetTeamId,
-        datasetId: String(id),
-        tx: bridgeClientSessionToDbSession(session)
-      });
-    }
+    // 远端来源变化不需要整库清标记：标记自带来源指纹，旧来源的标记在下一轮预筛中因来源不符失效并按需重读。
+    // 这里刻意不做全库 updateMany —— 它会在配置更新事务里对数十万文档写入，而清理并不减少任何一次正文请求。
     const needsEnableCollectionPermission =
       lockedApiDatasetServer?.permissionSync === true &&
       // folder 类型 dataset 永远不开启 collection 权限（它只承载子知识库，没有自己的 collection）

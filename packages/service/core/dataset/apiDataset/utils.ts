@@ -103,10 +103,22 @@ export const canSyncApiFileByUpdateTime = (apiDatasetServer?: ApiDatasetServerTy
 
 /** 已确认正文内容对应的远端 updateTime（epoch ms）在 collection.metadata 中的落点。 */
 export const API_FILE_UPDATE_TIME_METADATA_KEY = 'apiFileUpdateTime';
+/** 产生上面时间的来源指纹，与时间成对写入/删除；缺任一键的标记都不可信。 */
+export const API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY = 'apiFileUpdateTimeSource';
+
+export type ApiFileUpdateTimeMetadata = {
+  updateTimeMs: number;
+  sourceKey: string;
+};
 
 const readStoredApiFileUpdateTime = (metadata?: Record<string, unknown>) => {
   const value = metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY];
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+};
+
+const readStoredApiFileUpdateTimeSource = (metadata?: Record<string, unknown>) => {
+  const value = metadata?.[API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY];
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
 };
 
 /**
@@ -119,16 +131,52 @@ export const getApiFileUpdateTimeSourceKey = (apiDatasetServer?: ApiDatasetServe
   return `${provider.server.baseUrl}|${provider.basePath ?? ''}`;
 };
 
-/** 重建集合用的 metadata：剔除旧确认时间；本轮有有效远端时间才写入新值，其余键原样保留。 */
+/** 远端时间与来源指纹成对的标记；未启用预筛或时间缺失时返回 undefined。 */
+export const buildApiFileUpdateTimeMetadata = (
+  apiDatasetServer: ApiDatasetServerType | undefined,
+  remoteUpdateTime: Date | undefined
+): ApiFileUpdateTimeMetadata | undefined => {
+  const updateTimeMs = resolveApiFileUpdateTimeMetadata(apiDatasetServer, remoteUpdateTime);
+  if (updateTimeMs === undefined) return undefined;
+  return { updateTimeMs, sourceKey: getApiFileUpdateTimeSourceKey(apiDatasetServer) };
+};
+
+/** 重建集合用的 metadata：剔除旧标记；本轮有有效标记才成对写回，其余键原样保留。 */
 export const buildApiFileSyncMetadata = (
   metadata: Record<string, unknown> | undefined,
-  updateTimeMs: number | undefined
+  marker: ApiFileUpdateTimeMetadata | undefined
 ) => {
   const rest = { ...(metadata ?? {}) };
   delete rest[API_FILE_UPDATE_TIME_METADATA_KEY];
-  return updateTimeMs === undefined
-    ? rest
-    : { ...rest, [API_FILE_UPDATE_TIME_METADATA_KEY]: updateTimeMs };
+  delete rest[API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY];
+  return marker
+    ? {
+        ...rest,
+        [API_FILE_UPDATE_TIME_METADATA_KEY]: marker.updateTimeMs,
+        [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: marker.sourceKey
+      }
+    : rest;
+};
+
+/**
+ * 批量创建/导入入口的归一：来源以本批 dataset 快照为准补齐，保证时间与来源成对落库。
+ * 调用方可能只写时间（如 pro 每日同步），也可能带着旧来源（存量数据），这里统一按当前来源重写；
+ * 未启用预筛或时间非法时两个键都剔除。
+ */
+export const normalizeApiFileUpdateTimeMetadata = (
+  metadata: Record<string, unknown> | undefined,
+  apiDatasetServer: ApiDatasetServerType | undefined
+) => {
+  const rest = { ...(metadata ?? {}) };
+  const updateTimeMs = readStoredApiFileUpdateTime(rest);
+  delete rest[API_FILE_UPDATE_TIME_METADATA_KEY];
+  delete rest[API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY];
+  if (updateTimeMs === undefined || !canSyncApiFileByUpdateTime(apiDatasetServer)) return rest;
+  return {
+    ...rest,
+    [API_FILE_UPDATE_TIME_METADATA_KEY]: updateTimeMs,
+    [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: getApiFileUpdateTimeSourceKey(apiDatasetServer)
+  };
 };
 
 /** 读取需要回填到 collection.metadata 的远端时间；仅在启用预筛且远端时间合法时返回。 */
@@ -142,8 +190,8 @@ export const resolveApiFileUpdateTimeMetadata = (
 };
 
 /**
- * updateTime 预筛：仅当自定义 API、正文已成功索引过且远端时间与落库时间严格相等时跳过正文拉取。
- * 任一条件不满足（含远端时间缺失/非法）都返回 false，退回正文 + MD5 校验。
+ * updateTime 预筛：仅当自定义 API、正文已成功索引过，且远端时间与来源指纹都与落库标记严格相等时跳过正文拉取。
+ * 来源不符（地址/目录起点变化，或旧任务写出的无来源标记）一律退回正文 + MD5 校验。
  */
 export const canSkipApiFileContentSync = ({
   collection,
@@ -158,6 +206,12 @@ export const canSkipApiFileContentSync = ({
   if (!canSyncApiFileByUpdateTime(apiDatasetServer)) return false;
   // 没有 hashRawText 说明正文尚未成功索引（如解析失败），必须重新拉取正文
   if (!collection.hashRawText) return false;
+  // 旧任务可能在来源切换后才回填，时间相同也不代表是针对当前来源确认的正文
+  if (
+    readStoredApiFileUpdateTimeSource(collection.metadata) !==
+    getApiFileUpdateTimeSourceKey(apiDatasetServer)
+  )
+    return false;
   const remoteMs = resolveApiFileUpdateTimeMetadata(apiDatasetServer, remoteUpdateTime);
   return remoteMs !== undefined && readStoredApiFileUpdateTime(collection.metadata) === remoteMs;
 };

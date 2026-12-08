@@ -32,12 +32,13 @@ import {
 } from './tree';
 import {
   API_FILE_UPDATE_TIME_METADATA_KEY,
+  API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY,
   buildApiFileParentUpdates,
+  buildApiFileUpdateTimeMetadata,
   canSyncApiFileByUpdateTime,
   LEGACY_SYSTEM_ROOT_API_FILE_ID,
   resolveApiDatasetProvider,
   resolveApiFileRecordParent,
-  resolveApiFileUpdateTimeMetadata,
   planLegacyApiFileFolders,
   usesDingtalkDataset,
   type LegacyApiFileFolderMigration
@@ -818,15 +819,19 @@ export const createApiDatasetCollection = async ({
   }
 
   if (writable.length > 0) {
-    // 导入即落库远端时间：首轮解析成功后有 hashRawText，下一轮同步可直接跳过正文
+    // 导入即落库远端时间：首轮解析成功后有 hashRawText，下一轮同步可直接跳过正文。
+    // 时间与来源指纹成对写入，来源取自本次导入的 dataset 快照。
     const apiFileMetadataOf = (record: ApiFileRecord) => {
-      const updateTimeMs = resolveApiFileUpdateTimeMetadata(
+      const apiFileUpdateTime = buildApiFileUpdateTimeMetadata(
         dataset.apiDatasetServer,
         record.updateTime
       );
       return {
         relatedImgId: record.apiFileId,
-        ...(updateTimeMs !== undefined ? { [API_FILE_UPDATE_TIME_METADATA_KEY]: updateTimeMs } : {})
+        ...(apiFileUpdateTime && {
+          [API_FILE_UPDATE_TIME_METADATA_KEY]: apiFileUpdateTime.updateTimeMs,
+          [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: apiFileUpdateTime.sourceKey
+        })
       };
     };
     let createdCollectionIds: string[] = [];

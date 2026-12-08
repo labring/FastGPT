@@ -22,7 +22,10 @@ import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permissi
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { API_FILE_UPDATE_TIME_METADATA_KEY } from '@fastgpt/service/core/dataset/apiDataset/utils';
+import {
+  API_FILE_UPDATE_TIME_METADATA_KEY,
+  API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY
+} from '@fastgpt/service/core/dataset/apiDataset/utils';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import {
@@ -1343,7 +1346,7 @@ describe('dataset api file updateTime source invalidation', () => {
       metadata
     });
 
-  it('changes the API address: clears the confirmed time of this dataset only', async () => {
+  it('changes the API address: does not rewrite collection time markers', async () => {
     const { owner } = await getFakeUsers(1);
     const teamId = String(owner.teamId);
     const tmbId = String(owner.tmbId);
@@ -1354,32 +1357,17 @@ describe('dataset api file updateTime source invalidation', () => {
       type: DatasetTypeEnum.dataset,
       apiDatasetServer: { apiServer: { baseUrl: 'https://old.example.com' } }
     });
-    const otherDataset = await MongoDataset.create({
-      teamId,
-      tmbId,
-      name: 'other-source',
-      type: DatasetTypeEnum.dataset,
-      apiDatasetServer: { apiServer: { baseUrl: 'https://old.example.com' } }
-    });
+    // 标记自带来源指纹：来源变化后由下一轮预筛判失效，配置更新本身不再写全库
+    const metadata = {
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000,
+      [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://old.example.com|',
+      other: 'keep'
+    };
     const collection = await createApiFileCollection({
       teamId,
       tmbId,
       datasetId: String(dataset._id),
-      metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000, other: 'keep' }
-    });
-    // 非 apiFile 集合与其它库的时间只对各自来源成立，不应被本次变更波及
-    const fileCollection = await createApiFileCollection({
-      teamId,
-      tmbId,
-      datasetId: String(dataset._id),
-      type: DatasetCollectionTypeEnum.file,
-      metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000 }
-    });
-    const otherCollection = await createApiFileCollection({
-      teamId,
-      tmbId,
-      datasetId: String(otherDataset._id),
-      metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000 }
+      metadata
     });
 
     const res = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
@@ -1392,18 +1380,48 @@ describe('dataset api file updateTime source invalidation', () => {
     expect(res.code).toBe(200);
 
     const updated = await MongoDatasetCollection.findById(collection._id).lean();
-    expect(updated?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBeUndefined();
-    expect(updated?.metadata?.other).toBe('keep');
-    expect(
-      (await MongoDatasetCollection.findById(fileCollection._id).lean())?.metadata?.[
-        API_FILE_UPDATE_TIME_METADATA_KEY
-      ]
-    ).toBe(1700000000000);
-    expect(
-      (await MongoDatasetCollection.findById(otherCollection._id).lean())?.metadata?.[
-        API_FILE_UPDATE_TIME_METADATA_KEY
-      ]
-    ).toBe(1700000000000);
+    expect(updated?.metadata).toEqual(metadata);
+  });
+
+  it('rotating only the authorization keeps time markers untouched', async () => {
+    const { owner } = await getFakeUsers(1);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+    const dataset = await MongoDataset.create({
+      teamId,
+      tmbId,
+      name: 'token-rotation',
+      type: DatasetTypeEnum.dataset,
+      apiDatasetServer: {
+        apiServer: { baseUrl: 'https://example.com', authorization: 'Bearer old' }
+      }
+    });
+    // token 不参与来源身份，轮换凭据不应触发全库重读
+    const metadata = {
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000,
+      [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://example.com|'
+    };
+    const collection = await createApiFileCollection({
+      teamId,
+      tmbId,
+      datasetId: String(dataset._id),
+      metadata
+    });
+
+    const res = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
+      auth: owner,
+      body: {
+        id: String(dataset._id),
+        // baseUrl 不变（patch schema 要求提交完整 apiServer），只轮换凭据
+        apiDatasetServer: {
+          apiServer: { baseUrl: 'https://example.com', authorization: 'Bearer new' }
+        }
+      }
+    });
+    expect(res.code).toBe(200);
+
+    const updated = await MongoDatasetCollection.findById(collection._id).lean();
+    expect(updated?.metadata).toEqual(metadata);
   });
 
   it('keeps confirmed times when only the name or permissionSync changes', async () => {
@@ -1421,7 +1439,10 @@ describe('dataset api file updateTime source invalidation', () => {
       teamId,
       tmbId,
       datasetId: String(dataset._id),
-      metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000 }
+      metadata: {
+        [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000,
+        [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://example.com|'
+      }
     });
 
     const renamed = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
@@ -1440,11 +1461,11 @@ describe('dataset api file updateTime source invalidation', () => {
       body: { id: String(dataset._id), apiDatasetServer: { permissionSync: true } }
     });
     expect(enabled.code).toBe(200);
-    expect(
-      (await MongoDatasetCollection.findById(collection._id).lean())?.metadata?.[
-        API_FILE_UPDATE_TIME_METADATA_KEY
-      ]
-    ).toBe(1700000000000);
+    const enabledCollection = await MongoDatasetCollection.findById(collection._id).lean();
+    expect(enabledCollection?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBe(1700000000000);
+    expect(enabledCollection?.metadata?.[API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]).toBe(
+      'https://example.com|'
+    );
   });
 });
 

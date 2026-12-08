@@ -102,7 +102,10 @@ vi.mock('@fastgpt/service/core/dataset/training/runtime', () => ({
 
 import { createApiDatasetCollection } from '@fastgpt/service/core/dataset/apiDataset/service';
 import { getApiDatasetRequest } from '@fastgpt/service/core/dataset/apiDataset';
-import { API_FILE_UPDATE_TIME_METADATA_KEY } from '@fastgpt/service/core/dataset/apiDataset/utils';
+import {
+  API_FILE_UPDATE_TIME_METADATA_KEY,
+  API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY
+} from '@fastgpt/service/core/dataset/apiDataset/utils';
 
 /** 本地 collection 使用真实 ObjectId；别名只用于表达测试中的树关系。 */
 const localIds = new Map<string, string>();
@@ -302,7 +305,8 @@ describe('createApiDatasetCollection', () => {
     // 客户端时间决定下一轮是否跳过正文，必须以服务端根列表为准
     expect(createdBatchFiles()[0].metadata).toEqual({
       relatedImgId: 'f1',
-      [API_FILE_UPDATE_TIME_METADATA_KEY]: serverTime.getTime()
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: serverTime.getTime(),
+      [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://api.example.com|'
     });
     // 根列表已命中，不再补查详情
     expect(mockGetFileDetail).not.toHaveBeenCalled();
@@ -325,7 +329,8 @@ describe('createApiDatasetCollection', () => {
     expect(mockGetFileDetail).toHaveBeenCalledWith({ apiFileId: 'nested' });
     expect(createdBatchFiles()[0].metadata).toEqual({
       relatedImgId: 'nested',
-      [API_FILE_UPDATE_TIME_METADATA_KEY]: detailTime.getTime()
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: detailTime.getTime(),
+      [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://api.example.com|'
     });
   });
 

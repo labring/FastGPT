@@ -2,12 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   API_FILE_UPDATE_TIME_METADATA_KEY,
+  API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY,
   buildApiFileParentUpdates,
+  buildApiFileSyncMetadata,
+  buildApiFileUpdateTimeMetadata,
   canSkipApiFileContentSync,
   canSyncApiFileByUpdateTime,
   createApiFileSourceResolver,
   getApiFileUpdateTimeSourceKey,
   LEGACY_SYSTEM_ROOT_API_FILE_ID,
+  normalizeApiFileUpdateTimeMetadata,
   planLegacyApiFileFolders,
   getApiFileSyncRootIds,
   resolveApiFileRecordParent,
@@ -475,6 +479,7 @@ describe('updateTime prefilter', () => {
   };
   const remoteTime = new Date('2024-11-26T03:05:24.759Z');
   const remoteMs = remoteTime.getTime();
+  const sourceKey = 'https://api.example.com|';
 
   it('仅自定义 API provider 启用', () => {
     expect(canSyncApiFileByUpdateTime(apiServer)).toBe(true);
@@ -522,10 +527,15 @@ describe('updateTime prefilter', () => {
     expect(getApiFileUpdateTimeSourceKey(undefined)).toBe('');
   });
 
+  const pairedMetadata = (updateTimeMs = remoteMs, source = sourceKey) => ({
+    [API_FILE_UPDATE_TIME_METADATA_KEY]: updateTimeMs,
+    [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: source
+  });
+
   const syncable = (overrides: Partial<ApiFileLocalCollection> = {}) =>
     collection({
       hashRawText: 'hash',
-      metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: remoteMs },
+      metadata: pairedMetadata(),
       ...overrides
     });
 
@@ -563,5 +573,73 @@ describe('updateTime prefilter', () => {
     expect(canSkip({ collection: syncable({ type: DatasetCollectionTypeEnum.folder }) })).toBe(
       false
     );
+  });
+
+  it('标记必须与来源成对：只有时间、只有来源或来源不符都不跳过', () => {
+    // 旧任务在清理后回填的无来源标记不可信
+    expect(
+      canSkip({
+        collection: syncable({ metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: remoteMs } })
+      })
+    ).toBe(false);
+    expect(
+      canSkip({
+        collection: syncable({
+          metadata: { [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: sourceKey }
+        })
+      })
+    ).toBe(false);
+    // 同 ID、同时间但来源不同（地址或目录起点变化）必须重读正文
+    expect(
+      canSkip({
+        collection: syncable({ metadata: pairedMetadata(remoteMs, 'https://a.example.com|') })
+      })
+    ).toBe(false);
+    expect(
+      canSkip({
+        collection: syncable({ metadata: pairedMetadata(remoteMs, 'https://api.example.com|docs') })
+      })
+    ).toBe(false);
+    // 仅轮换凭据不改变来源
+    expect(
+      canSkip({
+        apiDatasetServer: { apiServer: { baseUrl: 'https://api.example.com', authorization: 'new' } }
+      })
+    ).toBe(true);
+  });
+
+  it('标记与来源成对构造/剔除', () => {
+    expect(buildApiFileUpdateTimeMetadata(apiServer, remoteTime)).toEqual({
+      updateTimeMs: remoteMs,
+      sourceKey
+    });
+    expect(buildApiFileUpdateTimeMetadata(apiServer, undefined)).toBeUndefined();
+    expect(buildApiFileUpdateTimeMetadata(undefined, remoteTime)).toBeUndefined();
+
+    expect(buildApiFileSyncMetadata({ other: 'keep' }, undefined)).toEqual({ other: 'keep' });
+    expect(
+      buildApiFileSyncMetadata(
+        { other: 'keep', ...pairedMetadata(remoteMs - 1, 'stale') },
+        { updateTimeMs: remoteMs, sourceKey }
+      )
+    ).toEqual({ other: 'keep', ...pairedMetadata() });
+  });
+
+  it('批量创建归一：按 dataset 补来源，非自定义 provider 剔除标记', () => {
+    expect(
+      normalizeApiFileUpdateTimeMetadata(
+        { other: 'keep', [API_FILE_UPDATE_TIME_METADATA_KEY]: remoteMs },
+        apiServer
+      )
+    ).toEqual({ other: 'keep', ...pairedMetadata() });
+    expect(
+      normalizeApiFileUpdateTimeMetadata({ ...pairedMetadata(), other: 'keep' }, undefined)
+    ).toEqual({ other: 'keep' });
+    expect(
+      normalizeApiFileUpdateTimeMetadata(
+        { [API_FILE_UPDATE_TIME_METADATA_KEY]: remoteMs },
+        { yuqueServer: { userId: 'u' } }
+      )
+    ).toEqual({});
   });
 });

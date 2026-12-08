@@ -33,9 +33,9 @@ import { getCollectionCollaborators } from '../../../support/permission/collecti
 import { carryOverCollectionPermission } from '../../../support/permission/collection/controller';
 import {
   buildApiFileSyncMetadata,
+  buildApiFileUpdateTimeMetadata,
   canSkipApiFileContentSync,
-  canSyncApiFileByUpdateTime,
-  resolveApiFileUpdateTimeMetadata
+  canSyncApiFileByUpdateTime
 } from '../apiDataset/utils';
 import { getApiDatasetRequest } from '../apiDataset/index';
 
@@ -428,7 +428,9 @@ export const syncCollection = async (
     return DatasetCollectionSyncResultEnum.sameRaw;
   }
 
-  const apiFileUpdateTimeMs = resolveApiFileUpdateTimeMetadata(
+  // 来源身份只能取自本次同步的 dataset 快照：同步途中改配置时，旧任务写出的标记仍属于旧来源，
+  // 下一轮预筛会按来源不符自动失效，不能在这里重新读库取最新配置。
+  const apiFileUpdateTimeMetadata = buildApiFileUpdateTimeMetadata(
     dataset.apiDatasetServer,
     apiFileUpdateTime
   );
@@ -503,10 +505,10 @@ export const syncCollection = async (
           chunkImagePrefixId,
           name: title || collection.name,
           updateTime: new Date(),
-          // 重建必须整体重建时间标记：本轮没有有效远端时间就删除旧键，
-          // 否则新正文会沿用旧时间，后续同时间的远端版本会被误跳过
+          // 重建必须整体重建时间标记：本轮没有有效远端时间就删除两个旧键，
+          // 否则新正文会沿用旧时间/旧来源，后续同时间的远端版本会被误跳过
           ...(collection.type === DatasetCollectionTypeEnum.apiFile
-            ? { metadata: buildApiFileSyncMetadata(collection.metadata, apiFileUpdateTimeMs) }
+            ? { metadata: buildApiFileSyncMetadata(collection.metadata, apiFileUpdateTimeMetadata) }
             : {}),
           tags: await collectionTagsToTagLabel({
             datasetId: collection.datasetId,
@@ -535,15 +537,17 @@ export const syncCollection = async (
   }
 
   // 只有正文已成功索引（有 hashRawText）才推进时间，否则下一轮仍会重新拉取正文
-  const confirmedApiFileUpdateTimeMs = collection.hashRawText ? apiFileUpdateTimeMs : undefined;
+  const confirmedApiFileUpdateTime = collection.hashRawText
+    ? apiFileUpdateTimeMetadata
+    : undefined;
   const renameTo = title && collection.name !== title ? title : undefined;
-  if (renameTo !== undefined || confirmedApiFileUpdateTimeMs !== undefined) {
+  if (renameTo !== undefined || confirmedApiFileUpdateTime !== undefined) {
     await updateApiFileCollectionSyncMetadata({
       collectionId: String(collection._id),
       teamId: String(collection.teamId),
       datasetId: String(collection.datasetId),
       name: renameTo,
-      updateTimeMs: confirmedApiFileUpdateTimeMs
+      apiFileUpdateTime: confirmedApiFileUpdateTime
     });
   }
   if (renameTo !== undefined) {
