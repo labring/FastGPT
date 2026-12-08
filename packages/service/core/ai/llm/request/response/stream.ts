@@ -90,7 +90,13 @@ export const createStreamResponse = async ({
   /** 用户中断时未完成的 tool call 不能作为有效调用返回或调度。 */
   let aborted = false;
 
-  /** 统一读取、取消和异常捕获；各模式按原有顺序消费解析后的正文、思考和工具增量。 */
+  /**
+   * 统一读取、取消和异常捕获；各模式按原有顺序消费解析后的正文、思考和工具增量。
+   * 流结束后统一结算 parser 暂存的内容（think 头/尾标签前缀、引用缓冲）：
+   *   finish_reason       - 该分片已结算，这里没有剩余内容
+   *   无 finish_reason 的 EOF / 用户取消 - 剩余内容照常经过回调，并计入最终结果
+   *   异常（上游或回调） - 剩余内容只计入最终结果，不再调用回调
+   */
   const consumeStream = async (
     onPart: (data: ReturnType<typeof parsePart>, part: LLMStreamChunk) => void | Promise<void>
   ) => {
@@ -132,10 +138,10 @@ export const createStreamResponse = async ({
     } catch (error: unknown) {
       if (isUserAborted()) {
         markAborted();
-        return;
+      } else {
+        // 包含读取和消费回调异常，先保留 parser 状态，再由上层决定是否抛出。
+        updateError(unwrapStreamError(error));
       }
-      // 包含读取和消费回调异常，先保留 parser 状态，再由上层决定是否抛出。
-      updateError(unwrapStreamError(error));
     } finally {
       signal?.removeEventListener('abort', abortResponseController);
       // 流结束边界复查最终停止状态：若停止信号在最后一个 chunk 回调内转真且上游紧接着 EOF，
@@ -143,6 +149,22 @@ export const createStreamResponse = async ({
       if (isUserAborted() && !aborted) {
         markAborted();
       }
+    }
+
+    // 与循环内一致：取消时忽略结算回调的异常，已有错误时保留第一个错误。
+    const hasError = () => !!getResponseData().error;
+    try {
+      const rest = parsePart({
+        part: {},
+        parseThinkTag: model.config.reasoning,
+        retainDatasetCite,
+        isStreamClosed: true
+      });
+      if ((rest.reasoningContent || rest.content || rest.responseContent) && !hasError()) {
+        await onPart(rest, {});
+      }
+    } catch (error: unknown) {
+      if (!aborted && !hasError()) updateError(unwrapStreamError(error));
     }
   };
 
