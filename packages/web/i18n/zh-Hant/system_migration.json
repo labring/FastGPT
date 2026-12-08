@@ -187,5 +187,10 @@
   "migrations.20261208_align_outlink_app_ownership.description": "在啟用應用團隊作用域查詢前，依關聯應用的所屬團隊與負責人分批對齊歷史跨團隊寫入的 Playground 與發佈管道歸屬；改寫跨團隊發佈管道前先為關聯歷史會話綁定未回填的來源管道 ID 並同步對齊會話團隊歸屬，完整保留既有設定與 shareId 並安全處理目標團隊已有記錄。",
   "migrations.20261208_align_outlink_app_ownership.result": "已掃描 {{scannedCount}} 筆記錄，對齊 {{alignedCount}} 筆，去重 {{deduplicatedCount}} 筆，略過孤兒 {{orphanCount}} 筆。",
   "migrations.20261208_align_outlink_app_ownership.align": "對齊發佈管道歸屬",
-  "migrations.20261208_align_outlink_app_ownership.validation": "驗證發佈管道歸屬一致性"
+  "migrations.20261208_align_outlink_app_ownership.validation": "驗證發佈管道歸屬一致性",
+  "migrations.20261208_reconcile_outlink_chat_ownership.name": "收尾對齊發佈管道關聯會話歸屬",
+  "migrations.20261208_reconcile_outlink_chat_ownership.description": "請確認叢集所有舊版 App/Pro 節點均已退出並排空在途對話寫入後再手動執行。依已綁定來源管道 ID（及唯一可歸屬的未回填 shareId）分批覆核全部可恢復發佈管道，修復滾動升級期間被舊節點寫回舊團隊的關聯會話歸屬並補齊視窗期內遺留的跨團隊管道，驗證全部管道及會話歸屬一致後標示為成功。",
+  "migrations.20261208_reconcile_outlink_chat_ownership.result": "已掃描 {{scannedCount}} 筆管道，補齊管道 {{alignedOutLinkCount}} 筆，修復會話 {{reconciledChatCount}} 筆，去重 {{deduplicatedCount}} 筆，略過孤兒 {{orphanCount}} 筆。",
+  "migrations.20261208_reconcile_outlink_chat_ownership.reconcile": "修復管道關聯會話歸屬",
+  "migrations.20261208_reconcile_outlink_chat_ownership.validation": "驗證管道及會話歸屬一致性"
 }

@@ -16,6 +16,7 @@
 | `20261125_backfill_model_reasoning_effort_list` | 手动触发 | 按插件预设回填存量 LLM 缺失的可用思考等级（`reasoningEffortList`），保留已手工配置项 |
 | `20261127_cleanup_agent_engine_config` | 独立执行 | 清理实例功能配置（`feature`）中已下线的 `agentEngine` 覆盖项与默认值标记 |
 | `20261208_align_outlink_app_ownership` | 启动阻塞 | 在启用应用所属团队查询作用域前，将历史（如 v4.18.0 `root` 跨团队代管）写入登录团队的 `outlinks`（Playground 与发布渠道）原地对齐至关联 `apps.teamId` / `apps.tmbId`；改写跨团队发布渠道前先为关联历史会话预绑未回填 `publishSource.id` 并同步对齐关联会话 `teamId`，保留原配置与 `shareId` 并处理既有目标记录 |
+| `20261208_reconcile_outlink_chat_ownership` | 手动触发 | 依赖 `20261208_align_outlink_app_ownership`；待集群所有旧版 App/Pro 节点退出并排空在途对话写入后手动触发，对全部可恢复发布渠道（含已对齐至目标团队的渠道）按已绑定 `publishSource.id`（及唯一可归属的未回填 `shareId`）修复滚动升级期间被旧节点 `finalizeChatRound` 写回旧团队的关联会话归属，并补齐升级窗口期新增跨团队渠道，最终校验确认零残留未对齐会话 |
 
 ## 废弃 MongoDB 索引按版本清理约定
 
@@ -70,4 +71,7 @@ Pro 启动及轮询始终按已有 scope 与 Schema 默认值合成完整快照�
 
 ## 前置依赖（沙盒手动迁移任务）
 
-`dependsOn` 是成功前提，不是额外的执行模式。当前 4.18.0 注册表中仅手动清理任务 `20261117_cleanup_legacy_sandbox_resources` 显式声明 `dependsOn: ['20261117_migrate_sandbox_to_opensandbox']`，确保仅在存量沙盒全部迁入 `.tar.zst` 后才允许执行历史资源清理；其余任务均未声明前置依赖。
+`dependsOn` 是成功前提，不是额外的执行模式。当前注册表中以下手动任务显式声明了前置依赖：
+
+- 4.18.0 手动清理任务 `20261117_cleanup_legacy_sandbox_resources` 声明 `dependsOn: ['20261117_migrate_sandbox_to_opensandbox']`，确保仅在存量沙盒全部迁入 `.tar.zst` 后才允许执行历史资源清理；
+- 4.18.1 手动收尾任务 `20261208_reconcile_outlink_chat_ownership` 声明 `dependsOn: ['20261208_align_outlink_app_ownership']`，确保在启动期渠道归属对齐完成且集群所有旧版 App/Pro 节点退出排空在途对话写入后，由管理员触发对全部已绑定渠道关联会话执行最终归属收敛与校验。

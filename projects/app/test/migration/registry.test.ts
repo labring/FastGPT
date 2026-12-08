@@ -30,7 +30,8 @@ describe('validateSystemMigrationRegistry', () => {
       '20261127_backfill_name_sort_key',
       '20261125_migrate_dataset_document_training',
       '20261110_migrate_sql_fulltext',
-      '20261208_align_outlink_app_ownership'
+      '20261208_align_outlink_app_ownership',
+      '20261208_reconcile_outlink_chat_ownership'
     ]);
     const tasks: readonly SystemMigration[] = systemMigrations;
     expect(tasks.filter((task) => task.blockStartup).map(({ id }) => id)).toEqual([
@@ -44,7 +45,8 @@ describe('validateSystemMigrationRegistry', () => {
       '20261125_backfill_model_reasoning_effort_list',
       '20261120_clean_api_dataset_system_root',
       '20261125_migrate_dataset_document_training',
-      '20261110_migrate_sql_fulltext'
+      '20261110_migrate_sql_fulltext',
+      '20261208_reconcile_outlink_chat_ownership'
     ]);
 
     const configMigration = tasks.find(({ id }) => id === '20261116_migrate_system_configs');
@@ -77,7 +79,8 @@ describe('validateSystemMigrationRegistry', () => {
       '20261127_backfill_name_sort_key',
       '20261125_migrate_dataset_document_training',
       '20261110_migrate_sql_fulltext',
-      '20261208_align_outlink_app_ownership'
+      '20261208_align_outlink_app_ownership',
+      '20261208_reconcile_outlink_chat_ownership'
     ];
     expect(
       legacyMongoMigrationIds.every(
@@ -102,7 +105,8 @@ describe('validateSystemMigrationRegistry', () => {
       '20261127_cleanup_agent_engine_config',
       '20261127_backfill_name_sort_key',
       '20261125_migrate_dataset_document_training',
-      '20261110_migrate_sql_fulltext'
+      '20261110_migrate_sql_fulltext',
+      '20261208_reconcile_outlink_chat_ownership'
     ]);
     expect(() => validateSystemMigrationRegistry(systemMigrations)).not.toThrow();
   });
@@ -300,20 +304,34 @@ describe('validateSystemMigrationRegistry', () => {
     expect(task?.progressSteps.map(({ key }) => key)).toEqual(['prepare', 'scan', 'validation']);
   });
 
-  it('appends v4.18.1 outlink app ownership alignment as a startup-blocking legacy Mongo task', () => {
-    const task = systemMigrations.at(-1);
-    expect(task).toMatchObject({
+  it('appends v4.18.1 outlink ownership startup alignment and dependent manual chat reconciliation tasks', () => {
+    const alignTask = systemMigrations.at(-2);
+    expect(alignTask).toMatchObject({
       id: '20261208_align_outlink_app_ownership',
       version: '4.18.1',
       requiresLegacyMongo: true,
       blockStartup: true,
       progressSteps: [{ key: 'align' }, { key: 'validation' }]
     });
-    expect(task).not.toHaveProperty('dependsOn');
-    expect(task).not.toHaveProperty('independent');
-    expect(task).not.toHaveProperty('manual');
-    expect(task).not.toHaveProperty('delay');
-    expect(task).not.toHaveProperty('resumable');
+    expect(alignTask).not.toHaveProperty('dependsOn');
+    expect(alignTask).not.toHaveProperty('independent');
+    expect(alignTask).not.toHaveProperty('manual');
+    expect(alignTask).not.toHaveProperty('delay');
+    expect(alignTask).not.toHaveProperty('resumable');
+
+    const reconcileTask = systemMigrations.at(-1);
+    expect(reconcileTask).toMatchObject({
+      id: '20261208_reconcile_outlink_chat_ownership',
+      version: '4.18.1',
+      requiresLegacyMongo: true,
+      manual: true,
+      blockStartup: false,
+      dependsOn: ['20261208_align_outlink_app_ownership'],
+      progressSteps: [{ key: 'reconcile' }, { key: 'validation' }]
+    });
+    expect(reconcileTask).not.toHaveProperty('independent');
+    expect(reconcileTask).not.toHaveProperty('delay');
+    expect(reconcileTask).not.toHaveProperty('resumable');
   });
 
   it('rejects delayed manual execution', () => {

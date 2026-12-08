@@ -5,10 +5,6 @@ import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { inspectMongoExplainResult } from '@fastgpt/dal/testing';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
-import type {
-  SystemMigrationFailedRecord,
-  SystemMigrationFailureInput
-} from '@fastgpt/global/migration/schema';
 import type { GetHistoriesResponseType } from '@fastgpt/global/openapi/core/chat/history/api';
 import type {
   OutLinkCountResponseType,
@@ -16,7 +12,7 @@ import type {
 } from '@fastgpt/global/openapi/support/outLink/api';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type { PlaygroundVisibilityConfigType } from '@fastgpt/global/support/outLink/type';
-import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
+import { Types } from '@fastgpt/service/common/mongo';
 import * as dialectModule from '@fastgpt/service/common/db/dialect';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
@@ -26,9 +22,13 @@ import { getRootUser, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { getSystemMigrationStateCollection } from '@test/utils/systemMigrationFixture';
 import { createSystemMigrationPlan } from '@/migration/plan';
-import { systemMigrations, type SystemMigrationContext } from '@/migration/registry';
+import { systemMigrations } from '@/migration/registry';
 import { createSystemMigrationRunner, SystemMigrationLeaseLostError } from '@/migration/runner';
 import { alignOutLinkAppOwnership } from '@/migration/tasks/4181/20261208_align_outlink_app_ownership';
+import {
+  createOutLinkMigrationTestContext,
+  getOutLinksCol
+} from '../outlink_ownership_shared/testHelper';
 import * as getHistoriesApi from '@/pages/api/core/chat/history/getHistories';
 import * as countApi from '@/pages/api/support/outLink/count';
 import * as listApi from '@/pages/api/support/outLink/list';
@@ -43,39 +43,8 @@ vi.mock('@/migration/constants', async (importOriginal) => {
   };
 });
 
-const getOutLinksCol = () => connectionMongo.connection.collection('outlinks');
-
-const createContext = () => {
-  let checkpoint: Record<string, unknown> | undefined;
-  let failures: SystemMigrationFailedRecord[] = [];
-  const context = {
-    migrationId: '20261208_align_outlink_app_ownership',
-    runId: 'test-run',
-    signal: new AbortController().signal,
-    getCheckpoint: async (schema) =>
-      checkpoint ? schema.parse(structuredClone(checkpoint)) : undefined,
-    saveCheckpoint: vi.fn(async (value: Record<string, unknown>) => {
-      checkpoint = structuredClone(value);
-    }),
-    getFailedRecords: async () => structuredClone(failures),
-    reportFailedRecords: vi.fn(async (value: SystemMigrationFailedRecord[]) => {
-      failures = structuredClone(value);
-    }),
-    assertActive: vi.fn(async () => undefined),
-    reportProgress: vi.fn<SystemMigrationContext['reportProgress']>(async () => undefined),
-    fail: vi.fn(async (input: SystemMigrationFailureInput): Promise<never> => {
-      failures = structuredClone(input.failedRecords ?? failures);
-      throw new Error(input.message);
-    }),
-    logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
-  } satisfies SystemMigrationContext;
-
-  return {
-    context,
-    checkpoint: () => checkpoint,
-    failures: () => failures
-  };
-};
+const createContext = () =>
+  createOutLinkMigrationTestContext('20261208_align_outlink_app_ownership');
 
 describe('20261208_align_outlink_app_ownership', () => {
   afterEach(() => {

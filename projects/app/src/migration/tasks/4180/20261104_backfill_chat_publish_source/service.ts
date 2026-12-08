@@ -4,14 +4,11 @@ import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { Types, connectionLogMongo } from '@fastgpt/service/common/mongo';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { getChatSourceByPublishChannel } from '@fastgpt/global/core/chat/utils';
-import { ChatPublishSourceSchema } from '@fastgpt/global/core/chat/publishSource/type';
-import { ChatSourceSchema } from '@fastgpt/global/core/chat/schema';
-import { LegacyPublishSourceRecordSchema, canRestoreOutLinkReference } from './utils';
-
-// 日常读取可归类为未知；迁移核验已落库的新来源时必须检查原值，不能把解析兜底视为已完成写入。
-const StoredPublishSourceSchema = ChatPublishSourceSchema.extend({
-  type: ChatSourceSchema.unwrap()
-});
+import {
+  LegacyPublishSourceRecordSchema,
+  StoredPublishSourceSchema,
+  canRestoreOutLinkReference
+} from './utils';
 
 export type PublishSourceMigrationStage = 'chats' | 'chatLogs';
 
