@@ -532,4 +532,41 @@ describe('floating chat window resizing', () => {
     expect(iframe().style.left).toBe('310px');
     expect(iframe().style.top).toBe('200px');
   });
+
+  it('rejects non-http(s) data-bot-src on initial embed and attribute updates', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    dom.window.document.body.innerHTML =
+      '<script id="chatbot-iframe" data-bot-src="javascript:alert(1)"></script>';
+    new Function(`${source}\nembedChatbot();`)();
+    expect(iframe()).toBeNull();
+    expect(errorSpy).toHaveBeenCalled();
+
+    dom.window.document.body.innerHTML =
+      '<script id="chatbot-iframe" data-bot-src="https://chat.example.com/share"></script>';
+    new Function(`${source}\nembedChatbot();`)();
+    expect(iframe().src).toBe('https://chat.example.com/share');
+
+    const scriptEl = dom.window.document.getElementById('chatbot-iframe')!;
+    scriptEl.setAttribute('data-bot-src', 'javascript:alert(2)');
+    await Promise.resolve();
+    expect(iframe().src).toBe('https://chat.example.com/share');
+
+    scriptEl.setAttribute('data-bot-src', 'https://chat.example.com/next');
+    await Promise.resolve();
+    expect(iframe().src).toBe('https://chat.example.com/next');
+    errorSpy.mockRestore();
+  });
+
+  it('falls back to default icons when custom icon attributes use unsafe protocols', () => {
+    dom.window.document.body.innerHTML =
+      '<script id="chatbot-iframe" data-bot-src="https://chat.example.com/" data-open-icon="javascript:alert(1)" data-close-icon="data:text/html,<svg/onload=alert(1)>"></script>';
+    new Function(`${source}\nembedChatbot();`)();
+
+    const btn = dom.window.document.getElementById('fastgpt-chatbot-button')!;
+    const img = btn.querySelector('img')!;
+    expect(img.src.startsWith('data:image/svg+xml;base64,')).toBe(true);
+
+    btn.click();
+    expect(img.src.startsWith('data:image/svg+xml;base64,')).toBe(true);
+  });
 });
