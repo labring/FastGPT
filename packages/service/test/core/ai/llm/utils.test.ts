@@ -1316,7 +1316,57 @@ describe('loadRequestMessages function tests', () => {
   });
 
   describe('Image processing', () => {
-    it('should load local image to base64', async () => {
+    it('should not convert relative media URLs to base64 when multipleDataToBase64 is false', async () => {
+      getTestInstanceConfig().feature.multipleDataToBase64 = false;
+      const messages: ChatCompletionMessageParam[] = [
+        {
+          role: ChatCompletionRequestMessageRoleEnum.User,
+          content: [
+            { type: 'image_url', image_url: { url: '/local/image.png' } },
+            {
+              type: 'file_url',
+              fileType: ChatFileTypeEnum.audio,
+              url: '/api/system/file/d/a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B'
+            },
+            {
+              type: 'file_url',
+              fileType: ChatFileTypeEnum.video,
+              url: '/api/system/file/d/d9cLmJ9H2HD4HK5E.hskff.8LlrdnJ12jQaOdGs6htX2C'
+            }
+          ]
+        }
+      ];
+
+      const result = await loadRequestMessages({
+        messages,
+        useVision: true,
+        useAudio: true,
+        useVideo: true
+      });
+
+      expect(result).toHaveLength(1);
+      expect(result[0].content).toEqual([
+        { type: 'image_url', image_url: { url: '/local/image.png' } },
+        {
+          type: 'input_audio',
+          input_audio: {
+            data: '/api/system/file/d/a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B'
+          }
+        },
+        {
+          type: 'video_url',
+          video_url: {
+            url: '/api/system/file/d/d9cLmJ9H2HD4HK5E.hskff.8LlrdnJ12jQaOdGs6htX2C'
+          }
+        }
+      ]);
+      expect(mockGetImageBase64).not.toHaveBeenCalled();
+      expect(mockOpenS3DownloadAliasByUrl).not.toHaveBeenCalled();
+      expect(mockAxiosGet).not.toHaveBeenCalled();
+    });
+
+    it('should load relative image to base64 when multipleDataToBase64 is true', async () => {
+      getTestInstanceConfig().feature.multipleDataToBase64 = true;
       const messages: ChatCompletionMessageParam[] = [
         {
           role: ChatCompletionRequestMessageRoleEnum.User,

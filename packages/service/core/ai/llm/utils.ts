@@ -290,7 +290,7 @@ export const loadRequestMessages = async ({
   };
   /**
    * 从 URL 下载二进制内容并转成 data URL。
-   * 用于供应商不能访问内部文件或模型配置要求 base64 的媒体输入。
+   * 仅在 multipleDataToBase64 开启时用于将音视频输入转为内联 base64。
    */
   const loadUrlAsBase64Data = async (url: string) => {
     // 本实例签发的下载短链直读存储，沿用网络通道的 10s 时限与共享 axios 响应体上限。
@@ -339,7 +339,7 @@ export const loadRequestMessages = async ({
 
   /**
    * 创建图片 content part。
-   * 图片协议当前只需要 URL，内部文件转 base64 的动作由后续归一化阶段处理。
+   * 图片协议当前只需要 URL，是否转 base64 由后续归一化阶段按 multipleDataToBase64 开关处理。
    */
   const createImageContentPart = (
     url: string
@@ -386,15 +386,12 @@ export const loadRequestMessages = async ({
   });
 
   /**
-   * 判断媒体是否需要在服务端转 base64。
-   * 本地路径只有服务端能读取；multipleDataToBase64 用于兼容不支持远程 URL 的模型。
+   * 判断对话媒体是否需要在服务端转 base64。
+   * 严格只看 multipleDataToBase64：关闭时无论绝对还是相对路径都不在服务端拉取二进制，避免大文件导致内存溢出。
    * 开关在本次请求入口只取一次：若逐条媒体求值，管理员中途保存配置会触发快照
-   * 重载，导致同一次请求部分图片转 base64、部分保留远程 URL 的混合形态。
+   * 重载，导致同一次请求部分媒体转 base64、部分保留 URL 的混合形态。
    */
   const multipleDataToBase64 = getMultipleDataToBase64();
-  const shouldLoadMediaAsBase64 = (url: string) => {
-    return url.startsWith('/') || multipleDataToBase64;
-  };
 
   /**
    * 剥离系统自动注入的 <system-reminder> 块，仅对用户原始输入做长度判断与链接提取。
@@ -539,7 +536,7 @@ export const loadRequestMessages = async ({
   };
 
   /**
-   * 归一化图片输入：内部文件或强制配置时转 base64，远程图片直接透传给模型服务。
+   * 归一化图片输入：仅在 multipleDataToBase64 开启时转 base64，关闭时直接透传给模型服务。
    * 不在 FastGPT 服务端做 HEAD 可访问性校验，避免多图并发请求引发外部连接耗尽 DoS。
    */
   const normalizeImageContentPart = async (
@@ -552,7 +549,7 @@ export const loadRequestMessages = async ({
     }
 
     const imgUrl = imageItem.image_url.url;
-    if (shouldLoadMediaAsBase64(imgUrl)) {
+    if (multipleDataToBase64) {
       try {
         const { completeBase64: base64 } = await loadImageBase64(imgUrl);
         recordAttachedMedia(imgUrl, ChatFileTypeEnum.image);
@@ -574,7 +571,7 @@ export const loadRequestMessages = async ({
   };
 
   /**
-   * 归一化音频输入：远程 URL 可直接保留，内部文件或强制 base64 场景转成 data URL。
+   * 归一化音频输入：仅在 multipleDataToBase64 开启时转成 data URL，关闭时直接保留原链接。
    */
   const normalizeAudioContentPart = async (
     item: Extract<ChatCompletionContentPart, { type: 'input_audio' }>
@@ -585,7 +582,7 @@ export const loadRequestMessages = async ({
       return audioItem;
     }
 
-    if (!shouldLoadMediaAsBase64(audioData)) {
+    if (!multipleDataToBase64) {
       recordAttachedMedia(audioData, ChatFileTypeEnum.audio);
       return audioItem;
     }
@@ -614,7 +611,7 @@ export const loadRequestMessages = async ({
       return videoItem;
     }
 
-    if (!shouldLoadMediaAsBase64(videoUrl)) {
+    if (!multipleDataToBase64) {
       recordAttachedMedia(videoUrl, ChatFileTypeEnum.video);
       return videoItem;
     }
@@ -679,7 +676,7 @@ export const loadRequestMessages = async ({
 
   /**
    * 将 FastGPT 内部媒体 content part 归一化为供应商可消费的消息格式。
-   * 本地路径和强制 base64 开关会在这里统一转换；内部 key 只会被剥离，不参与处理。
+   * 是否转 base64 统一由 multipleDataToBase64 开关决定；内部 key 只会被剥离，不参与处理。
    */
   const normalizeMediaContentParts = async (content: ChatCompletionContentPart[]) => {
     const normalized = await Promise.all(content.map((item) => normalizeMediaContentPart(item)));
