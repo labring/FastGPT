@@ -27,6 +27,7 @@ const compareVersions = (a: string, b: string) => {
 
 vi.mock('../../../src/service/plugin/repo', () => ({
   compareVersions,
+  MARKETPLACE_TOOL_LIST_CACHE_TTL_MS: 10 * 60 * 1000,
   pluginRepo: repoMocks
 }));
 
