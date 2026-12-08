@@ -13,7 +13,6 @@ import { getMultipleDataToBase64 } from '../../../common/system/constants';
 import { isS3ObjectKey } from '../../../common/s3/utils';
 import { S3Buckets } from '../../../common/s3/config/constants';
 import { createS3DownloadAccessUrl } from '../../../common/s3/accessLink/downloadAlias/service';
-import { isS3DownloadRouteHost } from '../../../common/s3/accessLink/loopback';
 import { isAuthorizedDatasetFileS3Key } from '../../../common/s3/sources/dataset/key';
 import { getS3DatasetSource } from '../../../common/s3/sources/dataset';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
@@ -190,10 +189,7 @@ export const normalizeImageToBase64 = async (imageUrl: string, toBase64?: boolea
     return imageUrl;
   }
 
-  // 回环能力由托管下载路由的进程声明（App 启动时）；Pro 等独立服务保持原 URL 读取。
-  const { completeBase64 } = await getImageBase64(imageUrl, {
-    selfAliasLoopback: isS3DownloadRouteHost()
-  });
+  const { completeBase64 } = await getImageBase64(imageUrl);
   return completeBase64;
 };
 

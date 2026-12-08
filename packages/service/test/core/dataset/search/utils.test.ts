@@ -11,7 +11,6 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
-import { declareS3DownloadRouteHost } from '@fastgpt/service/common/s3/accessLink/loopback';
 
 const mockQueryExtension = vi.hoisted(() => vi.fn());
 const mockGetImageBase64 = vi.hoisted(() => vi.fn());
@@ -191,26 +190,7 @@ describe('normalizeImageToBase64', () => {
     const result = await normalizeImageToBase64('https://example.com/image.png');
 
     expect(result).toBe('data:image/png;base64,converted');
-    expect(mockGetImageBase64).toHaveBeenCalledWith('https://example.com/image.png', {
-      selfAliasLoopback: false
-    });
-  });
-
-  it('only enables the self-alias loopback in the process that hosts the download route', async () => {
-    getTestInstanceConfig().feature.multipleDataToBase64 = true;
-    mockGetImageBase64.mockResolvedValue({
-      completeBase64: 'data:image/png;base64,converted'
-    });
-    declareS3DownloadRouteHost();
-    try {
-      await normalizeImageToBase64('https://example.com/image.png');
-    } finally {
-      delete global.fastgptHostsS3DownloadRoute;
-    }
-
-    expect(mockGetImageBase64).toHaveBeenLastCalledWith('https://example.com/image.png', {
-      selfAliasLoopback: true
-    });
+    expect(mockGetImageBase64).toHaveBeenCalledWith('https://example.com/image.png');
   });
 
   it('should treat internal object keys as plain inputs when base64 conversion is enabled', async () => {
@@ -222,9 +202,7 @@ describe('normalizeImageToBase64', () => {
     const result = await normalizeImageToBase64('dataset/team/file.png');
 
     expect(result).toBe('data:image/png;base64,converted');
-    expect(mockGetImageBase64).toHaveBeenCalledWith('dataset/team/file.png', {
-      selfAliasLoopback: false
-    });
+    expect(mockGetImageBase64).toHaveBeenCalledWith('dataset/team/file.png');
   });
 
   it('should keep data image unchanged regardless of base64 conversion flag', async () => {
@@ -342,7 +320,7 @@ describe('normalizeDatasetIndexImageToModelInput', () => {
     });
 
     expect(result).toBe('data:image/png;base64,x');
-    expect(mockGetImageBase64).toHaveBeenCalledWith(httpUrl, { selfAliasLoopback: false });
+    expect(mockGetImageBase64).toHaveBeenCalledWith(httpUrl);
   });
 });
 

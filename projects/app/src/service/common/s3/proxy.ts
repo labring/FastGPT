@@ -23,11 +23,7 @@ import type {
 } from '@fastgpt/service/common/s3/accessLink';
 import type { UploadFileHint } from '@fastgpt/global/common/file/s3/type';
 import type { UploadPolicy } from '@fastgpt/service/common/s3/uploadPolicy/type';
-import {
-  DEFAULT_CONTENT_TYPE,
-  ensureTextContentTypeCharset
-} from '@fastgpt/service/common/s3/utils/mime';
-import { isFileNotFoundError } from '@fastgpt/service/common/s3/utils/assert';
+import { openS3DownloadStream, resolveS3DownloadMeta } from '@fastgpt/service/common/s3/download';
 import {
   canUseStorageDownloadRedirect,
   replaceS3UrlWithCdnEndpoint,
@@ -38,7 +34,6 @@ import {
   validateUploadFile
 } from '@fastgpt/service/common/s3/validation/upload';
 import {
-  decodeMultipartFilename,
   decodeS3Filename,
   encodeS3Filename,
   getS3UploadContentDisposition
@@ -105,10 +100,6 @@ export const createS3ProxyAbortContext = ({
       res.off('close', handleResponseClose);
     }
   };
-};
-
-const parseRequestFilename = (filename?: string) => {
-  return decodeMultipartFilename(filename);
 };
 
 const parseObjectKeyFilename = (objectKey: string) =>
@@ -299,20 +290,19 @@ export const handleS3ProxyDownload = async ({
   const abortContext = createS3ProxyAbortContext({ req, res });
   let stream: Awaited<ReturnType<typeof bucket.getFileStream>>;
 
-  const setResponseHeaders = (metadata: Awaited<ReturnType<typeof bucket.getFileMetadata>>) => {
-    const filename =
-      parseRequestFilename(payload.filename) ||
-      metadata?.filename ||
-      parseObjectKeyFilename(objectKey);
-    const contentType = ensureTextContentTypeCharset({
-      contentType: payload.responseContentType ?? metadata?.contentType ?? DEFAULT_CONTENT_TYPE,
-      filename
-    });
-
+  const setResponseHeaders = ({
+    filename,
+    contentType,
+    contentLength
+  }: {
+    filename: string;
+    contentType: string;
+    contentLength?: number;
+  }) => {
     res.setHeader('Content-Type', contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    if (metadata?.contentLength) {
-      res.setHeader('Content-Length', metadata.contentLength);
+    if (contentLength) {
+      res.setHeader('Content-Length', contentLength);
     }
     res.setHeader('Content-Disposition', getContentDisposition({ filename, type: 'inline' }));
     res.setHeader('Cache-Control', cacheControl);
@@ -326,38 +316,24 @@ export const handleS3ProxyDownload = async ({
   try {
     if (req.method === 'HEAD') {
       const metadata = await bucket.getFileMetadata(objectKey);
-      setResponseHeaders(metadata);
+      setResponseHeaders(resolveS3DownloadMeta({ payload, metadata }));
       res.status(200).end();
       return;
     }
 
-    const [downloadStream, metadata] = await Promise.all([
-      bucket
-        .getFileStream(objectKey, { abortSignal: abortContext.signal })
-        .then((value) => {
-          stream = value;
-          value?.once('error', (error) => {
-            if (!abortContext.isClientAborted() && !req.aborted && !res.destroyed) {
-              logger.error('Error reading proxy download stream', { objectKey, bucketName, error });
-            }
-          });
-          return value;
-        })
-        .catch((error) => {
-          if (isFileNotFoundError(error)) {
-            throw CommonErrEnum.fileNotFound;
-          }
-          throw error;
-        }),
-      bucket.getFileMetadata(objectKey)
-    ]);
+    const opened = await openS3DownloadStream({
+      payload,
+      abortSignal: abortContext.signal,
+      onStreamError: (error) => {
+        if (!abortContext.isClientAborted() && !req.aborted && !res.destroyed) {
+          logger.error('Error reading proxy download stream', { objectKey, bucketName, error });
+        }
+      }
+    });
+    stream = opened.stream;
 
-    if (!downloadStream) {
-      throw CommonErrEnum.fileNotFound;
-    }
-
-    setResponseHeaders(metadata);
-    await pipeline(downloadStream, res, { signal: abortContext.signal });
+    setResponseHeaders(opened);
+    await pipeline(opened.stream, res, { signal: abortContext.signal });
   } catch (error) {
     if (abortContext.isClientAborted() || req.aborted || res.destroyed) {
       abortContext.abort(error);

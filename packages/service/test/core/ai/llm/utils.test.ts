@@ -20,7 +20,8 @@ import {
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { declareS3DownloadRouteHost } from '@fastgpt/service/common/s3/accessLink/loopback';
+import { Readable } from 'node:stream';
+import { registerLocalMediaStreamResolver } from '@fastgpt/service/common/file/mediaResolver';
 
 // Mock external dependencies
 vi.mock('@fastgpt/service/common/string/tiktoken/index', () => {
@@ -37,21 +38,11 @@ vi.mock('@fastgpt/service/common/file/image/utils', () => ({
   getImageBase64: vi.fn()
 }));
 
-const mockAxiosGetWithoutSSRF = vi.fn();
-
 vi.mock('@fastgpt/service/common/api/axios', () => ({
   axios: {
     head: vi.fn(),
     get: vi.fn()
-  },
-  axiosWithoutSSRF: {
-    get: (...args: any[]) => mockAxiosGetWithoutSSRF(...args)
-  },
-  createProxyAxios: vi.fn()
-}));
-
-vi.mock('@fastgpt/service/common/api/serverRequest', () => ({
-  serverRequestBaseUrl: 'http://localhost:3000'
+  }
 }));
 
 import { countGptMessagesTokens } from '@fastgpt/service/common/string/tiktoken/index';
@@ -65,7 +56,6 @@ const mockAxiosHead = vi.mocked(axios.head);
 const mockAxiosGet = vi.mocked(axios.get);
 const originalMultipleDataToBase64 = getTestInstanceConfig().feature.multipleDataToBase64;
 const originalPreviewProxyUrl = getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl;
-const originalSitePublicUrl = getTestInstanceConfig().site.publicUrl;
 
 describe('filterGPTMessageByMaxContext function tests', () => {
   beforeEach(() => {
@@ -452,8 +442,6 @@ describe('loadRequestMessages function tests', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getTestInstanceConfig().feature.multipleDataToBase64 = originalMultipleDataToBase64;
-    // 本实例公开地址也被本组用例改动，逐例复位，避免快照污染后续用例。
-    getTestInstanceConfig().site.publicUrl = originalSitePublicUrl;
     // 预览代理地址也被本组用例改动，逐例复位，避免后续用例继承配置。
     getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl = originalPreviewProxyUrl;
     mockGetImageBase64.mockResolvedValue({
@@ -462,11 +450,11 @@ describe('loadRequestMessages function tests', () => {
       mime: 'image/png'
     });
     mockAxiosHead.mockResolvedValue({ status: 200 });
-    delete global.fastgptHostsS3DownloadRoute;
+    registerLocalMediaStreamResolver(undefined);
   });
 
   afterEach(() => {
-    delete global.fastgptHostsS3DownloadRoute;
+    registerLocalMediaStreamResolver(undefined);
   });
 
   describe('Basic message processing', () => {
@@ -800,113 +788,53 @@ describe('loadRequestMessages function tests', () => {
       expect(mockAxiosGet).toHaveBeenCalledTimes(1);
     });
 
-    it('本实例签名音频短链强制 Base64 时走本机固定回环', async () => {
-      declareS3DownloadRouteHost();
-      getTestInstanceConfig().feature.multipleDataToBase64 = true;
-      getTestInstanceConfig().site.publicUrl = 'https://testdev.fastgpt.cn';
-      const alias = 'a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B';
-      const internalAudioUrl = `https://testdev.fastgpt.cn/api/system/file/d/${alias}`;
+    it('强制 Base64 时命中本地媒体解析器的音频短链跳过 HTTP 自取，关闭开关时保持透传', async () => {
+      const audioUrl =
+        'https://testdev.fastgpt.cn/api/system/file/d/a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B';
       const buffer = Buffer.from('audio bytes');
-      mockAxiosGetWithoutSSRF.mockResolvedValue({ data: buffer });
+      const resolver = vi.fn().mockResolvedValue({
+        stream: Readable.from([buffer]),
+        contentType: 'audio/mpeg',
+        contentLength: buffer.length
+      });
+      registerLocalMediaStreamResolver(resolver);
 
-      const result = await loadRequestMessages({
+      // 开关关闭：绝对短链原样透传，不触发本地读取或网络请求
+      getTestInstanceConfig().feature.multipleDataToBase64 = false;
+      const passthroughResult = await loadRequestMessages({
         messages: [
           {
             role: ChatCompletionRequestMessageRoleEnum.User,
-            content: [{ type: 'file_url', fileType: ChatFileTypeEnum.audio, url: internalAudioUrl }]
+            content: [{ type: 'file_url', fileType: ChatFileTypeEnum.audio, url: audioUrl }]
           }
         ],
         useAudio: true
       });
+      expect(passthroughResult[0].content).toEqual([
+        { type: 'input_audio', input_audio: { data: audioUrl } }
+      ]);
+      expect(resolver).not.toHaveBeenCalled();
+      expect(mockAxiosGet).not.toHaveBeenCalled();
 
-      expect(result[0].content).toEqual([
+      // 开关开启：命中本地解析器直接读流转 Base64，不走 axios HTTP 自取
+      getTestInstanceConfig().feature.multipleDataToBase64 = true;
+      const forcedResult = await loadRequestMessages({
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: [{ type: 'file_url', fileType: ChatFileTypeEnum.audio, url: audioUrl }]
+          }
+        ],
+        useAudio: true
+      });
+      expect(forcedResult[0].content).toEqual([
         {
           type: 'input_audio',
           input_audio: { data: `data:;base64,${buffer.toString('base64')}` }
         }
       ]);
+      expect(resolver).toHaveBeenCalledTimes(1);
       expect(mockAxiosGet).not.toHaveBeenCalled();
-      expect(mockAxiosGetWithoutSSRF).toHaveBeenCalledWith(
-        `http://localhost:3000/api/system/file/d/${alias}`,
-        expect.objectContaining({
-          responseType: 'arraybuffer',
-          maxRedirects: 0,
-          timeout: 10000,
-          headers: expect.objectContaining({
-            'x-fastgpt-internal-loopback': expect.any(String)
-          })
-        })
-      );
-    });
-
-    it('回环下载失败时的错误中不含内部凭据头', async () => {
-      declareS3DownloadRouteHost();
-      getTestInstanceConfig().feature.multipleDataToBase64 = true;
-      getTestInstanceConfig().site.publicUrl = 'https://testdev.fastgpt.cn';
-      const alias = 'a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B';
-      const internalAudioUrl = `https://testdev.fastgpt.cn/api/system/file/d/${alias}`;
-      const internalToken = 'placeholder-internal-token';
-      mockAxiosGetWithoutSSRF.mockRejectedValue({
-        message: 'Request failed with status code 502',
-        code: 'ERR_BAD_RESPONSE',
-        response: { status: 502 },
-        config: {
-          headers: { 'x-fastgpt-internal-loopback': internalToken }
-        }
-      });
-
-      const error = await loadRequestMessages({
-        messages: [
-          {
-            role: ChatCompletionRequestMessageRoleEnum.User,
-            content: [{ type: 'file_url', fileType: ChatFileTypeEnum.audio, url: internalAudioUrl }]
-          }
-        ],
-        useAudio: true
-      }).catch((value) => value);
-
-      expect(error).toBeInstanceOf(Error);
-      expect(error.message).toContain('502');
-      expect(JSON.stringify(error.message)).not.toContain(internalToken);
-    });
-
-    it('未托管下载路由的进程对同一条本实例短链保持原公开地址读取', async () => {
-      // 与 App 用例使用同一条命中短链解析的链接，只是进程未声明回环能力（如 Pro 首页工作流）。
-      getTestInstanceConfig().feature.multipleDataToBase64 = true;
-      getTestInstanceConfig().site.publicUrl = 'https://testdev.fastgpt.cn';
-      const alias = 'a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B';
-      const publicAliasUrl = `https://testdev.fastgpt.cn/api/system/file/d/${alias}`;
-      const buffer = Buffer.from('audio bytes');
-      mockAxiosGet.mockResolvedValue({ data: buffer });
-      mockGetImageBase64.mockResolvedValue({
-        completeBase64: 'data:image/png;base64,converted',
-        base64: 'converted',
-        mime: 'image/png'
-      });
-
-      await loadRequestMessages({
-        messages: [
-          {
-            role: ChatCompletionRequestMessageRoleEnum.User,
-            content: [
-              { type: 'file_url', fileType: ChatFileTypeEnum.audio, url: publicAliasUrl },
-              { type: 'image_url', image_url: { url: publicAliasUrl } }
-            ]
-          }
-        ],
-        useVision: true,
-        useAudio: true
-      });
-
-      // 音视频通道读原公开地址，图片通道把开关置为 false 交给下载器走 safe axios。
-      expect(mockAxiosGet).toHaveBeenCalledWith(
-        publicAliasUrl,
-        expect.objectContaining({ responseType: 'arraybuffer', timeout: 10000 })
-      );
-      expect(mockAxiosGetWithoutSSRF).not.toHaveBeenCalled();
-      expect(mockGetImageBase64).toHaveBeenCalledWith(publicAliasUrl, {
-        selfAliasLoopback: false
-      });
     });
 
     it.each(
@@ -2320,9 +2248,7 @@ describe('loadRequestMessages function tests', () => {
 
       const result = await loadRequestMessages({ messages, useVision: true });
 
-      expect(mockGetImageBase64).toHaveBeenCalledWith('https://example.com/image.png', {
-        selfAliasLoopback: false
-      });
+      expect(mockGetImageBase64).toHaveBeenCalledWith('https://example.com/image.png');
       expect(result).toHaveLength(1);
       const content = result[0].content as any[];
       expect(content[0].image_url.url).toBe('data:image/png;base64,converted');
