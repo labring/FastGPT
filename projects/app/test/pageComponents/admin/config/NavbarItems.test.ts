@@ -1,9 +1,8 @@
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import type { Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NavbarItemType } from '@fastgpt/global/common/system/types';
-import NavbarItems from '@/pageComponents/admin/config/components/FormField/NavbarItems';
 
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
   useSafeTranslation: () => ({ t: (key: string) => key })
@@ -15,7 +14,9 @@ vi.mock('@fastgpt/web/components/common/MyLoading', () => ({
   default: () => null
 }));
 vi.mock('@fastgpt/web/components/common/Icon', () => ({
-  default: ({ name }: { name: string }) => React.createElement('span', { 'data-icon': name })
+  default: React.forwardRef<HTMLSpanElement, { name: string }>(function MockIcon({ name }, ref) {
+    return React.createElement('span', { ref, 'data-icon': name });
+  })
 }));
 vi.mock('@fastgpt/web/components/common/Avatar', () => ({
   default: ({ src, onClick }: { src?: string; onClick?: () => void }) =>
@@ -62,97 +63,14 @@ vi.mock('@fastgpt/web/common/file/hooks/useUploadAvatar', () => ({
     handleFileSelectorOpen: vi.fn()
   })
 }));
-vi.mock('@chakra-ui/react', () => {
-  type ContainerProps = React.PropsWithChildren<{
-    display?: string;
-    flexDirection?: string;
-    flex?: string | number;
-    onClick?: React.MouseEventHandler<HTMLDivElement>;
-  }>;
-
-  const Box = React.forwardRef<HTMLDivElement, ContainerProps>(function MockBox(
-    { children, display, flexDirection, flex, onClick },
-    ref
-  ) {
-    return React.createElement(
-      'div',
-      {
-        ref,
-        'data-display': display,
-        'data-flex-direction': flexDirection,
-        'data-flex': flex !== undefined ? String(flex) : undefined,
-        onClick
-      },
-      children
-    );
-  });
-
-  const Flex = React.forwardRef<HTMLDivElement, ContainerProps>(function MockFlex(
-    { children, display = 'flex', flexDirection = 'row', flex, onClick },
-    ref
-  ) {
-    return React.createElement(
-      'div',
-      {
-        ref,
-        'data-display': display,
-        'data-flex-direction': flexDirection,
-        'data-flex': flex !== undefined ? String(flex) : undefined,
-        onClick
-      },
-      children
-    );
-  });
-
-  type InputProps = React.InputHTMLAttributes<HTMLInputElement> & {
-    flex?: string | number;
-    isInvalid?: boolean;
-  };
-
-  const Input = React.forwardRef<HTMLInputElement, InputProps>(function MockInput(
-    { flex, isInvalid, name, placeholder, onChange, onBlur, defaultValue, value },
-    ref
-  ) {
-    return React.createElement('input', {
-      ref,
-      name,
-      placeholder,
-      defaultValue,
-      value,
-      onChange,
-      onBlur,
-      'data-flex': flex !== undefined ? String(flex) : undefined,
-      'data-invalid': isInvalid ? 'true' : 'false'
-    });
-  });
-
-  return {
-    Box,
-    Flex,
-    Input,
-    Button: ({
-      children,
-      onClick
-    }: React.PropsWithChildren<{ onClick?: React.MouseEventHandler<HTMLButtonElement> }>) =>
-      React.createElement('button', { type: 'button', onClick }, children),
-    Switch: ({
-      isChecked,
-      onChange
-    }: {
-      isChecked?: boolean;
-      onChange?: React.ChangeEventHandler<HTMLInputElement>;
-    }) => React.createElement('input', { type: 'checkbox', checked: isChecked, onChange }),
-    Modal: ({ children, isOpen }: React.PropsWithChildren<{ isOpen?: boolean }>) =>
-      isOpen ? React.createElement('div', { role: 'dialog' }, children) : null,
-    ModalOverlay: () => null,
-    ModalContent: Box,
-    ModalCloseButton: () => React.createElement('button', { type: 'button' }, 'close')
-  };
-});
 
 let dom: JSDOM;
 let container: HTMLDivElement;
 let root: Root;
+let createRoot: typeof import('react-dom/client').createRoot;
+let ChakraProvider: typeof import('@chakra-ui/react').ChakraProvider;
+let theme: typeof import('@fastgpt/web/styles/theme').theme;
+let NavbarItems: typeof import('@/pageComponents/admin/config/components/FormField/NavbarItems').default;
 
 const setNativeInputValue = (input: HTMLInputElement, value: string) => {
   const setter = Object.getOwnPropertyDescriptor(
@@ -164,17 +82,105 @@ const setNativeInputValue = (input: HTMLInputElement, value: string) => {
   input.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
 };
 
-beforeEach(async () => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost' });
-  vi.stubGlobal('window', dom.window);
-  vi.stubGlobal('document', dom.window.document);
-  vi.stubGlobal('navigator', dom.window.navigator);
-  vi.stubGlobal('Event', dom.window.Event);
-  vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
-  vi.stubGlobal('HTMLInputElement', dom.window.HTMLInputElement);
+/** 校验弹窗内名称与跳转链接输入框在真实 Chakra 主题和 MyModal 纵向滚动容器下的计算样式。 */
+const assertModalInputLayout = (dialog: Element) => {
+  const nameInput = dialog.querySelector<HTMLInputElement>('input[name="name"]');
+  const urlInput = dialog.querySelector<HTMLInputElement>('input[name="url"]');
+  expect(nameInput).not.toBeNull();
+  expect(urlInput).not.toBeNull();
+
+  const modalContentStyle = dom.window.getComputedStyle(dialog);
+  const nameRowStyle = dom.window.getComputedStyle(nameInput!.parentElement!);
+  const scrollBodyStyle = dom.window.getComputedStyle(urlInput!.parentElement!);
+  const nameInputStyle = dom.window.getComputedStyle(nameInput!);
+  const urlInputStyle = dom.window.getComputedStyle(urlInput!);
+
+  // MyModal 内容壳受 maxH="80vh" 限制，正文区为纵向 Flex 滚动容器。
+  expect(modalContentStyle.maxHeight).toBe('80vh');
+  expect(scrollBodyStyle.display).toBe('flex');
+  expect(scrollBodyStyle.flexDirection).toBe('column');
+  expect(scrollBodyStyle.minHeight).toBe('0px');
+
+  // 名称输入框位于横向 Flex 行内，保留 flex={1} 以占满头像右侧宽度，高度为默认 36px。
+  expect(nameRowStyle.display).toBe('flex');
+  expect(nameRowStyle.flexDirection).not.toBe('column');
+  expect(nameInputStyle.flexGrow).toBe('1');
+  expect(nameInputStyle.height).toBe('36px');
+
+  // 跳转链接输入框直接位于纵向 Flex 滚动区内：
+  // 1) 不设置 flex={1}（避免 flex-basis: 0% 导致常规视口下高度坍缩）；
+  // 2) 显式设置 flexShrink={0}（避免横屏/低视口触及 80vh 上限时被压缩至低于 36px）；
+  // 3) 高度与名称框一致保持 36px，宽度由主题保持 100%。
+  expect(urlInputStyle.height).toBe('36px');
+  expect(urlInputStyle.height).toBe(nameInputStyle.height);
+  expect(urlInputStyle.width).toBe('100%');
+  expect(['', '0']).toContain(urlInputStyle.flexGrow);
+  expect(['', 'auto']).toContain(urlInputStyle.flexBasis);
+  expect(urlInputStyle.flexShrink).toBe('0');
+
+  return { nameInput: nameInput!, urlInput: urlInput! };
+};
+
+beforeAll(async () => {
+  dom = new JSDOM('<!doctype html><html><body></body></html>', {
+    url: 'http://localhost',
+    pretendToBeVisual: true
+  });
+  for (const key of [
+    'window',
+    'document',
+    'navigator',
+    'Element',
+    'Node',
+    'HTMLElement',
+    'HTMLInputElement',
+    'HTMLIFrameElement',
+    'SVGElement',
+    'ShadowRoot',
+    'DocumentFragment',
+    'FileList',
+    'Blob',
+    'Event',
+    'FocusEvent',
+    'KeyboardEvent',
+    'MouseEvent',
+    'MutationObserver',
+    'getComputedStyle',
+    'requestAnimationFrame',
+    'cancelAnimationFrame'
+  ] as const) {
+    vi.stubGlobal(key, key === 'window' ? dom.window : dom.window[key]);
+  }
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  // 延迟加载 react-dom/client，确保 React 在已有 JSDOM window/document 后初始化事件系统。
-  const { createRoot } = await import('react-dom/client');
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  );
+  dom.window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn()
+  }));
+
+  // 延迟加载 ReactDOM、Chakra 与主题，确保使用已初始化的 JSDOM window/document 注入 Emotion 样式与事件系统。
+  ({ createRoot } = await import('react-dom/client'));
+  ({ ChakraProvider } = await import('@chakra-ui/react'));
+  ({ theme } = await import('@fastgpt/web/styles/theme'));
+  ({ default: NavbarItems } =
+    await import('@/pageComponents/admin/config/components/FormField/NavbarItems'));
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -182,22 +188,30 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  container.remove();
+});
+
+afterAll(() => {
   dom.window.close();
   vi.unstubAllGlobals();
 });
 
 describe('NavbarItems modal layout and submission', () => {
-  it('omits flex={1} on redirect url input inside MyModal vertical flex body when adding an item', async () => {
+  it('keeps redirect url input at 36px without vertical flex shrink when adding an item', async () => {
     const onChange = vi.fn();
 
     await act(async () => {
       root.render(
-        React.createElement(NavbarItems, {
-          value: [],
-          onChange,
-          title: 'Navbar',
-          description: 'Custom links'
-        })
+        React.createElement(
+          ChakraProvider,
+          { theme },
+          React.createElement(NavbarItems, {
+            value: [],
+            onChange,
+            title: 'Navbar',
+            description: 'Custom links'
+          })
+        )
       );
     });
 
@@ -210,23 +224,10 @@ describe('NavbarItems modal layout and submission', () => {
       addButton!.click();
     });
 
-    const dialog = container.querySelector('[role="dialog"]');
+    const dialog = document.body.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
 
-    const nameInput = dialog!.querySelector<HTMLInputElement>('input[name="name"]');
-    const urlInput = dialog!.querySelector<HTMLInputElement>('input[name="url"]');
-    expect(nameInput).not.toBeNull();
-    expect(urlInput).not.toBeNull();
-
-    // 名称输入框位于横向 Flex 行内，保留 flex={1} 以占满头像右侧宽度。
-    expect(nameInput!.parentElement?.getAttribute('data-display')).toBe('flex');
-    expect(nameInput!.parentElement?.getAttribute('data-flex-direction')).toBe('row');
-    expect(nameInput!.getAttribute('data-flex')).toBe('1');
-
-    // 跳转链接输入框直接处于 MyModal 的纵向 Flex 内容容器中，不能设置 flex={1}（否则 flex-basis: 0% 会压扁高度）。
-    expect(urlInput!.parentElement?.getAttribute('data-display')).toBe('flex');
-    expect(urlInput!.parentElement?.getAttribute('data-flex-direction')).toBe('column');
-    expect(urlInput!.getAttribute('data-flex')).toBeNull();
+    const { nameInput, urlInput } = assertModalInputLayout(dialog!);
 
     const confirmButton = Array.from(dialog!.querySelectorAll('button')).find(
       (button) => button.textContent === 'admin:ok'
@@ -238,13 +239,13 @@ describe('NavbarItems modal layout and submission', () => {
       confirmButton!.click();
     });
     expect(onChange).not.toHaveBeenCalled();
-    expect(nameInput!.getAttribute('data-invalid')).toBe('true');
-    expect(urlInput!.getAttribute('data-invalid')).toBe('true');
+    expect(nameInput.getAttribute('aria-invalid')).toBe('true');
+    expect(urlInput.getAttribute('aria-invalid')).toBe('true');
 
     // 填完名称和链接后可正常保存并关闭弹窗。
     await act(async () => {
-      setNativeInputValue(nameInput!, '百度');
-      setNativeInputValue(urlInput!, 'https://www.baidu.com');
+      setNativeInputValue(nameInput, '百度');
+      setNativeInputValue(urlInput, 'https://www.baidu.com');
     });
     await act(async () => {
       confirmButton!.click();
@@ -258,10 +259,10 @@ describe('NavbarItems modal layout and submission', () => {
         isActive: true
       })
     ]);
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
   });
 
-  it('keeps redirect url input free of flex={1} and preserves edits when editing an existing item', async () => {
+  it('keeps redirect url input at 36px without vertical flex shrink when editing an existing item', async () => {
     const onChange = vi.fn();
     const initialItems: NavbarItemType[] = [
       {
@@ -275,12 +276,16 @@ describe('NavbarItems modal layout and submission', () => {
 
     await act(async () => {
       root.render(
-        React.createElement(NavbarItems, {
-          value: initialItems,
-          onChange,
-          title: 'Navbar',
-          description: 'Custom links'
-        })
+        React.createElement(
+          ChakraProvider,
+          { theme },
+          React.createElement(NavbarItems, {
+            value: initialItems,
+            onChange,
+            title: 'Navbar',
+            description: 'Custom links'
+          })
+        )
       );
     });
 
@@ -291,17 +296,14 @@ describe('NavbarItems modal layout and submission', () => {
       editIcon!.parentElement!.click();
     });
 
-    const dialog = container.querySelector('[role="dialog"]');
+    const dialog = document.body.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
 
-    const urlInput = dialog!.querySelector<HTMLInputElement>('input[name="url"]');
-    expect(urlInput).not.toBeNull();
-    expect(urlInput!.value).toBe('https://doc.example.com');
-    expect(urlInput!.parentElement?.getAttribute('data-flex-direction')).toBe('column');
-    expect(urlInput!.getAttribute('data-flex')).toBeNull();
+    const { urlInput } = assertModalInputLayout(dialog!);
+    expect(urlInput.value).toBe('https://doc.example.com');
 
     await act(async () => {
-      setNativeInputValue(urlInput!, 'https://docs.example.com/v2');
+      setNativeInputValue(urlInput, 'https://docs.example.com/v2');
     });
 
     const confirmButton = Array.from(dialog!.querySelectorAll('button')).find(
