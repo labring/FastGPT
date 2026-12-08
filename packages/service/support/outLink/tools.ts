@@ -180,7 +180,7 @@ export const uploadOutLinkFile = async ({
   }
 };
 
-export const addOutLinkUsage = ({
+export const addOutLinkUsage = async ({
   shareId,
   totalPoints,
   tx
@@ -189,18 +189,18 @@ export const addOutLinkUsage = ({
   totalPoints: number;
   tx?: DbSession;
 }) => {
-  return injectRepo(OutLinkRepoToken)
-    .incrementUsagePointsByShareId({
+  try {
+    await injectRepo(OutLinkRepoToken).incrementUsagePointsByShareId({
       shareId,
       delta: totalPoints,
       tx
-    })
-    .catch((err) => {
-      logger.error('Failed to update outlink usage', { shareId, error: err });
-      if (tx !== undefined || isDbTransactionOutcomeUnknownError(err)) {
-        throw err;
-      }
     });
+  } catch (err) {
+    logger.error('Failed to update outlink usage', { shareId, error: err });
+    if (tx !== undefined || isDbTransactionOutcomeUnknownError(err)) {
+      throw err;
+    }
+  }
 };
 
 export const pushResult2Remote = async ({
