@@ -152,14 +152,10 @@ overrides:
   '@crawlee/core@3>minimatch@9': ^11.0.8
   '@opentelemetry/core@2': ^2.8.0
   '@swc/helpers': ^0.5.23
-  '@tootallnate/once': 2.0.1
   '@types/react': ^18
   '@types/react-dom': ^18
   'bullmq@5>uuid@9': ^11.1.1
   'cli-welcome>clear-any-console': 1.1.0
-  cross-spawn@7: ^7.1.1
-  dompurify@3: ^3.5.0
-  fast-xml-parser@5: ^5.12.1
   katex@0.16: ^0.18.2
   postcss@8: ^8.5.23
   prismjs@1: ^1.30.0
@@ -167,9 +163,7 @@ overrides:
   react: ^18
   react-dom: ^18
   'readdir-glob@3>minimatch@10': ^11.0.8
-  sucrase@3: ^3.35.1
   'textlint>glob@13': ^14.0.6
-  'thrift>ws@5': ^5.2.8
 
 packageExtensions:
   '@alicloud/credentials@*':
