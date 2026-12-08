@@ -253,8 +253,7 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
       llmInputTokens: childRuntimeSummary.llmInputTokens,
       llmOutputTokens: childRuntimeSummary.llmOutputTokens,
       totalPoints: iterationTotalPoints,
-      citeCollectionIds: childRuntimeSummary.citeCollectionIds,
-      hasAgentSandbox: iterationSummary.hasAgentSandbox
+      citeCollectionIds: childRuntimeSummary.citeCollectionIds
     });
     collectResponseFeedbacks(response, customFeedbacks);
 

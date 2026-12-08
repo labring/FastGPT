@@ -194,8 +194,7 @@ const pushAppChatLogRound = async ({
  */
 const getRuntimeChatSummary = (summary?: WorkflowRuntimeSummaryType): ChatSummaryType => ({
   llmInputTokens: summary?.llmInputTokens ?? 0,
-  llmOutputTokens: summary?.llmOutputTokens ?? 0,
-  ...(summary?.hasAgentSandbox ? { hasAgentSandbox: true } : {})
+  llmOutputTokens: summary?.llmOutputTokens ?? 0
 });
 
 /**
@@ -404,7 +403,6 @@ export const finalizeChatRound = async (props: Props) => {
           pluginInputs,
           outLinkUid,
           metadata: metadataUpdate,
-          ...(runtimeChatSummary.hasAgentSandbox ? { 'summary.hasAgentSandbox': true } : {}),
           updateTime: now,
           hasBeenRead: false
         },
@@ -602,7 +600,6 @@ export const pushChatRecords = async (props: Props) => {
             pluginInputs,
             outLinkUid,
             metadata: metadataUpdate,
-            ...(runtimeChatSummary.hasAgentSandbox ? { 'summary.hasAgentSandbox': true } : {}),
             updateTime: new Date()
           },
           $setOnInsert: {
@@ -893,8 +890,7 @@ export const updateInteractiveChat = async ({
                 [`metadata.${APP_SANDBOX_ENABLED_CHAT_METADATA_KEY}`]:
                   props.systemMetadata[APP_SANDBOX_ENABLED_CHAT_METADATA_KEY]
               }
-            : {}),
-          ...(runtimeChatSummary.hasAgentSandbox ? { 'summary.hasAgentSandbox': true } : {})
+            : {})
         },
         $inc: {
           'summary.llmInputTokens': runtimeChatSummary.llmInputTokens,

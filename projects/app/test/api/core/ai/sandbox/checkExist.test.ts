@@ -29,7 +29,12 @@ vi.mock('@fastgpt/service/core/ai/sandbox/interface/runtime', () => ({
   buildSandboxClientQueryFromChatSource: mocks.buildSandboxClientQueryFromChatSource
 }));
 
-import handler from '@/pages/api/core/ai/sandbox/checkExist';
+import apiHandler from '@/pages/api/core/ai/sandbox/checkExist';
+
+// NextAPI 在本文件中返回原始业务 handler，调用时无需 HTTP response 参数。
+const handler = apiHandler as (req: {
+  body: Record<string, unknown>;
+}) => ReturnType<typeof apiHandler>;
 
 describe('sandbox checkExist API', () => {
   const appId = '64f000000000000000000001';
@@ -54,28 +59,36 @@ describe('sandbox checkExist API', () => {
   });
 
   it.each([
+    SandboxUnavailableReasonEnum.appDisabled,
     SandboxUnavailableReasonEnum.teamPlanUnavailable,
     SandboxUnavailableReasonEnum.systemDisabled
-  ])('keeps existing instance visibility when Sandbox is unavailable: %s', async (reason) => {
-    mocks.resolveSandboxSessionAvailability.mockResolvedValueOnce({
-      available: false,
-      reason
-    });
+  ])(
+    'returns exists: false with unavailableReason when Sandbox is unavailable: %s',
+    async (reason) => {
+      mocks.resolveSandboxSessionAvailability.mockResolvedValueOnce({
+        available: false,
+        reason
+      });
 
-    await expect(handler({ body: { appId, chatId: 'chat-1' } } as any)).resolves.toEqual({
-      exists: true,
-      unavailableReason: reason
-    });
-    expect(mocks.checkSandboxSessionExist).toHaveBeenCalledOnce();
-  });
+      await expect(handler({ body: { appId, chatId: 'chat-1' } })).resolves.toEqual({
+        exists: false,
+        unavailableReason: reason
+      });
+      expect(mocks.checkSandboxSessionExist).not.toHaveBeenCalled();
+    }
+  );
 
   it('returns the actual instance state when sandbox is available', async () => {
-    mocks.checkSandboxSessionExist.mockResolvedValueOnce(false);
-
-    await expect(handler({ body: { appId, chatId: 'chat-1' } } as any)).resolves.toEqual({
-      exists: false
+    await expect(handler({ body: { appId, chatId: 'chat-1' } })).resolves.toEqual({
+      exists: true
     });
     expect(mocks.checkSandboxSessionExist).toHaveBeenCalledOnce();
+
+    mocks.checkSandboxSessionExist.mockResolvedValueOnce(false);
+    await expect(handler({ body: { appId, chatId: 'chat-1' } })).resolves.toEqual({
+      exists: false
+    });
+    expect(mocks.checkSandboxSessionExist).toHaveBeenCalledTimes(2);
   });
 
   it('uses the authenticated workflow builder identity to locate its sandbox', async () => {
@@ -100,7 +113,7 @@ describe('sandbox checkExist API', () => {
           sourceType: ChatSourceTypeEnum.workflowBuilder,
           chatId: 'chat-1'
         }
-      } as any)
+      })
     ).resolves.toEqual({ exists: true });
 
     expect(mocks.buildSandboxClientQueryFromChatSource).toHaveBeenCalledWith({

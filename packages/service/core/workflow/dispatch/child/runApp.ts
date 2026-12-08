@@ -230,8 +230,7 @@ export const runChildAppWorkflow = async ({
       llmInputTokens: runtimeSummary.llmInputTokens,
       llmOutputTokens: runtimeSummary.llmOutputTokens,
       totalPoints,
-      citeCollectionIds: runtimeSummary.citeCollectionIds,
-      hasAgentSandbox: runtimeSummary.hasAgentSandbox
+      citeCollectionIds: runtimeSummary.citeCollectionIds
     });
   }
 

@@ -122,7 +122,8 @@ const ChatTest = ({ appForm, setAppForm, setRenderEdit, form2WorkflowFn }: Props
   // Sandbox: Status Hook 负责网络同步，UI Hook 负责弹窗渲染
   const { SandboxEntryIcon } = useSandboxStatus({
     appId: appDetail._id,
-    chatId
+    chatId,
+    enabled: Boolean(appForm.aiSettings.useAgentSandbox)
   });
   const { SandboxEditorModal, onOpenSandboxModal } = useSandboxEditor({
     appId: appDetail._id,

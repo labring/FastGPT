@@ -3,6 +3,10 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import { SANDBOX_SHELL_TOOL_NAME } from '@fastgpt/global/core/ai/sandbox/tools';
+import { SandboxUnavailableReasonEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 
 const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
@@ -21,11 +25,22 @@ vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
   default: ({ children }: { children?: React.ReactNode }) => children ?? null
 }));
-vi.mock('@/web/core/chat/context/chatRecordContext', () => ({
-  ChatRecordContext: React.createContext({ chatRecords: [], isChatRecordsLoaded: false })
-}));
+vi.mock('@/web/core/chat/context/chatRecordContext', async () => {
+  const { createContext } = await import('use-context-selector');
+  return {
+    ChatRecordContext: createContext({
+      chatRecords: [] as ChatItemMiniType[],
+      isChatRecordsLoaded: false
+    })
+  };
+});
 
-import { useSandboxFileStore } from '@/pageComponents/chat/SandboxEditor/hook';
+import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
+import {
+  useSandboxFileStore,
+  useSandboxOpenGuard,
+  useSandboxStatus
+} from '@/pageComponents/chat/SandboxEditor/hook';
 
 const RpcRequestSchema = z.object({
   id: z.number(),
@@ -237,5 +252,124 @@ describe('useSandboxFileStore failure toasts', () => {
       status: 'error'
     });
     expect(store.downloadingFile).toBe(false);
+  });
+});
+
+describe('useSandboxStatus and useSandboxOpenGuard', () => {
+  let dom: JSDOM;
+  let root: Root | undefined;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    dom = new JSDOM('<!doctype html><html><body></body></html>');
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  });
+
+  afterEach(async () => {
+    if (root) await act(async () => root?.unmount());
+    root = undefined;
+    dom.window.close();
+    vi.unstubAllGlobals();
+  });
+
+  it('syncs topbar across disabled history, OFF -> ON / ON -> OFF -> ON recovery, and toasts on open', async () => {
+    const target = { appId: '64f000000000000000000001', chatId: 'chat-1' };
+    const sandboxRecord = (dataId: string, displayOnly?: boolean): ChatItemMiniType => ({
+      dataId,
+      obj: ChatRoleEnum.AI,
+      value: [
+        {
+          ...(displayOnly ? { displayOnly: true } : {}),
+          tools: [
+            {
+              id: dataId,
+              toolName: 'Sandbox',
+              toolAvatar: '',
+              functionName: SANDBOX_SHELL_TOOL_NAME,
+              params: '{}'
+            }
+          ]
+        }
+      ]
+    });
+    const ChatRecordProvider = ChatRecordContext.Provider as React.ComponentType<
+      React.ProviderProps<any>
+    >;
+    let status!: ReturnType<typeof useSandboxStatus>;
+    let guard!: ReturnType<typeof useSandboxOpenGuard>;
+    // 保持稳定组件身份，验证同一挂载实例在状态切换与新记录到达时的真实行为。
+    const Probe = ({ enabled }: { enabled: boolean }) => {
+      status = useSandboxStatus({ ...target, enabled });
+      guard = useSandboxOpenGuard(target);
+      return null;
+    };
+    const mountedRoot = createRoot(document.createElement('div'));
+    root = mountedRoot;
+    const render = async (enabled: boolean, chatRecords: ChatItemMiniType[]) => {
+      await act(async () =>
+        mountedRoot.render(
+          React.createElement(
+            ChatRecordProvider,
+            { value: { chatRecords, isChatRecordsLoaded: true } },
+            React.createElement(Probe, { enabled })
+          )
+        )
+      );
+      await act(async () => new Promise((r) => setTimeout(r, 0)));
+    };
+
+    const r1 = sandboxRecord('r1');
+    const r2 = sandboxRecord('r2');
+    const r3 = sandboxRecord('r3');
+    const disabledRes = {
+      exists: false,
+      unavailableReason: SandboxUnavailableReasonEnum.appDisabled
+    };
+
+    // 1. 同会话 OFF -> ON：空记录下打开开关缓存 appDisabled，displayOnly 子工具不触发重检，新根工具到达后恢复顶栏。
+    await render(false, []);
+    expect(status.sandboxExists).toBe(false);
+    mocks.post.mockResolvedValueOnce(disabledRes);
+    await render(true, []);
+    await render(true, [sandboxRecord('child', true)]);
+    expect(status.sandboxExists).toBe(false);
+    expect(mocks.post).toHaveBeenCalledTimes(1);
+
+    mocks.post.mockResolvedValueOnce({ exists: true });
+    await render(true, [r1]);
+    expect(status.sandboxExists).toBe(true);
+    expect(mocks.post).toHaveBeenCalledTimes(2);
+
+    // 2. ON -> OFF -> ON：历史已有根记录时，重开开关先隐藏；新根记录到达且服务端仍禁用则保持隐藏，恢复后显示且后续轮次不重复请求。
+    await render(false, [r1]);
+    expect(status.sandboxExists).toBe(false);
+    mocks.post.mockResolvedValueOnce(disabledRes);
+    await render(true, [r1]);
+    expect(status.sandboxExists).toBe(false);
+
+    mocks.post.mockResolvedValueOnce(disabledRes);
+    await render(true, [r1, r2]);
+    expect(status.sandboxExists).toBe(false);
+
+    mocks.post.mockResolvedValueOnce({ exists: true });
+    await render(true, [r1, r2, r3]);
+    expect(status.sandboxExists).toBe(true);
+    await render(true, [r1, r2, r3, sandboxRecord('r4')]);
+    expect(mocks.post).toHaveBeenCalledTimes(5);
+
+    // 3. 点击守卫在服务端返回 unavailableReason 时提示并阻止打开。
+    mocks.post.mockResolvedValueOnce({
+      exists: false,
+      unavailableReason: SandboxUnavailableReasonEnum.teamPlanUnavailable
+    });
+    const onOpen = vi.fn();
+    await expect(act(async () => guard.onOpenSandbox(onOpen))).resolves.toBe(false);
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith({
+      status: 'warning',
+      title: 'chat:sandbox_unavailable_toast'
+    });
   });
 });

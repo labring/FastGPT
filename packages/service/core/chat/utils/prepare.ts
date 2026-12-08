@@ -77,6 +77,8 @@ export type PreChatRoundParams = Omit<PrepareChatRoundParams, 'chatId' | 'respon
   variables?: Record<string, any>;
   requestId?: string;
   fixedTitle?: string;
+  /** Chat Test 调试本轮节点沙盒开关；仅在 test 来源 preChat 建/改会话时同步落库。 */
+  appSandboxEnabled?: boolean;
   /** 固定标题语言；无请求上下文的入口缺省并由标题模块回退 zh-CN。 */
   locale?: localeType;
 };

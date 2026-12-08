@@ -32,6 +32,7 @@ import type {
   ChatSiteItemType
 } from '@/components/core/chat/ChatContainer/ChatBox/type';
 import { clearChatInputDrafts, readChatInputDraft } from '@/web/core/chat/inputDraft/storage';
+import { addStatisticalDataToHistoryItem } from '@/global/core/chat/utils';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { UserChatSelectType } from '@fastgpt/global/core/chat/input/type';
@@ -828,6 +829,37 @@ describe('useChatGenerate.sendPrompt', () => {
       })
     );
     expect(getActivity()).toEqual({ ...tool, response: '' });
+    await act(async () => request.resolve({ responseText: '' }));
+  });
+
+  it('preserves displayOnly on streamed toolCall so sub-agent sandbox tools do not trigger useAgentSandbox', async () => {
+    const request = Promise.withResolvers<{ responseText: string }>();
+    mocks.start.mockReturnValueOnce(request.promise);
+    await render();
+    await send();
+
+    await act(async () =>
+      generate.generatingMessage({
+        event: SseResponseEventEnum.toolCall,
+        responseValueId: 'tool-sub-1',
+        displayOnly: true,
+        tool: {
+          id: 'tool-sub-1',
+          toolName: 'Shell',
+          toolAvatar: '',
+          functionName: 'sandbox_shell',
+          params: '{}'
+        }
+      })
+    );
+
+    const response = records.at(-1);
+    expect(response?.obj).toBe(ChatRoleEnum.AI);
+    if (response?.obj !== ChatRoleEnum.AI) throw new Error('Expected AI response');
+    expect(response.value).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: 'tool-sub-1', displayOnly: true })])
+    );
+    expect(addStatisticalDataToHistoryItem(response).useAgentSandbox).not.toBe(true);
     await act(async () => request.resolve({ responseText: '' }));
   });
 

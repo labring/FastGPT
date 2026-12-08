@@ -174,8 +174,8 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
           sourceType: sandboxSourceType,
           sourceId: sandboxSourceId,
           userId: sandboxContext.userId,
-          chatId: sandboxContext.chatId,
-          teamId: sandboxContext.teamId,
+          isChildApp:
+            Boolean(runningAppInfo.isChildApp) || runningAppInfo.sourceId !== sandboxSourceId,
           prepareRuntime: ({ onUpgrade, onUpgradeComplete }) =>
             withAgentSandboxLease({
               sandboxId: getRunningSandboxId({
@@ -205,9 +205,6 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
             })
         })
       : undefined;
-    if (useSandbox) {
-      props.nodeSummary?.mergeNodeSummary({ hasAgentSandbox: true });
-    }
 
     const toolCallMemoryContext = getWorkflowContext().memoryContext.fork(`node:${nodeId}`, {
       history,

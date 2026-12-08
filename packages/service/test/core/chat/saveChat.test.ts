@@ -708,7 +708,7 @@ describe('pushChatRecords', () => {
       });
     });
 
-    it('should strip client appSandboxEnabled metadata on non-test chats and persist runtime hasAgentSandbox in summary', async () => {
+    it('should strip client appSandboxEnabled metadata on non-test chats while persisting token summary', async () => {
       const props = createMockProps(
         {
           chatId: 'sandbox-security-chat',
@@ -722,8 +722,7 @@ describe('pushChatRecords', () => {
             errorCount: 0,
             totalPoints: 0,
             llmInputTokens: 3,
-            llmOutputTokens: 5,
-            hasAgentSandbox: true
+            llmOutputTokens: 5
           }
         },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
@@ -735,8 +734,7 @@ describe('pushChatRecords', () => {
       expect(chat?.metadata).toEqual({ source: 'api' });
       expect(chat?.summary).toEqual({
         llmInputTokens: 3,
-        llmOutputTokens: 5,
-        hasAgentSandbox: true
+        llmOutputTokens: 5
       });
     });
 
