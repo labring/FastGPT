@@ -43,6 +43,8 @@ import {
   FASTGPT_WEB_REQUEST_VALUE
 } from '@fastgpt/global/common/system/constants';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
+import { responseWrite, sseErrRes } from '@fastgpt/service/common/response';
+import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { NodeApiRequest, NodeApiResponse } from '@fastgpt/service/types/http';
 import type { SessionCredentials } from '@fastgpt/global/support/user/session/type';
 import {
@@ -111,6 +113,22 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
       '/business': createApiEntry({ requestI18n: apiI18n })(async (req) => {
         const cert = await authCert({ req, authToken: true });
         return { userId: cert.userId, sessionId: cert.sessionId, teamId: cert.teamId };
+      }),
+      '/sse-business': createApiEntry({ requestI18n: apiI18n })(async (req, res) => {
+        try {
+          const cert = await authCert({ req, authToken: true });
+          res.setHeader('Content-Type', 'text/event-stream;charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache, no-transform');
+          responseWrite({
+            res,
+            event: SseResponseEventEnum.answer,
+            data: JSON.stringify({ userId: cert.userId, sessionId: cert.sessionId })
+          });
+        } catch (err) {
+          sseErrRes(res, err);
+        } finally {
+          res.end();
+        }
       }),
       '/root-business': createApiEntry({ requestI18n: apiI18n })(async (req) => ({
         isRoot: (await authCert({ req, authRoot: true })).isRoot
@@ -555,5 +573,58 @@ describe('Session HTTP pipeline with real Mongo and Redis', () => {
       await redisCacheAdapter.get(asRedisLogicalKey(`session-token:{${corruptId}}`))
     ).toBeNull();
     expect(await getUserSessionCount(userId)).toBe(1);
+  });
+
+  it('sets text/event-stream headers on pre-stream sseErrRes so expired Access triggers refresh and retry', async () => {
+    const pair = await createUserSession({ userId, teamId, tmbId, isRoot: false });
+    const stored = await sessionTokenCache.get(pair.session.sessionId);
+    expect(stored).toBeDefined();
+    // 直接将 Redis 中当前代次的 accessExpiresAt 改到过去，复现浏览器携带过期 AT 访问 SSE 接口。
+    await redisCacheAdapter.evalScript({
+      script: "return redis.call('HSET', KEYS[1], 'data', ARGV[1])",
+      keys: [asRedisLogicalKey(`session-token:{${pair.session.sessionId}}`)],
+      args: [JSON.stringify({ ...stored!, accessExpiresAt: Date.now() - 1_000 })]
+    });
+
+    const expiredRes = await fetch(`${baseUrl}/sse-business`, {
+      headers: {
+        [FASTGPT_WEB_REQUEST_HEADER]: FASTGPT_WEB_REQUEST_VALUE,
+        cookie: cookie(pair)
+      }
+    });
+    expect(expiredRes.status).toBe(200);
+    expect(expiredRes.headers.get('content-type')).toBe('text/event-stream;charset=utf-8');
+    expect(expiredRes.headers.get('cache-control')).toBe('no-cache, no-transform');
+    const expiredBody = await expiredRes.text();
+    expect(expiredBody).toContain('event: error\n');
+    expect(JSON.parse(expiredBody.split('data: ')[1].trim())).toMatchObject({
+      statusText: SessionErrEnum.accessExpired
+    });
+
+    const renewed = await request('/refresh', {
+      method: 'POST',
+      body: '{}',
+      headers: { cookie: cookie(pair, false) }
+    });
+    expect(renewed.response.status).toBe(200);
+    const refreshedAccessCookie = renewed.response.headers
+      .getSetCookie()
+      .find((item) => item.startsWith(`${SESSION_ACCESS_COOKIE_NAME}=`))!
+      .split(';')[0];
+
+    const retriedRes = await fetch(`${baseUrl}/sse-business`, {
+      headers: {
+        [FASTGPT_WEB_REQUEST_HEADER]: FASTGPT_WEB_REQUEST_VALUE,
+        cookie: refreshedAccessCookie
+      }
+    });
+    expect(retriedRes.status).toBe(200);
+    expect(retriedRes.headers.get('content-type')).toBe('text/event-stream;charset=utf-8');
+    const retriedBody = await retriedRes.text();
+    expect(retriedBody).toContain('event: answer\n');
+    expect(JSON.parse(retriedBody.split('data: ')[1].trim())).toEqual({
+      userId,
+      sessionId: pair.session.sessionId
+    });
   });
 });

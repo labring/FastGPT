@@ -1,6 +1,8 @@
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
+import { parseHeaderCert } from '@fastgpt/service/support/permission/auth/common';
 import type { NodeApiRequest, NodeApiResponse } from '@fastgpt/service/types/http';
 
 // 运行真实 NextAPI 及响应出口，验证 SSE 结束后不会被补写统一 JSON。
@@ -77,5 +79,41 @@ describe('Skill runtime init NextAPI entry', () => {
 
     expect(res.statusCode).toBe(405);
     expect(res.json).toHaveBeenCalledExactlyOnceWith({ error: 'Method not allowed' });
+  });
+
+  it('preserves registered session auth errors in the SSE error frame', async () => {
+    vi.mocked(parseHeaderCert).mockRejectedValueOnce(new Error(SessionErrEnum.accessExpired));
+    const req: NodeApiRequest = Object.assign(new IncomingMessage(new Socket()), {
+      method: 'POST',
+      url: '/api/core/ai/skill/runtime/init',
+      body: { skillId: '67f000000000000000000001' },
+      query: {}
+    });
+    const res: NodeApiResponse = Object.assign(new ServerResponse(req), {
+      status(code: number) {
+        res.statusCode = code;
+        return res;
+      },
+      json: vi.fn((body: unknown) => res.end(JSON.stringify(body))),
+      write: vi.fn(() => true)
+    });
+    onTestFinished(() => {
+      res.destroy();
+      req.socket.destroy();
+    });
+
+    await handler(req as any, res as any);
+
+    expect(res.getHeader('Content-Type')).toBe('text/event-stream');
+    expect(res.writableEnded).toBe(true);
+    const output = vi
+      .mocked(res.write)
+      .mock.calls.map(([chunk]) => chunk)
+      .join('');
+    expect(output).toContain('event: error\n');
+    expect(JSON.parse(output.split('data: ')[1].trim())).toMatchObject({
+      code: 401,
+      statusText: SessionErrEnum.accessExpired
+    });
   });
 });

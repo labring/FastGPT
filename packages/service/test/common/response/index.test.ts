@@ -801,4 +801,28 @@ describe('SSE error response profiling', () => {
     expect(res.write).toHaveBeenCalled();
     expect(profilingMocks.markProfileError).toHaveBeenCalledWith(error);
   });
+
+  it('sets SSE headers before writing when headers have not been sent and skips them once sent', () => {
+    const unsent = {
+      headersSent: false,
+      setHeader: vi.fn(),
+      write: vi.fn(() => true)
+    };
+    sseErrRes(unsent as any, 'session_access_expired');
+    expect(unsent.setHeader).toHaveBeenCalledWith(
+      'Content-Type',
+      'text/event-stream;charset=utf-8'
+    );
+    expect(unsent.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-cache, no-transform');
+    expect(unsent.write).toHaveBeenCalledWith(expect.stringContaining('session_access_expired'));
+
+    const sent = {
+      headersSent: true,
+      setHeader: vi.fn(),
+      write: vi.fn(() => true)
+    };
+    sseErrRes(sent as any, 'session_access_expired');
+    expect(sent.setHeader).not.toHaveBeenCalled();
+    expect(sent.write).toHaveBeenCalledWith(expect.stringContaining('session_access_expired'));
+  });
 });

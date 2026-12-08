@@ -252,6 +252,12 @@ export const jsonRes = <T = any>(
 };
 
 export const sseErrRes = (res: NodeHttpResponse, error: any) => {
+  // 鉴权/校验在建流前失败时响应头尚未写入，补齐 SSE 头，
+  // 让前端 fetchWithSession 按 text/event-stream 首帧识别过期并触发续约重试。
+  if (!res.headersSent && typeof res.setHeader === 'function') {
+    res.setHeader('Content-Type', 'text/event-stream;charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+  }
   const { event, data } = getSseErrorResponse(error, res);
   responseWrite({
     res,
@@ -324,9 +330,7 @@ export function responseWrite({
   event?: string;
   data: string;
 }) {
-  const Write = res?.write;
-
-  if (!Write) return;
+  if (!res?.write) return;
 
   // 直接写出 error 事件（如 workflowSseEvent.error）同样意味着请求失败；
   // 与 getSseErrorResponse 的标记互为兜底，重复调用只保留第一个错误。
@@ -335,9 +339,9 @@ export function responseWrite({
   }
 
   if (event) {
-    Write(`event: ${event}\n`);
+    res.write(`event: ${event}\n`);
   }
-  Write(`data: ${data}\n\n`);
+  res.write(`data: ${data}\n\n`);
 }
 
 export const responseWriteNodeStatus = ({
