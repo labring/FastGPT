@@ -7,7 +7,6 @@ import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
-  DatasetDataTextDomainReadSchema,
   DatasetDataTextSearchHitReadSchema,
   MAX_DATASET_DATA_TEXT_SEARCH_LIMIT,
   UpsertDatasetDataTextWriteSchema,
@@ -27,13 +26,13 @@ type ParsedUpsertDatasetDataText = z.output<typeof UpsertDatasetDataTextWriteSch
 
 /** DatasetDataText 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoDatasetDataTextRepository
-  extends MongoRepositoryBase<DatasetDataTextMongoDoc, typeof DatasetDataTextDomainReadSchema>
+  extends MongoRepositoryBase<DatasetDataTextMongoDoc, typeof DatasetDataTextSearchHitReadSchema>
   implements DatasetDataTextRepository
 {
   constructor(runtime?: DbRuntime) {
     super({
       collection: datasetDataTextMongoCollection,
-      readSchema: DatasetDataTextDomainReadSchema,
+      readSchema: DatasetDataTextSearchHitReadSchema,
       runtime
     });
   }
@@ -56,6 +55,15 @@ export class MongoDatasetDataTextRepository
     filterCollectionIds?: readonly string[];
   } & DbReadOptions): Promise<DatasetDataTextSearchHitDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
+    // 兼容旧全文检索 `readFromSecondary` 语义：非活跃事务路径显式指定 `readConcern: { level: 'local' }`，
+    // 避免连接默认 `linearizable` 等读关注级别在从节点或聚合查询上触发 10107 / 命令拒绝；
+    // 活跃事务内保留事务自身读关注级别（如 snapshot / majority），禁止下发单条命令 readConcern。
+    const aggregateOpts = this.isInActiveTransaction(readOpts)
+      ? readOpts
+      : {
+          ...readOpts,
+          readConcern: { level: 'local' as const }
+        };
     const normalizedQuery = searchText.trim();
     if (normalizedQuery.length === 0 || !Number.isFinite(limit) || limit <= 0) {
       return [];
@@ -123,11 +131,11 @@ export class MongoDatasetDataTextRepository
           }
         }
       ],
-      readOpts
+      aggregateOpts
     );
 
     const normalizedRows = rows.map((row) => normalizeMongoNumericFields(row, ['score']));
-    return this.parseList(normalizedRows, DatasetDataTextSearchHitReadSchema);
+    return this.parseList(normalizedRows);
   }
 
   async upsertMany({

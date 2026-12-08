@@ -4,11 +4,13 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
-import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
+import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
   assertPhase1APureOceanBaseFailClosed,
+  buildWorkerIsolatedDatabaseName,
   captureAndExplainMongoQuery,
   createContractBackends,
   createMongoTestHarness,
@@ -18,10 +20,7 @@ import {
 } from '@fastgpt/dal/testing';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { DatasetDataTextRepoToken } from '@fastgpt/dal/db/repos/datasetDataText/repo';
-import {
-  DatasetDataTextDomainReadSchema,
-  DatasetDataTextSearchHitReadSchema
-} from '@fastgpt/dal/db/repos/datasetDataText/repo.type';
+import { DatasetDataTextSearchHitReadSchema } from '@fastgpt/dal/db/repos/datasetDataText/repo.type';
 import { DATASET_DATA_TEXT_UPSERT_CHUNK_SIZE } from '../../../../db/repos/datasetDataText/mongo/repo';
 import {
   DatasetDataTextCollectionName,
@@ -72,47 +71,10 @@ describe('DatasetDataTextRepository Phase 1A purity, schema & OceanBase guards',
     ]);
   });
 
-  it('normalizes BSON ObjectIds, uppercase hex, and nullish fields in ReadSchemas', () => {
+  it('normalizes BSON ObjectIds, uppercase hex, and nullish score in DatasetDataTextSearchHitReadSchema', () => {
     const id = createEntityId();
-    const teamId = createEntityId();
-    const datasetId = createEntityId();
     const collectionId = createEntityId();
     const dataId = createEntityId();
-
-    expect(
-      DatasetDataTextDomainReadSchema.parse({
-        _id: new Types.ObjectId(id),
-        teamId: teamId.toUpperCase(),
-        datasetId: new Types.ObjectId(datasetId),
-        collectionId: new Types.ObjectId(collectionId),
-        dataId: dataId.toUpperCase(),
-        fullTextToken: null
-      })
-    ).toEqual({
-      _id: id,
-      teamId,
-      datasetId,
-      collectionId,
-      dataId,
-      fullTextToken: ''
-    });
-
-    expect(
-      DatasetDataTextDomainReadSchema.parse({
-        _id: id,
-        teamId,
-        datasetId,
-        collectionId,
-        dataId
-      })
-    ).toEqual({
-      _id: id,
-      teamId,
-      datasetId,
-      collectionId,
-      dataId,
-      fullTextToken: ''
-    });
 
     expect(
       DatasetDataTextSearchHitReadSchema.parse({
@@ -1080,6 +1042,283 @@ describe('DatasetDataTextRepository real MongoDB transactions, bridged sessions 
       );
     } finally {
       await harness.close();
+    }
+  });
+
+  it('sets explicit local readConcern on non-tx search under non-default connection readConcern while preserving active transaction readConcern', async () => {
+    const externalUri = process.env.FASTGPT_TEST_MONGODB_URI?.trim() ?? '';
+    let replSet: { getUri: (dbName?: string) => string; stop: () => Promise<boolean> } | undefined;
+    if (externalUri.length === 0) {
+      const { MongoMemoryReplSet } = await import('mongodb-memory-server');
+      replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    }
+
+    const baseUri = externalUri.length > 0 ? externalUri : replSet!.getUri();
+    const dbName = buildWorkerIsolatedDatabaseName('fg_dal_text_rc');
+    const linearizableClient = new Mongoose();
+    linearizableClient.set('strictQuery', 'throw');
+    linearizableClient.set('autoIndex', false);
+    const majorityClient = new Mongoose();
+    majorityClient.set('strictQuery', 'throw');
+    majorityClient.set('autoIndex', false);
+
+    try {
+      await linearizableClient.connect(baseUri, {
+        dbName,
+        readConcern: { level: 'linearizable' },
+        monitorCommands: true
+      });
+      await majorityClient.connect(baseUri, {
+        dbName,
+        readConcern: { level: 'majority' },
+        monitorCommands: true
+      });
+
+      const attachCommandMonitor = (client: Mongoose) => {
+        const started: Array<{ commandName: string; command: Record<string, unknown> }> = [];
+        const listener = (event: { commandName: string; command: Record<string, unknown> }) => {
+          started.push({ commandName: event.commandName, command: event.command });
+        };
+        const nativeClient = client.connection.getClient();
+        nativeClient.on('commandStarted', listener);
+        return {
+          started,
+          dispose: () => nativeClient.off('commandStarted', listener)
+        };
+      };
+
+      const findAggregateCommands = (
+        started: Array<{ commandName: string; command: Record<string, unknown> }>
+      ) =>
+        started.filter(
+          (entry) =>
+            entry.commandName === 'aggregate' &&
+            entry.command.aggregate === DatasetDataTextCollectionName
+        );
+
+      const teamId = createEntityId();
+      const datasetId = createEntityId();
+      const collectionId = createEntityId();
+      const dataId = createEntityId();
+
+      // 1. 连接默认 readConcern=linearizable：非事务兼容检索（含 secondaryPreferred、默认主库、普通 ClientSession）
+      // 均显式下发 readConcern: { level: 'local' } 避免触发 linearizable 聚合/从节点拒绝；
+      // 活跃事务内不覆写单条命令 readConcern，保留事务自身的 snapshot 读关注级别。
+      await closeDbRuntime();
+      configureDbRuntime({
+        dialect: 'mongo',
+        mainWriteUrl: baseUri,
+        ...createMongoRuntimeDeps({ getMainClient: () => linearizableClient })
+      });
+      await syncMongoCollectionIndexes({
+        client: linearizableClient,
+        collections: [datasetDataTextMongoCollection]
+      });
+
+      const repo = injectRepo(DatasetDataTextRepoToken);
+      await repo.upsertMany({
+        items: [
+          {
+            teamId,
+            datasetId,
+            collectionId,
+            dataId,
+            fullTextToken: 'readconcern_regression_token'
+          }
+        ]
+      });
+
+      const linMonitor = attachCommandMonitor(linearizableClient);
+      try {
+        const model = getDbRuntime('mongo').bindMongoModel<
+          DatasetDataTextMongoDoc,
+          Model<DatasetDataTextMongoDoc>
+        >(datasetDataTextMongoCollection);
+        const capturedAggregateOptions: Array<Record<string, unknown> | undefined> = [];
+        const originalAggregate = model.aggregate;
+        Object.defineProperty(model, 'aggregate', {
+          configurable: true,
+          writable: true,
+          value: function (
+            this: Model<DatasetDataTextMongoDoc>,
+            pipeline: unknown[],
+            options?: Record<string, unknown>
+          ) {
+            capturedAggregateOptions.push(options ? { ...options } : undefined);
+            return Reflect.apply(originalAggregate, this, [pipeline, options]);
+          }
+        });
+
+        try {
+          // 1a. useReadReplica: true（MongoFullTextStore.search 路径）
+          linMonitor.started.length = 0;
+          const replicaHits = await repo.search({
+            teamId,
+            datasetIds: [datasetId],
+            searchText: 'readconcern_regression_token',
+            limit: 5,
+            useReadReplica: true
+          });
+          expect(replicaHits).toHaveLength(1);
+          expect(capturedAggregateOptions.at(-1)).toMatchObject({
+            readPreference: 'secondaryPreferred',
+            readConcern: { level: 'local' }
+          });
+          const replicaAggCmds = findAggregateCommands(linMonitor.started);
+          expect(replicaAggCmds).toHaveLength(1);
+          expect(replicaAggCmds[0]?.command.readConcern).toEqual({ level: 'local' });
+
+          // 1b. 非事务默认主库检索同样显式覆盖连接级 linearizable 为 local
+          linMonitor.started.length = 0;
+          const primaryHits = await repo.search({
+            teamId,
+            datasetIds: [datasetId],
+            searchText: 'readconcern_regression_token',
+            limit: 5
+          });
+          expect(primaryHits).toHaveLength(1);
+          expect(capturedAggregateOptions.at(-1)?.readConcern).toEqual({ level: 'local' });
+          const primaryAggCmds = findAggregateCommands(linMonitor.started);
+          expect(primaryAggCmds).toHaveLength(1);
+          expect(primaryAggCmds[0]?.command.readConcern).toEqual({ level: 'local' });
+
+          // 1c. 普通非事务 ClientSession（inTransaction() === false）同样显式下发 local
+          const plainSession = await linearizableClient.startSession();
+          try {
+            expect(plainSession.inTransaction()).toBe(false);
+            const plainManaged = createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'main',
+              nativeTx: plainSession
+            });
+            try {
+              linMonitor.started.length = 0;
+              const plainHits = await repo.search({
+                teamId,
+                datasetIds: [datasetId],
+                searchText: 'readconcern_regression_token',
+                limit: 5,
+                useReadReplica: true,
+                tx: plainManaged.session
+              });
+              expect(plainHits).toHaveLength(1);
+              expect(capturedAggregateOptions.at(-1)).toMatchObject({
+                session: plainSession,
+                readConcern: { level: 'local' }
+              });
+              const plainAggCmds = findAggregateCommands(linMonitor.started);
+              expect(plainAggCmds).toHaveLength(1);
+              expect(plainAggCmds[0]?.command.readConcern).toEqual({ level: 'local' });
+            } finally {
+              plainManaged.dispose('committed');
+            }
+          } finally {
+            await plainSession.endSession();
+          }
+
+          // 1d. 活跃事务（snapshot）：不注入命令级 local，首条命令保持 snapshot、次条命令无单命令 readConcern
+          linMonitor.started.length = 0;
+          await runInTransaction(
+            async (tx) => {
+              const firstHits = await repo.search({
+                teamId,
+                datasetIds: [datasetId],
+                searchText: 'readconcern_regression_token',
+                limit: 5,
+                useReadReplica: true,
+                tx
+              });
+              const secondHits = await repo.search({
+                teamId,
+                datasetIds: [datasetId],
+                searchText: 'readconcern_regression_token',
+                limit: 5,
+                useReadReplica: true,
+                tx
+              });
+              expect(firstHits).toHaveLength(1);
+              expect(secondHits).toHaveLength(1);
+            },
+            { repos: [DatasetDataTextRepoToken], readConsistency: 'snapshot' }
+          );
+          expect(capturedAggregateOptions.at(-2)?.readConcern).toBeUndefined();
+          expect(capturedAggregateOptions.at(-1)?.readConcern).toBeUndefined();
+          const snapshotTxAggCmds = findAggregateCommands(linMonitor.started);
+          expect(snapshotTxAggCmds).toHaveLength(2);
+          expect(snapshotTxAggCmds[0]?.command.readConcern).toMatchObject({ level: 'snapshot' });
+          expect(snapshotTxAggCmds[1]?.command.readConcern).toBeUndefined();
+        } finally {
+          Object.defineProperty(model, 'aggregate', {
+            configurable: true,
+            writable: true,
+            value: originalAggregate
+          });
+        }
+      } finally {
+        linMonitor.dispose();
+      }
+
+      // 2. 连接默认 readConcern=majority：非事务检索降为显式 local，而未显式覆盖 readConsistency 的
+      // 活跃事务保留事务/连接自身的 majority readConcern（不被 local 覆写）。
+      await closeDbRuntime();
+      configureDbRuntime({
+        dialect: 'mongo',
+        mainWriteUrl: baseUri,
+        ...createMongoRuntimeDeps({ getMainClient: () => majorityClient })
+      });
+      const majorityRepo = injectRepo(DatasetDataTextRepoToken);
+      const majMonitor = attachCommandMonitor(majorityClient);
+      try {
+        majMonitor.started.length = 0;
+        const nonTxHits = await majorityRepo.search({
+          teamId,
+          datasetIds: [datasetId],
+          searchText: 'readconcern_regression_token',
+          limit: 5,
+          useReadReplica: true
+        });
+        expect(nonTxHits).toHaveLength(1);
+        const nonTxAggCmds = findAggregateCommands(majMonitor.started);
+        expect(nonTxAggCmds).toHaveLength(1);
+        expect(nonTxAggCmds[0]?.command.readConcern).toEqual({ level: 'local' });
+
+        majMonitor.started.length = 0;
+        await runInTransaction(
+          async (tx) => {
+            const firstTxHits = await majorityRepo.search({
+              teamId,
+              datasetIds: [datasetId],
+              searchText: 'readconcern_regression_token',
+              limit: 5,
+              useReadReplica: true,
+              tx
+            });
+            const secondTxHits = await majorityRepo.search({
+              teamId,
+              datasetIds: [datasetId],
+              searchText: 'readconcern_regression_token',
+              limit: 5,
+              useReadReplica: true,
+              tx
+            });
+            expect(firstTxHits).toHaveLength(1);
+            expect(secondTxHits).toHaveLength(1);
+          },
+          { repos: [DatasetDataTextRepoToken] }
+        );
+        const majorityTxAggCmds = findAggregateCommands(majMonitor.started);
+        expect(majorityTxAggCmds).toHaveLength(2);
+        expect(majorityTxAggCmds[0]?.command.readConcern).toMatchObject({ level: 'majority' });
+        expect(majorityTxAggCmds[1]?.command.readConcern).toBeUndefined();
+      } finally {
+        majMonitor.dispose();
+      }
+    } finally {
+      await closeDbRuntime();
+      await linearizableClient.connection.dropDatabase().catch(() => undefined);
+      await majorityClient.disconnect().catch(() => undefined);
+      await linearizableClient.disconnect().catch(() => undefined);
+      await replSet?.stop();
     }
   });
 });

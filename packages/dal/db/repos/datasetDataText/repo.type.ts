@@ -5,17 +5,6 @@ import type { DbReadOptions, DbWriteOptions } from '../../types';
 
 export const MAX_DATASET_DATA_TEXT_SEARCH_LIMIT = 10_000;
 
-/** DatasetDataText 读路径归一化基准 Schema（兼容历史缺失或 `null` 的 `fullTextToken`）。 */
-export const DatasetDataTextDomainReadSchema = z.object({
-  _id: EntityIdSchema,
-  teamId: EntityIdSchema,
-  datasetId: EntityIdSchema,
-  collectionId: EntityIdSchema,
-  dataId: EntityIdSchema,
-  fullTextToken: nullishToDefault(z.string(), '')
-});
-export type DatasetDataTextDomainDTO = z.infer<typeof DatasetDataTextDomainReadSchema>;
-
 /** 全文检索窄返回契约：仅投影命中所需的 `dataId`、`collectionId` 与相关度 `score`。 */
 export const DatasetDataTextSearchHitReadSchema = z.object({
   dataId: EntityIdSchema,
