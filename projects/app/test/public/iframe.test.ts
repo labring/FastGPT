@@ -570,8 +570,10 @@ describe('floating chat window resizing', () => {
     expect(img.src.startsWith('data:image/svg+xml;base64,')).toBe(true);
   });
 
-  it('preserves valid custom image data URLs (parameterless svg and avif)', () => {
+  it('preserves valid custom image data URLs (parameterless svg, parameterized svg, and avif)', () => {
     const svgIcon = 'data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E';
+    const utf8SvgIcon = 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg"/>';
+    const namedSvgIcon = 'data:image/svg+xml;name=chat_icon.svg,%3Csvg/%3E';
     const avifIcon = 'data:image/avif;base64,AAAAIGZ0eXBhdmlmAAAAAG1pZjFhdmlm';
     dom.window.document.body.innerHTML = `<script id="chatbot-iframe" data-bot-src="https://chat.example.com/" data-open-icon="${svgIcon}" data-close-icon="${avifIcon}"></script>`;
     new Function(`${source}\nembedChatbot();`)();
@@ -582,6 +584,15 @@ describe('floating chat window resizing', () => {
 
     btn.click();
     expect(img.src).toBe(avifIcon);
+
+    dom.window.document.body.innerHTML = `<script id="chatbot-iframe" data-bot-src="https://chat.example.com/" data-open-icon='${utf8SvgIcon}' data-close-icon="${namedSvgIcon}"></script>`;
+    new Function(`${source}\nembedChatbot();`)();
+    const btn2 = dom.window.document.getElementById('fastgpt-chatbot-button')!;
+    const img2 = btn2.querySelector('img')!;
+    expect(img2.src).toBe(utf8SvgIcon);
+
+    btn2.click();
+    expect(img2.src).toBe(namedSvgIcon);
   });
 
   it('resolves relative bot and icon URLs against document.baseURI', async () => {
@@ -645,6 +656,11 @@ describe('floating chat window resizing', () => {
     script.setAttribute('data-bot-src', 'https://chat.example.com/safe');
     script.textContent = source;
     classicDom.window.document.body.appendChild(script);
+
+    const overwriteScript = classicDom.window.document.createElement('script');
+    overwriteScript.textContent = 'function embedChatbot() {}';
+    classicDom.window.document.body.appendChild(overwriteScript);
+
     classicDom.window.dispatchEvent(new classicDom.window.Event('load'));
 
     const frame = classicDom.window.document.getElementById(

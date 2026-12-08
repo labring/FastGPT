@@ -12,9 +12,7 @@ function embedChatbot(scriptOverride) {
   const sanitizeIconUrl = (rawUrl, fallback) => {
     if (!rawUrl) return fallback;
     const trimmed = rawUrl.trim();
-    if (
-      /^data:image\/[a-z0-9.+-]+(?:;[a-z0-9.+-]+=[a-z0-9.+-]+)*(?:;base64)?,/i.test(trimmed)
-    ) {
+    if (/^data:image\/[a-z0-9.+-]+(?:;[^,]*)?,/i.test(trimmed)) {
       return trimmed;
     }
     return sanitizeHttpUrl(trimmed) || fallback;
@@ -387,9 +385,4 @@ function embedChatbot(scriptOverride) {
     new ResizeObserver(updateResizeHandlePosition).observe(iframe);
   }
 }
-(function () {
-  var currentScript = document.currentScript;
-  window.addEventListener('load', function () {
-    embedChatbot(currentScript);
-  });
-})();
+window.addEventListener('load', embedChatbot.bind(null, document.currentScript));
