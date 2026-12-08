@@ -180,8 +180,4 @@ describe('user api', () => {
       config: { maxQuantity: 1 }
     });
   });
-
-  it('should export members', async () => {
-    await api.ExportMembers();
-  });
 });

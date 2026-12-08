@@ -96,7 +96,12 @@ const LexiconToolbar = ({
       >
         {t('common:Import')}
       </Button>
-      <Box cursor={'pointer'} onClick={downloadCsvTemplate}>
+      <Box
+        as="button"
+        type="button"
+        aria-label={t('app:csv_input_lexicon_tip')}
+        onClick={downloadCsvTemplate}
+      >
         <QuestionTip ml={-2} label={t('app:csv_input_lexicon_tip')} />
       </Box>
     </Flex>

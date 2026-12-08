@@ -119,6 +119,7 @@ catalog:
   vaul: ^1.1.2
   vitest: ^4.1.12
   vue: 3.5.46
+  xlsx: https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
   xml2js: ^0.6.2
   zod: ^4.6.6
 
