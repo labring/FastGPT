@@ -52,7 +52,7 @@ V4.18.0 起，环境变量已简化，业务配置集中到管理员页面维护
 
 <Alert icon="💡" context="info">
 
-自 V4.18.0 起，OpenSandbox、Volume Manager、Proxy、资源规格、生命周期、软件包镜像源与出网代理等 Agent Sandbox 配置均在 **管理员 → 子服务 → Agent 沙盒** 中统一维护，详见 [OpenSandbox 配置](/zh-CN/self-host/config/sandbox/opensandbox)。旧版 `AGENT_SANDBOX_*` 环境变量仅在升级迁移时一次性导入数据库，后续修改不再读取。若从 V4.17.x 迁移并清理存量 Sealos Devbox 实例，请在完成迁移与清理任务前临时保留 `AGENT_SANDBOX_SEALOS_BASEURL` 与 `AGENT_SANDBOX_SEALOS_TOKEN`。
+自 V4.18.0 起，OpenSandbox、Volume Manager、Proxy、资源规格、生命周期、软件包镜像源与出网代理等 Agent Sandbox 配置均在 **管理员 → 子服务 → Agent 沙盒** 中统一维护，详见 [OpenSandbox 配置](/self-host/config/sandbox/opensandbox)。旧版 `AGENT_SANDBOX_*` 环境变量仅在升级迁移时一次性导入数据库，后续修改不再读取。若从 V4.17.x 迁移并清理存量 Sealos Devbox 实例，请在完成迁移与清理任务前临时保留 `AGENT_SANDBOX_SEALOS_BASEURL` 与 `AGENT_SANDBOX_SEALOS_TOKEN`。
 
 </Alert>
 
@@ -178,8 +178,8 @@ V4.18.0 起，环境变量已简化，业务配置集中到管理员页面维护
 
 | 变量                                  | 默认值                 | 说明                                                                                                                                                                                              |
 | ------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TEAM_MODE`                           | 无，**必填**           | **V4.18.0+ 新增**：商业版团队模式，可选 `single`（单团队）、`multi`（多团队）或 `sync`（外部账号同步）。V4.18.0 起不再通过管理后台或数据库配置；详见[团队模式说明](/zh-CN/guide/admin/teamMode)。 |
-| `EXTERNAL_USER_SYSTEM_BASE_URL`       | 未设置                 | 外部用户系统（SSO 与成员同步）API 地址；当 `TEAM_MODE=sync` 时**必须配置**，缺失时 `fastgpt-pro` 启动报错；详见 [SSO 与外部成员同步](/zh-CN/guide/admin/sso)。                                    |
+| `TEAM_MODE`                           | 无，**必填**           | **V4.18.0+ 新增**：商业版团队模式，可选 `single`（单团队）、`multi`（多团队）或 `sync`（外部账号同步）。V4.18.0 起不再通过管理后台或数据库配置；详见[团队模式说明](/guide/admin/teamMode)。 |
+| `EXTERNAL_USER_SYSTEM_BASE_URL`       | 未设置                 | 外部用户系统（SSO 与成员同步）API 地址；当 `TEAM_MODE=sync` 时**必须配置**，缺失时 `fastgpt-pro` 启动报错；详见 [SSO 与外部成员同步](/guide/admin/sso)。                                    |
 | `EXTERNAL_USER_SYSTEM_AUTH_TOKEN`     | 未设置                 | 外部用户系统 API 鉴权 Token。                                                                                                                                                                     |
 | `SYNC_MEMBER_CRON`                    | 未设置                 | 外部成员与组织自动同步 Cron 表达式（UTC 时区）；仅 `TEAM_MODE=sync` 时执行，留空则不自动同步。                                                                                                    |
 | `LOGIN_2FA_ENABLED`                   | `false`                | 是否启用密码登录后的邮箱或短信二次验证；仅在 Pro 配置并下发给 FastGPT 主服务。                                                                                                                    |

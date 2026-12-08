@@ -5,7 +5,7 @@ description: '在 FastGPT 自部署环境中通过 AI Proxy 接入 Voyage AI 的
 
 [Voyage AI](https://www.voyageai.com/) 提供文本向量、多模态向量和重排模型。FastGPT 通过 AI Proxy 的 `voyage` 渠道类型调用：AI Proxy 会把 FastGPT 发出的 OpenAI 格式向量请求和 `/rerank` 请求转换为 Voyage API 格式，无需额外部署服务。
 
-在阅读该章之前，请先确保你阅读了[模型配置说明](/zh-CN/self-host/config/model/intro)。
+在阅读该章之前，请先确保你阅读了[模型配置说明](/self-host/config/model/intro)。
 
 > `voyage` 渠道类型和内置的 Voyage 模型预设，需要使用包含它们的 AI Proxy 与 FastGPT Plugin 版本。上下文向量模型（`voyage-context-*`）按普通向量模型接入，每条输入作为一个文档（见下方说明）。
 
@@ -43,7 +43,7 @@ description: '在 FastGPT 自部署环境中通过 AI Proxy 接入 Voyage AI 的
 向量模型注意事项：
 
 - FastGPT 以固定 1536 维存储向量。Voyage 默认返回 1024 维，FastGPT 会补零，不影响余弦相似度。请保持默认维度；无需设置其他 `output_dimension`（256、512、2048），其中 2048 会被截断为 1536。
-- 内置预设在索引文本时发送 `input_type: document`，检索时发送 `input_type: query`。[手动添加自定义模型](/zh-CN/self-host/config/model/intro#新增自定义模型)时，请在模型配置中做同样设置：
+- 内置预设在索引文本时发送 `input_type: document`，检索时发送 `input_type: query`。[手动添加自定义模型](/self-host/config/model/intro#新增自定义模型)时，请在模型配置中做同样设置：
 
 ```json
 {

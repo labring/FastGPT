@@ -13,7 +13,7 @@ description: 创建分享链接，在新会话核对发布配置、答案和引�
 
 ## 开始前
 
-准备应用编辑和发布渠道管理权限、可用模型与额度，并先[发布已验证的配置](/zh-CN/guide/build/publish/versions)。链接使用量由所属团队承担；演示建议使用虚构资料并按可用能力设置有效期和用量限制。入口和选项以团队版本与权限为准。
+准备应用编辑和发布渠道管理权限、可用模型与额度，并先[发布已验证的配置](/guide/build/publish/versions)。链接使用量由所属团队承担；演示建议使用虚构资料并按可用能力设置有效期和用量限制。入口和选项以团队版本与权限为准。
 
 ## 使用流程
 
@@ -37,7 +37,7 @@ description: 创建分享链接，在新会话核对发布配置、答案和引�
 
 ### 4. 恢复访问或结果差异
 
-链接无法打开时检查有效期、用量限制、可用额度和已配置的身份验证。能打开但回答有差异时核对链接所属应用、发布版本、知识库索引及会话历史。修复后从同一链接新建对话，重跑事实与引用检查，详见[知识库排障](/zh-CN/guide/dataset/faq)。
+链接无法打开时检查有效期、用量限制、可用额度和已配置的身份验证。能打开但回答有差异时核对链接所属应用、发布版本、知识库索引及会话历史。修复后从同一链接新建对话，重跑事实与引用检查，详见[知识库排障](/guide/dataset/faq)。
 
 ## 参数配置
 
@@ -199,7 +199,7 @@ curl --location --request POST '{{host}}/shareAuth/start' \
 
 该接口无规定返回值。
 
-FastGPT 发送的请求 body 为 `{ token, appName, responseData, chatId }`：`responseData` 与 [chat 接口](/zh-CN/openapi/intro#响应) 返回的响应详情格式相同，`appName` 为应用名称，`chatId` 为对话 ID。
+FastGPT 发送的请求 body 为 `{ token, appName, responseData, chatId }`：`responseData` 与 [chat 接口](/openapi/intro#响应) 返回的响应详情格式相同，`appName` 为应用名称，`chatId` 为对话 ID。
 
 重点关注 `responseData` 中的 `totalPoints`（AI 积分）与 `tokens`（模型上下文 token 数）。顶层 `token` 是业务身份凭证，按鉴权约定处理。以下示例中的模型名称与模块名称仅作字段结构示意：
 

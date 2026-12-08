@@ -16,7 +16,7 @@ description: MongoDB 逻辑备份、隔离恢复与 FastGPT 迁移验收
 
 ## 介绍
 
-`mongodump` 导出 MongoDB 业务数据。完整 FastGPT 迁移还需保存向量数据库、对象存储、配置与密钥，见[完整迁移清单](/zh-CN/self-host/migration/docker_db)。源端记为 A，目标端记为 B，本地备份存放位置记为 C。
+`mongodump` 导出 MongoDB 业务数据。完整 FastGPT 迁移还需保存向量数据库、对象存储、配置与密钥，见[完整迁移清单](/self-host/migration/docker_db)。源端记为 A，目标端记为 B，本地备份存放位置记为 C。
 
 迁移前核对 FastGPT、MongoDB 和 MongoDB Database Tools 版本兼容性。停止 FastGPT 及其他写入方，完成一致性备份。目标端先使用隔离实例和新的持久化卷进行恢复演练，并保留源环境与原卷用于回退。
 

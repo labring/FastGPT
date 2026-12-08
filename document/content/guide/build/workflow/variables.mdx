@@ -12,11 +12,11 @@ description: 全面掌握工作流开始节点输出、12 种全局变量配置�
 | 输出字段 | 内部 Key | 数据类型 | 说明 |
 | --- | --- | --- | --- |
 | **用户问题** | `userChatInput` | `String` | 用户在本轮对话输入框发送的文本内容 |
-| **文件链接** | `userFiles` | `Array<string>` | 开启[文件输入](/zh-CN/guide/build/general/fileInput)后，用户本轮上传的文件与图片临时签名 URL 数组 |
+| **文件链接** | `userFiles` | `Array<string>` | 开启[文件输入](/guide/build/general/fileInput)后，用户本轮上传的文件与图片临时签名 URL 数组 |
 
 ## 二、全局变量（Global Variables）
 
-全局变量在工作流左上角“系统配置 → 全局变量”或对话 Agent 的“全局变量”区块中声明，可在全画布任意节点通过变量选择器引用，也可通过[变量更新节点](/zh-CN/guide/build/workflow/nodes/variable_update)在运行中修改。
+全局变量在工作流左上角“系统配置 → 全局变量”或对话 Agent 的“全局变量”区块中声明，可在全画布任意节点通过变量选择器引用，也可通过[变量更新节点](/guide/build/workflow/nodes/variable_update)在运行中修改。
 
 ### 1. 表单交互变量（对话前由用户填写）
 
@@ -40,7 +40,7 @@ description: 全面掌握工作流开始节点输出、12 种全局变量配置�
 | 变量类型 | 枚举标识 | 可见性 | 传值与修改方式 |
 | --- | --- | --- | --- |
 | **外部变量（Custom）** | `custom` | 仅在分享链接中隐藏；站内对话和运行预览中显示输入框 | 由嵌入页面 URL 参数、分享鉴权回调或 OpenAPI 请求体 `variables` 传入 |
-| **内部变量（Internal）** | `internal` | 对终端用户和外部 API 均隐藏 | 仅在工作流内部使用默认值初始化，通过[变量更新节点](/zh-CN/guide/build/workflow/nodes/variable_update)跨节点、跨循环读写状态 |
+| **内部变量（Internal）** | `internal` | 对终端用户和外部 API 均隐藏 | 仅在工作流内部使用默认值初始化，通过[变量更新节点](/guide/build/workflow/nodes/variable_update)跨节点、跨循环读写状态 |
 
 ![配置数字类型全局变量与比较操作](/imgs/optimized/current/variable-number-operators.png.webp)
 
@@ -65,10 +65,10 @@ description: 全面掌握工作流开始节点输出、12 种全局变量配置�
 | --- | --- | --- |
 | `string` / `number` / `boolean` | `String` / `Number` / `Boolean` | 基础标量类型 |
 | `object` | `Object` | JSON 对象（键值对） |
-| `arrayString` / `arrayNumber` / `arrayBoolean` / `arrayObject` | `Array<T>` | 强类型数组，可直接作为[循环执行](/zh-CN/guide/build/workflow/nodes/loop_run)或[并行执行](/zh-CN/guide/build/workflow/nodes/parallel_run)的迭代输入 |
+| `arrayString` / `arrayNumber` / `arrayBoolean` / `arrayObject` | `Array<T>` | 强类型数组，可直接作为[循环执行](/guide/build/workflow/nodes/loop_run)或[并行执行](/guide/build/workflow/nodes/parallel_run)的迭代输入 |
 | `arrayAny` / `any` | `Array` / `Any` | 通用数组或动态任意类型（常见于代码运行或 HTTP 节点动态输出） |
 | `chatHistory` | 历史记录 | 对话上下文数组，供 AI 对话或问题分类节点承接多轮记忆 |
 | `datasetQuote` | 知识库引用 | 结构为 `{ id, datasetId, collectionId, sourceName, q, a }[]` 的检索分块数组 |
 | `selectDataset` | 选择知识库 | 由工作流工具传入的目标知识库 ID 列表 |
 
-下一步：学习[变量更新节点](/zh-CN/guide/build/workflow/nodes/variable_update)的状态修改方式，或查阅[工作流连线规则校验](/zh-CN/guide/build/workflow/rules)。
+下一步：学习[变量更新节点](/guide/build/workflow/nodes/variable_update)的状态修改方式，或查阅[工作流连线规则校验](/guide/build/workflow/rules)。

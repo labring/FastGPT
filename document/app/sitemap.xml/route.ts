@@ -71,6 +71,9 @@ export function GET() {
           `    <xhtml:link rel="alternate" hreflang="zh-CN" href="${zhOrigin}${routePath}" />`
         );
         alternateLinks.push(
+          `    <xhtml:link rel="alternate" hreflang="zh-Hans" href="${zhOrigin}${routePath}" />`
+        );
+        alternateLinks.push(
           `    <xhtml:link rel="alternate" hreflang="zh" href="${zhOrigin}${routePath}" />`
         );
       }
