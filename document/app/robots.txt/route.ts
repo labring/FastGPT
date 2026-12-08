@@ -11,21 +11,22 @@ export function GET() {
   let content: string;
 
   if (isCN) {
-    content = `User-Agent: Googlebot
-Disallow: /
-
-User-Agent: *
+    // The mainland docs site targets Simplified-Chinese developers who search
+    // on Baidu, Bing *and* Google. Blocking Googlebot here (the previous
+    // policy) removed the whole Chinese documentation from Google's index.
+    content = `User-Agent: *
 Allow: /
+Disallow: /api/
 
 Host: ${domain}
 Sitemap: ${domain}/sitemap.xml
 `;
   } else {
-    content = `User-Agent: bingbot
-Disallow: /
-
-User-Agent: *
+    // Bing is a first-class source for English docs. Blocking bingbot made
+    // the entire international documentation invisible on Bing.
+    content = `User-Agent: *
 Allow: /
+Disallow: /api/
 
 Sitemap: ${domain}/sitemap.xml
 `;
