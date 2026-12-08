@@ -1,8 +1,13 @@
 import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { jsonSchema2SecretInput } from '@fastgpt/global/core/app/jsonschema';
-import { isDebugToolSource, isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
+import {
+  isDebugToolSource,
+  isTeamPluginSource,
+  parseDebugToolSource
+} from '@fastgpt/global/core/app/tool/utils';
 import type { PluginToolSecretCollaboratorTargetType } from '@fastgpt/global/core/plugin/secret/type';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
 import type {
@@ -13,16 +18,8 @@ import type {
   PluginToolSecretOwnerType,
   SelectedPluginToolSecretStatusType
 } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
-import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
-import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
-import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
-import {
-  decryptSystemToolSecrets,
-  encryptSystemToolSecrets,
-  getSystemToolSecretKeys,
-  maskSystemToolSecrets
-} from '../../app/tool/systemTool/secrets';
-import { SystemToolRepo } from '../../app/tool/systemTool/systemTool.repo';
+import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
 import {
   getClbsInfo,
   getResourceOwnedClbs,
@@ -33,14 +30,41 @@ import {
   getSharedToolSecretIds,
   isToolSecretOwner
 } from '../../../support/permission/toolSecret/auth';
-import { MongoTeamMember } from '../../../support/user/team/teamMemberSchema';
-import { assertTeamPluginSourceAccess, getRawPluginIdFromSystemToolId } from '../teamPluginPolicy';
+import { getTeamMemberMap } from '../../../support/user/team/utils';
 import {
-  PluginToolSecretService,
+  decryptSystemToolSecrets,
+  encryptSystemToolSecrets,
+  getSystemToolSecretKeys,
+  maskSystemToolSecrets
+} from '../../app/tool/systemTool/secrets';
+import { SystemToolRepo } from '../../app/tool/systemTool/systemTool.repo';
+import { assertTeamPluginSourceAccess, getRawPluginIdFromSystemToolId } from '../teamPluginPolicy';
+import { PluginToolSecretService } from './service';
+import {
+  dedupeCollaboratorTargets,
   evaluateToolSecretValues,
   normalizeToolSecretPluginId,
-  normalizeToolSecretSource
-} from './service';
+  normalizeToolSecretSource,
+  resolveOwnerInfo,
+  toSecretListItem
+} from './utils';
+
+export type TeamMemberSummary = {
+  name?: string;
+  avatar?: string;
+};
+
+export type LoadTeamMemberMapFn = (params: {
+  teamId?: string;
+  memberIds?: string[];
+  fields?: string;
+}) => Promise<Map<string, TeamMemberSummary>>;
+
+export type CanInspectSelectedSecretFn = (params: {
+  secretId: string;
+  pluginId: string;
+  source: string;
+}) => Promise<boolean>;
 
 const assertSecretToolSourceAccess = async ({
   teamId,
@@ -62,7 +86,7 @@ const assertSecretToolSourceAccess = async ({
     return;
   }
 
-  if (isDebugToolSource(source) && source !== `debug:tmbId:${tmbId}`) {
+  if (isDebugToolSource(source) && parseDebugToolSource(source)?.tmbId !== tmbId) {
     throw new UserError('No permission to access debug tool secrets of another member');
   }
 };
@@ -94,114 +118,38 @@ const loadToolSecretInputList = async ({
   }
 };
 
-const dedupeCollaboratorTargets = ({
-  collaborators,
-  ownerTmbId
-}: {
-  collaborators: readonly PluginToolSecretCollaboratorTargetType[];
-  ownerTmbId: string;
-}): CollaboratorItemType[] => {
-  const seen = new Set<string>();
-  const result: CollaboratorItemType[] = [];
-
-  for (const target of collaborators) {
-    if (target.tmbId && target.tmbId === ownerTmbId) {
-      continue;
-    }
-    const key = target.tmbId
-      ? `tmb:${target.tmbId}`
-      : target.groupId
-        ? `group:${target.groupId}`
-        : target.orgId
-          ? `org:${target.orgId}`
-          : '';
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-
-    if (target.tmbId) {
-      result.push({ tmbId: target.tmbId, permission: ReadRoleVal });
-    } else if (target.groupId) {
-      result.push({ groupId: target.groupId, permission: ReadRoleVal });
-    } else if (target.orgId) {
-      result.push({ orgId: target.orgId, permission: ReadRoleVal });
-    }
-  }
-
-  return result;
-};
-
 const getOwnerInfoMap = async ({
   teamId,
-  tmbIds
+  tmbIds,
+  loadTeamMemberMap
 }: {
   teamId: string;
   tmbIds: readonly string[];
+  loadTeamMemberMap: LoadTeamMemberMapFn;
 }): Promise<Map<string, PluginToolSecretOwnerType>> => {
   const uniqueIds = Array.from(new Set(tmbIds.filter((id) => id.length > 0)));
   if (uniqueIds.length === 0) return new Map();
 
-  const members = await MongoTeamMember.find(
-    { _id: { $in: uniqueIds }, teamId },
-    '_id name avatar'
-  ).lean();
+  const memberMap = await loadTeamMemberMap({
+    teamId,
+    memberIds: uniqueIds,
+    fields: '_id name avatar'
+  });
 
-  const map = new Map<string, PluginToolSecretOwnerType>();
-  for (const member of members) {
-    const id = String(member._id);
-    map.set(id, {
+  const ownerMap = new Map<string, PluginToolSecretOwnerType>();
+  for (const [id, member] of memberMap.entries()) {
+    ownerMap.set(id, {
       tmbId: id,
       name: member.name || 'Unknown',
       ...(member.avatar ? { avatar: member.avatar } : {})
     });
   }
-  return map;
-};
-
-const resolveOwnerInfo = (
-  tmbId: string,
-  ownerMap: Map<string, PluginToolSecretOwnerType>
-): PluginToolSecretOwnerType =>
-  ownerMap.get(tmbId) ?? {
-    tmbId,
-    name: 'Unknown'
-  };
-
-const toSecretListItem = ({
-  secret,
-  currentTmbId,
-  isShared,
-  ownerMap,
-  inputList
-}: {
-  secret: PluginToolSecretDomainDTO;
-  currentTmbId: string;
-  isShared: boolean;
-  ownerMap: Map<string, PluginToolSecretOwnerType>;
-  inputList?: InputConfigType[];
-}): PluginToolSecretListItemType => {
-  const decrypted = decryptSystemToolSecrets(secret.secretsVal);
-  const { available, missingRequiredKeys } = evaluateToolSecretValues({
-    decryptedValues: decrypted,
-    inputList
-  });
-
-  return {
-    id: secret._id,
-    name: secret.name,
-    ...(secret.description !== undefined ? { description: secret.description } : {}),
-    isShared,
-    isOwner: isToolSecretOwner({ secret, teamId: secret.teamId, tmbId: currentTmbId }),
-    owner: resolveOwnerInfo(secret.tmbId, ownerMap),
-    available,
-    missingRequiredKeys,
-    createTime: secret.createTime.toISOString(),
-    updateTime: secret.updateTime.toISOString()
-  };
+  return ownerMap;
 };
 
 /**
  * 查询当前成员在目标工具下可用的密钥列表（我的密钥 + 他人共享的团队密钥），
- * 并可选回显节点当前已绑定 selectedSecretId 的脱敏状态（含他人私有密钥已配置态与失效/缺必填字段检测）。
+ * 并可选回显节点当前已绑定 selectedSecretId 的脱敏状态（他人私有密钥仅在合法绑定校验通过时回显）。
  */
 export const listPluginToolSecrets = async ({
   teamId,
@@ -210,7 +158,9 @@ export const listPluginToolSecrets = async ({
   source,
   version,
   selectedSecretId,
-  secretService = new PluginToolSecretService()
+  canInspectSelectedSecret,
+  secretService = new PluginToolSecretService(),
+  loadTeamMemberMap = getTeamMemberMap
 }: {
   teamId: string;
   tmbId: string;
@@ -218,7 +168,10 @@ export const listPluginToolSecrets = async ({
   source?: string;
   version?: string;
   selectedSecretId?: string;
+  /** 当 selectedSecretId 不在当前成员可见列表时，校验调用方是否因应用绑定而有权查看其脱敏状态。 */
+  canInspectSelectedSecret?: CanInspectSelectedSecretFn;
   secretService?: PluginToolSecretService;
+  loadTeamMemberMap?: LoadTeamMemberMapFn;
 }): Promise<ListPluginToolSecretsResponseType> => {
   await assertSecretToolSourceAccess({ teamId, tmbId, toolId, source });
 
@@ -238,22 +191,27 @@ export const listPluginToolSecrets = async ({
     toolId: normalizedPluginId
   });
 
-  let selectedSecret: PluginToolSecretDomainDTO | null = null;
-  if (selectedSecretId) {
+  const selectedSecret: PluginToolSecretDomainDTO | null = await (async () => {
+    if (!selectedSecretId) return null;
+
     const matchedInList = secrets.find((item) => item._id === selectedSecretId);
-    if (matchedInList) {
-      selectedSecret = matchedInList;
-    } else {
-      const candidate = await secretService.findById({ id: selectedSecretId, teamId });
-      if (
-        candidate &&
-        candidate.pluginId === normalizedPluginId &&
-        candidate.source === normalizedSource
-      ) {
-        selectedSecret = candidate;
-      }
-    }
-  }
+    if (matchedInList) return matchedInList;
+
+    if (!canInspectSelectedSecret) return null;
+    const isAllowed = await canInspectSelectedSecret({
+      secretId: selectedSecretId,
+      pluginId: normalizedPluginId,
+      source: normalizedSource
+    });
+    if (!isAllowed) return null;
+
+    const candidate = await secretService.findById({ id: selectedSecretId, teamId });
+    return candidate &&
+      candidate.pluginId === normalizedPluginId &&
+      candidate.source === normalizedSource
+      ? candidate
+      : null;
+  })();
 
   const allResourceIds = Array.from(
     new Set([...secrets.map((item) => item._id), ...(selectedSecret ? [selectedSecret._id] : [])])
@@ -271,7 +229,7 @@ export const listPluginToolSecrets = async ({
       resourceType: PerResourceTypeEnum.toolSecret,
       resourceIds: allResourceIds
     }),
-    getOwnerInfoMap({ teamId, tmbIds: allOwnerTmbIds })
+    getOwnerInfoMap({ teamId, tmbIds: allOwnerTmbIds, loadTeamMemberMap })
   ]);
 
   const sharedSet = new Set(
@@ -298,33 +256,33 @@ export const listPluginToolSecrets = async ({
     }
   }
 
-  let selectedSecretStatus: SelectedPluginToolSecretStatusType | undefined;
-  if (selectedSecretId) {
+  const selectedSecretStatus: SelectedPluginToolSecretStatusType | undefined = (() => {
+    if (!selectedSecretId) return undefined;
     if (!selectedSecret) {
-      selectedSecretStatus = {
+      return {
         id: selectedSecretId,
         exists: false,
         available: false,
         missingRequiredKeys: []
       };
-    } else {
-      const decrypted = decryptSystemToolSecrets(selectedSecret.secretsVal);
-      const { available, missingRequiredKeys } = evaluateToolSecretValues({
-        decryptedValues: decrypted,
-        inputList
-      });
-      selectedSecretStatus = {
-        id: selectedSecret._id,
-        exists: true,
-        available,
-        missingRequiredKeys,
-        name: selectedSecret.name,
-        isShared: sharedSet.has(selectedSecret._id),
-        isOwner: isToolSecretOwner({ secret: selectedSecret, teamId, tmbId }),
-        owner: resolveOwnerInfo(selectedSecret.tmbId, ownerMap)
-      };
     }
-  }
+
+    const decrypted = decryptSystemToolSecrets(selectedSecret.secretsVal);
+    const { available, missingRequiredKeys } = evaluateToolSecretValues({
+      decryptedValues: decrypted,
+      inputList
+    });
+    return {
+      id: selectedSecret._id,
+      exists: true,
+      available,
+      missingRequiredKeys,
+      name: selectedSecret.name,
+      isShared: sharedSet.has(selectedSecret._id),
+      isOwner: isToolSecretOwner({ secret: selectedSecret, teamId, tmbId }),
+      owner: resolveOwnerInfo(selectedSecret.tmbId, ownerMap)
+    };
+  })();
 
   return {
     mySecrets,
@@ -414,7 +372,8 @@ export const createPluginToolSecret = async ({
   description,
   collaborators,
   secretsVal,
-  secretService = new PluginToolSecretService()
+  secretService = new PluginToolSecretService(),
+  loadTeamMemberMap = getTeamMemberMap
 }: {
   teamId: string;
   tmbId: string;
@@ -426,6 +385,7 @@ export const createPluginToolSecret = async ({
   collaborators: readonly PluginToolSecretCollaboratorTargetType[];
   secretsVal: Record<string, unknown>;
   secretService?: PluginToolSecretService;
+  loadTeamMemberMap?: LoadTeamMemberMapFn;
 }): Promise<PluginToolSecretListItemType> => {
   await assertSecretToolSourceAccess({ teamId, tmbId, toolId, source });
 
@@ -456,43 +416,46 @@ export const createPluginToolSecret = async ({
     ownerTmbId: tmbId
   });
 
-  let created: PluginToolSecretDomainDTO;
-  try {
-    created = await mongoSessionRun(async (session) => {
-      const tx = bridgeClientSessionToDbSession(session, 'main');
-      const doc = await secretService.create({
-        data: {
-          teamId,
-          tmbId,
-          toolId,
-          source: normalizedSource,
-          name,
-          description,
-          secretsVal: encryptedSecretsVal
+  const created = await (async (): Promise<PluginToolSecretDomainDTO> => {
+    try {
+      return await runInTransaction(
+        async (tx) => {
+          const doc = await secretService.create({
+            data: {
+              teamId,
+              tmbId,
+              toolId,
+              source: normalizedSource,
+              name,
+              description,
+              secretsVal: encryptedSecretsVal
+            },
+            tx
+          });
+
+          if (dedupedClbs.length > 0) {
+            await resourcePermissionRepo.replaceResource({
+              teamId,
+              resourceType: PerResourceTypeEnum.toolSecret,
+              resourceId: doc._id,
+              collaborators: dedupedClbs,
+              session: bridgeDbSessionToClientSession(tx)
+            });
+          }
+
+          return doc;
         },
-        tx
-      });
-
-      if (dedupedClbs.length > 0) {
-        await resourcePermissionRepo.replaceResource({
-          teamId,
-          resourceType: PerResourceTypeEnum.toolSecret,
-          resourceId: doc._id,
-          collaborators: dedupedClbs,
-          session
-        });
+        { dialect: 'mongo' }
+      );
+    } catch (error) {
+      if (error instanceof DbUniqueConflictError) {
+        throw new UserError('A tool secret with the same name already exists');
       }
-
-      return doc;
-    });
-  } catch (error) {
-    if (error instanceof DbUniqueConflictError) {
-      throw new UserError('A tool secret with the same name already exists');
+      throw error;
     }
-    throw error;
-  }
+  })();
 
-  const ownerMap = await getOwnerInfoMap({ teamId, tmbIds: [tmbId] });
+  const ownerMap = await getOwnerInfoMap({ teamId, tmbIds: [tmbId], loadTeamMemberMap });
   return toSecretListItem({
     secret: created,
     currentTmbId: tmbId,
@@ -514,7 +477,8 @@ export const updatePluginToolSecret = async ({
   description,
   collaborators,
   secretsVal,
-  secretService = new PluginToolSecretService()
+  secretService = new PluginToolSecretService(),
+  loadTeamMemberMap = getTeamMemberMap
 }: {
   teamId: string;
   tmbId: string;
@@ -525,6 +489,7 @@ export const updatePluginToolSecret = async ({
   collaborators?: readonly PluginToolSecretCollaboratorTargetType[];
   secretsVal?: Record<string, unknown>;
   secretService?: PluginToolSecretService;
+  loadTeamMemberMap?: LoadTeamMemberMapFn;
 }): Promise<PluginToolSecretListItemType> => {
   const existing = await secretService.findById({ id, teamId });
   if (!existing || !isToolSecretOwner({ secret: existing, teamId, tmbId })) {
@@ -538,17 +503,18 @@ export const updatePluginToolSecret = async ({
     ignoreError: secretsVal === undefined
   });
 
-  let nextEncryptedSecretsVal: Record<string, unknown> | undefined;
-  if (secretsVal !== undefined) {
+  const nextEncryptedSecretsVal = (() => {
+    if (secretsVal === undefined) return undefined;
+
     const secretKeys = getSystemToolSecretKeys(inputList);
-    nextEncryptedSecretsVal =
+    const encrypted =
       encryptSystemToolSecrets({
         secretsVal,
         existingSecretsVal: existing.secretsVal,
         secretKeys
       }) ?? {};
 
-    const decrypted = decryptSystemToolSecrets(nextEncryptedSecretsVal);
+    const decrypted = decryptSystemToolSecrets(encrypted);
     const { available, missingRequiredKeys } = evaluateToolSecretValues({
       decryptedValues: decrypted,
       inputList
@@ -556,58 +522,65 @@ export const updatePluginToolSecret = async ({
     if (!available) {
       throw new UserError(`Missing required secret fields: ${missingRequiredKeys.join(', ')}`);
     }
-  }
+
+    return encrypted;
+  })();
 
   const dedupedClbs =
     collaborators !== undefined
       ? dedupeCollaboratorTargets({ collaborators, ownerTmbId: tmbId })
       : undefined;
 
-  let updated: PluginToolSecretDomainDTO | null;
-  try {
-    updated = await mongoSessionRun(async (session) => {
-      const tx = bridgeClientSessionToDbSession(session, 'main');
-      const doc = await secretService.updateByOwner({
-        id,
-        teamId,
-        tmbId,
-        data: {
-          ...(name !== undefined ? { name } : {}),
-          ...(description !== undefined ? { description } : {}),
-          ...(nextEncryptedSecretsVal !== undefined ? { secretsVal: nextEncryptedSecretsVal } : {})
+  const updated = await (async (): Promise<PluginToolSecretDomainDTO | null> => {
+    try {
+      return await runInTransaction(
+        async (tx) => {
+          const doc = await secretService.updateByOwner({
+            id,
+            teamId,
+            tmbId,
+            data: {
+              ...(name !== undefined ? { name } : {}),
+              ...(description !== undefined ? { description } : {}),
+              ...(nextEncryptedSecretsVal !== undefined
+                ? { secretsVal: nextEncryptedSecretsVal }
+                : {})
+            },
+            tx
+          });
+
+          if (!doc) {
+            return null;
+          }
+
+          if (dedupedClbs !== undefined) {
+            await resourcePermissionRepo.replaceResource({
+              teamId,
+              resourceType: PerResourceTypeEnum.toolSecret,
+              resourceId: id,
+              collaborators: dedupedClbs,
+              session: bridgeDbSessionToClientSession(tx)
+            });
+          }
+
+          return doc;
         },
-        tx
-      });
-
-      if (!doc) {
-        return null;
+        { dialect: 'mongo' }
+      );
+    } catch (error) {
+      if (error instanceof DbUniqueConflictError) {
+        throw new UserError('A tool secret with the same name already exists');
       }
-
-      if (dedupedClbs !== undefined) {
-        await resourcePermissionRepo.replaceResource({
-          teamId,
-          resourceType: PerResourceTypeEnum.toolSecret,
-          resourceId: id,
-          collaborators: dedupedClbs,
-          session
-        });
-      }
-
-      return doc;
-    });
-  } catch (error) {
-    if (error instanceof DbUniqueConflictError) {
-      throw new UserError('A tool secret with the same name already exists');
+      throw error;
     }
-    throw error;
-  }
+  })();
 
   if (!updated) {
     throw new UserError('No permission to update this tool secret');
   }
 
   const [ownerMap, currentClbs] = await Promise.all([
-    getOwnerInfoMap({ teamId, tmbIds: [tmbId] }),
+    getOwnerInfoMap({ teamId, tmbIds: [tmbId], loadTeamMemberMap }),
     dedupedClbs === undefined
       ? getResourceOwnedClbs({
           teamId,
@@ -645,19 +618,21 @@ export const deletePluginToolSecret = async ({
     throw new UserError('No permission to delete this tool secret');
   }
 
-  const deleted = await mongoSessionRun(async (session) => {
-    const tx = bridgeClientSessionToDbSession(session, 'main');
-    const ok = await secretService.deleteByOwner({ id, teamId, tmbId, tx });
-    if (ok) {
-      await resourcePermissionRepo.deleteByResource({
-        teamId,
-        resourceType: PerResourceTypeEnum.toolSecret,
-        resourceId: id,
-        session
-      });
-    }
-    return ok;
-  });
+  const deleted = await runInTransaction(
+    async (tx) => {
+      const ok = await secretService.deleteByOwner({ id, teamId, tmbId, tx });
+      if (ok) {
+        await resourcePermissionRepo.deleteByResource({
+          teamId,
+          resourceType: PerResourceTypeEnum.toolSecret,
+          resourceId: id,
+          session: bridgeDbSessionToClientSession(tx)
+        });
+      }
+      return ok;
+    },
+    { dialect: 'mongo' }
+  );
 
   if (!deleted) {
     throw new UserError('No permission to delete this tool secret');

@@ -1,8 +1,6 @@
-import type { StoreSecretValueType } from '@fastgpt/global/common/secret/type';
 import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runtime';
 import { jsonSchema2SecretInput } from '@fastgpt/global/core/app/jsonschema';
-import type { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { stripUnsetOptionalToolInputs } from '@fastgpt/global/core/app/tool/systemTool/utils';
 import type { DispatchSubAppResponse } from '../../type';
 import {
@@ -12,7 +10,10 @@ import {
   parseToolsetToolId
 } from '@fastgpt/global/core/app/tool/utils';
 import { getSecretValue } from '../../../../../../../common/secret/utils';
-import { resolveSystemToolInputConfig } from '../../../../../../plugin/secret/service';
+import {
+  resolveSystemToolInputConfig,
+  type SystemToolInputConfigParam
+} from '../../../../../../plugin/secret/service';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { WorkflowDispatchProps } from '../../../../../types/runtime';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
@@ -61,11 +62,6 @@ import {
   maskToolImagePayload
 } from '../../../agentLoopCore/domain/toolContent';
 
-type SystemInputConfigType = {
-  type: SystemToolSecretInputTypeEnum;
-  secretId?: string;
-  value?: StoreSecretValueType;
-};
 export type Props = {
   tool: {
     name: string;
@@ -74,7 +70,7 @@ export type Props = {
     toolConfig: RuntimeNodeItemType['toolConfig'];
   };
   params: {
-    [NodeInputKeyEnum.systemInputConfig]?: SystemInputConfigType;
+    [NodeInputKeyEnum.systemInputConfig]?: SystemToolInputConfigParam;
     [key: string]: any;
   };
   runningUserInfo: WorkflowDispatchProps['runningUserInfo'];

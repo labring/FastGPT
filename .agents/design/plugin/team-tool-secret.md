@@ -21,7 +21,7 @@
 | **核心归属与权限模型** | **所有密钥均归属创建者个人管理**（因为密钥背后是个人付费凭证）。**团队管理员/所有者不可查看、修改或删除其他成员创建的密钥**。所谓「团队密钥」本质上是创建者配置了**分享范围**的个人密钥。所有团队成员均可创建密钥，无需区分管理员与普通成员的创建入口。 |
 | **分享范围（细粒度控制）** | 接入 FastGPT 现有简单资源权限体系（`PerResourceTypeEnum.toolSecret` + `ResourcePermission` 协作者表），支持按**成员 / 群组 / 组织部门**细粒度配置可用范围。协作者仅授予**使用权（`read`）**，不开放写/管理权；无外部协作者时展示「私有」，有任意协作者时展示「共享」。 |
 | **密钥数量模型** | **1 对 N 多套命名密钥**。同一工具下，每个成员均可创建多套命名密钥。 |
-| **元信息与默认项** | 每套密钥包含：必填 `name`（同工具 + 同创建者维度唯一）、可选 `description`、分享/可用范围配置、加密存储的 `secretsVal`。不做单独的「设为默认」开关，自动选中时默认取排序第一条。 |
+| **元信息与默认项** | 每套密钥包含：必填 `name`（同工具 + 同创建者维度唯一）、可选 `description`（后端与 API 合约预留支持，当前内联表单为保持精简暂不渲染备注输入框）、分享/可用范围配置、加密存储的 `secretsVal`。不做单独的「设为默认」开关，自动选中时默认取排序第一条。 |
 | **加密与编辑覆盖** | 沿用现有系统密钥的 **write-only 脱敏 + 按字段增量覆盖** 策略（复用 `encryptSystemToolSecrets` / `maskSystemToolSecrets` 规则）：后端不向前端回显密文或明文，已配置的密文字段返回占位符（`SystemToolSecretMaskedValue`）；编辑提交时未改动的密文字段保留原加密值，修改则覆盖加密，显式清空则移除该字段；非密文字段（如 `baseUrl`）正常明文回显。 |
 | **适用工具与粒度** | 覆盖平台系统工具、团队上传插件及远程调试工具（`debug`），只要工具定义了 `secretSchema` 即可配置。工具集（ToolSet）统一按 **父级 `pluginId`** 绑定（子工具共用）。 |
 | **多版本兼容策略** | 密钥按工具维度（`pluginId` + `source`）绑定，**不强绑版本号**。小版本升级无缝复用；若大版本 `secretSchema` 发生不兼容变更，用户可借助 1 对 N 为新旧版本分别命名建套。运行时按节点当前 `version` 的 `secretSchema` 过滤多余字段并校验必填项。 |
@@ -164,7 +164,7 @@ export enum SystemToolSecretInputTypeEnum {
 
 - **`packages/service/core/app/tool/secretConfig.ts`（`formatToolInputSecrets`）**：
   - `type === 'team'` 时，清理残留 `value` 字段，保留 `secretId`。
-  - **节点保存越权校验（防篡改 `secretId`）**：保存应用/工作流时，若某节点新增或修改了 `secretId`（与原应用版本中该节点原有的 `secretId` 不同），必须校验当前编辑者对该新 `secretId` 拥有使用权限（本人创建或分享范围覆盖当前编辑者）；若未修改原有 `secretId`，则允许协作者保存应用其他改动而不破坏原配置者绑定的密钥。
+  - **节点保存与未持久化调试越权校验（防篡改 `secretId`）**：保存应用/工作流、工作流模式切换（`transitionWorkflow`）、对话测试（`chatTest`）及单步调试（`workflow/debug`）时，若某节点新增或修改了 `secretId`（与原应用草稿中该节点原有的 `secretId` 不同），必须校验当前编辑者对该新 `secretId` 拥有使用权限（本人创建或分享范围覆盖当前编辑者）；若未修改原有 `secretId`，则允许协作者保存或调试而不破坏原配置者绑定的密钥。`transitionWorkflow` 在 `createNew: true` 新建应用时，与复制应用保持一致，按操作人权限剥离无权访问的 `secretId`。
 - **编辑态激活判断与失效/版本不兼容回退**：
   - `packages/global/core/app/formEdit/utils.ts`（`isToolInputValueConfigured`）做静态结构检查（`type === 'team'` 需存在非空 `secretId`）。
   - 在编排页加载工具密钥列表/节点状态时，结合后端返回的密钥可用性校验：若节点引用的 `secretId` **已不存在（被删除）** 或 **缺少当前工具版本必填字段**，前端将插件标记为**未激活状态**，且在密钥选择列表中将缺必填字段的密钥置灰不可选。
@@ -186,7 +186,7 @@ export enum SystemToolSecretInputTypeEnum {
 
 | 接口 | 方法 | 权限 | 职责 |
 | --- | --- | --- | --- |
-| `/api/core/plugin/team/secret/list` | `GET` | 团队成员 | 按 `(pluginId, source, version?, selectedSecretId?)` 查询当前用户可用的密钥列表（本人创建的全部密钥 + 分享范围覆盖本人的团队密钥，不含密文），返回每套密钥对目标 `version` 的可用性（`available` / `missingRequiredKeys`）、创建者展示信息（姓名/头像）及 `isOwner` 标记；若传入节点当前已绑定的 `selectedSecretId` 且其属于他人私有密钥，仅返回脱敏展示元数据（是否存在、名称、归属人、是否满足当前版本必填字段）以便编排页展示“已配置（xxx 的密钥）”或回退未激活状态 |
+| `/api/core/plugin/team/secret/list` | `GET` | 团队成员 | 按 `(pluginId, source, version?, appId?, selectedSecretId?)` 查询当前用户可用的密钥列表（本人创建的全部密钥 + 分享范围覆盖本人的团队密钥，不含密文），返回每套密钥对目标 `version` 的可用性（`available` / `missingRequiredKeys`）、创建者展示信息（姓名/头像）及 `isOwner` 标记；若传入节点当前已绑定的 `selectedSecretId` 且其属于他人私有密钥，仅在调用方传入 `appId`、对该应用有读权限且该 `secretId` 确实绑定在对应应用草稿的该工具节点上时，才返回脱敏展示元数据（是否存在、名称、归属人、是否满足当前版本必填字段），防止任意 `secretId` 存在性探测 |
 | `/api/core/plugin/team/secret/detail` | `GET` | **仅创建者本人** | 获取单套密钥的脱敏编辑详情（密文字段返回 `SystemToolSecretMaskedValue`，非密文字段明文返回，含分享范围配置） |
 | `/api/core/plugin/team/secret/create` | `POST` | 任意团队成员 | 新增密钥（含名称、描述、分享范围与 `secretsVal`），按目标 `secretSchema` 校验必填项与名称唯一性，加密存储 |
 | `/api/core/plugin/team/secret/update` | `PUT` | **仅创建者本人** | 更新名称、描述、分享范围及 `secretsVal`（按字段增量覆盖，保留占位密文原值） |
@@ -208,6 +208,6 @@ export enum SystemToolSecretInputTypeEnum {
   - [x] 实现 `list` / `detail` / `create` / `update` / `delete` 接口及严格个人管理权限校验
   - [x] 补充仓储单测、密钥解析与多版本过滤单测、复制应用权限过滤单测、API 权限与加密覆盖单测
 - [x] **阶段 4：前端 UI（按 Figma 设计稿 `node-id=24584-2046` 实现）**
-  - [x] `ToolDetailDrawer` 接入「密钥激活」入口及管理视角弹窗（我的密钥内联新增/编辑/hover 编辑删除、团队密钥只读列表、系统密钥展示）
-  - [x] 工作流编排与 Agent 工具配置弹窗（`SecretInputModal` 等）接入 4 分组单选、弹窗内联快捷新建、他人密钥脱敏展示、失效/不兼容回退未激活及不可选置灰
+  - [x] `ToolDetailDrawer` 接入「密钥激活」入口及管理视角弹窗（我的密钥内联新增/编辑/hover 与键盘焦点显现编辑删除、团队密钥只读列表无数据时隐藏分组、系统密钥展示）；后续 UI 交互收口：复用现有 `CollaboratorContextProvider` / `MemberModal` / `MemberListCard` 协作者组件、内联表单采用标准白色输入框且不提供粘贴按钮、工具详情激活行右对齐「管理密钥」并配上下 1px 分割线（不显示「需要激活」标签）、管理弹窗移除「教程」外链、「我的密钥」空态使用标准 `EmptyTip`
+  - [x] 工作流编排与 Agent 工具配置弹窗（`SecretInputModal` / `ConfigToolModal` / `SelectedToolCardList` 等）接入 4 分组单选、弹窗内联快捷新建、他人密钥脱敏展示、失效/不兼容回退未激活及不可选置灰
   - [x] 多语言 i18n 文案同步

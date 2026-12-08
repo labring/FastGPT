@@ -105,11 +105,75 @@ vi.mock('@fastgpt/web/components/core/workflow/NodeInputSelect', async () => {
   };
 });
 
-vi.mock('@fastgpt/web/hooks/useRequest', () => ({
-  useRequest: () => ({ data: undefined, loading: false, runAsync: vi.fn() })
+const requestMocks = vi.hoisted(() => ({
+  getPluginToolSecretList: vi.fn(),
+  secretListResult: undefined as
+    | {
+        mySecrets: Array<{
+          id: string;
+          name: string;
+          isShared: boolean;
+          isOwner: boolean;
+          available: boolean;
+          missingRequiredKeys: string[];
+          owner: { tmbId: string; name: string; avatar: string };
+          createTime: string;
+          updateTime: string;
+        }>;
+        teamSecrets: Array<{
+          id: string;
+          name: string;
+          isShared: boolean;
+          isOwner: boolean;
+          available: boolean;
+          missingRequiredKeys: string[];
+          owner: { tmbId: string; name: string; avatar: string };
+          createTime: string;
+          updateTime: string;
+        }>;
+        selectedSecretStatus?: {
+          id: string;
+          exists: boolean;
+          available: boolean;
+          missingRequiredKeys: string[];
+          name?: string;
+          isShared?: boolean;
+          isOwner?: boolean;
+          owner?: { tmbId: string; name: string; avatar: string };
+        };
+      }
+    | undefined
 }));
+
+vi.mock('@fastgpt/web/hooks/useRequest', async () => {
+  const React = await import('react');
+  return {
+    useRequest: (
+      fn: () => Promise<unknown>,
+      opts?: { onSuccess?: (data: any) => void; refreshDeps?: unknown[] }
+    ) => {
+      const [data, setData] = React.useState<unknown>(undefined);
+      const ranRef = React.useRef(false);
+      React.useEffect(() => {
+        if (ranRef.current || requestMocks.secretListResult === undefined) return;
+        ranRef.current = true;
+        void Promise.resolve(fn()).then((res) => {
+          setData(res);
+          opts?.onSuccess?.(res);
+        });
+      });
+      return { data, loading: false, runAsync: vi.fn() };
+    }
+  };
+});
 vi.mock('@/web/core/app/api/tool', () => ({ getAppToolTemplates: vi.fn() }));
-vi.mock('@/web/core/plugin/team/api', () => ({ getPluginToolSecretList: vi.fn() }));
+vi.mock('@/web/core/plugin/team/api', () => ({
+  getPluginToolSecretList: requestMocks.getPluginToolSecretList
+}));
+vi.mock('@fastgpt/web/components/common/EmptyTip', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
+  useSafeTranslation: () => ({ t: translation.t, i18n: translation })
+}));
 vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
   default: ({ children }: any) => children
@@ -143,6 +207,10 @@ describe('SecretInputForm authorization output', () => {
   const onSubmit = vi.fn();
   beforeEach(() => {
     vi.clearAllMocks();
+    requestMocks.secretListResult = undefined;
+    requestMocks.getPluginToolSecretList.mockImplementation(
+      async () => requestMocks.secretListResult
+    );
     dom = new JSDOM('<div id="root"></div>');
     for (const name of ['window', 'document', 'HTMLElement', 'FileList', 'Blob'] as const)
       vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name]);
@@ -331,6 +399,125 @@ describe('SecretInputForm authorization output', () => {
       expect((await submit()).value?.apiKey).toBeUndefined();
     }
   );
+
+  it('auto-selects available team secret on unconfigured mount even after inline parent echoes onChange, and forwards appId', async () => {
+    const teamSecretId = '68ad85a7463006c963799a11';
+    const mySecretId = '68ad85a7463006c963799a12';
+    requestMocks.secretListResult = {
+      mySecrets: [
+        {
+          id: mySecretId,
+          name: 'My Key',
+          isShared: false,
+          isOwner: true,
+          available: true,
+          missingRequiredKeys: [],
+          owner: { tmbId: 'tmb-1', name: 'Me', avatar: '' },
+          createTime: '2026-12-01T00:00:00.000Z',
+          updateTime: '2026-12-01T00:00:00.000Z'
+        }
+      ],
+      teamSecrets: [
+        {
+          id: teamSecretId,
+          name: 'Team Key',
+          isShared: true,
+          isOwner: false,
+          available: true,
+          missingRequiredKeys: [],
+          owner: { tmbId: 'tmb-2', name: 'Alice', avatar: '' },
+          createTime: '2026-12-01T00:00:00.000Z',
+          updateTime: '2026-12-01T00:00:00.000Z'
+        }
+      ]
+    };
+
+    // 模拟 ConfigToolModal 内联受控父组件：挂载时首次 onChange 立刻把 inputConfig.value 写回为 { type: 'system' }，同时故意使用未 memo 的内联回调防止重渲染死循环回归
+    const ControlledWrapper = () => {
+      const [val, setVal] = React.useState<ToolParamsFormType | undefined>(undefined);
+      return React.createElement(SecretInputForm, {
+        appId: 'app-123',
+        parentId: 'systemTool-dalle3',
+        source: 'system',
+        inputConfig: { ...input, value: val },
+        hasSystemSecret: true,
+        onChange: (next) => {
+          setVal(next);
+          onChange(next);
+        },
+        onSubmit,
+        formId: 'authorization'
+      });
+    };
+
+    await act(async () => {
+      root.render(React.createElement(ControlledWrapper));
+    });
+
+    expect(requestMocks.getPluginToolSecretList).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolId: 'systemTool-dalle3',
+        appId: 'app-123'
+      })
+    );
+    expect(onChange).toHaveBeenLastCalledWith({
+      type: SystemToolSecretInputTypeEnum.team,
+      secretId: teamSecretId
+    });
+  });
+
+  it('reports invalid team secret via onTeamSecretValidityChange when bound secret is deleted', async () => {
+    const deletedSecretId = '68ad85a7463006c963799a99';
+    const onTeamSecretValidityChange = vi.fn();
+    requestMocks.secretListResult = {
+      mySecrets: [],
+      teamSecrets: [],
+      selectedSecretStatus: {
+        id: deletedSecretId,
+        exists: false,
+        available: false,
+        missingRequiredKeys: []
+      }
+    };
+
+    await act(async () => {
+      root.render(
+        React.createElement(SecretInputForm, {
+          appId: 'app-123',
+          parentId: 'systemTool-dalle3',
+          source: 'system',
+          inputConfig: {
+            ...input,
+            value: {
+              type: SystemToolSecretInputTypeEnum.team,
+              secretId: deletedSecretId
+            }
+          },
+          hasSystemSecret: true,
+          onChange,
+          onTeamSecretValidityChange,
+          onSubmit,
+          formId: 'authorization'
+        })
+      );
+    });
+
+    expect(onTeamSecretValidityChange).toHaveBeenLastCalledWith(false);
+
+    // 失效托管密钥状态下直接提交表单必须被拦截
+    await act(async () =>
+      dom.window.document
+        .querySelector('form')!
+        .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+    );
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // 切换到 system 后恢复有效
+    await act(async () =>
+      (dom.window.document.querySelector('[data-mode="system"]') as HTMLButtonElement).click()
+    );
+    expect(onTeamSecretValidityChange).toHaveBeenLastCalledWith(true);
+  });
 });
 
 const referenceList: SecretReferenceList = [

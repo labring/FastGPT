@@ -2,22 +2,15 @@ import InputRender from '@/components/core/app/formRender';
 import { InputTypeEnum } from '@/components/core/app/formRender/constant';
 import { secretInputTypeToInputType } from '@/components/core/app/formRender/utils';
 import SecretValueInput from '@/components/common/secret/SecretValueInput';
+import CollaboratorContextProvider from '@/components/support/permission/MemberManager/context';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
+import { useUserStore } from '@/web/support/user/useUserStore';
 import {
   createPluginToolSecret,
   getPluginToolSecretDetail,
   updatePluginToolSecret
 } from '@/web/core/plugin/team/api';
-import {
-  Box,
-  Button,
-  Flex,
-  HStack,
-  Input,
-  Skeleton,
-  VStack,
-  useDisclosure
-} from '@chakra-ui/react';
+import { Box, Button, Flex, Input, Skeleton, VStack } from '@chakra-ui/react';
 import {
   DEFAULT_ORG_AVATAR,
   DEFAULT_TEAM_AVATAR,
@@ -29,26 +22,51 @@ import type {
   PluginToolSecretCollaboratorItemType,
   PluginToolSecretListItemType
 } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
-import MyAvatar from '@fastgpt/web/components/common/Avatar';
+import type {
+  CollaboratorItemDetailType,
+  UpdateClbPermissionProps
+} from '@fastgpt/global/support/permission/collaborator';
+import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
+import { ToolSecretPermission } from '@fastgpt/global/support/permission/toolSecret/controller';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import dynamic from 'next/dynamic';
-import React, { useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 
-const CollaboratorPickerModal = dynamic(() => import('./CollaboratorPickerModal'));
+const toCollaboratorDetail = (
+  item: PluginToolSecretCollaboratorItemType,
+  teamId: string
+): CollaboratorItemDetailType | null => {
+  const permission = new ToolSecretPermission({ role: ReadRoleVal });
+  const base = {
+    teamId,
+    permission,
+    name: item.name,
+    avatar:
+      item.avatar ||
+      (item.orgId ? DEFAULT_ORG_AVATAR : item.groupId ? DEFAULT_TEAM_AVATAR : DEFAULT_USER_AVATAR)
+  };
+  if (item.tmbId) return { ...base, tmbId: item.tmbId };
+  if (item.groupId) return { ...base, groupId: item.groupId };
+  if (item.orgId) return { ...base, orgId: item.orgId };
+  return null;
+};
 
-const getCollaboratorKey = (item: PluginToolSecretCollaboratorItemType) =>
-  item.tmbId
-    ? `tmb:${item.tmbId}`
-    : item.groupId
-      ? `group:${item.groupId}`
-      : item.orgId
-        ? `org:${item.orgId}`
-        : '';
+const fromCollaboratorDetail = (
+  item: CollaboratorItemDetailType
+): PluginToolSecretCollaboratorItemType | null => {
+  const base = {
+    name: item.name,
+    avatar: item.avatar
+  };
+  if (item.tmbId) return { ...base, tmbId: item.tmbId };
+  if (item.groupId) return { ...base, groupId: item.groupId };
+  if (item.orgId) return { ...base, orgId: item.orgId };
+  return null;
+};
 
 export type InlineSecretFormProps = {
   toolId: string;
@@ -76,15 +94,41 @@ const InlineSecretForm = ({
   const { t } = useSafeTranslation();
   const { toast } = useToast();
   const { feConfigs } = useSystemStore();
+  const { userInfo } = useUserStore();
   const isEdit = !!secretId;
 
   const [name, setName] = useState('');
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [maskedKeys, setMaskedKeys] = useState<Record<string, boolean>>({});
   const [collaborators, setCollaborators] = useState<PluginToolSecretCollaboratorItemType[]>([]);
+  const collaboratorsRef = useRef<PluginToolSecretCollaboratorItemType[]>([]);
+  const [detailLoadSeq, setDetailLoadSeq] = useState(0);
   const [invalidKeys, setInvalidKeys] = useState<Record<string, boolean>>({});
 
-  const { isOpen: isPickerOpen, onOpen: onOpenPicker, onClose: onClosePicker } = useDisclosure();
+  const ownerPermission = useMemo(() => new ToolSecretPermission({ isOwner: true }), []);
+
+  const handleGetCollaboratorList = useCallback(async () => {
+    const teamId = userInfo?.team?.teamId ?? '';
+    return {
+      clbs: collaboratorsRef.current
+        .map((item) => toCollaboratorDetail(item, teamId))
+        .filter((item): item is CollaboratorItemDetailType => item !== null)
+    };
+  }, [userInfo?.team?.teamId]);
+
+  const handleUpdateCollaborators = useCallback(
+    async (
+      _props: UpdateClbPermissionProps,
+      collaboratorDetails?: CollaboratorItemDetailType[]
+    ) => {
+      const next = (collaboratorDetails ?? [])
+        .map(fromCollaboratorDetail)
+        .filter((item): item is PluginToolSecretCollaboratorItemType => item !== null);
+      collaboratorsRef.current = next;
+      setCollaborators(next);
+    },
+    []
+  );
 
   const { loading: loadingDetail } = useRequest(
     async () => {
@@ -99,12 +143,17 @@ const InlineSecretForm = ({
           setName('');
           setValues({});
           setMaskedKeys({});
+          collaboratorsRef.current = [];
           setCollaborators([]);
+          setDetailLoadSeq((seq) => seq + 1);
           setInvalidKeys({});
           return;
         }
         setName(detail.name);
-        setCollaborators(detail.collaborators || []);
+        const nextCollaborators = detail.collaborators || [];
+        collaboratorsRef.current = nextCollaborators;
+        setCollaborators(nextCollaborators);
+        setDetailLoadSeq((seq) => seq + 1);
 
         const nextValues: Record<string, unknown> = {};
         const nextMasked: Record<string, boolean> = {};
@@ -131,17 +180,6 @@ const InlineSecretForm = ({
       return copy;
     });
     setInvalidKeys((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
-  };
-
-  const handlePaste = async (key: string) => {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (text !== undefined) {
-        handleFieldChange(key, text);
-      }
-    } catch {
-      // Ignore clipboard permission error
-    }
   };
 
   const { runAsync: handleSubmit, loading: saving } = useRequest(
@@ -263,8 +301,6 @@ const InlineSecretForm = ({
             {t('app:tool_secret_name')}
           </FormLabel>
           <Input
-            bg={'myGray.50'}
-            h={9}
             maxLength={64}
             placeholder={t('app:tool_secret_name_placeholder')}
             value={name}
@@ -301,54 +337,21 @@ const InlineSecretForm = ({
                     </Flex>
 
                     {item.inputType === 'secret' ? (
-                      <Flex alignItems={'center'} gap={1.5}>
-                        <Box flex={1} minW={0}>
-                          <SecretValueInput
-                            bg={'myGray.50'}
-                            h={9}
-                            placeholder={item.placeholder ?? fieldLabel}
-                            value={isMasked ? '' : String(rawVal ?? '')}
-                            isConfigured={isMasked}
-                            isRequired={Boolean(item.required)}
-                            isInvalid={isInvalid}
-                            onChange={(next) => handleFieldChange(item.key, next)}
-                          />
-                        </Box>
-                        {!isMasked && (
-                          <Button
-                            type="button"
-                            size={'sm'}
-                            h={9}
-                            variant={'whiteBase'}
-                            flexShrink={0}
-                            onClick={() => handlePaste(item.key)}
-                          >
-                            {t('app:tool_secret_paste')}
-                          </Button>
-                        )}
-                      </Flex>
+                      <SecretValueInput
+                        placeholder={item.placeholder ?? fieldLabel}
+                        value={isMasked ? '' : String(rawVal ?? '')}
+                        isConfigured={isMasked}
+                        isRequired={Boolean(item.required)}
+                        isInvalid={isInvalid}
+                        onChange={(next) => handleFieldChange(item.key, next)}
+                      />
                     ) : item.inputType === 'input' ? (
-                      <Flex alignItems={'center'} gap={1.5}>
-                        <Input
-                          flex={1}
-                          bg={'myGray.50'}
-                          h={9}
-                          value={String(rawVal ?? '')}
-                          placeholder={item.placeholder ?? fieldLabel}
-                          isInvalid={isInvalid}
-                          onChange={(e) => handleFieldChange(item.key, e.target.value)}
-                        />
-                        <Button
-                          type="button"
-                          size={'sm'}
-                          h={9}
-                          variant={'whiteBase'}
-                          flexShrink={0}
-                          onClick={() => handlePaste(item.key)}
-                        >
-                          {t('app:tool_secret_paste')}
-                        </Button>
-                      </Flex>
+                      <Input
+                        value={String(rawVal ?? '')}
+                        placeholder={item.placeholder ?? fieldLabel}
+                        isInvalid={isInvalid}
+                        onChange={(e) => handleFieldChange(item.key, e.target.value)}
+                      />
                     ) : (
                       <InputRender
                         inputType={secretInputTypeToInputType(item.inputType)}
@@ -363,7 +366,6 @@ const InlineSecretForm = ({
                             ? (item.placeholder ?? fieldLabel)
                             : fieldLabel
                         }
-                        bg={'myGray.50'}
                         list={item.list}
                         isInvalid={isInvalid}
                       />
@@ -378,61 +380,39 @@ const InlineSecretForm = ({
         {/* 团队共享（商业版多成员团队） */}
         {feConfigs?.isPlus && (
           <Box>
-            <Flex alignItems={'center'} justifyContent={'space-between'} mb={1.5}>
-              <FormLabel fontSize={'xs'} color={'myGray.700'}>
-                {t('app:tool_secret_team_share')}
-              </FormLabel>
-              <Button type="button" size={'xs'} variant={'whiteBase'} onClick={onOpenPicker}>
-                {t('app:tool_secret_manage_share')}
-              </Button>
-            </Flex>
-            {collaborators.length > 0 && (
-              <Flex flexWrap={'wrap'} gap={1.5}>
-                {collaborators.map((clb) => {
-                  const key = getCollaboratorKey(clb);
-                  return (
-                    <HStack
-                      key={key}
-                      spacing={1.5}
-                      px={2}
-                      py={1}
-                      borderRadius={'sm'}
-                      bg={'myGray.100'}
-                      fontSize={'xs'}
+            <CollaboratorContextProvider
+              defaultRole={ReadRoleVal}
+              permission={ownerPermission}
+              onGetCollaboratorList={handleGetCollaboratorList}
+              onUpdateCollaborators={handleUpdateCollaborators}
+              refreshDeps={[secretId, detailLoadSeq]}
+              confirmSuccessToast={null}
+            >
+              {({ MemberListCard, onOpenManageModal }) => (
+                <>
+                  <Flex
+                    alignItems={'center'}
+                    flexDirection={'row'}
+                    justifyContent={'space-between'}
+                    w={'full'}
+                  >
+                    <FormLabel fontSize={'xs'} color={'myGray.700'}>
+                      {t('app:tool_secret_team_share')}
+                    </FormLabel>
+                    <Button
+                      type="button"
+                      size={'sm'}
+                      variant={'whitePrimary'}
+                      leftIcon={<MyIcon w={'4'} name={'common/settingLight'} />}
+                      onClick={onOpenManageModal}
                     >
-                      <MyAvatar
-                        src={
-                          clb.avatar ||
-                          (clb.orgId
-                            ? DEFAULT_ORG_AVATAR
-                            : clb.groupId
-                              ? DEFAULT_TEAM_AVATAR
-                              : DEFAULT_USER_AVATAR)
-                        }
-                        w={'16px'}
-                        h={'16px'}
-                        borderRadius={'50%'}
-                      />
-                      <Box color={'myGray.800'} maxW={'140px'} noOfLines={1}>
-                        {clb.name}
-                      </Box>
-                      <MyIcon
-                        name={'common/closeLight'}
-                        w={'12px'}
-                        color={'myGray.500'}
-                        cursor={'pointer'}
-                        _hover={{ color: 'red.600' }}
-                        onClick={() =>
-                          setCollaborators((prev) =>
-                            prev.filter((item) => getCollaboratorKey(item) !== key)
-                          )
-                        }
-                      />
-                    </HStack>
-                  );
-                })}
-              </Flex>
-            )}
+                      {t('common:permission.Manage')}
+                    </Button>
+                  </Flex>
+                  <MemberListCard mt={2} p={1.5} bg={'myGray.100'} borderRadius={'md'} />
+                </>
+              )}
+            </CollaboratorContextProvider>
           </Box>
         )}
 
@@ -452,14 +432,6 @@ const InlineSecretForm = ({
           </Button>
         </Flex>
       </VStack>
-
-      {isPickerOpen && (
-        <CollaboratorPickerModal
-          value={collaborators}
-          onClose={onClosePicker}
-          onConfirm={setCollaborators}
-        />
-      )}
     </Box>
   );
 };

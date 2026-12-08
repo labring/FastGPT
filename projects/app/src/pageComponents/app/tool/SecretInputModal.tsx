@@ -5,17 +5,16 @@ import {
   HStack,
   Input,
   Skeleton,
-  Tag,
   VStack,
   useDisclosure
 } from '@chakra-ui/react';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
-import { DEFAULT_USER_AVATAR } from '@fastgpt/global/common/system/constants';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
-import MyAvatar from '@fastgpt/web/components/common/Avatar';
+import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useTranslation } from 'next-i18next';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMemoizedFn } from 'ahooks';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import type {
@@ -39,7 +38,6 @@ import InputRender from '@/components/core/app/formRender';
 import { secretInputTypeToInputType } from '@/components/core/app/formRender/utils';
 import { getAppToolTemplates } from '@/web/core/app/api/tool';
 import { getPluginToolSecretList } from '@/web/core/plugin/team/api';
-import type { PluginToolSecretListItemType } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
 import type { NodeTemplateListItemType } from '@fastgpt/global/core/workflow/type/node';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { InputTypeEnum } from '@/components/core/app/formRender/constant';
@@ -49,6 +47,7 @@ import NodeInputSelect from '@fastgpt/web/components/core/workflow/NodeInputSele
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import InlineSecretForm from './ToolSecret/InlineSecretForm';
+import ToolSecretCard, { SecretRadioDot } from './ToolSecret/ToolSecretCard';
 
 export type ToolParamsFormType = {
   type: SystemToolSecretInputTypeEnum;
@@ -63,6 +62,7 @@ type SecretInputFormProps = {
     value?: ReferenceValueType;
     onSelect: (value?: ReferenceValueType) => void;
   }) => React.ReactElement;
+  appId?: string;
   parentId?: string;
   source?: string;
   version?: string;
@@ -76,6 +76,7 @@ type SecretInputFormProps = {
   showTitle?: boolean;
   onChange?: (data: ToolParamsFormType) => void;
   onTypeChange?: (type: SystemToolSecretInputTypeEnum) => void;
+  onTeamSecretValidityChange?: (valid: boolean) => void;
   showExpandControl?: boolean;
   isExpanded?: boolean;
   onToggleExpand?: (isExpanded: boolean) => void;
@@ -137,26 +138,10 @@ export const filterReferenceListByInputType = (
     .filter((source) => source.children.length > 0);
 };
 
-const RadioDot = ({ isChecked, isDisabled }: { isChecked: boolean; isDisabled?: boolean }) => (
-  <Flex
-    w={'16px'}
-    h={'16px'}
-    borderRadius={'50%'}
-    border={'1px solid'}
-    borderColor={isChecked ? 'primary.600' : 'myGray.300'}
-    bg={isChecked ? 'primary.50' : 'white'}
-    alignItems={'center'}
-    justifyContent={'center'}
-    flexShrink={0}
-    opacity={isDisabled ? 0.5 : 1}
-  >
-    {isChecked && <Box w={'8px'} h={'8px'} borderRadius={'50%'} bg={'primary.600'} />}
-  </Flex>
-);
-
 export const SecretInputForm = ({
   referenceList = [],
   renderReference,
+  appId,
   parentId,
   source,
   version,
@@ -170,6 +155,7 @@ export const SecretInputForm = ({
   showTitle = true,
   onChange,
   onTypeChange,
+  onTeamSecretValidityChange,
   showExpandControl = false,
   isExpanded = true,
   onToggleExpand,
@@ -184,8 +170,11 @@ export const SecretInputForm = ({
   const [isCreatingSecret, setIsCreatingSecret] = useState(false);
 
   const initialValue = inputConfig.value as ToolParamsFormType | undefined;
-  const initialSelectedSecretId =
-    initialValue?.type === SystemToolSecretInputTypeEnum.team ? initialValue.secretId : undefined;
+  // 冻结挂载时的初始配置态：避免内联表单首次 onChange 回写父级后，冲掉异步拉取密钥列表时的自动选中优先级，也避免每次切换密钥触发列表重拉。
+  const wasInitiallyConfiguredRef = useRef(Boolean(initialValue));
+  const initialSelectedSecretIdRef = useRef(
+    initialValue?.type === SystemToolSecretInputTypeEnum.team ? initialValue.secretId : undefined
+  );
   const userTouchedSelectionRef = useRef(false);
 
   /** 按类型收敛提交载荷：system 不带凭证与 secretId，team 只带 secretId，manual 只带 value。 */
@@ -264,15 +253,16 @@ export const SecretInputForm = ({
         toolId: parentId,
         source,
         version,
-        selectedSecretId: initialSelectedSecretId
+        appId: appId || undefined,
+        selectedSecretId: initialSelectedSecretIdRef.current
       });
     },
     {
       manual: false,
-      refreshDeps: [parentId, source, version, initialSelectedSecretId],
+      refreshDeps: [parentId, source, version, appId],
       onSuccess(data) {
         // 首次未配置状态按产品优先级自动选中：团队密钥 > 我的密钥 > 系统密钥 > 临时密钥
-        if (!data || initialValue || userTouchedSelectionRef.current) return;
+        if (!data || wasInitiallyConfiguredRef.current || userTouchedSelectionRef.current) return;
         const firstAvailableTeam = data.teamSecrets.find((item) => item.available);
         if (firstAvailableTeam) {
           setValue('type', SystemToolSecretInputTypeEnum.team);
@@ -390,6 +380,7 @@ export const SecretInputForm = ({
 
     return (
       <Button
+        type={'button'}
         flexShrink={0}
         size={'xs'}
         h={'24px'}
@@ -397,10 +388,7 @@ export const SecretInputForm = ({
         color={'myGray.600'}
         leftIcon={<MyIcon name={'core/chat/chevronDown'} w={'12px'} color={'myGray.600'} />}
         px={2}
-        onClick={(e) => {
-          e.stopPropagation();
-          expandCard(type);
-        }}
+        onClick={() => expandCard(type)}
       >
         {t('workflow:Unfold')}
       </Button>
@@ -412,37 +400,20 @@ export const SecretInputForm = ({
 
     return (
       <Button
+        type={'button'}
+        flexShrink={0}
         size={'xs'}
         h={'24px'}
         variant={'transparentBase'}
         color={'myGray.600'}
         leftIcon={<MyIcon name={'core/chat/chevronUp'} w={'12px'} color={'myGray.600'} />}
         px={2}
-        onClick={(e) => {
-          e.stopPropagation();
-          onToggleExpand?.(false);
-        }}
+        onClick={() => onToggleExpand?.(false)}
       >
         {t('workflow:Fold')}
       </Button>
     );
   };
-
-  const renderSecretTitle = ({
-    type,
-    title
-  }: {
-    type: SystemToolSecretInputTypeEnum;
-    title: React.ReactNode;
-  }) => (
-    <Flex alignItems={'center'} justifyContent={'space-between'} gap={2} w={'full'} minW={0}>
-      <Box minW={0} flex={1}>
-        {title}
-      </Box>
-      {type === SystemToolSecretInputTypeEnum.manual &&
-        (isCardExpanded(type) ? renderCollapseButton() : renderExpandButton(type))}
-    </Flex>
-  );
 
   const systemCostContent = (
     <Box w={'full'}>
@@ -488,91 +459,16 @@ export const SecretInputForm = ({
     </Box>
   );
 
+  const emitOnChange = useMemoizedFn((data: ToolParamsFormType) => {
+    onChange?.(data);
+  });
+  const emitTeamSecretValidityChange = useMemoizedFn((valid: boolean) => {
+    onTeamSecretValidityChange?.(valid);
+  });
+
   useEffect(() => {
-    if (!onChange) return;
-
-    onChange(normalizeFormValue(formValues as ToolParamsFormType));
-  }, [formValues, onChange, normalizeFormValue]);
-
-  const renderSecretOptionCard = ({
-    item,
-    showOwner
-  }: {
-    item: PluginToolSecretListItemType;
-    showOwner?: boolean;
-  }) => {
-    const isChecked =
-      configType === SystemToolSecretInputTypeEnum.team && selectedSecretId === item.id;
-    const isDisabled = !item.available;
-
-    const card = (
-      <Flex
-        key={item.id}
-        alignItems={'center'}
-        justifyContent={'space-between'}
-        px={3}
-        py={2.5}
-        borderRadius={'md'}
-        border={'1px solid'}
-        borderColor={isChecked ? 'primary.600' : 'myGray.200'}
-        bg={isChecked ? 'primary.50' : isDisabled ? 'myGray.50' : 'white'}
-        opacity={isDisabled ? 0.55 : 1}
-        cursor={isDisabled ? 'not-allowed' : 'pointer'}
-        _hover={isDisabled ? undefined : { borderColor: 'primary.400' }}
-        onClick={() => {
-          if (isDisabled) return;
-          changeConfigType(SystemToolSecretInputTypeEnum.team, item.id);
-        }}
-        gap={2}
-      >
-        <HStack spacing={2.5} minW={0} flex={1}>
-          <RadioDot isChecked={isChecked} isDisabled={isDisabled} />
-          <Box fontSize={'sm'} fontWeight={'500'} color={'myGray.900'} noOfLines={1}>
-            {item.name}
-          </Box>
-          {!showOwner && (
-            <Tag
-              size={'sm'}
-              flexShrink={0}
-              colorScheme={item.isShared ? 'green' : 'gray'}
-              variant={'subtle'}
-            >
-              {item.isShared ? t('app:tool_secret_shared') : t('app:tool_secret_private')}
-            </Tag>
-          )}
-        </HStack>
-
-        {showOwner && (
-          <HStack spacing={1.5} flexShrink={0}>
-            <MyAvatar
-              src={item.owner.avatar || DEFAULT_USER_AVATAR}
-              w={'18px'}
-              h={'18px'}
-              borderRadius={'50%'}
-            />
-            <Box fontSize={'xs'} color={'myGray.600'} maxW={'110px'} noOfLines={1}>
-              {item.owner.name}
-            </Box>
-          </HStack>
-        )}
-      </Flex>
-    );
-
-    if (isDisabled && item.missingRequiredKeys.length > 0) {
-      return (
-        <MyTooltip
-          key={item.id}
-          label={t('app:tool_secret_missing_fields_tip', {
-            fields: item.missingRequiredKeys.join(', ')
-          })}
-        >
-          {card}
-        </MyTooltip>
-      );
-    }
-
-    return card;
-  };
+    emitOnChange(normalizeFormValue(formValues as ToolParamsFormType));
+  }, [formValues, normalizeFormValue, emitOnChange]);
 
   useEffect(() => {
     register('secretId', {
@@ -580,6 +476,19 @@ export const SecretInputForm = ({
         configType !== SystemToolSecretInputTypeEnum.team || isTeamSecretSelectable(val)
     });
   }, [register, configType, isTeamSecretSelectable]);
+
+  useEffect(() => {
+    emitTeamSecretValidityChange(
+      configType !== SystemToolSecretInputTypeEnum.team || isTeamSecretSelectable(selectedSecretId)
+    );
+  }, [configType, selectedSecretId, isTeamSecretSelectable, emitTeamSecretValidityChange]);
+
+  const otherOwnerLabel = selectedSecretStatus
+    ? t('app:tool_secret_selected_other_owner', {
+        owner: selectedSecretStatus.owner?.name || '',
+        name: selectedSecretStatus.name || ''
+      })
+    : '';
 
   return (
     <Box
@@ -616,6 +525,10 @@ export const SecretInputForm = ({
           {/* 协作者查看他人私有密钥的脱敏已配置态 */}
           {showOtherOwnerSecretCard && selectedSecretStatus && (
             <Flex
+              as={'button'}
+              type={'button'}
+              w={'full'}
+              textAlign={'left'}
               alignItems={'center'}
               justifyContent={'space-between'}
               px={3}
@@ -635,24 +548,33 @@ export const SecretInputForm = ({
                   : 'white'
               }
               cursor={'pointer'}
+              aria-pressed={
+                configType === SystemToolSecretInputTypeEnum.team &&
+                selectedSecretId === selectedSecretStatus.id
+              }
               onClick={() =>
                 changeConfigType(SystemToolSecretInputTypeEnum.team, selectedSecretStatus.id)
               }
               gap={2}
             >
-              <HStack spacing={2.5} minW={0}>
-                <RadioDot
+              <HStack spacing={2.5} minW={0} flex={1}>
+                <SecretRadioDot
                   isChecked={
                     configType === SystemToolSecretInputTypeEnum.team &&
                     selectedSecretId === selectedSecretStatus.id
                   }
                 />
-                <Box fontSize={'sm'} fontWeight={'500'} color={'myGray.900'} noOfLines={1}>
-                  {t('app:tool_secret_selected_other_owner', {
-                    owner: selectedSecretStatus.owner?.name || '',
-                    name: selectedSecretStatus.name || ''
-                  })}
-                </Box>
+                <MyTooltip label={otherOwnerLabel} showOnlyWhenOverflow>
+                  <Box
+                    fontSize={'sm'}
+                    fontWeight={'500'}
+                    color={'myGray.900'}
+                    noOfLines={1}
+                    minW={0}
+                  >
+                    {otherOwnerLabel}
+                  </Box>
+                </MyTooltip>
               </HStack>
             </Flex>
           )}
@@ -696,339 +618,321 @@ export const SecretInputForm = ({
                 {loadingSecrets ? (
                   <Skeleton h={10} borderRadius={'md'} />
                 ) : mySecrets.length > 0 ? (
-                  mySecrets.map((item) => renderSecretOptionCard({ item }))
+                  mySecrets.map((item) => (
+                    <ToolSecretCard
+                      key={item.id}
+                      item={item}
+                      isChecked={
+                        configType === SystemToolSecretInputTypeEnum.team &&
+                        selectedSecretId === item.id
+                      }
+                      onSelect={() => changeConfigType(SystemToolSecretInputTypeEnum.team, item.id)}
+                    />
+                  ))
                 ) : (
                   !isCreatingSecret && (
-                    <Flex
-                      alignItems={'center'}
-                      justifyContent={'center'}
-                      py={3}
-                      borderRadius={'md'}
-                      border={'1px dashed'}
-                      borderColor={'myGray.200'}
-                      color={'myGray.500'}
-                      fontSize={'xs'}
-                      cursor={'pointer'}
-                      _hover={{ borderColor: 'primary.400', color: 'primary.600' }}
-                      onClick={() => setIsCreatingSecret(true)}
-                    >
-                      {t('app:tool_secret_empty_mine')}
-                    </Flex>
+                    <EmptyTip mt={0} py={4} text={t('app:tool_secret_empty_mine')} />
                   )
                 )}
               </VStack>
             </Box>
           )}
 
-          {/* 2. 团队密钥 */}
-          {parentId && (
+          {/* 2. 团队密钥（无团队密钥时不显示） */}
+          {parentId && teamSecrets.length > 0 && (
             <Box>
               <Box fontSize={'xs'} fontWeight={'600'} color={'myGray.700'} mb={2}>
                 {t('app:team_secret')}
               </Box>
-              {loadingSecrets ? (
-                <Skeleton h={10} borderRadius={'md'} />
-              ) : teamSecrets.length > 0 ? (
-                <VStack align={'stretch'} spacing={2}>
-                  {teamSecrets.map((item) => renderSecretOptionCard({ item, showOwner: true }))}
-                </VStack>
-              ) : (
-                <Flex
-                  alignItems={'center'}
-                  justifyContent={'center'}
-                  py={3}
-                  borderRadius={'md'}
-                  border={'1px solid'}
-                  borderColor={'myGray.150'}
-                  bg={'myGray.25'}
-                  color={'myGray.500'}
-                  fontSize={'xs'}
-                >
-                  {t('app:tool_secret_empty_team')}
-                </Flex>
-              )}
+              <VStack align={'stretch'} spacing={2}>
+                {teamSecrets.map((item) => (
+                  <ToolSecretCard
+                    key={item.id}
+                    item={item}
+                    showOwner
+                    isChecked={
+                      configType === SystemToolSecretInputTypeEnum.team &&
+                      selectedSecretId === item.id
+                    }
+                    onSelect={() => changeConfigType(SystemToolSecretInputTypeEnum.team, item.id)}
+                  />
+                ))}
+              </VStack>
             </Box>
           )}
 
           {/* 3. 系统密钥 */}
           {hasSystemSecret && (
             <Box
-              data-mode={SystemToolSecretInputTypeEnum.system}
-              p={3}
               borderRadius={'md'}
               border={'1px solid'}
               borderColor={
                 configType === SystemToolSecretInputTypeEnum.system ? 'primary.600' : 'myGray.200'
               }
               bg={'white'}
-              cursor={'pointer'}
               _hover={{ borderColor: 'primary.400' }}
-              onClick={() => changeConfigType(SystemToolSecretInputTypeEnum.system)}
             >
-              <Flex alignItems={'flex-start'} gap={2.5}>
+              <Flex
+                as={'button'}
+                type={'button'}
+                data-mode={SystemToolSecretInputTypeEnum.system}
+                w={'full'}
+                p={3}
+                textAlign={'left'}
+                alignItems={'flex-start'}
+                gap={2.5}
+                cursor={'pointer'}
+                aria-pressed={configType === SystemToolSecretInputTypeEnum.system}
+                onClick={() => changeConfigType(SystemToolSecretInputTypeEnum.system)}
+              >
                 <Box mt={0.5}>
-                  <RadioDot isChecked={configType === SystemToolSecretInputTypeEnum.system} />
+                  <SecretRadioDot isChecked={configType === SystemToolSecretInputTypeEnum.system} />
                 </Box>
                 <Box flex={1} minW={0}>
-                  {renderSecretTitle({
-                    type: SystemToolSecretInputTypeEnum.system,
-                    title: (
-                      <Box fontSize={'sm'} fontWeight={'500'} color={'myGray.900'}>
-                        {t('app:system_secret')}
-                      </Box>
-                    )
-                  })}
+                  <Box fontSize={'sm'} fontWeight={'500'} color={'myGray.900'}>
+                    {t('app:system_secret')}
+                  </Box>
                   <Box fontSize={'xs'} color={'myGray.500'} mt={1}>
                     {t('app:tool_active_system_config_desc')}
                   </Box>
-                  {configType === SystemToolSecretInputTypeEnum.system && (
-                    <Box mt={2.5}>{systemCostContent}</Box>
-                  )}
                 </Box>
               </Flex>
+              {configType === SystemToolSecretInputTypeEnum.system && (
+                <Box px={3} pb={3} pl={'38px'}>
+                  {systemCostContent}
+                </Box>
+              )}
             </Box>
           )}
 
           {/* 4. 临时密钥 */}
           <Box
-            data-mode={SystemToolSecretInputTypeEnum.manual}
-            p={3}
             borderRadius={'md'}
             border={'1px solid'}
             borderColor={
               configType === SystemToolSecretInputTypeEnum.manual ? 'primary.600' : 'myGray.200'
             }
             bg={'white'}
-            cursor={'pointer'}
             _hover={{ borderColor: 'primary.400' }}
-            onClick={() => {
-              if (configType !== SystemToolSecretInputTypeEnum.manual) {
-                changeConfigType(SystemToolSecretInputTypeEnum.manual);
-              }
-            }}
           >
-            <Flex alignItems={'flex-start'} gap={2.5}>
-              <Box mt={0.5}>
-                <RadioDot isChecked={configType === SystemToolSecretInputTypeEnum.manual} />
-              </Box>
-              <Box flex={1} minW={0}>
-                {renderSecretTitle({
-                  type: SystemToolSecretInputTypeEnum.manual,
-                  title:
-                    courseUrl || readmeUrl ? (
-                      <HStack
-                        spacing={2}
-                        color={'myGray.900'}
-                        fontWeight={'500'}
-                        whiteSpace={'nowrap'}
-                        fontSize={'sm'}
-                        lineHeight={1}
-                      >
-                        <Box>{t('app:manual_secret')}</Box>
-                        <UseGuideModal
-                          title={t('app:manual_secret')}
-                          iconSrc="key"
-                          link={courseUrl}
-                          readmeUrl={readmeUrl}
-                        >
-                          {({ onClick }) => (
-                            <HStack
-                              spacing={1}
-                              color={'primary.600'}
-                              justifyContent={'flex-end'}
-                              _hover={{
-                                textDecoration: 'underline',
-                                cursor: 'pointer'
-                              }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onClick();
-                              }}
-                            >
-                              <MyIcon name={'book'} w={'14px'} />
-                              <Box fontSize={'sm'}>{t('app:secret_get_course')}</Box>
-                            </HStack>
-                          )}
-                        </UseGuideModal>
-                      </HStack>
-                    ) : (
-                      <Box fontSize={'sm'} fontWeight={'500'} color={'myGray.900'}>
-                        {t('app:manual_secret')}
-                      </Box>
-                    )
-                })}
-                <Box fontSize={'xs'} color={'myGray.500'} mt={1}>
-                  {t('app:tool_active_manual_config_desc')}
+            <Flex alignItems={'flex-start'} justifyContent={'space-between'} gap={2} p={3}>
+              <Flex
+                as={'button'}
+                type={'button'}
+                data-mode={SystemToolSecretInputTypeEnum.manual}
+                flex={1}
+                minW={0}
+                textAlign={'left'}
+                alignItems={'flex-start'}
+                gap={2.5}
+                cursor={'pointer'}
+                aria-pressed={configType === SystemToolSecretInputTypeEnum.manual}
+                onClick={() => {
+                  if (configType !== SystemToolSecretInputTypeEnum.manual) {
+                    changeConfigType(SystemToolSecretInputTypeEnum.manual);
+                  }
+                }}
+              >
+                <Box mt={0.5}>
+                  <SecretRadioDot isChecked={configType === SystemToolSecretInputTypeEnum.manual} />
                 </Box>
+                <Box flex={1} minW={0}>
+                  <Box fontSize={'sm'} fontWeight={'500'} color={'myGray.900'}>
+                    {t('app:manual_secret')}
+                  </Box>
+                  <Box fontSize={'xs'} color={'myGray.500'} mt={1}>
+                    {t('app:tool_active_manual_config_desc')}
+                  </Box>
+                </Box>
+              </Flex>
+              <HStack spacing={1.5} flexShrink={0}>
+                {(courseUrl || readmeUrl) && (
+                  <UseGuideModal
+                    title={t('app:manual_secret')}
+                    iconSrc="key"
+                    link={courseUrl}
+                    readmeUrl={readmeUrl}
+                  >
+                    {({ onClick }) => (
+                      <Button
+                        type={'button'}
+                        variant={'link'}
+                        size={'xs'}
+                        color={'primary.600'}
+                        fontWeight={'500'}
+                        leftIcon={<MyIcon name={'book'} w={'14px'} />}
+                        onClick={onClick}
+                      >
+                        {t('app:secret_get_course')}
+                      </Button>
+                    )}
+                  </UseGuideModal>
+                )}
+                {isCardExpanded(SystemToolSecretInputTypeEnum.manual)
+                  ? renderCollapseButton()
+                  : renderExpandButton(SystemToolSecretInputTypeEnum.manual)}
+              </HStack>
+            </Flex>
 
-                {configType === SystemToolSecretInputTypeEnum.manual &&
-                  (!showExpandControl || isExpanded) && (
-                    <Box mt={3} cursor={'default'} onClick={(e) => e.stopPropagation()}>
-                      {inputList.map((item, i) => {
-                        const inputKey = `value.${item.key}.value` as any;
-                        const value = getValues(`value.${item.key}`);
-                        const fieldMode = getFieldMode(item.key, value);
-                        const manualInputType = secretInputModeTypeMap[item.inputType];
-                        const fieldReferenceList = filterReferenceListByInputType(
-                          referenceList,
-                          item.inputType
-                        );
-                        const fieldLabel = item.label;
+            {configType === SystemToolSecretInputTypeEnum.manual &&
+              (!showExpandControl || isExpanded) && (
+                <Box px={3} pb={3} pl={'38px'}>
+                  {inputList.map((item, i) => {
+                    const inputKey = `value.${item.key}.value` as any;
+                    const value = getValues(`value.${item.key}`);
+                    const fieldMode = getFieldMode(item.key, value);
+                    const manualInputType = secretInputModeTypeMap[item.inputType];
+                    const fieldReferenceList = filterReferenceListByInputType(
+                      referenceList,
+                      item.inputType
+                    );
+                    const fieldLabel = item.label;
 
-                        return (
-                          <Box key={item.key} mb={inputList.length - 1 === i ? 2 : 5}>
-                            <Flex alignItems={'center'} mb={1}>
-                              <FormLabel required={item.required} color={'myGray.600'}>
-                                {fieldLabel}
-                              </FormLabel>
-                              {item.description && <QuestionTip label={item.description} />}
-                              {renderReference && (
-                                <Box ml={2} className="nodrag">
-                                  <NodeInputSelect
-                                    renderTypeList={[
-                                      manualInputType,
-                                      FlowNodeInputTypeEnum.reference
-                                    ]}
-                                    selectedType={
-                                      fieldMode === 'reference'
-                                        ? FlowNodeInputTypeEnum.reference
-                                        : manualInputType
-                                    }
-                                    onChange={(mode) =>
-                                      changeFieldMode(
-                                        item.key,
-                                        mode === FlowNodeInputTypeEnum.reference
-                                          ? 'reference'
-                                          : 'manual'
-                                      )
-                                    }
-                                  />
-                                </Box>
-                              )}
-                            </Flex>
-
-                            {fieldMode === 'reference' ? (
-                              <Controller
-                                control={control}
-                                name={`value.${item.key}` as any}
-                                rules={{
-                                  validate: (val) =>
-                                    !item.required || !!getSecretReferenceValue(val)
-                                }}
-                                render={({ field: { value: referenceValue, onChange } }) =>
-                                  renderReference &&
-                                  (fieldReferenceList.length > 0 ||
-                                    !getSecretReferenceValue(referenceValue)?.[0]) ? (
-                                    renderReference({
-                                      list: fieldReferenceList,
-                                      value: getSecretReferenceValue(referenceValue),
-                                      onSelect: (ref) => onChange(ref ? { ref } : null)
-                                    })
-                                  ) : (
-                                    <Box
-                                      borderRadius={'6px'}
-                                      border={'0.5px solid'}
-                                      borderColor={'primary.200'}
-                                      bg={'primary.50'}
-                                      minH={8}
-                                      px={3}
-                                      display={'flex'}
-                                      alignItems={'center'}
-                                    >
-                                      {formatSecretReference(referenceValue) ||
-                                        t('common:core.workflow.inputType.Reference')}
-                                    </Box>
+                    return (
+                      <Box key={item.key} mb={inputList.length - 1 === i ? 2 : 5}>
+                        <Flex alignItems={'center'} mb={1}>
+                          <FormLabel required={item.required} color={'myGray.600'}>
+                            {fieldLabel}
+                          </FormLabel>
+                          {item.description && <QuestionTip label={item.description} />}
+                          {renderReference && (
+                            <Box ml={2} className="nodrag">
+                              <NodeInputSelect
+                                renderTypeList={[manualInputType, FlowNodeInputTypeEnum.reference]}
+                                selectedType={
+                                  fieldMode === 'reference'
+                                    ? FlowNodeInputTypeEnum.reference
+                                    : manualInputType
+                                }
+                                onChange={(mode) =>
+                                  changeFieldMode(
+                                    item.key,
+                                    mode === FlowNodeInputTypeEnum.reference
+                                      ? 'reference'
+                                      : 'manual'
                                   )
                                 }
                               />
-                            ) : item.inputType === 'secret' ? (
-                              <Controller
-                                control={control}
-                                name={`value.${item.key}` as any}
-                                rules={{
-                                  validate: (value) =>
-                                    !item.required ||
-                                    !!getSecretPlainValue(value) ||
-                                    !!getSecretCipherValue(value)
-                                }}
-                                render={({ field: { value, onChange }, fieldState: { error } }) => (
-                                  <SecretValueInput
-                                    bg={'myGray.50'}
-                                    placeholder={item.placeholder ?? fieldLabel}
-                                    value={getSecretPlainValue(value) ?? ''}
-                                    isConfigured={!!getSecretCipherValue(value)}
-                                    isRequired={Boolean(item.required)}
-                                    onChange={(value) => onChange({ value })}
-                                    isInvalid={!!error}
-                                  />
-                                )}
-                              />
-                            ) : item.inputType === 'input' ? (
-                              <Controller
-                                control={control}
-                                name={inputKey}
-                                rules={{
-                                  required: item.required
-                                }}
-                                render={({ field: { onChange, value }, fieldState: { error } }) => (
-                                  <Input
-                                    value={value ?? ''}
-                                    onChange={(e) => onChange(e.target.value)}
-                                    bg={'myGray.50'}
-                                    h={10}
-                                    py={0}
-                                    lineHeight={'normal'}
-                                    _placeholder={{ lineHeight: 'normal' }}
-                                    placeholder={item.placeholder ?? fieldLabel}
-                                    isInvalid={!!error}
-                                  />
-                                )}
-                              />
-                            ) : (
-                              <Controller
-                                control={control}
-                                name={inputKey}
-                                rules={{
-                                  required:
-                                    item.required &&
-                                    secretInputTypeToInputType(item.inputType) !==
-                                      InputTypeEnum.switch
-                                      ? true
-                                      : false,
-                                  validate:
-                                    item.required &&
-                                    secretInputTypeToInputType(item.inputType) ===
-                                      InputTypeEnum.switch
-                                      ? (value) =>
-                                          value !== undefined && value !== null && value !== ''
-                                      : undefined
-                                }}
-                                render={({ field: { onChange, value }, fieldState: { error } }) => {
-                                  return (
-                                    <InputRender
-                                      inputType={secretInputTypeToInputType(item.inputType)}
-                                      value={value}
-                                      onChange={onChange}
-                                      placeholder={
-                                        item.inputType === 'numberInput'
-                                          ? (item.placeholder ?? fieldLabel)
-                                          : fieldLabel
-                                      }
-                                      bg={'myGray.50'}
-                                      list={item.list}
-                                      isInvalid={!!error}
-                                    />
-                                  );
-                                }}
+                            </Box>
+                          )}
+                        </Flex>
+
+                        {fieldMode === 'reference' ? (
+                          <Controller
+                            control={control}
+                            name={`value.${item.key}` as any}
+                            rules={{
+                              validate: (val) => !item.required || !!getSecretReferenceValue(val)
+                            }}
+                            render={({ field: { value: referenceValue, onChange } }) =>
+                              renderReference &&
+                              (fieldReferenceList.length > 0 ||
+                                !getSecretReferenceValue(referenceValue)?.[0]) ? (
+                                renderReference({
+                                  list: fieldReferenceList,
+                                  value: getSecretReferenceValue(referenceValue),
+                                  onSelect: (ref) => onChange(ref ? { ref } : null)
+                                })
+                              ) : (
+                                <Box
+                                  borderRadius={'6px'}
+                                  border={'0.5px solid'}
+                                  borderColor={'primary.200'}
+                                  bg={'primary.50'}
+                                  minH={8}
+                                  px={3}
+                                  display={'flex'}
+                                  alignItems={'center'}
+                                >
+                                  {formatSecretReference(referenceValue) ||
+                                    t('common:core.workflow.inputType.Reference')}
+                                </Box>
+                              )
+                            }
+                          />
+                        ) : item.inputType === 'secret' ? (
+                          <Controller
+                            control={control}
+                            name={`value.${item.key}` as any}
+                            rules={{
+                              validate: (value) =>
+                                !item.required ||
+                                !!getSecretPlainValue(value) ||
+                                !!getSecretCipherValue(value)
+                            }}
+                            render={({ field: { value, onChange }, fieldState: { error } }) => (
+                              <SecretValueInput
+                                bg={'myGray.50'}
+                                placeholder={item.placeholder ?? fieldLabel}
+                                value={getSecretPlainValue(value) ?? ''}
+                                isConfigured={!!getSecretCipherValue(value)}
+                                isRequired={Boolean(item.required)}
+                                onChange={(value) => onChange({ value })}
+                                isInvalid={!!error}
                               />
                             )}
-                          </Box>
-                        );
-                      })}
-                    </Box>
-                  )}
-              </Box>
-            </Flex>
+                          />
+                        ) : item.inputType === 'input' ? (
+                          <Controller
+                            control={control}
+                            name={inputKey}
+                            rules={{
+                              required: item.required
+                            }}
+                            render={({ field: { onChange, value }, fieldState: { error } }) => (
+                              <Input
+                                value={value ?? ''}
+                                onChange={(e) => onChange(e.target.value)}
+                                bg={'myGray.50'}
+                                h={10}
+                                py={0}
+                                lineHeight={'normal'}
+                                _placeholder={{ lineHeight: 'normal' }}
+                                placeholder={item.placeholder ?? fieldLabel}
+                                isInvalid={!!error}
+                              />
+                            )}
+                          />
+                        ) : (
+                          <Controller
+                            control={control}
+                            name={inputKey}
+                            rules={{
+                              required:
+                                item.required &&
+                                secretInputTypeToInputType(item.inputType) !== InputTypeEnum.switch
+                                  ? true
+                                  : false,
+                              validate:
+                                item.required &&
+                                secretInputTypeToInputType(item.inputType) === InputTypeEnum.switch
+                                  ? (value) => value !== undefined && value !== null && value !== ''
+                                  : undefined
+                            }}
+                            render={({ field: { onChange, value }, fieldState: { error } }) => {
+                              return (
+                                <InputRender
+                                  inputType={secretInputTypeToInputType(item.inputType)}
+                                  value={value}
+                                  onChange={onChange}
+                                  placeholder={
+                                    item.inputType === 'numberInput'
+                                      ? (item.placeholder ?? fieldLabel)
+                                      : fieldLabel
+                                  }
+                                  bg={'myGray.50'}
+                                  list={item.list}
+                                  isInvalid={!!error}
+                                />
+                              );
+                            }}
+                          />
+                        )}
+                      </Box>
+                    );
+                  })}
+                </Box>
+              )}
           </Box>
         </VStack>
       </>

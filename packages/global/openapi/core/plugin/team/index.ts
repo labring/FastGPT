@@ -19,14 +19,13 @@ import {
 } from './pkg/api';
 import {
   CreatePluginToolSecretBodySchema,
-  CreatePluginToolSecretResponseSchema,
   DeletePluginToolSecretQuerySchema,
   GetPluginToolSecretDetailQuerySchema,
   GetPluginToolSecretDetailResponseSchema,
   ListPluginToolSecretsQuerySchema,
   ListPluginToolSecretsResponseSchema,
-  UpdatePluginToolSecretBodySchema,
-  UpdatePluginToolSecretResponseSchema
+  PluginToolSecretListItemSchema,
+  UpdatePluginToolSecretBodySchema
 } from './secret/api';
 import { TeamPluginEmptyResponseSchema } from './common';
 
@@ -248,7 +247,7 @@ export const PluginTeamPath: OpenAPIPath = {
           description: '新增工具密钥成功',
           content: {
             'application/json': {
-              schema: CreatePluginToolSecretResponseSchema
+              schema: PluginToolSecretListItemSchema
             }
           }
         }
@@ -273,7 +272,7 @@ export const PluginTeamPath: OpenAPIPath = {
           description: '更新工具密钥成功',
           content: {
             'application/json': {
-              schema: UpdatePluginToolSecretResponseSchema
+              schema: PluginToolSecretListItemSchema
             }
           }
         }
@@ -290,12 +289,7 @@ export const PluginTeamPath: OpenAPIPath = {
       },
       responses: {
         200: {
-          description: '删除工具密钥成功',
-          content: {
-            'application/json': {
-              schema: TeamPluginEmptyResponseSchema
-            }
-          }
+          description: '删除工具密钥成功'
         }
       }
     }

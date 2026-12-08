@@ -40,7 +40,15 @@ export const encryptSystemToolSecrets = ({
   // 合并补丁后逐项处理；masked 读取旧值，每项只归一化一次，省略的历史明文也会加密。
   return Object.fromEntries(
     Object.entries({ ...existingSecretsVal, ...secretsVal }).flatMap(([key, value]) => {
-      if (!secretKeys.has(key)) return [[key, value]];
+      if (!secretKeys.has(key)) {
+        if (
+          Object.hasOwn(secretsVal, key) &&
+          (value === null || value === undefined || value === '')
+        ) {
+          return [];
+        }
+        return [[key, value]];
+      }
       if (value === '' && Object.hasOwn(secretsVal, key)) return [];
 
       const isMasked = isMaskedValue(value);

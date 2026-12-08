@@ -84,6 +84,8 @@ import { useNode, useNodeActions } from '@/web/core/workflow/editor/react/useNod
 import { useWorkflowActions } from '@/web/core/workflow/editor/react/useWorkflow';
 import { canvasNodeToStoreNode } from '@/web/core/workflow/editor/canvas/canvasTypes';
 import { WorkflowFieldScope } from '@/web/core/workflow/editor/WorkflowFieldScope';
+import { AppContext } from '@/pageComponents/app/detail/context';
+import { useContextSelector } from 'use-context-selector';
 
 import { useWorkflowUIValue } from '../../canvas/canvasState';
 import { useWorkflowCanvasValue } from '../../canvas/workflowCanvasContext';
@@ -219,6 +221,7 @@ const NodeCard = (props: Props) => {
     (field) => field?.data.input
   );
 
+  const appId = useContextSelector(AppContext, (v) => v?.appId) || undefined;
   const boundTeamSecretId =
     inputConfig?.value?.type === SystemToolSecretInputTypeEnum.team &&
     typeof inputConfig?.value?.secretId === 'string'
@@ -232,13 +235,14 @@ const NodeCard = (props: Props) => {
         toolId: node.pluginId,
         source: node.source,
         version: node.version,
+        appId,
         selectedSecretId: boundTeamSecretId
       });
       return res.selectedSecretStatus ?? null;
     },
     {
       manual: false,
-      refreshDeps: [boundTeamSecretId, node?.pluginId, node?.source, node?.version],
+      refreshDeps: [boundTeamSecretId, node?.pluginId, node?.source, node?.version, appId],
       errorToast: ''
     }
   );
@@ -546,6 +550,7 @@ const NodeCard = (props: Props) => {
                 <>
                   {inputConfig && (!inputConfig?.value || isTeamSecretInvalid) ? (
                     <NodeSecret
+                      appId={appId}
                       nodeId={nodeId}
                       isFolder={node?.isFolder}
                       courseUrl={courseUrl}
@@ -1275,6 +1280,7 @@ NodeStatusBadge.displayName = 'NodeStatusBadge';
 
 // 节点 Secret 组件
 const NodeSecret = React.memo(function NodeSecret({
+  appId,
   nodeId,
   isFolder,
   courseUrl,
@@ -1286,6 +1292,7 @@ const NodeSecret = React.memo(function NodeSecret({
   systemKeyCost,
   inputConfig
 }: {
+  appId?: string;
   nodeId: string;
   isFolder?: boolean;
   courseUrl?: string;
@@ -1335,6 +1342,7 @@ const NodeSecret = React.memo(function NodeSecret({
       {inputConfig && isOpenToolParamConfigModal && (
         <WorkflowFieldScope nodeId={nodeId} fieldKey={NodeInputKeyEnum.systemInputConfig}>
           <SecretInputModal
+            appId={appId}
             referenceList={referenceList as SecretReferenceList}
             renderReference={({ list, value, onSelect }) => (
               <ReferSelector list={list} value={value} onSelect={onSelect} />

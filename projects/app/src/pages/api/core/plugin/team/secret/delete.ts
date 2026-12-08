@@ -5,7 +5,7 @@ import {
   type DeletePluginToolSecretQueryType
 } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { deletePluginToolSecret } from '@fastgpt/service/core/plugin/secret/controller';
+import { deletePluginToolSecret } from '@fastgpt/service/core/plugin/secret/orchestration';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 
 async function handler(

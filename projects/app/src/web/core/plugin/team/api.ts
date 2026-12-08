@@ -17,15 +17,14 @@ import type {
   UploadTeamPkgPluginResponseType
 } from '@fastgpt/global/openapi/core/plugin/team/pkg/api';
 import type {
-  CreatePluginToolSecretBodyType,
-  CreatePluginToolSecretResponseType,
+  CreatePluginToolSecretBodyInputType,
   DeletePluginToolSecretQueryType,
   GetPluginToolSecretDetailQueryType,
   GetPluginToolSecretDetailResponseType,
   ListPluginToolSecretsQueryType,
   ListPluginToolSecretsResponseType,
-  UpdatePluginToolSecretBodyType,
-  UpdatePluginToolSecretResponseType
+  PluginToolSecretListItemType,
+  UpdatePluginToolSecretBodyType
 } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
 
 export const getTeamSystemPluginList = (data: GetTeamSystemPluginListQueryType) =>
@@ -58,11 +57,11 @@ export const getPluginToolSecretList = (data: ListPluginToolSecretsQueryType) =>
 export const getPluginToolSecretDetail = (data: GetPluginToolSecretDetailQueryType) =>
   GET<GetPluginToolSecretDetailResponseType>(`/core/plugin/team/secret/detail`, data);
 
-export const createPluginToolSecret = (data: CreatePluginToolSecretBodyType) =>
-  POST<CreatePluginToolSecretResponseType>(`/core/plugin/team/secret/create`, data);
+export const createPluginToolSecret = (data: CreatePluginToolSecretBodyInputType) =>
+  POST<PluginToolSecretListItemType>(`/core/plugin/team/secret/create`, data);
 
 export const updatePluginToolSecret = (data: UpdatePluginToolSecretBodyType) =>
-  PUT<UpdatePluginToolSecretResponseType>(`/core/plugin/team/secret/update`, data);
+  PUT<PluginToolSecretListItemType>(`/core/plugin/team/secret/update`, data);
 
 export const deletePluginToolSecret = (data: DeletePluginToolSecretQueryType) =>
   DELETE(`/core/plugin/team/secret/delete`, data);

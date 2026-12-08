@@ -9,86 +9,19 @@ import type {
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { SecretValueReferenceResolver } from '@fastgpt/global/common/secret/utils';
-import { inputTypeValueTypeMap } from '@fastgpt/global/common/workflow/input';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
-import { isDebugToolSource, parseToolsetToolId } from '@fastgpt/global/core/app/tool/utils';
-import { valueTypeFormat } from '@fastgpt/global/core/workflow/runtime/utils';
+import { isDebugToolSource } from '@fastgpt/global/core/app/tool/utils';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
 import { resolveToolInputValues } from '../../app/tool/secretConfig';
 import { decryptSystemToolSecrets } from '../../app/tool/systemTool/secrets';
+import {
+  evaluateToolSecretValues,
+  normalizeToolSecretPluginId,
+  normalizeToolSecretSource
+} from './utils';
 
 export type PluginToolSecretServiceDeps = {
   pluginToolSecretRepo?: PluginToolSecretRepository;
-};
-
-/** 归一化工具 ID 到父级 pluginId（ToolSet 子工具共享父级密钥）。 */
-export const normalizeToolSecretPluginId = (toolId: string): string =>
-  parseToolsetToolId(toolId.trim()).parentId;
-
-/** 归一化工具来源，默认 system。 */
-export const normalizeToolSecretSource = (source?: string): string => {
-  const trimmed = source?.trim();
-  return trimmed && trimmed.length > 0 ? trimmed : 'system';
-};
-
-const isConfiguredToolSecretFieldValue = (value: unknown): boolean =>
-  value !== undefined && value !== null && value !== '';
-
-/**
- * 按目标工具版本的 secretSchema（inputList）过滤并校验解密后的密钥值：
- * 1. 仅保留 inputList 中声明的字段，自动忽略旧版本残留/多余字段；
- * 2. 必填项缺失有效值（undefined/null/''）时记录到 missingRequiredKeys（0 与 false 为有效值）；
- * 3. 按字段 inputType 格式化输出值，与手工临时密钥解析保持一致。
- */
-export const evaluateToolSecretValues = ({
-  decryptedValues,
-  inputList
-}: {
-  decryptedValues?: Record<string, unknown>;
-  inputList?: InputConfigType[];
-}): {
-  available: boolean;
-  missingRequiredKeys: string[];
-  filteredValues: Record<string, unknown>;
-} => {
-  if (!inputList || inputList.length === 0) {
-    return {
-      available: true,
-      missingRequiredKeys: [],
-      filteredValues: {}
-    };
-  }
-
-  const missingRequiredKeys: string[] = [];
-  const filteredValues: Record<string, unknown> = {};
-
-  for (const input of inputList) {
-    const rawValue = decryptedValues?.[input.key];
-    if (!isConfiguredToolSecretFieldValue(rawValue)) {
-      if (input.required === true) {
-        missingRequiredKeys.push(input.key);
-      }
-      continue;
-    }
-
-    if (typeof rawValue === 'object') {
-      throw new Error(`System tool secret field ${input.key} must resolve to a scalar`);
-    }
-
-    const valueType = inputTypeValueTypeMap[input.inputType];
-    const valueForFormatting =
-      input.inputType === 'switch' && (rawValue === 'true' || rawValue === 'false')
-        ? rawValue === 'true'
-        : rawValue;
-
-    filteredValues[input.key] = valueTypeFormat(valueForFormatting, valueType);
-  }
-
-  return {
-    available: missingRequiredKeys.length === 0,
-    missingRequiredKeys,
-    filteredValues
-  };
 };
 
 /** 工具托管命名密钥领域服务，通过构造函数注入仓储。 */

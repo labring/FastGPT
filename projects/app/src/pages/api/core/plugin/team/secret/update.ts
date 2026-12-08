@@ -1,18 +1,18 @@
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import {
+  PluginToolSecretListItemSchema,
   UpdatePluginToolSecretBodySchema,
-  UpdatePluginToolSecretResponseSchema,
-  type UpdatePluginToolSecretBodyType,
-  type UpdatePluginToolSecretResponseType
+  type PluginToolSecretListItemType,
+  type UpdatePluginToolSecretBodyType
 } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { updatePluginToolSecret } from '@fastgpt/service/core/plugin/secret/controller';
+import { updatePluginToolSecret } from '@fastgpt/service/core/plugin/secret/orchestration';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 
 async function handler(
   req: ApiRequestProps<UpdatePluginToolSecretBodyType>
-): Promise<UpdatePluginToolSecretResponseType> {
+): Promise<PluginToolSecretListItemType> {
   const {
     body: { id, version, name, description, collaborators, secretsVal }
   } = parseApiInput({
@@ -33,7 +33,7 @@ async function handler(
     secretsVal
   });
 
-  return UpdatePluginToolSecretResponseSchema.parse(result);
+  return PluginToolSecretListItemSchema.parse(result);
 }
 
 export default NextAPI(handler);

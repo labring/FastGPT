@@ -45,6 +45,14 @@ const ToolDetailBody = ({
   const effectiveTab = isModeration ? 'guide' : activeTab;
   const author = [parentTool?.author, systemTitle].find((value) => value?.trim()) ?? 'FastGPT';
   const readmeSource = [readmeContent, parentTool?.userGuide].find((value) => value?.trim()) ?? '';
+  const hasActivation = Boolean(
+    parentTool?.hasSystemSecret ||
+    (parentTool?.secrets && parentTool.secrets.length > 0) ||
+    (parentTool?.secretInputConfig && parentTool.secretInputConfig.length > 0) ||
+    (parentTool?.inputList && parentTool.inputList.length > 0) ||
+    (parentTool?.secretSchema?.properties &&
+      Object.keys(parentTool.secretSchema.properties).length > 0)
+  );
 
   return (
     <MyBox>
@@ -85,28 +93,34 @@ const ToolDetailBody = ({
         </Flex>
       )}
 
-      <Flex mt={4} gap={1.5} alignItems={'center'}>
-        <Box fontWeight={'medium'} fontSize={'14px'} color={'myGray.900'}>
-          {t('app:toolkit_activation_label')}
-        </Box>
-        {parentTool?.hasSystemSecret ||
-        (parentTool?.secrets && parentTool.secrets.length > 0) ||
-        (parentTool?.secretInputConfig && parentTool.secretInputConfig.length > 0) ||
-        (parentTool?.inputList && parentTool.inputList.length > 0) ||
-        (parentTool?.secretSchema?.properties &&
-          Object.keys(parentTool.secretSchema.properties).length > 0) ? (
-          <>
-            <Box fontSize={'12px'} color={'myGray.600'}>
-              {t('app:toolkit_activation_required')}
-            </Box>
-            {activationAction}
-          </>
-        ) : (
-          <Box fontSize={'12px'} color={'myGray.600'}>
-            {t('app:toolkit_activation_not_required')}
+      {hasActivation && activationAction ? (
+        <Flex
+          my={4}
+          py={3.5}
+          borderTop={'1px solid'}
+          borderBottom={'1px solid'}
+          borderColor={'myGray.200'}
+          alignItems={'center'}
+          justifyContent={'space-between'}
+          gap={2}
+        >
+          <Box fontWeight={'medium'} fontSize={'14px'} color={'myGray.900'}>
+            {t('app:toolkit_activation_label')}
           </Box>
-        )}
-      </Flex>
+          {activationAction}
+        </Flex>
+      ) : (
+        <Flex mt={4} gap={1.5} alignItems={'center'}>
+          <Box fontWeight={'medium'} fontSize={'14px'} color={'myGray.900'}>
+            {t('app:toolkit_activation_label')}
+          </Box>
+          <Box fontSize={'12px'} color={'myGray.600'}>
+            {hasActivation
+              ? t('app:toolkit_activation_required')
+              : t('app:toolkit_activation_not_required')}
+          </Box>
+        </Flex>
+      )}
 
       {(!isModeration || hasGuide) && (
         <Box mt={4}>

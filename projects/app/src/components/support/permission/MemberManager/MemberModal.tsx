@@ -42,16 +42,19 @@ const HoverBoxStyle = {
 
 function MemberModal({
   onClose,
-  SelectedTip
+  SelectedTip,
+  confirmSuccessToast
 }: {
   onClose: () => void;
   SelectedTip?: React.ReactNode;
+  confirmSuccessToast?: string | null;
 }) {
   const { t } = useSafeTranslation();
   const { userInfo } = useUserStore();
   const collaboratorDetailList = useContextSelector(CollaboratorContext, (v) => v.collaboratorList);
   const isInheritPermission = useContextSelector(CollaboratorContext, (v) => v.isInheritPermission);
   const defaultRole = useContextSelector(CollaboratorContext, (v) => v.defaultRole);
+  const roleList = useContextSelector(CollaboratorContext, (v) => v.roleList);
   const [filterClass, setFilterClass] = useState<'member' | 'org' | 'group'>();
   const {
     paths,
@@ -112,19 +115,23 @@ function MemberModal({
 
   const { runAsync: _onConfirm, loading: isUpdating } = useRequest(
     () =>
-      onUpdateCollaborators({
-        collaborators: editCollaborators.map(
-          (clb) =>
-            ({
-              tmbId: clb.tmbId,
-              groupId: clb.groupId,
-              orgId: clb.orgId,
-              permission: clb.permission.role
-            }) as CollaboratorItemType
-        )
-      }),
+      onUpdateCollaborators(
+        {
+          collaborators: editCollaborators.map(
+            (clb) =>
+              ({
+                tmbId: clb.tmbId,
+                groupId: clb.groupId,
+                orgId: clb.orgId,
+                permission: clb.permission.role
+              }) as CollaboratorItemType
+          )
+        },
+        editCollaborators
+      ),
     {
-      successToast: t('common:add_success'),
+      successToast:
+        confirmSuccessToast === null ? undefined : (confirmSuccessToast ?? t('common:add_success')),
       onSuccess() {
         onClose();
       }
@@ -438,12 +445,12 @@ function MemberModal({
             </Flex>
           </Flex>
 
-          <Flex h={'100%'} flexDirection="column" overflow={'auto'} p="2">
-            <Flex alignItems={'center'} mt={2} mb={3}>
+          <Flex h={'100%'} flexDirection="column" overflow={'hidden'} p="2">
+            <Flex alignItems={'center'} mt={2} mb={3} flexShrink={0}>
               <Box>{`${t('common:chosen')}: ${editCollaborators.length}`}</Box>
               {SelectedTip ? <Box ml={1}>{SelectedTip}</Box> : null}
             </Flex>
-            <Flex flexDirection="column" gap={1} flex={'1 0 0'} h={0}>
+            <Flex flexDirection="column" gap={1} flex={'1 0 0'} h={0} overflowY={'auto'}>
               {editCollaborators.map((clb) => {
                 const onDelete = () => {
                   setCollaboratorList((state) => {
@@ -472,8 +479,8 @@ function MemberModal({
                     avatar={clb.avatar}
                     name={clb.name ?? ''}
                     onDelete={onDelete}
-                    role={clb.permission.role}
-                    onRoleChange={onRoleChange}
+                    role={roleList ? clb.permission.role : undefined}
+                    onRoleChange={roleList ? onRoleChange : undefined}
                     disabled={
                       clb.permission.role === OwnerRoleVal ||
                       clb.tmbId === userInfo?.team.tmbId ||

@@ -201,7 +201,7 @@ const ToolDetailDrawer = ({
     (mode === 'admin' || mode === 'team') && !!isInstalled && !!onDelete && !showInstallButton;
 
   return (
-    <Drawer isOpen={true} onClose={onClose} placement="right">
+    <Drawer isOpen={true} onClose={onClose} placement="right" blockScrollOnMount={false}>
       <DrawerOverlay />
       <DrawerContent maxW="480px" borderLeftRadius="md">
         <DrawerHeader pt={6} pb={1}>

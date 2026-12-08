@@ -29,9 +29,18 @@ export const PluginToolSecretOwnerSchema = z.object({
 export type PluginToolSecretOwnerType = z.infer<typeof PluginToolSecretOwnerSchema>;
 
 export const PluginToolSecretCollaboratorItemSchema = z.object({
-  tmbId: EntityIdStringSchema.optional(),
-  groupId: EntityIdStringSchema.optional(),
-  orgId: EntityIdStringSchema.optional(),
+  tmbId: EntityIdStringSchema.optional().meta({
+    example: '68ad85a7463006c963799a01',
+    description: '协作成员 ID（成员、群组、部门三选一）'
+  }),
+  groupId: EntityIdStringSchema.optional().meta({
+    example: '68ad85a7463006c963799a02',
+    description: '协作群组 ID（成员、群组、部门三选一）'
+  }),
+  orgId: EntityIdStringSchema.optional().meta({
+    example: '68ad85a7463006c963799a03',
+    description: '协作部门 ID（成员、群组、部门三选一）'
+  }),
   name: z.string().meta({
     example: '张三',
     description: '协作者（成员/群组/部门）展示名称'
@@ -82,10 +91,13 @@ export type PluginToolSecretListItemType = z.infer<typeof PluginToolSecretListIt
 
 /** 节点当前已绑定密钥的脱敏状态回显（支持协作者查看他人私有密钥的已配置态）。 */
 export const SelectedPluginToolSecretStatusSchema = z.object({
-  id: EntityIdStringSchema,
+  id: EntityIdStringSchema.meta({
+    example: '68ad85a7463006c963799a10',
+    description: '节点已绑定的密钥 ID'
+  }),
   exists: z.boolean().meta({
     example: true,
-    description: '密钥是否存在（false 表示已被删除，插件应回到未激活状态）'
+    description: '密钥是否存在（false 表示已被删除或无权回显，插件应回到未激活状态）'
   }),
   available: z.boolean().meta({
     example: true,
@@ -99,9 +111,17 @@ export const SelectedPluginToolSecretStatusSchema = z.object({
     example: '我的密钥1',
     description: '密钥名称（存在时返回）'
   }),
-  isShared: z.boolean().optional(),
-  isOwner: z.boolean().optional(),
-  owner: PluginToolSecretOwnerSchema.optional()
+  isShared: z.boolean().optional().meta({
+    example: true,
+    description: '该绑定密钥是否已共享给团队成员'
+  }),
+  isOwner: z.boolean().optional().meta({
+    example: false,
+    description: '当前成员是否为该绑定密钥的创建者'
+  }),
+  owner: PluginToolSecretOwnerSchema.optional().meta({
+    description: '该绑定密钥的创建者信息'
+  })
 });
 export type SelectedPluginToolSecretStatusType = z.infer<
   typeof SelectedPluginToolSecretStatusSchema
@@ -110,6 +130,9 @@ export type SelectedPluginToolSecretStatusType = z.infer<
 /* ============================================================================
  * API: 获取工具可用密钥列表
  * Route: GET /api/core/plugin/team/secret/list
+ * Method: GET
+ * Description: 查询当前用户在目标工具下可用的个人密钥与团队共享密钥元数据列表（不含密文）
+ * Tags: PluginTeam
  * ============================================================================ */
 
 export const ListPluginToolSecretsQuerySchema = z.object({
@@ -128,6 +151,10 @@ export const ListPluginToolSecretsQuerySchema = z.object({
   selectedSecretId: EntityIdStringSchema.optional().meta({
     example: '68ad85a7463006c963799a10',
     description: '节点当前已绑定的 secretId，用于回显脱敏状态及校验是否失效'
+  }),
+  appId: EntityIdStringSchema.optional().meta({
+    example: '68ad85a7463006c963799a20',
+    description: '当前正在编辑的应用 ID；用于校验无直接使用权的他人私有密钥是否合法绑定在当前应用'
   })
 });
 export type ListPluginToolSecretsQueryType = z.infer<typeof ListPluginToolSecretsQuerySchema>;
@@ -148,6 +175,9 @@ export type ListPluginToolSecretsResponseType = z.infer<typeof ListPluginToolSec
 /* ============================================================================
  * API: 获取单套密钥脱敏编辑详情（仅创建者本人）
  * Route: GET /api/core/plugin/team/secret/detail
+ * Method: GET
+ * Description: 获取单套密钥的脱敏编辑详情（仅创建者本人可访问，密文字段返回占位符）
+ * Tags: PluginTeam
  * ============================================================================ */
 
 export const GetPluginToolSecretDetailQuerySchema = z.object({
@@ -165,12 +195,24 @@ export type GetPluginToolSecretDetailQueryType = z.infer<
 >;
 
 export const GetPluginToolSecretDetailResponseSchema = z.object({
-  id: EntityIdStringSchema,
-  pluginId: z.string().min(1),
-  source: z.string().min(1),
+  id: EntityIdStringSchema.meta({
+    example: '68ad85a7463006c963799a10',
+    description: '密钥唯一 ID'
+  }),
+  pluginId: z.string().min(1).meta({
+    example: 'systemTool-dalle3',
+    description: '归一化后的父级工具 ID'
+  }),
+  source: z.string().min(1).meta({
+    example: 'system',
+    description: '工具来源'
+  }),
   name: PluginToolSecretNameSchema,
   description: PluginToolSecretDescriptionSchema.optional(),
-  isShared: z.boolean(),
+  isShared: z.boolean().meta({
+    example: true,
+    description: '是否已共享给其他成员/群组/部门'
+  }),
   collaborators: z.array(PluginToolSecretCollaboratorItemSchema).meta({
     description: '已授予使用权的细粒度协作者列表（成员/群组/部门）'
   }),
@@ -178,8 +220,14 @@ export const GetPluginToolSecretDetailResponseSchema = z.object({
     description:
       '脱敏后的密钥字段映射：密文字段返回 SystemToolSecretMaskedValue，非密文字段明文返回'
   }),
-  createTime: z.string(),
-  updateTime: z.string()
+  createTime: z.string().meta({
+    example: '2026-12-02T10:00:00.000Z',
+    description: '创建时间（ISO 字符串）'
+  }),
+  updateTime: z.string().meta({
+    example: '2026-12-02T10:00:00.000Z',
+    description: '更新时间（ISO 字符串）'
+  })
 });
 export type GetPluginToolSecretDetailResponseType = z.infer<
   typeof GetPluginToolSecretDetailResponseSchema
@@ -188,6 +236,9 @@ export type GetPluginToolSecretDetailResponseType = z.infer<
 /* ============================================================================
  * API: 新增工具密钥（任意团队成员）
  * Route: POST /api/core/plugin/team/secret/create
+ * Method: POST
+ * Description: 为指定工具创建命名密钥（任意团队成员可创建，可设为私有或团队共享）
+ * Tags: PluginTeam
  * ============================================================================ */
 
 export const CreatePluginToolSecretBodySchema = z.object({
@@ -211,15 +262,14 @@ export const CreatePluginToolSecretBodySchema = z.object({
   secretsVal: PluginToolSecretValuesSchema
 });
 export type CreatePluginToolSecretBodyType = z.infer<typeof CreatePluginToolSecretBodySchema>;
-
-export const CreatePluginToolSecretResponseSchema = PluginToolSecretListItemSchema;
-export type CreatePluginToolSecretResponseType = z.infer<
-  typeof CreatePluginToolSecretResponseSchema
->;
+export type CreatePluginToolSecretBodyInputType = z.input<typeof CreatePluginToolSecretBodySchema>;
 
 /* ============================================================================
  * API: 更新工具密钥（仅创建者本人）
  * Route: PUT /api/core/plugin/team/secret/update
+ * Method: PUT
+ * Description: 更新密钥名称、描述、分享范围或加密字段（仅创建者本人可修改）
+ * Tags: PluginTeam
  * ============================================================================ */
 
 export const UpdatePluginToolSecretBodySchema = z.object({
@@ -240,14 +290,12 @@ export const UpdatePluginToolSecretBodySchema = z.object({
 });
 export type UpdatePluginToolSecretBodyType = z.infer<typeof UpdatePluginToolSecretBodySchema>;
 
-export const UpdatePluginToolSecretResponseSchema = PluginToolSecretListItemSchema;
-export type UpdatePluginToolSecretResponseType = z.infer<
-  typeof UpdatePluginToolSecretResponseSchema
->;
-
 /* ============================================================================
  * API: 删除工具密钥（仅创建者本人）
  * Route: DELETE /api/core/plugin/team/secret/delete
+ * Method: DELETE
+ * Description: 删除指定工具密钥（仅创建者本人可删除）
+ * Tags: PluginTeam
  * ============================================================================ */
 
 export const DeletePluginToolSecretQuerySchema = z.object({

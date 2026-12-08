@@ -59,6 +59,8 @@ import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import { isAppSandboxEnabledInNodes } from '@fastgpt/global/common/app/workflow';
 import { prepareAppWorkflowResources } from '@fastgpt/service/core/app/resource/service';
+import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
+import { assertNodesTeamSecretAccess } from '@fastgpt/service/core/plugin/secret/nodeGuard';
 
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   let streamResponseContext: WorkflowStreamResponseContext | undefined;
@@ -95,13 +97,22 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       appId,
       per: WritePermissionVal
     });
-    const resources = await prepareAppWorkflowResources({
-      appId,
+    const [resources, draftWorkflow] = await Promise.all([
+      prepareAppWorkflowResources({
+        appId,
+        nodes,
+        chatConfig,
+        teamId,
+        tmbId,
+        isRoot
+      }),
+      getAppDraftWorkflow(app._id, app)
+    ]);
+    await assertNodesTeamSecretAccess({
       nodes,
-      chatConfig,
-      teamId,
-      tmbId,
-      isRoot
+      previousNodes: draftWorkflow.nodes,
+      teamId: String(app.teamId),
+      tmbId
     });
     const resourceContext = createWorkflowResourceContext({ resources, teamId, isRoot });
 

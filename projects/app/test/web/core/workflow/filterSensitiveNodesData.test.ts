@@ -6,6 +6,7 @@ import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
+import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { filterSensitiveChatConfig, filterSensitiveNodesData } from '@/web/core/workflow/utils';
 
 const headerSecret = { Authorization: { value: 'token', secret: 'encrypted-token' } };
@@ -424,13 +425,17 @@ describe('filterSensitiveNodesData', () => {
   });
 
   it('resets team system_input_config to undefined on export', () => {
-    const nodes = [
+    const nodes: StoreNodeItemType[] = [
       {
         nodeId: 'tool-1',
+        name: 'Tool',
         flowNodeType: FlowNodeTypeEnum.tool,
+        position: { x: 0, y: 0 },
         inputs: [
           {
             key: NodeInputKeyEnum.systemInputConfig,
+            label: 'Secret',
+            renderTypeList: [FlowNodeInputTypeEnum.hidden],
             value: {
               type: 'team',
               secretId: '68ad85a7463006c963799a10'
@@ -439,7 +444,7 @@ describe('filterSensitiveNodesData', () => {
         ],
         outputs: []
       }
-    ] as any;
+    ];
 
     const filtered = filterSensitiveNodesData(nodes);
     expect(filtered[0].inputs[0].value).toBeUndefined();

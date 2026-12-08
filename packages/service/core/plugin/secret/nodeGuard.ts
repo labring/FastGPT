@@ -5,14 +5,26 @@ import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { getAuthorizedToolSecretMap } from '../../../support/permission/toolSecret/auth';
-import { normalizeToolSecretPluginId, normalizeToolSecretSource } from './service';
+import { normalizeToolSecretPluginId, normalizeToolSecretSource } from './utils';
 
-type TeamSecretBinding = {
-  slotKey: string;
+type TeamSecretBindingTarget = {
   secretId: string;
   pluginId?: string;
   source: string;
+};
+
+type TeamSecretBinding = TeamSecretBindingTarget & {
+  slotKey: string;
   clear: () => void;
+};
+
+export type TeamSecretInspectableNode = {
+  nodeId: string;
+  flowNodeType: FlowNodeTypeEnum;
+  pluginId?: string;
+  source?: string;
+  toolConfig?: StoreNodeItemType['toolConfig'];
+  inputs?: Array<{ key: string; value?: unknown }>;
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -24,7 +36,9 @@ const getTeamSecretId = (value: unknown): string | undefined => {
   return typeof value.secretId === 'string' ? value.secretId.trim() : '';
 };
 
-const extractNodeTeamSecretBindings = (nodes?: StoreNodeItemType[]): TeamSecretBinding[] => {
+const extractNodeTeamSecretBindings = (
+  nodes?: TeamSecretInspectableNode[]
+): TeamSecretBinding[] => {
   if (!Array.isArray(nodes) || nodes.length === 0) return [];
 
   const bindings: TeamSecretBinding[] = [];
@@ -46,7 +60,7 @@ const extractNodeTeamSecretBindings = (nodes?: StoreNodeItemType[]): TeamSecretB
         const rawSource =
           node.toolConfig?.systemTool?.source ??
           node.toolConfig?.systemToolSet?.source ??
-          (node as { source?: string }).source;
+          node.source;
         bindings.push({
           slotKey: `node:${node.nodeId}`,
           secretId,
@@ -66,8 +80,10 @@ const extractNodeTeamSecretBindings = (nodes?: StoreNodeItemType[]): TeamSecretB
       if (!Array.isArray(selectedToolsInput?.value)) continue;
 
       for (const selectedTool of selectedToolsInput.value) {
-        if (!isRecord(selectedTool) || !isRecord(selectedTool.config)) continue;
-        const secretId = getTeamSecretId(selectedTool.config[NodeInputKeyEnum.systemInputConfig]);
+        if (!isRecord(selectedTool)) continue;
+        const config = selectedTool.config;
+        if (!isRecord(config)) continue;
+        const secretId = getTeamSecretId(config[NodeInputKeyEnum.systemInputConfig]);
         if (secretId === undefined) continue;
 
         const toolConfig = isRecord(selectedTool.toolConfig) ? selectedTool.toolConfig : undefined;
@@ -92,9 +108,7 @@ const extractNodeTeamSecretBindings = (nodes?: StoreNodeItemType[]): TeamSecretB
           pluginId: rawToolId ? normalizeToolSecretPluginId(rawToolId) : undefined,
           source: normalizedSource,
           clear: () => {
-            delete (selectedTool.config as Record<string, unknown>)[
-              NodeInputKeyEnum.systemInputConfig
-            ];
+            delete config[NodeInputKeyEnum.systemInputConfig];
           }
         });
       }
@@ -102,6 +116,68 @@ const extractNodeTeamSecretBindings = (nodes?: StoreNodeItemType[]): TeamSecretB
   }
 
   return bindings;
+};
+
+/** 批量校验新增/变更的托管密钥绑定是否具备使用权且与目标工具来源匹配。 */
+const assertAuthorizedTeamSecretBindings = async ({
+  bindings,
+  teamId,
+  tmbId,
+  secretRepo
+}: {
+  bindings: readonly TeamSecretBindingTarget[];
+  teamId: string;
+  tmbId: string;
+  secretRepo?: PluginToolSecretRepository;
+}): Promise<void> => {
+  if (bindings.length === 0) return;
+
+  if (bindings.some((binding) => binding.secretId.length === 0)) {
+    throw new UserError('Selected tool secret is missing');
+  }
+
+  const authorizedMap = await getAuthorizedToolSecretMap({
+    teamId,
+    tmbId,
+    secretIds: bindings.map((binding) => binding.secretId),
+    secretRepo
+  });
+
+  for (const binding of bindings) {
+    const secret = authorizedMap.get(binding.secretId);
+    if (!secret) {
+      throw new UserError('No permission to use the selected tool secret or it does not exist');
+    }
+    if (
+      (binding.pluginId && secret.pluginId !== binding.pluginId) ||
+      secret.source !== binding.source
+    ) {
+      throw new UserError('Selected tool secret does not match this tool');
+    }
+  }
+};
+
+/** 判断给定工作流节点中是否已合法绑定了目标工具与来源的 secretId。 */
+export const hasTeamSecretBindingInNodes = ({
+  nodes,
+  secretId,
+  pluginId,
+  source
+}: {
+  nodes?: TeamSecretInspectableNode[];
+  secretId: string;
+  pluginId: string;
+  source: string;
+}): boolean => {
+  const normalizedPluginId = normalizeToolSecretPluginId(pluginId);
+  const normalizedSource = normalizeToolSecretSource(source);
+
+  return extractNodeTeamSecretBindings(nodes).some(
+    (binding) =>
+      binding.secretId === secretId &&
+      binding.source === normalizedSource &&
+      (!binding.pluginId || binding.pluginId === normalizedPluginId)
+  );
 };
 
 /**
@@ -116,8 +192,8 @@ export const assertNodesTeamSecretAccess = async ({
   tmbId,
   secretRepo
 }: {
-  nodes: StoreNodeItemType[];
-  previousNodes?: StoreNodeItemType[];
+  nodes: TeamSecretInspectableNode[];
+  previousNodes?: TeamSecretInspectableNode[];
   teamId: string;
   tmbId: string;
   secretRepo?: PluginToolSecretRepository;
@@ -139,32 +215,12 @@ export const assertNodesTeamSecretAccess = async ({
     );
   });
 
-  if (changedBindings.length === 0) return;
-
-  const missingIdBinding = changedBindings.find((binding) => binding.secretId.length === 0);
-  if (missingIdBinding) {
-    throw new UserError('Selected tool secret is missing');
-  }
-
-  const authorizedMap = await getAuthorizedToolSecretMap({
+  await assertAuthorizedTeamSecretBindings({
+    bindings: changedBindings,
     teamId,
     tmbId,
-    secretIds: changedBindings.map((binding) => binding.secretId),
     secretRepo
   });
-
-  for (const binding of changedBindings) {
-    const secret = authorizedMap.get(binding.secretId);
-    if (!secret) {
-      throw new UserError('No permission to use the selected tool secret or it does not exist');
-    }
-    if (
-      (binding.pluginId && secret.pluginId !== binding.pluginId) ||
-      secret.source !== binding.source
-    ) {
-      throw new UserError('Selected tool secret does not match this tool');
-    }
-  }
 };
 
 /**
@@ -228,7 +284,7 @@ export const assertSelectedToolsTeamSecretAccess = async ({
   const extractMap = (
     list?: Array<{ pluginId: string; source?: string; inputs?: Record<string, unknown> }>
   ) => {
-    const map = new Map<string, { secretId: string; pluginId: string; source: string }>();
+    const map = new Map<string, TeamSecretBindingTarget>();
     for (const tool of list ?? []) {
       const secretId = getTeamSecretId(tool.inputs?.[NodeInputKeyEnum.systemInputConfig]);
       if (secretId === undefined) continue;
@@ -247,26 +303,36 @@ export const assertSelectedToolsTeamSecretAccess = async ({
     .filter(([key, next]) => prevMap.get(key)?.secretId !== next.secretId)
     .map(([, next]) => next);
 
-  if (changed.length === 0) return;
-
-  if (changed.some((item) => item.secretId.length === 0)) {
-    throw new UserError('Selected tool secret is missing');
-  }
-
-  const authorizedMap = await getAuthorizedToolSecretMap({
+  await assertAuthorizedTeamSecretBindings({
+    bindings: changed,
     teamId,
     tmbId,
-    secretIds: changed.map((item) => item.secretId),
     secretRepo
   });
+};
 
-  for (const item of changed) {
-    const secret = authorizedMap.get(item.secretId);
-    if (!secret) {
-      throw new UserError('No permission to use the selected tool secret or it does not exist');
-    }
-    if (secret.pluginId !== item.pluginId || secret.source !== item.source) {
-      throw new UserError('Selected tool secret does not match this tool');
-    }
-  }
+/**
+ * 校验对话首页等 selectedTools 配置中是否持久化绑定了指定 (pluginId, source, secretId)。
+ * 供团队管理员在首页设置弹窗（无 appId 上下文）查看其他管理员绑定的私有密钥脱敏状态时鉴权使用。
+ */
+export const hasTeamSecretBindingInSelectedTools = ({
+  tools,
+  secretId,
+  pluginId,
+  source
+}: {
+  tools?: Array<{ pluginId: string; source?: string; inputs?: Record<string, unknown> }>;
+  secretId: string;
+  pluginId: string;
+  source: string;
+}): boolean => {
+  if (!Array.isArray(tools) || tools.length === 0) return false;
+  return tools.some((tool) => {
+    const boundSecretId = getTeamSecretId(tool.inputs?.[NodeInputKeyEnum.systemInputConfig]);
+    if (boundSecretId !== secretId) return false;
+    return (
+      normalizeToolSecretPluginId(tool.pluginId) === pluginId &&
+      normalizeToolSecretSource(tool.source) === source
+    );
+  });
 };

@@ -1,6 +1,6 @@
 import { Button, Flex, FormControl, FormErrorMessage, ModalBody, Box } from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/common/MyModal';
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 
 import { childAppSystemKey } from '../FormComponent/ToolSelector/ToolSelectModal';
@@ -253,10 +253,12 @@ const getConfigFormValues = (tool: FlowNodeTemplateType) =>
       const jsonEditorInputValue = input.value !== undefined ? input.value : input.defaultValue;
       acc[input.key] =
         input.key === NodeInputKeyEnum.systemInputConfig
-          ? getSecretInputFormValue({
-              value: inputValue as ToolParamsFormType | undefined,
-              hasSystemSecret: tool.hasSystemSecret === true
-            })
+          ? inputValue !== undefined
+            ? getSecretInputFormValue({
+                value: inputValue as ToolParamsFormType,
+                hasSystemSecret: tool.hasSystemSecret === true
+              })
+            : undefined
           : developerInputType === FlowNodeInputTypeEnum.JSONEditor
             ? formatJsonEditorValue(jsonEditorInputValue)
             : inputValue;
@@ -555,28 +557,40 @@ const SecretInputControl = ({
   control: Control<Record<string, any>>;
   configTool: FlowNodeTemplateType;
 }) => {
+  const appId = useContextSelector(AppContext, (v) => v?.appId) || undefined;
   const hasSystemSecret = configTool.hasSystemSecret === true;
   const initialValue = input.value as ToolParamsFormType | undefined;
   const [isExpanded, setIsExpanded] = useState(() =>
     getSecretInputInitialExpanded({ value: initialValue, hasSystemSecret })
   );
+  const teamSecretValidRef = useRef(true);
+  const handleTeamSecretValidityChange = useCallback((valid: boolean) => {
+    teamSecretValidRef.current = valid;
+  }, []);
 
   return (
     <Controller
       control={control}
       name={input.key}
       rules={{
-        validate: (value) =>
-          isSecretInputConfigValid({
+        validate: (value) => {
+          const val = value as ToolParamsFormType | undefined;
+          if (val?.type === SystemToolSecretInputTypeEnum.team && !teamSecretValidRef.current) {
+            return false;
+          }
+          return isSecretInputConfigValid({
             input,
-            value: value as ToolParamsFormType | undefined
-          })
+            value: val
+          });
+        }
       }}
       render={({ field: { onChange, value } }) => {
         const val = value as ToolParamsFormType | undefined;
 
         return (
           <SecretInputForm
+            key={`${configTool?.pluginId || configTool?.id || ''}:${configTool?.version || ''}`}
+            appId={appId}
             isFolder={configTool?.isFolder}
             inputConfig={{
               ...input,
@@ -593,6 +607,7 @@ const SecretInputControl = ({
             showExpandControl
             isExpanded={isExpanded}
             onChange={onChange}
+            onTeamSecretValidityChange={handleTeamSecretValidityChange}
             onToggleExpand={setIsExpanded}
             onTypeChange={(type) => {
               setIsExpanded(type === SystemToolSecretInputTypeEnum.manual);

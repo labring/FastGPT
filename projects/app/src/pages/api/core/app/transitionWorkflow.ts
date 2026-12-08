@@ -16,6 +16,7 @@ import {
 } from '@fastgpt/global/openapi/core/app/common/api';
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
+import { stripUnauthorizedTeamSecretsFromNodes } from '@fastgpt/service/core/plugin/secret/nodeGuard';
 
 async function handler(
   req: ApiRequestProps<TransitionWorkflowBodyType>
@@ -38,6 +39,11 @@ async function handler(
   const draftWorkflow = await getAppDraftWorkflow(app._id, app);
   assertWorkflowDocumentStructure(draftWorkflow);
   if (createNew) {
+    await stripUnauthorizedTeamSecretsFromNodes({
+      nodes: draftWorkflow.nodes,
+      teamId,
+      tmbId
+    });
     const { appId } = await mongoSessionRun(async (session) => {
       // Copy avatar
       const avatar = await copyAvatarImage({
@@ -75,6 +81,7 @@ async function handler(
     await onUpdateAppWorkflow({
       appId,
       nodes: draftWorkflow.nodes,
+      previousNodes: draftWorkflow.nodes,
       edges: draftWorkflow.edges,
       chatConfig: draftWorkflow.chatConfig,
       referenceSnapshots: draftWorkflow.referenceSnapshots,

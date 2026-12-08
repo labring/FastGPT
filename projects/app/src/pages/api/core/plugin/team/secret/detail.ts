@@ -7,7 +7,7 @@ import {
   type GetPluginToolSecretDetailResponseType
 } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { getPluginToolSecretDetail } from '@fastgpt/service/core/plugin/secret/controller';
+import { getPluginToolSecretDetail } from '@fastgpt/service/core/plugin/secret/orchestration';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 
 async function handler(

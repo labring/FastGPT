@@ -1,19 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
-import type {
-  PluginToolSecretDomainDTO,
-  PluginToolSecretRepository
-} from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
+import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
 import { encryptSystemToolSecrets } from '@fastgpt/service/core/app/tool/systemTool/secrets';
 import {
   PluginToolSecretService,
-  evaluateToolSecretValues,
-  normalizeToolSecretPluginId,
-  normalizeToolSecretSource,
   resolveSystemToolInputConfig
 } from '@fastgpt/service/core/plugin/secret/service';
+import {
+  evaluateToolSecretValues,
+  normalizeToolSecretPluginId,
+  normalizeToolSecretSource
+} from '@fastgpt/service/core/plugin/secret/utils';
+import { createMockPluginToolSecretRepo } from './testHelpers';
 
 const makeSecretDoc = (
   overrides: Partial<PluginToolSecretDomainDTO> = {}
@@ -95,9 +95,9 @@ describe('PluginToolSecretService & resolveSystemToolInputConfig', () => {
 
   it('resolves team secret, decrypts & filters by version schema, and sets useSystemKey=false', async () => {
     const secret = makeSecretDoc();
-    const repo = {
+    const repo = createMockPluginToolSecretRepo({
       findById: vi.fn().mockResolvedValue(secret)
-    } as unknown as PluginToolSecretRepository;
+    });
     const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
 
     const inputList: InputConfigType[] = [
@@ -141,9 +141,9 @@ describe('PluginToolSecretService & resolveSystemToolInputConfig', () => {
         secretKeys: new Set(['apiKey'])
       })!
     });
-    const repo = {
+    const repo = createMockPluginToolSecretRepo({
       findById: vi.fn().mockResolvedValue(secret)
-    } as unknown as PluginToolSecretRepository;
+    });
     const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
 
     // Missing secretId
@@ -192,7 +192,7 @@ describe('PluginToolSecretService & resolveSystemToolInputConfig', () => {
     ).rejects.toThrow(/apiKey/);
 
     // Deleted secret
-    (repo.findById as ReturnType<typeof vi.fn>).mockResolvedValueOnce(null);
+    repo.findById.mockResolvedValueOnce(null);
     await expect(
       resolveSystemToolInputConfig({
         systemInputConfig: { type: SystemToolSecretInputTypeEnum.team, secretId: secret._id },

@@ -13,10 +13,13 @@ import { useFieldActions } from '@/web/core/workflow/editor/react/useField';
 import { useNode } from '@/web/core/workflow/editor/react/useNode';
 import { useWorkflowOverlayValue } from '@/web/core/workflow/editor/session/workflowSession';
 import { WorkflowFieldScope } from '@/web/core/workflow/editor/WorkflowFieldScope';
+import { AppContext } from '@/pageComponents/app/detail/context';
+import { useContextSelector } from 'use-context-selector';
 import { ReferSelector, useReference } from '../nodes/render/RenderInput/templates/Reference';
 
 const ToolConfig = ({ nodeId, inputs }: { nodeId?: string; inputs?: FlowNodeInputItemType[] }) => {
   const { t } = useTranslation();
+  const appId = useContextSelector(AppContext, (v) => v?.appId) || undefined;
   // nodeId 是可选 prop：hook 必须无条件调用，空 id 时 useNode / useField 返回 undefined。
   const nodeData = useNode(nodeId ?? '', (node) => node?.data);
   const inputFieldActions = useFieldActions({
@@ -76,6 +79,7 @@ const ToolConfig = ({ nodeId, inputs }: { nodeId?: string; inputs?: FlowNodeInpu
       {isOpen && (
         <WorkflowFieldScope nodeId={nodeId} fieldKey={NodeInputKeyEnum.systemInputConfig}>
           <SecretInputModal
+            appId={appId}
             referenceList={referenceList as SecretReferenceList}
             renderReference={({ list, value, onSelect }) => (
               <ReferSelector list={list} value={value} onSelect={onSelect} />

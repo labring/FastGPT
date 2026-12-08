@@ -140,6 +140,7 @@ export const config = {
  */
 const formatAppWorkflowForSave = async ({
   nodes,
+  previousNodes,
   edges,
   chatConfig,
   referenceSnapshots,
@@ -150,6 +151,7 @@ const formatAppWorkflowForSave = async ({
 }: {
   appType?: AppTypeEnum;
   nodes?: unknown[];
+  previousNodes?: AppVersionSchemaType['nodes'];
   edges?: AppVersionSchemaType['edges'];
   chatConfig?: AppVersionSchemaType['chatConfig'];
   referenceSnapshots?: AppVersionSchemaType['referenceSnapshots'];
@@ -180,7 +182,12 @@ const formatAppWorkflowForSave = async ({
     modelReferencePolicy: 'fallback'
   });
   await beforeUpdateAppFormat({ nodes: workflow.nodes, teamId });
-  await assertNodesTeamSecretAccess({ nodes: workflow.nodes, teamId, tmbId });
+  await assertNodesTeamSecretAccess({
+    nodes: workflow.nodes,
+    previousNodes,
+    teamId,
+    tmbId
+  });
   workflow.referenceSnapshots = compactWorkflowReferenceSnapshots(workflow);
 
   return { workflow, modelHandle };
@@ -417,6 +424,7 @@ export const onCreateApp = async ({
 export const onUpdateAppWorkflow = async ({
   appId,
   nodes,
+  previousNodes,
   edges,
   chatConfig,
   referenceSnapshots,
@@ -428,6 +436,7 @@ export const onUpdateAppWorkflow = async ({
 }: {
   appId: string;
   nodes?: AppVersionSchemaType['nodes'];
+  previousNodes?: AppVersionSchemaType['nodes'];
   edges?: AppVersionSchemaType['edges'];
   chatConfig?: AppVersionSchemaType['chatConfig'];
   referenceSnapshots?: AppVersionSchemaType['referenceSnapshots'];
@@ -439,6 +448,7 @@ export const onUpdateAppWorkflow = async ({
 }) => {
   const { workflow } = await formatAppWorkflowForSave({
     nodes,
+    previousNodes,
     edges,
     chatConfig,
     referenceSnapshots,

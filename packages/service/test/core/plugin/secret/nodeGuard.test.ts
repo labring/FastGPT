@@ -1,14 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  PluginToolSecretDomainDTO,
-  PluginToolSecretRepository
-} from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
+import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
+import { createMockPluginToolSecretRepo } from './testHelpers';
 
 const mocks = vi.hoisted(() => ({
   getGroupsByTmbId: vi.fn(),
@@ -29,6 +27,8 @@ vi.mock('@fastgpt/service/support/permission/controller', () => ({
 import {
   assertNodesTeamSecretAccess,
   assertSelectedToolsTeamSecretAccess,
+  hasTeamSecretBindingInNodes,
+  hasTeamSecretBindingInSelectedTools,
   stripUnauthorizedTeamSecretsFromNodes
 } from '@fastgpt/service/core/plugin/secret/nodeGuard';
 
@@ -42,31 +42,30 @@ const makeToolNode = ({
   toolId?: string;
   source?: string;
   secretId: string;
-}): StoreNodeItemType =>
-  ({
-    nodeId,
-    name: 'Dalle3',
-    flowNodeType: FlowNodeTypeEnum.tool,
-    position: { x: 0, y: 0 },
-    toolConfig: {
-      systemTool: {
-        toolId,
-        source
+}): StoreNodeItemType => ({
+  nodeId,
+  name: 'Dalle3',
+  flowNodeType: FlowNodeTypeEnum.tool,
+  position: { x: 0, y: 0 },
+  toolConfig: {
+    systemTool: {
+      toolId,
+      source
+    }
+  },
+  inputs: [
+    {
+      key: NodeInputKeyEnum.systemInputConfig,
+      label: 'Secret',
+      renderTypeList: [],
+      value: {
+        type: SystemToolSecretInputTypeEnum.team,
+        secretId
       }
-    },
-    inputs: [
-      {
-        key: NodeInputKeyEnum.systemInputConfig,
-        label: 'Secret',
-        renderTypeList: [],
-        value: {
-          type: SystemToolSecretInputTypeEnum.team,
-          secretId
-        }
-      }
-    ],
-    outputs: []
-  }) as unknown as StoreNodeItemType;
+    }
+  ],
+  outputs: []
+});
 
 const makeAgentNode = ({
   nodeId = 'agent-1',
@@ -78,33 +77,32 @@ const makeAgentNode = ({
   toolId?: string;
   source?: string;
   secretId: string;
-}): StoreNodeItemType =>
-  ({
-    nodeId,
-    name: 'Agent',
-    flowNodeType: FlowNodeTypeEnum.agent,
-    position: { x: 0, y: 0 },
-    inputs: [
-      {
-        key: NodeInputKeyEnum.selectedTools,
-        label: 'Tools',
-        renderTypeList: [],
-        value: [
-          {
-            id: toolId,
-            source,
-            config: {
-              [NodeInputKeyEnum.systemInputConfig]: {
-                type: SystemToolSecretInputTypeEnum.team,
-                secretId
-              }
+}): StoreNodeItemType => ({
+  nodeId,
+  name: 'Agent',
+  flowNodeType: FlowNodeTypeEnum.agent,
+  position: { x: 0, y: 0 },
+  inputs: [
+    {
+      key: NodeInputKeyEnum.selectedTools,
+      label: 'Tools',
+      renderTypeList: [],
+      value: [
+        {
+          id: toolId,
+          source,
+          config: {
+            [NodeInputKeyEnum.systemInputConfig]: {
+              type: SystemToolSecretInputTypeEnum.team,
+              secretId
             }
           }
-        ]
-      }
-    ],
-    outputs: []
-  }) as unknown as StoreNodeItemType;
+        }
+      ]
+    }
+  ],
+  outputs: []
+});
 
 const makeSecret = (
   overrides: Partial<PluginToolSecretDomainDTO> & { _id: string; teamId: string; tmbId: string }
@@ -140,9 +138,9 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
       pluginId: 'dalle3'
     });
 
-    const repo = {
+    const repo = createMockPluginToolSecretRepo({
       findByIds: vi.fn().mockResolvedValue([secretA])
-    } as unknown as PluginToolSecretRepository;
+    });
 
     // 协作者未修改原有 secretId：直接放行且不查库
     await expect(
@@ -198,9 +196,9 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
       pluginId: 'github'
     });
 
-    const repo = {
+    const repo = createMockPluginToolSecretRepo({
       findByIds: vi.fn().mockResolvedValue([privateSecretA, sharedSecretA])
-    } as unknown as PluginToolSecretRepository;
+    });
     // 仅 sharedSecretA 对 copierB 有使用权
     mocks.getTmbPermissionMap.mockResolvedValueOnce(new Map([[sharedSecretA._id, ReadRoleVal]]));
 
@@ -237,9 +235,9 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
       tmbId: ownerA,
       pluginId: 'dalle3'
     });
-    const repo = {
+    const repo = createMockPluginToolSecretRepo({
       findByIds: vi.fn().mockResolvedValue([secretA])
-    } as unknown as PluginToolSecretRepository;
+    });
 
     // 未变更原绑定：放行
     await expect(
@@ -295,5 +293,80 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
         secretRepo: repo
       })
     ).rejects.toThrow(/No permission/i);
+  });
+
+  it('checks whether a specific (pluginId, source, secretId) is bound in persisted workflow nodes', () => {
+    const toolSecretId = createEntityId();
+    const agentSecretId = createEntityId();
+    const nodes = [
+      makeToolNode({ toolId: 'systemTool-dalle3', source: 'system', secretId: toolSecretId }),
+      makeAgentNode({
+        toolId: 'systemTool-github/createIssue',
+        source: 'teamId:t1',
+        secretId: agentSecretId
+      })
+    ];
+
+    expect(
+      hasTeamSecretBindingInNodes({
+        nodes,
+        pluginId: 'dalle3',
+        source: 'system',
+        secretId: toolSecretId
+      })
+    ).toBe(true);
+    expect(
+      hasTeamSecretBindingInNodes({
+        nodes,
+        pluginId: 'github',
+        source: 'teamId:t1',
+        secretId: agentSecretId
+      })
+    ).toBe(true);
+    expect(
+      hasTeamSecretBindingInNodes({
+        nodes,
+        pluginId: 'dalle3',
+        source: 'teamId:t1',
+        secretId: toolSecretId
+      })
+    ).toBe(false);
+    expect(
+      hasTeamSecretBindingInNodes({
+        nodes,
+        pluginId: 'dalle3',
+        source: 'system',
+        secretId: agentSecretId
+      })
+    ).toBe(false);
+
+    const selectedTools = [
+      {
+        pluginId: 'systemTool-dalle3',
+        source: 'system',
+        inputs: {
+          [NodeInputKeyEnum.systemInputConfig]: {
+            type: SystemToolSecretInputTypeEnum.team,
+            secretId: toolSecretId
+          }
+        }
+      }
+    ];
+    expect(
+      hasTeamSecretBindingInSelectedTools({
+        tools: selectedTools,
+        pluginId: 'dalle3',
+        source: 'system',
+        secretId: toolSecretId
+      })
+    ).toBe(true);
+    expect(
+      hasTeamSecretBindingInSelectedTools({
+        tools: selectedTools,
+        pluginId: 'dalle3',
+        source: 'teamId:t1',
+        secretId: toolSecretId
+      })
+    ).toBe(false);
   });
 });

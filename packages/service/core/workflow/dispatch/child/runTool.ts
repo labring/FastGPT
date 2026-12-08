@@ -13,11 +13,13 @@ import {
   normalizeLegacyMcpHeaderSecret
 } from '../../../app/mcp';
 import { getSecretValue } from '../../../../common/secret/utils';
-import { resolveSystemToolInputConfig } from '../../../plugin/secret/service';
+import {
+  resolveSystemToolInputConfig,
+  type SystemToolInputConfigParam
+} from '../../../plugin/secret/service';
 import type { McpToolDataType } from '@fastgpt/global/core/app/tool/mcpTool/type';
 import { getMCPToolErrorText } from '@fastgpt/global/core/app/tool/mcpTool/utils';
 import type { HttpToolConfigType } from '@fastgpt/global/core/app/tool/httpTool/type';
-import type { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { stripUnsetOptionalToolInputs } from '@fastgpt/global/core/app/tool/systemTool/utils';
 import type { StoreSecretValueType } from '@fastgpt/global/common/secret/type';
 import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
@@ -56,18 +58,12 @@ import {
   projectPluginModelContent
 } from '../ai/agentLoopCore/domain/toolContent';
 
-type SystemInputConfigType = {
-  type: SystemToolSecretInputTypeEnum;
-  secretId?: string;
-  value?: StoreSecretValueType;
-};
-
 export const isPluginAnswerType = (type: string): type is 'answer' | 'fastAnswer' =>
   type === 'answer' || type === 'fastAnswer';
 
 type RunToolProps = ModuleDispatchProps<{
   [NodeInputKeyEnum.toolData]?: McpToolDataType;
-  [NodeInputKeyEnum.systemInputConfig]?: SystemInputConfigType;
+  [NodeInputKeyEnum.systemInputConfig]?: SystemToolInputConfigParam;
   [key: string]: any;
 }>;
 

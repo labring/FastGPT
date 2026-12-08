@@ -872,21 +872,32 @@ describe('validateNodeIO', () => {
         { type: 'system' },
         { type: 'system', value: { apiKey: { secret: '', value: '' } } },
         { type: 'system', value: { apiKey: { value: 'unused-manual-credential' } } },
+        { type: 'team', secretId: '68ad85a7463006c963799a10' },
+        {
+          type: 'team',
+          secretId: '68ad85a7463006c963799a10',
+          value: { apiKey: { secret: '', value: '' } }
+        },
         { type: 'manual', value: {} },
         { type: 'manual', value: { apiKey: { secret: 'existing-ciphertext', value: '' } } }
       ]) {
         input.value = value;
         expect(check(node, isTool)).toEqual([]);
       }
-      input.value = { type: 'manual', value: { apiKey: 'sensitive-invalid-value' } };
-      expect(check(node, isTool)).toEqual([
-        {
-          code: WorkflowDiagnosticCodeEnum.inputValueSchemaInvalid,
-          severity: 'error',
-          nodeId: node.nodeId,
-          inputKey: input.key
-        }
-      ]);
+      for (const invalidValue of [
+        { type: 'team', secretId: '' },
+        { type: 'manual', value: { apiKey: 'sensitive-invalid-value' } }
+      ]) {
+        input.value = invalidValue;
+        expect(check(node, isTool)).toEqual([
+          {
+            code: WorkflowDiagnosticCodeEnum.inputValueSchemaInvalid,
+            severity: 'error',
+            nodeId: node.nodeId,
+            inputKey: input.key
+          }
+        ]);
+      }
     }
   );
 

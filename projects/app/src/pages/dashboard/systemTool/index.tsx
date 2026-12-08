@@ -486,16 +486,15 @@ const ToolKitProvider = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
                 jsonSchema: parentTool?.secretSchema,
                 lang: i18n.language
               }) ??
-              (parentTool?.secretInputConfig as InputConfigType[] | undefined) ??
-              (parentTool?.inputList as InputConfigType[] | undefined) ??
+              parentTool?.secretInputConfig ??
+              parentTool?.inputList ??
               [];
             if (secretInputList.length === 0 && !parentTool?.hasSystemSecret) return null;
 
             return (
               <Button
-                size={'xs'}
+                size={'sm'}
                 variant={'whitePrimary'}
-                ml={1}
                 onClick={() => {
                   setManageSecretModalData({
                     toolId: selectedTool.id,
@@ -504,9 +503,7 @@ const ToolKitProvider = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
                     inputList: secretInputList,
                     hasSystemSecret: parentTool?.hasSystemSecret,
                     secretCost: parentTool?.systemKeyCost,
-                    isFolder: isToolSet,
-                    courseUrl: parentTool?.courseUrl,
-                    readmeUrl: parentTool?.readmeUrl
+                    isFolder: isToolSet
                   });
                 }}
               >
