@@ -100,6 +100,7 @@ export type MongoKeysetPageOptions<TDoc, TCursorSchema extends z.ZodTypeAny> = {
   limit?: number;
   defaultLimit: number;
   maxLimit: number;
+  allowDiskUse?: boolean;
   /** 基于本页最后一条原始文档解析下一页游标（Warn & Skip 剔除页尾脏行时游标仍正常推进）。 */
   cursorSchema: TCursorSchema;
   transformRaw?: (rawDoc: object) => unknown;
@@ -601,6 +602,7 @@ export abstract class MongoRepositoryBase<
     limit,
     defaultLimit,
     maxLimit,
+    allowDiskUse = false,
     cursorSchema,
     transformRaw,
     readSchema,
@@ -611,13 +613,15 @@ export abstract class MongoRepositoryBase<
   }> {
     const safeLimit = clampQueryLimit(limit, { defaultLimit, maxLimit });
 
-    const rawDocs = await this.model
-      .find(filter, projection, {
-        ...readOpts,
-        sort,
-        limit: safeLimit + 1
-      })
-      .lean();
+    const query = this.model.find(filter, projection, {
+      ...readOpts,
+      sort,
+      limit: safeLimit + 1
+    });
+    if (allowDiskUse) {
+      query.allowDiskUse(true);
+    }
+    const rawDocs = await query.lean();
 
     const hasMore = rawDocs.length > safeLimit;
     const pageRawDocs = hasMore ? rawDocs.slice(0, safeLimit) : rawDocs;

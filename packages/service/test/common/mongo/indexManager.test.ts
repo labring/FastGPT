@@ -18,7 +18,6 @@ import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
-import { MongoSandboxInstance } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 
@@ -811,11 +810,15 @@ describe('dataset rebuild status index migration', () => {
 
 describe('sandbox quota index migration', () => {
   it('removes the old source quota index via explicit cleanup and retains current v3 and customer indexes', async () => {
+    const sandboxCollection = coreMongoCollections.find(
+      (item) => item.name === 'agent_sandbox_instances_v3'
+    );
+    expect(sandboxCollection).toBeDefined();
     const schema = new Schema({}, { autoIndex: false });
-    MongoSandboxInstance.schema.indexes().forEach(([key, options]) => {
+    sandboxCollection!.schema.indexes().forEach(([key, options]) => {
       defineIndex(schema, { key, options });
     });
-    expect(getSchemaDeprecatedMongoIndexes(MongoSandboxInstance.schema)).toEqual([]);
+    expect(getSchemaDeprecatedMongoIndexes(sandboxCollection!.schema)).toEqual([]);
     const model = createModel({ schema, prefix: 'SandboxQuotaIndex' });
     await model.collection.createIndex({ sourceType: 1, status: 1, provider: 1 });
     await model.collection.createIndex({ sourceType: 1 }, { name: 'customer_sandbox_source' });

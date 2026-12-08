@@ -1,12 +1,14 @@
 import { z } from 'zod';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { IntSchema } from '@fastgpt/global/common/zod';
+import {
+  SANDBOX_PROVIDER,
+  SandboxInstanceStatusEnum
+} from '@fastgpt/global/core/ai/sandbox/constants';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
-import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
-import { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
 import { LEGACY_DEVBOX_PROVIDER } from '@fastgpt/service/core/ai/sandbox/legacy';
-import { SANDBOX_PROVIDER } from '@fastgpt/service/core/ai/sandbox/type';
+import { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/legacy/mongo/v2Collection';
 import { systemMigrationBatchSize } from '@/migration/constants';
 import type { SystemMigrationContext } from '@/migration/registry';
 import { migrateSandboxDoc } from '../sandbox_opensandbox_shared/migrator';

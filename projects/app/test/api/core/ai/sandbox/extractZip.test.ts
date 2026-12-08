@@ -16,9 +16,11 @@ import {
   SandboxOutcomeUnknownError
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
 import { OpenSandboxClient } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
+import {
+  SANDBOX_PROVIDER,
+  SandboxInstanceStatusEnum
+} from '@fastgpt/global/core/ai/sandbox/constants';
 import type { PreparedSandboxRuntime } from '@fastgpt/service/core/ai/sandbox/application/runtime/type';
-import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
-import { SANDBOX_PROVIDER } from '@fastgpt/service/core/ai/sandbox/type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -363,7 +365,7 @@ describe('sandbox extractZip API', () => {
     const ok: Exec = async () => ({ exitCode: 0, stdout: 'uploads/archive\n', stderr: '' });
     const q = {
       sandboxId: 'sb-z',
-      sourceType: ChatSourceTypeEnum.app,
+      sourceType: ChatSourceTypeEnum.app as const,
       sourceId: '507f1f77bcf86cd799439011',
       userId: 'u',
       chatId: 'chat-1'

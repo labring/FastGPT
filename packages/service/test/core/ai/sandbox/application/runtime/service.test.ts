@@ -1,13 +1,20 @@
+import { Readable } from 'node:stream';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import type { SandboxInstanceRepository } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { createDefaultInstanceConfig } from '@test/utils/instanceConfigSnapshot';
+import {
+  ensureSandboxInstanceTestIndexes,
+  findSandboxInstanceBySandboxId,
+  getSandboxInstanceCollection
+} from '@test/utils/sandboxInstanceFixture';
+import { getSystemMigrationStateCollection } from '@test/utils/systemMigrationFixture';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { sandboxMigrationId, SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
-import {
-  getLegacySandboxInstanceCollection,
-  MongoSandboxInstance
-} from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
-import * as repository from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/repository';
+import { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/legacy/mongo/v2Collection';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { SandboxApiException } from '@alibaba-group/opensandbox';
 import {
   ConnectionError,
@@ -16,6 +23,11 @@ import {
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
 import { ensureSandboxRuntime } from '@fastgpt/service/core/ai/sandbox/application/runtime/service';
 import { buildVolumeConfig } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
+
+const dalMockState = vi.hoisted(() => ({
+  overrides: {} as Partial<SandboxInstanceRepository>,
+  actualInjectRepo: undefined as typeof injectRepo | undefined
+}));
 
 const mocks = vi.hoisted(() => ({
   source: vi.fn(),
@@ -29,9 +41,23 @@ const mocks = vi.hoisted(() => ({
   lease: vi.fn(),
   downloadArchiveStream: vi.fn(),
   ensure: vi.fn(),
+  execute: vi.fn<() => Promise<unknown>>(),
   close: vi.fn(),
   log: { error: vi.fn(), warn: vi.fn(), info: vi.fn() }
 }));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  dalMockState.actualInjectRepo = actual.injectRepo;
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'SandboxInstanceRepository',
+    overrides: dalMockState.overrides
+  });
+});
 
 vi.mock('@fastgpt/service/core/ai/sandbox/application/sourceGuard', () => ({
   resolveSandboxSourceTeamId: mocks.source,
@@ -110,7 +136,7 @@ let remoteRunning = false;
 const events: string[] = [];
 let leaseDepth = 0;
 
-const read = () => repository.findSandboxInstanceBySandboxId({ sandboxId: query.sandboxId });
+const read = () => findSandboxInstanceBySandboxId(query.sandboxId);
 
 const create = async (
   status: 'running' | 'stopped' | 'archived' | 'provisioning' | 'restoring',
@@ -122,7 +148,8 @@ const create = async (
   } = {}
 ) => {
   const defaultStorage = status === 'archived' ? { archive: defaultArchive } : storage;
-  await MongoSandboxInstance.create({
+  const now = new Date();
+  await getSandboxInstanceCollection().insertOne({
     ...query,
     teamId,
     provider: 'opensandbox',
@@ -130,7 +157,8 @@ const create = async (
     status,
     storage: overrides.storage ?? defaultStorage,
     image: overrides.image ?? 'target:v2',
-    lastActiveAt: overrides.lastActiveAt ?? new Date(),
+    createdAt: now,
+    lastActiveAt: overrides.lastActiveAt ?? now,
     ...(status === 'provisioning' || status === 'restoring'
       ? {
           operation: {
@@ -182,22 +210,20 @@ const makeClientMock = () => ({
   )
 });
 
-const getMigrationStateCollection = () =>
-  MongoSandboxInstance.db.collection<{ _id: string; status: string }>('system_migration_states');
-
 beforeAll(async () => {
-  await MongoSandboxInstance.init();
+  await ensureSandboxInstanceTestIndexes();
 });
 
 afterAll(async () => {
-  await MongoSandboxInstance.deleteMany({ teamId });
+  await getSandboxInstanceCollection().deleteMany({ teamId });
   await getLegacySandboxInstanceCollection().deleteMany({ teamId });
-  await getMigrationStateCollection().deleteMany({ _id: sandboxMigrationId });
+  await getSystemMigrationStateCollection().deleteMany({ _id: sandboxMigrationId });
 });
 
 beforeEach(async () => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
+  resetDalRepoOverrides(dalMockState.overrides);
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url =
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -212,9 +238,9 @@ beforeEach(async () => {
     }
     return originalFetch(input, init);
   });
-  await MongoSandboxInstance.deleteMany({ teamId });
+  await getSandboxInstanceCollection().deleteMany({ teamId });
   await getLegacySandboxInstanceCollection().deleteMany({ teamId });
-  await getMigrationStateCollection().deleteMany({ _id: sandboxMigrationId });
+  await getSystemMigrationStateCollection().deleteMany({ _id: sandboxMigrationId });
   lease.assertValid.mockReset();
   remoteRunning = false;
   events.length = 0;
@@ -286,8 +312,15 @@ describe('ensureSandboxRuntime', () => {
   it('uses one instance read on the running fast path without acquiring a lease or rechecking quota', async () => {
     await create('running');
     remoteRunning = true;
-    const find = vi.spyOn(repository, 'findSandboxInstanceBySource');
-    const count = vi.spyOn(repository, 'countActiveSandboxInstances');
+    const realRepo = dalMockState.actualInjectRepo!(SandboxInstanceRepoToken);
+    const find = vi.fn<SandboxInstanceRepository['findBySource']>((params) =>
+      realRepo.findBySource(params)
+    );
+    const count = vi.fn<SandboxInstanceRepository['countActive']>((params) =>
+      realRepo.countActive(params)
+    );
+    dalMockState.overrides.findBySource = find;
+    dalMockState.overrides.countActive = count;
     const result = await ensureSandboxRuntime({ query });
     expect(result.resource.status).toBe('running');
     expect(find).toHaveBeenCalledTimes(1);
@@ -299,7 +332,11 @@ describe('ensureSandboxRuntime', () => {
     await create('running');
     remoteRunning = true;
     const connection = await ensureSandboxRuntime({ query });
-    const find = vi.spyOn(repository, 'findSandboxInstanceBySource');
+    const realRepo = dalMockState.actualInjectRepo!(SandboxInstanceRepoToken);
+    const find = vi.fn<SandboxInstanceRepository['findBySource']>((params) =>
+      realRepo.findBySource(params)
+    );
+    dalMockState.overrides.findBySource = find;
     const result = await ensureSandboxRuntime({ query, connection });
     expect(result.opensandbox).toBe(connection.opensandbox);
     expect(find).not.toHaveBeenCalled();
@@ -388,7 +425,7 @@ describe('ensureSandboxRuntime', () => {
     expect(mocks.lease).not.toHaveBeenCalled();
 
     // migration 完成后（即使 v2 尚未被 Step 8 清理），v3 重建应放行且 v3 PVC 不再传 allowLegacyUnlabeled
-    await getMigrationStateCollection().insertOne({
+    await getSystemMigrationStateCollection().insertOne({
       _id: sandboxMigrationId,
       status: SystemMigrationStatusEnum.succeeded
     });
@@ -399,8 +436,8 @@ describe('ensureSandboxRuntime', () => {
     });
 
     // 若 v2 记录处于 deleting 且无 migration succeeded 状态，同样不阻断新建
-    await MongoSandboxInstance.deleteMany({ teamId });
-    await getMigrationStateCollection().deleteMany({ _id: sandboxMigrationId });
+    await getSandboxInstanceCollection().deleteMany({ teamId });
+    await getSystemMigrationStateCollection().deleteMany({ _id: sandboxMigrationId });
     await legacyCollection.updateOne({ teamId }, { $set: { status: 'deleting' } });
     const afterDeleting = await ensureSandboxRuntime({ query });
     expect(afterDeleting.resource.status).toBe('running');
@@ -435,7 +472,7 @@ describe('ensureSandboxRuntime', () => {
   });
 
   it('reuses legacy { repository, tag } matching records on fast path and overwrites them as string on upgrade', async () => {
-    await MongoSandboxInstance.collection.insertOne({
+    await getSandboxInstanceCollection().insertOne({
       ...query,
       teamId,
       provider: 'opensandbox',
@@ -452,7 +489,7 @@ describe('ensureSandboxRuntime', () => {
     expect(mocks.lease).not.toHaveBeenCalled();
     expect(events).toEqual([]);
 
-    await MongoSandboxInstance.collection.updateOne(
+    await getSandboxInstanceCollection().updateOne(
       { sandboxId: query.sandboxId },
       { $set: { image: { repository: 'target', tag: 'v1' } } }
     );
@@ -475,17 +512,17 @@ describe('ensureSandboxRuntime', () => {
     });
     remoteRunning = true;
 
-    const originalFind = repository.findSandboxInstanceBySource;
+    const realRepo = dalMockState.actualInjectRepo!(SandboxInstanceRepoToken);
     let findCalls = 0;
-    vi.spyOn(repository, 'findSandboxInstanceBySource').mockImplementation(async (params) => {
-      const snapshot = await originalFind(params);
+    dalMockState.overrides.findBySource = async (params) => {
+      const snapshot = await realRepo.findBySource(params);
       findCalls++;
       // 第二次读取位于 lease 内，返回旧快照后模拟并发无锁保活刷新 lastActiveAt。
       if (findCalls === 2) {
-        await repository.touchRunningSandboxInstance(query);
+        await realRepo.touchRunning(query);
       }
       return snapshot;
-    });
+    };
 
     const result = await ensureSandboxRuntime({ query });
 
@@ -518,7 +555,7 @@ describe('ensureSandboxRuntime', () => {
         ...makeClientMock(),
         connectRunning: vi.fn(async () => {
           await new Promise((resolve) => setTimeout(resolve, 5));
-          const touched = await repository.touchRunningSandboxInstance(query);
+          const touched = await injectRepo(SandboxInstanceRepoToken).touchRunning(query);
           touchedActiveAt = touched?.lastActiveAt;
           throw new SandboxStateError('stopped', {
             currentState: 'Stopped',
@@ -540,14 +577,16 @@ describe('ensureSandboxRuntime', () => {
 
   it('checks admission again after rollback releases an active slot', async () => {
     await create('provisioning');
-    await MongoSandboxInstance.create({
+    const now = new Date();
+    await getSandboxInstanceCollection().insertOne({
       ...query,
       sandboxId: 'competing-runtime',
       sourceId: 'competing-app',
       teamId,
       provider: 'opensandbox',
       status: 'running',
-      lastActiveAt: new Date()
+      createdAt: now,
+      lastActiveAt: now
     });
     await expect(ensureSandboxRuntime({ query })).rejects.toThrow();
     expect((await read())?.status).toBe('stopped');
@@ -624,7 +663,7 @@ describe('ensureSandboxRuntime', () => {
       lastActiveAt: new Date('2026-07-01T00:00:00Z')
     });
     const slowConnectRunning = vi.fn(async () => {
-      await repository.touchRunningSandboxInstance(query);
+      await injectRepo(SandboxInstanceRepoToken).touchRunning(query);
     });
     mocks.runtimeClient
       .mockReturnValueOnce({
@@ -671,7 +710,7 @@ describe('ensureSandboxRuntime', () => {
         ...makeClientMock(),
         id: 'inst-gen-1',
         connectRunning: vi.fn(async () => {
-          await MongoSandboxInstance.updateOne(
+          await getSandboxInstanceCollection().updateOne(
             { sandboxId: query.sandboxId },
             { $set: { instanceId: 'inst-gen-2' } }
           );

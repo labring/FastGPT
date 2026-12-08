@@ -3,10 +3,15 @@ import type {
   AgentSkillsVersionDTO,
   AgentSkillsVersionRepository
 } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo.type';
+import type { SandboxInstanceRepository } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const versionRepoOverrides = vi.hoisted(
   (): Partial<Pick<AgentSkillsVersionRepository, 'create'>> => ({})
+);
+const sandboxRepoOverrides = vi.hoisted(
+  (): Partial<Pick<SandboxInstanceRepository, 'updateRunningBySandboxId'>> => ({})
 );
 
 const mocks = vi.hoisted(() => ({
@@ -16,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   ),
   packageAndUploadSkillTarZstInSandbox: vi.fn(),
   removeSkillPackageTTL: vi.fn(),
-  updateSandboxInstanceRecordBySandboxId: vi.fn(),
+  updateRunningBySandboxId: vi.fn<SandboxInstanceRepository['updateRunningBySandboxId']>(),
   updateCurrentVersion: vi.fn(),
   withSandboxLease: vi.fn()
 }));
@@ -70,16 +75,17 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  return createDalRepoContainerMock({
+  const withVersionMock = createDalRepoContainerMock({
     actual,
     tokenName: 'AgentSkillsVersionRepository',
     overrides: versionRepoOverrides
   });
+  return createDalRepoContainerMock({
+    actual: withVersionMock,
+    tokenName: 'SandboxInstanceRepository',
+    overrides: sandboxRepoOverrides
+  });
 });
-
-vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/instance/repository', () => ({
-  updateSandboxInstanceRecordBySandboxId: mocks.updateSandboxInstanceRecordBySandboxId
-}));
 
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserError } from '@fastgpt/global/common/error/utils';
@@ -131,10 +137,19 @@ describe('saveDeploySkillFromSandbox', () => {
         }
       ]
     });
+    resetDalRepoOverrides(sandboxRepoOverrides);
+    sandboxRepoOverrides.updateRunningBySandboxId = mocks.updateRunningBySandboxId;
     mocks.updateCurrentVersion.mockResolvedValue(true);
     mocks.removeSkillPackageTTL.mockResolvedValue(undefined);
-    mocks.updateSandboxInstanceRecordBySandboxId.mockResolvedValue({
-      sandboxId: 'sandbox-1'
+    mocks.updateRunningBySandboxId.mockResolvedValue({
+      _id: '68ad85a7463006c963799a01',
+      provider: 'opensandbox',
+      sandboxId: 'sandbox-1',
+      sourceType: ChatSourceTypeEnum.skillEdit,
+      sourceId: 'skill-1',
+      userId: 'skillEdit',
+      status: 'running',
+      lastActiveAt: new Date('2026-01-01T00:00:00.000Z')
     });
   });
 
@@ -170,10 +185,10 @@ describe('saveDeploySkillFromSandbox', () => {
       storageKey: 'agent-skills/team-1/skill-1/version-1.tar.zst'
     });
 
-    expect(mocks.updateSandboxInstanceRecordBySandboxId).toHaveBeenCalledWith(
+    expect(mocks.updateRunningBySandboxId).toHaveBeenCalledWith(
       expect.objectContaining({
         sandboxId: 'sandbox-1',
-        sourceType: 'skillEdit',
+        sourceType: ChatSourceTypeEnum.skillEdit,
         sourceId: 'skill-1',
         userId: 'skillEdit',
         touchActive: true,

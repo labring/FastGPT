@@ -1,28 +1,45 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  SandboxInstanceDTO,
+  SandboxInstanceRepository
+} from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
+import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
 import { SandboxNotFoundError } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+
+const sandboxRepoOverrides = vi.hoisted(
+  (): Partial<Pick<SandboxInstanceRepository, 'findBySandboxId'>> => ({})
+);
 
 const mocks = vi.hoisted(() => ({
-  addJob: vi.fn(),
-  findBySandboxId: vi.fn(),
-  connectToOpenSandbox: vi.fn(),
-  disconnectSandbox: vi.fn(),
-  syncDockerSandboxDiskQuota: vi.fn(),
-  probeAndExpandSandboxPvc: vi.fn(),
-  shouldSkipSandboxPvcClaim: vi.fn()
+  addJob: vi.fn<(data: unknown) => Promise<{ id: string }>>(),
+  findBySandboxId: vi.fn<SandboxInstanceRepository['findBySandboxId']>(),
+  connectToOpenSandbox: vi.fn<() => Promise<{ id: string }>>(),
+  disconnectSandbox: vi.fn<() => Promise<void>>(),
+  syncDockerSandboxDiskQuota: vi.fn<() => Promise<void>>(),
+  probeAndExpandSandboxPvc: vi.fn<() => Promise<boolean>>(),
+  shouldSkipSandboxPvcClaim: vi.fn<(claim: string) => boolean>()
 }));
 
 vi.mock('@fastgpt/dal/redis/bullmq/services/sandboxDiskCheck', () => ({
   sandboxDiskCheckMQService: { addJob: mocks.addJob, getWorker: vi.fn() }
 }));
-vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/instance/repository', () => ({
-  findSandboxInstanceBySandboxId: mocks.findBySandboxId
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'SandboxInstanceRepository',
+    overrides: sandboxRepoOverrides
+  });
+});
 vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox', () => ({
   connectToOpenSandbox: mocks.connectToOpenSandbox,
   disconnectSandbox: mocks.disconnectSandbox
@@ -42,18 +59,25 @@ import {
 } from '@fastgpt/service/core/ai/sandbox/application/diskCheck';
 
 const cfg = () => getTestInstanceConfig().subservice.agentSandbox.opensandbox;
-const makeDoc = (overrides: Record<string, unknown> = {}) => ({
+const makeDoc = (overrides: Partial<SandboxInstanceDTO> = {}): SandboxInstanceDTO => ({
+  _id: '68ad85a7463006c963799a01',
+  provider: 'opensandbox',
   sandboxId: 'sbx-1',
   status: SandboxInstanceStatusEnum.running,
   instanceId: 'inst-1',
   sourceType: ChatSourceTypeEnum.app,
-  storage: { volumes: [{ name: 'workspace', claimName: 'claim-1' }] },
+  sourceId: 'app-1',
+  userId: 'user-1',
+  lastActiveAt: new Date('2026-01-01T00:00:00.000Z'),
+  storage: { volumes: [{ name: 'workspace', claimName: 'claim-1', mountPath: '/home/sandbox' }] },
   ...overrides
 });
 
 describe('sandbox unified async diskCheck', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    resetDalRepoOverrides(sandboxRepoOverrides);
+    sandboxRepoOverrides.findBySandboxId = mocks.findBySandboxId;
     global.systemInstanceConfig = createDefaultInstanceConfig();
     mocks.addJob.mockResolvedValue({ id: 'job-1' });
     mocks.disconnectSandbox.mockResolvedValue(undefined);
@@ -118,8 +142,20 @@ describe('sandbox unified async diskCheck', () => {
       null,
       makeDoc({ status: SandboxInstanceStatusEnum.stopped }),
       makeDoc({ status: SandboxInstanceStatusEnum.archived }),
-      makeDoc({ operation: { id: 'op-1' } }),
-      makeDoc({ storage: { volumes: [{ name: 'workspace', claimName: 'claim-new-gen' }] } })
+      makeDoc({
+        operation: {
+          id: 'op-1',
+          type: 'stop',
+          phase: 'claimed',
+          startedAt: new Date('2026-01-01T00:00:00.000Z'),
+          heartbeatAt: new Date('2026-01-01T00:00:00.000Z')
+        }
+      }),
+      makeDoc({
+        storage: {
+          volumes: [{ name: 'workspace', claimName: 'claim-new-gen', mountPath: '/home/sandbox' }]
+        }
+      })
     ]) {
       mocks.findBySandboxId.mockResolvedValueOnce(skipped);
       await processSandboxDiskCheckJob({ sandboxId: 'sbx-1', claimName: 'claim-1' });

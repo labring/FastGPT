@@ -3,8 +3,12 @@ import { Readable } from 'node:stream';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { GIB_BYTES, MIB_BYTES } from '@fastgpt/global/core/ai/sandbox/constants';
-import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
+import {
+  GIB_BYTES,
+  MIB_BYTES,
+  SANDBOX_PROVIDER,
+  SandboxInstanceStatusEnum
+} from '@fastgpt/global/core/ai/sandbox/constants';
 import {
   addDirectoryToArchive,
   prepareSandboxFileParentDirectories,
@@ -21,7 +25,6 @@ import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { resolveSandboxRuntimePath } from '@fastgpt/service/core/ai/sandbox/utils';
 import { SandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
 import type { PreparedSandboxRuntime } from '@fastgpt/service/core/ai/sandbox/application/runtime/type';
-import { SANDBOX_PROVIDER } from '@fastgpt/service/core/ai/sandbox/type';
 import type {
   DirectoryEntry,
   FileInfo

@@ -28,7 +28,7 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import * as responseModule from '@fastgpt/service/common/response';
 import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
-import { MongoSandboxInstance } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
+import { getSandboxInstanceCollection } from '@test/utils/sandboxInstanceFixture';
 import { buildDebugRuntimeNodes } from '@fastgpt/service/core/ai/skill/debugChat';
 import { getEditDebugSandboxId } from '@fastgpt/service/core/ai/skill/edit/config';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
@@ -528,7 +528,8 @@ describe('debugChat handler — parameter validation', () => {
 
   it('should NOT call sseErrRes with sandbox error when edit-debug sandbox exists', async () => {
     // Create sandbox instance
-    await MongoSandboxInstance.create({
+    const now = new Date();
+    await getSandboxInstanceCollection().insertOne({
       provider: 'opensandbox',
       sandboxId: getEditDebugSandboxId(skillId),
       sourceType: ChatSourceTypeEnum.skillEdit,
@@ -536,7 +537,9 @@ describe('debugChat handler — parameter validation', () => {
       userId: ChatSourceTypeEnum.skillEdit,
       status: 'running',
       teamId: testUser.teamId,
-      image: 'test-image:latest'
+      image: 'test-image:latest',
+      createdAt: now,
+      lastActiveAt: now
     });
 
     await Call(debugChatApi.default, {
@@ -571,7 +574,8 @@ describe('debugChat handler — parameter validation', () => {
       permission: ReadPermissionVal
     });
 
-    await MongoSandboxInstance.create({
+    const now = new Date();
+    await getSandboxInstanceCollection().insertOne({
       provider: 'opensandbox',
       sandboxId: getEditDebugSandboxId(skillId),
       sourceType: ChatSourceTypeEnum.skillEdit,
@@ -579,7 +583,9 @@ describe('debugChat handler — parameter validation', () => {
       userId: ChatSourceTypeEnum.skillEdit,
       status: 'running',
       teamId: testUser.teamId,
-      image: 'test-image:latest'
+      image: 'test-image:latest',
+      createdAt: now,
+      lastActiveAt: now
     });
 
     await Call(debugChatApi.default, {
@@ -606,7 +612,8 @@ describe('debugChat handler — parameter validation', () => {
   });
 
   it('should prepare and finalize a skill debug chat round with prepared ids', async () => {
-    await MongoSandboxInstance.create({
+    const now = new Date();
+    await getSandboxInstanceCollection().insertOne({
       provider: 'opensandbox',
       sandboxId: getEditDebugSandboxId(skillId),
       sourceType: ChatSourceTypeEnum.skillEdit,
@@ -614,7 +621,9 @@ describe('debugChat handler — parameter validation', () => {
       userId: ChatSourceTypeEnum.skillEdit,
       status: 'running',
       teamId: testUser.teamId,
-      image: 'test-image:latest'
+      image: 'test-image:latest',
+      createdAt: now,
+      lastActiveAt: now
     });
 
     await Call(debugChatApi.default, {
@@ -713,7 +722,8 @@ describe('debugChat handler — parameter validation', () => {
           permission: ReadPermissionVal
         });
       }
-      await MongoSandboxInstance.create({
+      const now = new Date();
+      await getSandboxInstanceCollection().insertOne({
         provider: 'opensandbox',
         sandboxId: getEditDebugSandboxId(skillId),
         sourceType: ChatSourceTypeEnum.skillEdit,
@@ -721,7 +731,9 @@ describe('debugChat handler — parameter validation', () => {
         userId: ChatSourceTypeEnum.skillEdit,
         status: 'running',
         teamId: testUser.teamId,
-        image: 'test-image:latest'
+        image: 'test-image:latest',
+        createdAt: now,
+        lastActiveAt: now
       });
 
       await Call(debugChatApi.default, {

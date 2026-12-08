@@ -1,14 +1,12 @@
 /** 运行准备的唯一编排入口：归属、迁移门禁、恢复、静默升级和激活；client 不解释生命周期。 */
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { isRedisLeaseError, type RedisLeaseContext } from '@fastgpt/dal/redis/caches';
-import {
-  createSandboxProvisioningInstance,
-  deleteClaimedSandboxRecord,
-  findSandboxInstanceBySandboxId,
-  findSandboxInstanceBySource,
-  hasPendingLegacySandboxInstance,
-  touchRunningSandboxInstance,
-  type SandboxResourceDoc
-} from '../../infrastructure/instance/repository';
+import { isSandboxSourceType } from '@fastgpt/global/common/chat/source';
+import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
+import { isSandboxRuntimeImageMatched } from '@fastgpt/global/core/ai/sandbox/image';
+import { hasPendingLegacySandboxInstance } from '../../infrastructure/instance/legacy';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import {
   getOpenSandboxRuntimeConfig,
@@ -47,14 +45,12 @@ import {
   createAgentSandboxInitializingError,
   createAgentSandboxMigrationInProgressError
 } from '../../error';
-import { isSandboxRuntimeImageMatched } from './image';
 import type {
   SandboxClientQuery,
   SandboxRuntimeOptions,
   OwnedSandboxResource,
   PreparedSandboxRuntime
 } from './type';
-import { SandboxInstanceStatusEnum } from '../../constants';
 
 const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
 
@@ -76,7 +72,7 @@ function buildRuntimeConnection({
   options,
   runtimeConfig
 }: {
-  resource: SandboxResourceDoc;
+  resource: SandboxInstanceDTO;
   options: SandboxRuntimeOptions;
   runtimeConfig?: OpenSandboxRuntimeConfig;
 }): OpenSandboxClient {
@@ -116,8 +112,11 @@ async function connectRunningSandbox(params: {
   if (resource.status !== SandboxInstanceStatusEnum.running) {
     throw new SandboxRuntimeNotRunningError(query.sandboxId);
   }
-  const touched = await touchRunningSandboxInstance({
-    ...query,
+  const touched = await injectRepo(SandboxInstanceRepoToken).touchRunning({
+    sandboxId: query.sandboxId,
+    sourceType: query.sourceType,
+    sourceId: query.sourceId,
+    userId: query.userId,
     expectedWorkspaceClaimName: getSessionVolumeClaimName(resource.storage)
   });
   if (!touched) throw new SandboxRuntimeNotRunningError(query.sandboxId);
@@ -176,7 +175,7 @@ async function prepareSandboxRuntime(params: {
     throw createAgentSandboxMigrationInProgressError();
   }
 
-  const matchesConfiguration = (resource: SandboxResourceDoc) =>
+  const matchesConfiguration = (resource: SandboxInstanceDTO) =>
     isSandboxRuntimeImageMatched(image, resource.image);
 
   let forceVerifyHealth = params.verifyHealth === true;
@@ -214,9 +213,10 @@ async function prepareSandboxRuntime(params: {
     fn: async (lease: RedisLeaseContext) => {
       await assertSandboxSourceActive(query);
       lease.assertValid();
-      let current = await findSandboxInstanceBySource(query);
+      const sandboxRepo = injectRepo(SandboxInstanceRepoToken);
+      let current = await sandboxRepo.findBySource(query);
 
-      const bindOwnedResource = (resource: SandboxResourceDoc): OwnedSandboxResource => {
+      const bindOwnedResource = (resource: SandboxInstanceDTO): OwnedSandboxResource => {
         if (resource.sandboxId !== query.sandboxId || resource.teamId !== owned.teamId) {
           throw new Error(`Sandbox identity or team ownership mismatch: ${query.sandboxId}`);
         }
@@ -276,12 +276,20 @@ async function prepareSandboxRuntime(params: {
           sandboxId: query.sandboxId,
           generationId: '0'
         });
-        const created = await createSandboxProvisioningInstance({
-          ...query,
-          teamId: owned.teamId,
-          storage: buildVolumeConfig(claimName).storage,
-          ...(image ? { image } : {}),
-          ...(options.resourceLimits ? { limit: options.resourceLimits } : {})
+        if (!isSandboxSourceType(query.sourceType)) {
+          throw new Error(`Unsupported sandbox source type: ${query.sourceType}`);
+        }
+        const created = await sandboxRepo.createProvisioning({
+          data: {
+            sandboxId: query.sandboxId,
+            sourceType: query.sourceType,
+            sourceId: query.sourceId,
+            userId: query.userId,
+            teamId: owned.teamId,
+            storage: buildVolumeConfig(claimName).storage,
+            ...(image ? { image } : {}),
+            ...(options.resourceLimits ? { limit: options.resourceLimits } : {})
+          }
         });
         current = created.instance;
         alreadyClaimed = created.created;
@@ -292,11 +300,13 @@ async function prepareSandboxRuntime(params: {
           await assertSandboxSourceActive(query);
         } catch (error) {
           if (alreadyClaimed && current.operation?.id) {
-            await deleteClaimedSandboxRecord({
-              resource: current,
-              operationId: current.operation.id,
-              status: SandboxInstanceStatusEnum.provisioning
-            }).catch(() => undefined);
+            await sandboxRepo
+              .deleteClaimed({
+                resource: current,
+                operationId: current.operation.id,
+                status: SandboxInstanceStatusEnum.provisioning
+              })
+              .catch(() => undefined);
           }
           throw error;
         }
@@ -326,7 +336,7 @@ async function prepareSandboxRuntime(params: {
           // 仅当控制面创建本身处于未收到响应的传输未决状态时保留 240s 冷却窗口防止在途创建迟到逃逸。
           if (!lease.signal.aborted && !isUncertainControlPlaneError(error)) {
             const targetSandboxId = current.sandboxId;
-            const failed = await findSandboxInstanceBySandboxId({
+            const failed = await sandboxRepo.findBySandboxId({
               sandboxId: targetSandboxId
             });
             if (failed) {
