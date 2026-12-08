@@ -222,11 +222,10 @@ describe('shouldAppendResumeInteractive', () => {
   it('does not append an unsubmitted resume interactive over a submitted one', () => {
     const baseInteractive = {
       type: 'userInput',
-      entryNodeIds: ['form-node-id'],
-      interactiveId: 'interactive-id',
-      memoryEdges: [],
-      nodeOutputs: [],
-      usageId: 'usage-id',
+      interruptId: 'interrupt-1',
+      continuationMode: 'submit',
+      status: 'pending',
+      sourceNodeId: 'form-node-id',
       params: {
         description: '',
         inputForm: [
@@ -253,6 +252,7 @@ describe('shouldAppendResumeInteractive', () => {
           {
             interactive: {
               ...baseInteractive,
+              status: 'submitted',
               params: {
                 ...baseInteractive.params,
                 submitted: true,
@@ -273,7 +273,7 @@ describe('shouldAppendResumeInteractive', () => {
             }
           }
         ],
-        incomingInteractive: baseInteractive
+        incomingInteractive: baseInteractive as any
       })
     ).toBe(false);
   });
@@ -281,11 +281,10 @@ describe('shouldAppendResumeInteractive', () => {
   it('appends a repeated form node when it is a different interactive trigger', () => {
     const submittedInteractive = {
       type: 'userInput',
-      entryNodeIds: ['form-node-id'],
-      interactiveId: 'first-interactive-id',
-      memoryEdges: [],
-      nodeOutputs: [],
-      usageId: 'usage-id',
+      interruptId: 'first-interrupt-id',
+      continuationMode: 'submit',
+      status: 'submitted',
+      sourceNodeId: 'form-node-id',
       params: {
         description: '',
         inputForm: [],
@@ -297,17 +296,18 @@ describe('shouldAppendResumeInteractive', () => {
       shouldAppendResumeInteractive({
         existingValues: [
           {
-            interactive: submittedInteractive
+            interactive: submittedInteractive as any
           }
         ],
         incomingInteractive: {
           ...submittedInteractive,
-          interactiveId: 'second-interactive-id',
+          interruptId: 'second-interrupt-id',
+          status: 'pending',
           params: {
             ...submittedInteractive.params,
             submitted: false
           }
-        }
+        } as any
       })
     ).toBe(true);
   });
@@ -318,10 +318,10 @@ describe('shouldAppendResumeInteractive', () => {
         existingValues: [],
         incomingInteractive: {
           type: 'userInput',
-          entryNodeIds: ['form-node-id'],
-          memoryEdges: [],
-          nodeOutputs: [],
-          usageId: 'usage-id',
+          interruptId: 'interrupt-1',
+          continuationMode: 'submit',
+          status: 'pending',
+          sourceNodeId: 'form-node-id',
           params: {
             description: '',
             inputForm: [],
@@ -335,10 +335,10 @@ describe('shouldAppendResumeInteractive', () => {
   it('appends a repeated form node after a previous submitted form is no longer last', () => {
     const submittedInteractive = {
       type: 'userInput',
-      entryNodeIds: ['form-node-id'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      usageId: 'first-usage-id',
+      interruptId: 'first-interrupt-id',
+      continuationMode: 'submit',
+      status: 'submitted',
+      sourceNodeId: 'form-node-id',
       params: {
         description: '',
         inputForm: [],
@@ -350,7 +350,7 @@ describe('shouldAppendResumeInteractive', () => {
       shouldAppendResumeInteractive({
         existingValues: [
           {
-            interactive: submittedInteractive
+            interactive: submittedInteractive as any
           },
           {
             text: {
@@ -360,12 +360,13 @@ describe('shouldAppendResumeInteractive', () => {
         ],
         incomingInteractive: {
           ...submittedInteractive,
-          usageId: 'second-usage-id',
+          interruptId: 'second-interrupt-id',
+          status: 'pending',
           params: {
             ...submittedInteractive.params,
             submitted: false
           }
-        }
+        } as any
       })
     ).toBe(true);
   });
@@ -462,10 +463,10 @@ describe('mergeResumeCompletedChatRecords', () => {
     const responseChatId = 'ai-data-id';
     const hydratedInteractive = {
       type: 'userInput',
-      entryNodeIds: ['form-node-id'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      usageId: 'usage-id',
+      interruptId: 'int-hydrate-1',
+      continuationMode: 'submit',
+      status: 'submitted',
+      sourceNodeId: 'form-node-id',
       params: {
         description: '',
         submitted: true,
@@ -544,10 +545,10 @@ describe('mergeResumeCompletedChatRecords', () => {
     const interactiveChatId = 'interactive-ai-data-id';
     const hydratedInteractive = {
       type: 'userInput',
-      entryNodeIds: ['form-node-id'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      usageId: 'usage-id',
+      interruptId: 'int-hydrate-1',
+      continuationMode: 'submit',
+      status: 'submitted',
+      sourceNodeId: 'form-node-id',
       params: {
         description: '',
         submitted: true,
@@ -640,10 +641,10 @@ describe('mergeResumeCompletedChatRecords', () => {
     const responseChatId = 'streaming-ai-data-id';
     const hydratedInteractive = {
       type: 'userInput',
-      entryNodeIds: ['form-node-id'],
-      memoryEdges: [],
-      nodeOutputs: [],
-      usageId: 'usage-id',
+      interruptId: 'int-hydrate-1',
+      continuationMode: 'submit',
+      status: 'submitted',
+      sourceNodeId: 'form-node-id',
       params: {
         description: '',
         submitted: true,
@@ -744,9 +745,10 @@ describe('refreshSubmittedFormInteractiveValues', () => {
           {
             interactive: {
               type: 'userInput',
-              entryNodeIds: ['form-node-id'],
-              memoryEdges: [],
-              nodeOutputs: [],
+              interruptId: 'int-form-1',
+              continuationMode: 'submit',
+              status: 'submitted',
+              sourceNodeId: 'form-node-id',
               params: {
                 description: '',
                 submitted: true,
@@ -813,10 +815,10 @@ describe('refreshSubmittedFormInteractiveValues', () => {
           {
             interactive: {
               type: 'userInput',
-              entryNodeIds: ['form-node-id'],
-              memoryEdges: [],
-              nodeOutputs: [],
-              usageId: 'usage-id',
+              interruptId: 'int-form-2',
+              continuationMode: 'submit',
+              status: 'submitted',
+              sourceNodeId: 'form-node-id',
               params: {
                 description: '',
                 submitted: true,
@@ -875,9 +877,10 @@ describe('refreshSubmittedFormInteractiveValues', () => {
           {
             interactive: {
               type: 'userInput',
-              entryNodeIds: ['other-form-node-id'],
-              memoryEdges: [],
-              nodeOutputs: [],
+              interruptId: 'int-form-3',
+              continuationMode: 'submit',
+              status: 'submitted',
+              sourceNodeId: 'other-form-node-id',
               params: {
                 description: '',
                 submitted: true,
@@ -918,9 +921,10 @@ describe('refreshSubmittedFormInteractiveValues', () => {
           {
             interactive: {
               type: 'userInput',
-              entryNodeIds: ['different-node-id'],
-              memoryEdges: [],
-              nodeOutputs: [],
+              interruptId: 'int-form-4',
+              continuationMode: 'submit',
+              status: 'submitted',
+              sourceNodeId: 'different-node-id',
               params: {
                 description: '',
                 submitted: true,

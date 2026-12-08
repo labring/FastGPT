@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
+import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { APP_SANDBOX_ENABLED_CHAT_METADATA_KEY } from '@fastgpt/global/core/ai/sandbox/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
@@ -103,6 +104,7 @@ vi.mock('@fastgpt/service/support/user/team/utils', () => ({
   getRunningUserInfoByTmbId: vi.fn().mockResolvedValue({})
 }));
 
+import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
 import { finalizeChatRound } from '@fastgpt/service/core/chat/saveChat';
 import handler from '@/pages/api/core/chat/chatTest';
@@ -176,6 +178,27 @@ describe('chatTest API permission', () => {
       ]
     });
 
+    vi.mocked(getChatItems).mockResolvedValueOnce({
+      histories: [
+        {
+          dataId: 'ai-stale-1',
+          obj: ChatRoleEnum.AI,
+          value: [
+            {
+              interactive: {
+                type: 'userSelect',
+                interruptId: 'int-expired-chat-test',
+                continuationMode: 'submit',
+                status: 'pending',
+                params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+              }
+            }
+          ]
+        }
+      ],
+      total: 1
+    } as any);
+
     await handler(buildRequest({ nodes: [agentNode(true)] }) as any, res as any);
     expect(preChatRound).toHaveBeenLastCalledWith(
       expect.objectContaining({ chatId: 'chat-id', appSandboxEnabled: true })
@@ -183,6 +206,9 @@ describe('chatTest API permission', () => {
     expect(vi.mocked(preChatRound).mock.invocationCallOrder[0]).toBeLessThan(
       mocks.dispatchWorkFlow.mock.invocationCallOrder[0]
     );
+    expect(
+      mocks.dispatchWorkFlow.mock.calls[0]?.[0]?.histories?.[0]?.value?.[0]?.interactive?.status
+    ).toBe('expired');
 
     await handler(buildRequest({ nodes: [agentNode(false)] }) as any, res as any);
     expect(preChatRound).toHaveBeenLastCalledWith(

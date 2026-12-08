@@ -265,7 +265,8 @@ const OutLink = (props: Props & BrandingPageProps) => {
       controller,
       generatingMessage,
       variables,
-      responseChatItemId
+      responseChatItemId,
+      interruptId
     }: StartChatFnProps) => {
       const completionChatId = chatId || getNanoid();
       const histories = messages.slice(-1);
@@ -289,6 +290,7 @@ const OutLink = (props: Props & BrandingPageProps) => {
             formVariables: variables
           }),
           responseChatItemId,
+          ...(interruptId ? { interruptId } : {}),
           chatId: completionChatId,
           outLinkAuthData,
           retainDatasetCite: isShowCite,

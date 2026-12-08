@@ -266,6 +266,7 @@ const HomeChatWindow = () => {
       variables,
       controller,
       responseChatItemId,
+      interruptId,
       generatingMessage
     }: StartChatFnProps) => {
       if (!appId) {
@@ -313,6 +314,7 @@ const HomeChatWindow = () => {
           messages: histories,
           variables,
           responseChatItemId,
+          ...(interruptId ? { interruptId } : {}),
           appId,
           appName: t('chat:home.chat_app'),
           chatId,

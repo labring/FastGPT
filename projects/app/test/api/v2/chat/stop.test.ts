@@ -83,7 +83,7 @@ describe('v2 chat stop skill edit target', () => {
       chatGenerateStatus: ChatGenerateStatusEnum.generating
     });
 
-    const release = await tryStartChatGenerationLease({
+    const lease = await tryStartChatGenerationLease({
       sourceType: ChatSourceTypeEnum.skillEdit,
       sourceId: skillId,
       chatId
@@ -104,7 +104,7 @@ describe('v2 chat stop skill edit target', () => {
         chatGenerateStatus: ChatGenerateStatusEnum.generating
       });
     } finally {
-      await release?.();
+      await lease?.release();
     }
   });
 

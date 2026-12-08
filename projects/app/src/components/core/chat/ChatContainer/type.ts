@@ -8,7 +8,7 @@ import type {
 } from '@fastgpt/global/core/chat/type';
 import type { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { WorkflowToolDeltaType } from '@fastgpt/global/core/workflow/runtime/sse';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { ChatAgentConfigFormDataType } from '@fastgpt/global/core/ai/auxiliaryGeneration/type';
 import type { AuxiliaryGenerationEventEnum } from '@fastgpt/global/core/ai/auxiliaryGeneration/constants';
 import type { AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
@@ -22,7 +22,7 @@ type BaseGeneratingMessageProps = {
   reasoningText?: string;
   name?: string;
   status?: 'running' | 'finish';
-  interactive?: WorkflowInteractiveResponseType;
+  interactive?: ClientInteractiveCard;
   variables?: Record<string, any>;
   nodeResponse?: ChatHistoryItemResType;
   durationSeconds?: number;
@@ -65,7 +65,8 @@ export type generatingMessageProps =
 export type StartChatFnProps = {
   messages: ChatCompletionMessageParam[];
   responseChatItemId?: string;
-  interactive?: WorkflowInteractiveResponseType;
+  interactive?: ClientInteractiveCard;
+  interruptId?: string;
   controller: AbortController;
   variables: Record<string, any>;
   generatingMessage: (e: generatingMessageProps) => void;

@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WorkflowCheckpointContext } from '@fastgpt/service/core/workflow/checkpoint/type';
+import { WORKFLOW_INTERRUPT_EXPIRED_ERROR } from '@fastgpt/service/core/workflow/checkpoint/service';
+import { UserError } from '@fastgpt/global/common/error/utils';
 
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
@@ -230,5 +233,105 @@ describe('workflow debug API chatId', () => {
         runtimeEdges: requestEdges
       })
     );
+  });
+
+  it('round-trips stateless nested debugCheckpoint on suspend/resume and rejects stale interruptId', async () => {
+    mocks.getNanoid.mockReturnValue('dbg-resp-1');
+    const suspendInterrupt = {
+      interruptId: 'dbg-int-1',
+      scopePath: 'root/loop_1/body',
+      continuationMode: 'submit' as const,
+      priority: 1 as const,
+      rootEntryNodeId: 'loop_1',
+      sourceNodeId: 'select_1',
+      prompt: {
+        type: 'userSelect' as const,
+        params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+      }
+    };
+
+    mocks.dispatchWorkFlow.mockResolvedValueOnce({
+      debugResponse: {
+        memoryEdges: [],
+        memoryNodes: [],
+        entryNodeIds: ['loop_1'],
+        nodeResponses: {}
+      },
+      newVariables: {},
+      flatNodeResponses: [],
+      workflowSuspendResult: {
+        pendingInterrupts: [suspendInterrupt],
+        clientCard: {
+          ...suspendInterrupt.prompt,
+          interruptId: 'dbg-int-1',
+          continuationMode: 'submit',
+          status: 'pending',
+          sourceNodeId: 'select_1'
+        },
+        scopes: {
+          root: {
+            dag: {
+              edgeStates: {},
+              nodeOutputs: [],
+              pausedNodes: { loop_1: { entryMode: 'mid_node', consumedIncomingEdges: {} } },
+              skipNodeQueue: []
+            }
+          },
+          'root/loop_1': { nodeState: { iteration: 1, loopHistory: [] } }
+        }
+      }
+    });
+
+    const step1 = (await handler(
+      { headers: {}, body: { appId, nodes: [], edges: [], usageId: 'usage-dbg' } } as any,
+      {} as any
+    )) as { debugCheckpoint?: unknown };
+    // 根作用域由画布管理，debugCheckpoint 仅回传嵌套作用域 + debugResumeNodeIds
+    expect(step1.debugCheckpoint).toEqual({
+      scopes: { 'root/loop_1': { nodeState: { iteration: 1, loopHistory: [] } } },
+      pendingInterrupts: [suspendInterrupt],
+      debugResumeNodeIds: ['loop_1']
+    });
+
+    const step2 = (await handler(
+      {
+        headers: {},
+        body: {
+          appId,
+          nodes: [],
+          edges: [],
+          usageId: 'usage-dbg',
+          interruptId: 'dbg-int-1',
+          debugCheckpoint: step1.debugCheckpoint
+        }
+      } as any,
+      {} as any
+    )) as { debugCheckpoint?: unknown };
+    const step2Args = mocks.dispatchWorkFlow.mock.calls[1][0];
+    const ctx = step2Args.checkpointContext as WorkflowCheckpointContext;
+    expect(ctx.isResuming).toBe(true);
+    expect(ctx.answeringInterrupt?.interruptId).toBe('dbg-int-1');
+    expect(step2Args.debugResumeNodeIds).toEqual(['loop_1']);
+    expect(step2Args).not.toHaveProperty('lastInteractive');
+    expect(step2.debugCheckpoint).toBeUndefined();
+
+    // 显式传入过期的 interruptId 在执行工作流前拒绝
+    mocks.dispatchWorkFlow.mockClear();
+    await expect(
+      handler(
+        {
+          headers: {},
+          body: {
+            appId,
+            nodes: [],
+            edges: [],
+            interruptId: 'stale-dbg-int',
+            debugCheckpoint: { scopes: {}, pendingInterrupts: [] }
+          }
+        } as any,
+        {} as any
+      )
+    ).rejects.toThrow(new UserError(WORKFLOW_INTERRUPT_EXPIRED_ERROR));
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
   });
 });

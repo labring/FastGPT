@@ -1106,17 +1106,17 @@ describe('stream resume api', () => {
         : vi.fn();
 
       const startRound = async (responseChatItemId: string, leaseToken: string) => {
-        const release = await actualLease.tryStartChatGenerationLease({
+        const lease = await actualLease.tryStartChatGenerationLease({
           ...appSource,
           chatId,
           responseChatItemId,
           leaseToken
         });
-        expect(release).toBeDefined();
+        expect(lease).toBeDefined();
         const trackedRelease = async () => {
           if (!activeLeases.has(trackedRelease)) return;
           activeLeases.delete(trackedRelease);
-          await release!();
+          await lease!.release();
         };
         activeLeases.add(trackedRelease);
         return trackedRelease;

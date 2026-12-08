@@ -25,14 +25,12 @@ import { ChatStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/co
 import { useUserStore } from '@/web/support/user/useUserStore';
 import type { ChatGenerateStatusEnum } from '@fastgpt/global/core/chat/constants';
 import {
+  findInteractiveByInterruptId,
   getInteractiveByHistories,
   isPendingAgentAsk,
   isPendingWorkflowBuilderPreview
 } from './utils/interactive';
-import {
-  isAgentAskInteractive,
-  extractDeepestInteractive
-} from '@fastgpt/global/core/workflow/runtime/utils';
+import { isAgentAskInteractive } from '@fastgpt/global/core/workflow/runtime/utils';
 import { ChatInputWrapperStyle, ChatTypeEnum, HomeChatContentWrapperStyle } from './constants';
 import ChatProvider, { ChatBoxContext, type ChatProviderProps } from './Provider';
 import { WorkflowRuntimeContext } from '../context/workflowRuntimeContext';
@@ -522,13 +520,11 @@ const ChatBox = ({
     recoverChatGeneratingConflict(chatGeneratingConflict);
   }, [chatGeneratingConflict, isChatting, recoverChatGeneratingConflict]);
 
-  const activeInteractive = lastInteractive
-    ? extractDeepestInteractive(lastInteractive)
-    : undefined;
   const isAgentAskPending = isPendingAgentAsk(lastInteractive);
-  const activeAsk = isAgentAskInteractive(activeInteractive)
-    ? parseAgentAskArguments(activeInteractive.params?.arguments)
-    : undefined;
+  const activeAsk =
+    isAgentAskPending && isAgentAskInteractive(lastInteractive)
+      ? parseAgentAskArguments(lastInteractive.params.arguments)
+      : undefined;
   const isWorkflowBuilderPreviewPending = isPendingWorkflowBuilderPreview(lastInteractive);
   const isBlockingInteractivePending = isAgentAskPending || isWorkflowBuilderPreviewPending;
   const canRenderChatInput =
@@ -545,17 +541,25 @@ const ChatBox = ({
 
   const sendInstanceMessage = useMemoizedFn((input: ChatBoxInputType) => {
     if (!canSendPrompt) return;
+    const interactive = input.interactive ?? lastInteractive;
     sendPrompt({
       ...input,
-      interactive: input.interactive ?? lastInteractive
+      interactive,
+      interruptId: input.interruptId ?? interactive?.interruptId
     });
   });
   const continueInstanceInteractive = useMemoizedFn((input: ChatBoxInputType) => {
-    // 交互卡出现时普通输入可能被锁定，因此不能复用 canSendPrompt；但必须绑定当前实例的
-    // lastInteractive，避免回答被错误 ChatBox 的运行时上下文消费。
+    // 交互卡出现时普通输入可能被锁定，因此不能复用 canSendPrompt；优先按 interruptId 定位
+    // 所属卡片并回退当前实例的 lastInteractive，避免回答被错误 ChatBox 的运行时上下文消费。
+    const interactive =
+      input.interactive ??
+      (input.interruptId
+        ? (findInteractiveByInterruptId(chatRecords, input.interruptId) ?? lastInteractive)
+        : lastInteractive);
     sendPrompt({
       ...input,
-      interactive: input.interactive ?? lastInteractive
+      interactive,
+      interruptId: input.interruptId ?? interactive?.interruptId
     });
   });
   const fillInstanceInput = useMemoizedFn((input: ChatBoxInputType) => {
@@ -595,7 +599,8 @@ const ChatBox = ({
 
     sendPromptWithDisabledGuard({
       text: trimmedText,
-      interactive: lastInteractive
+      interactive: lastInteractive,
+      interruptId: lastInteractive?.interruptId
     });
   });
 
@@ -838,14 +843,15 @@ const ChatBox = ({
                                     value: answers[index] ?? ''
                                   }))
                                 },
-                                interactive: lastInteractive
+                                interactive: lastInteractive,
+                                interruptId: lastInteractive?.interruptId
                               })
                             }
                           />
                         </Box>
                       )}
                       {isWorkflowBuilderPreviewPending &&
-                        activeInteractive?.type === 'workflowBuilderPreview' && (
+                        lastInteractive?.type === 'workflowBuilderPreview' && (
                           <Box
                             w={'100%'}
                             maxW={inputBodyProps?.maxW ?? ['100%', '780px']}
@@ -854,7 +860,7 @@ const ChatBox = ({
                               inputBodyProps?.pb ?? ['calc(16px + env(safe-area-inset-bottom))', 4]
                             }
                           >
-                            <WorkflowBuilderPreviewComposer interactive={activeInteractive} />
+                            <WorkflowBuilderPreviewComposer interactive={lastInteractive} />
                           </Box>
                         )}
                     </Box>

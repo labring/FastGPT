@@ -34,7 +34,7 @@ import type {
 import { clearChatInputDrafts, readChatInputDraft } from '@/web/core/chat/inputDraft/storage';
 import { addStatisticalDataToHistoryItem } from '@/global/core/chat/utils';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { UserChatSelectType } from '@fastgpt/global/core/chat/input/type';
 import { AuxiliaryGenerationEventEnum } from '@fastgpt/global/core/ai/auxiliaryGeneration/constants';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
@@ -576,7 +576,6 @@ describe('useChatGenerate.sendPrompt', () => {
   )(
     'creates and retries a structured user reply for $action (paginated: $paginated)',
     async ({ action, paginated }) => {
-      const runtime = { entryNodeIds: [], memoryEdges: [], nodeOutputs: [] };
       const select: UserChatSelectType =
         action === 'agentAsk'
           ? {
@@ -590,12 +589,13 @@ describe('useChatGenerate.sendPrompt', () => {
           : action === 'revise'
             ? { type: 'workflowBuilderPreview', action: action, reviseText: 'Add a review branch' }
             : { type: 'workflowBuilderPreview', action: action };
-      const interactive: WorkflowInteractiveResponseType =
+      const interactive: ClientInteractiveCard =
         action === 'agentAsk'
           ? {
-              ...runtime,
               type: 'agentAsk',
-
+              interruptId: 'int-ask-1',
+              continuationMode: 'query',
+              status: 'pending',
               params: {
                 toolCallId: 'ask-1',
                 arguments: JSON.stringify({
@@ -614,9 +614,10 @@ describe('useChatGenerate.sendPrompt', () => {
               }
             }
           : {
-              ...runtime,
               type: 'workflowBuilderPreview',
-
+              interruptId: 'int-preview-1',
+              continuationMode: 'query',
+              status: 'pending',
               params: {
                 toolCallId: 'preview-1',
                 arguments: JSON.stringify({
@@ -649,6 +650,7 @@ describe('useChatGenerate.sendPrompt', () => {
       expect(user.value).toEqual([{ select }]);
       expect(user.hideInUI).toBe(false);
       expect(ai.dataId).not.toBe('previous-ai');
+      expect(mocks.start.mock.calls[0][0].interruptId).toBe(interactive.interruptId);
       expect(
         mocks.start.mock.calls[0][0].messages.filter(
           (message: { role: string }) => message.role === 'user'

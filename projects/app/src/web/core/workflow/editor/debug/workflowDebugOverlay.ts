@@ -6,7 +6,7 @@
 // 产出 patch：清理集合来自 session 足迹而不是当前画布数组，所以调试期间被删除的节点既不会被扫到，
 // 也不会让停止流程报错（overlay patch 按 id 下发，节点不存在时自然无效）。
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
-import type { InteractiveNodeResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { FlowNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import type { ViewOverlayPatch } from '../canvas/canvasTypes';
 
@@ -16,7 +16,7 @@ import type { ViewOverlayPatch } from '../canvas/canvasTypes';
 export type DebugStepNodeResponse = {
   type: 'skip' | 'run';
   response?: ChatHistoryItemResType;
-  interactiveResponse?: InteractiveNodeResponseType;
+  interactiveResponse?: ClientInteractiveCard;
 };
 
 /** 捕获错误仍表示节点执行失败，即使服务端返回的 step 类型为 run。 */

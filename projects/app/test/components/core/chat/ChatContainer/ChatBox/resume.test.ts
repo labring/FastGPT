@@ -14,7 +14,7 @@ import {
 import type { ChatSiteItemType } from '@/components/core/chat/ChatContainer/ChatBox/type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 
 const createAiRecord = (override: Partial<ChatSiteItemType>): ChatSiteItemType =>
   ({
@@ -363,16 +363,16 @@ describe('hasMeaningfulAiOutput', () => {
 
 describe('mergeResumeCompletedChatRecords', () => {
   it.each(['agentAsk', 'workflowBuilderPreview'] as const)(
-    'matches %s by interaction ID so pagination cannot copy an earlier answer into the next question',
+    'matches %s by interruptId/toolCallId so pagination cannot copy an earlier answer into the next question',
     (type) => {
-      const createInteractive = (id: string): WorkflowInteractiveResponseType => {
+      const createInteractive = (id: string, interruptId = `int-${id}`): ClientInteractiveCard => {
         if (type === 'agentAsk') {
           return {
             type,
-            memoryEdges: [],
-            nodeOutputs: [],
-            entryNodeIds: ['same-node'],
-            usageId: 'same-usage',
+            interruptId,
+            continuationMode: 'query',
+            status: 'pending',
+            sourceNodeId: 'same-node',
             params: {
               toolCallId: id,
               arguments: JSON.stringify({
@@ -393,10 +393,10 @@ describe('mergeResumeCompletedChatRecords', () => {
         }
         return {
           type,
-          memoryEdges: [],
-          nodeOutputs: [],
-          entryNodeIds: ['same-node'],
-          usageId: 'same-usage',
+          interruptId,
+          continuationMode: 'query',
+          status: 'pending',
+          sourceNodeId: 'same-node',
           params: {
             toolCallId: id,
             arguments: JSON.stringify({
@@ -435,11 +435,8 @@ describe('mergeResumeCompletedChatRecords', () => {
         value: [
           {
             interactive: {
-              type: 'childrenInteractive',
-              entryNodeIds: [],
-              memoryEdges: [],
-              nodeOutputs: [],
-              params: { childrenResponse: pending }
+              ...pending,
+              parentToolCallId: 'parent-call-1'
             }
           }
         ]
@@ -504,7 +501,13 @@ describe('resume interactive compatibility', () => {
     'skips invalid replayed %s interactions and accepts a valid replacement',
     (type) => {
       const invalid = { type, params: null };
-      const valid = { type: 'paymentPause', params: {} } as WorkflowInteractiveResponseType;
+      const valid: ClientInteractiveCard = {
+        type: 'paymentPause',
+        interruptId: 'int-pay-1',
+        continuationMode: 'submit',
+        status: 'pending',
+        params: {}
+      };
       expect(
         Reflect.apply(shouldAppendResumeInteractive, undefined, [
           { existingValues: [], incomingInteractive: invalid }
