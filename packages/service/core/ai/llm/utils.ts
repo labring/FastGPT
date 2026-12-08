@@ -392,6 +392,9 @@ export const loadRequestMessages = async ({
    * 重载，导致同一次请求部分媒体转 base64、部分保留 URL 的混合形态。
    */
   const multipleDataToBase64 = getMultipleDataToBase64();
+  /** 关闭强制转 base64 时，相对路径无法被模型供应商访问，视为无效媒体直接丢弃，避免透传报错或拉流占满内存。 */
+  const isInvalidPassthroughMediaUrl = (url: string) =>
+    !multipleDataToBase64 && url.startsWith('/');
 
   /**
    * 剥离系统自动注入的 <system-reminder> 块，仅对用户原始输入做长度判断与链接提取。
@@ -536,7 +539,7 @@ export const loadRequestMessages = async ({
   };
 
   /**
-   * 归一化图片输入：仅在 multipleDataToBase64 开启时转 base64，关闭时直接透传给模型服务。
+   * 归一化图片输入：开启 multipleDataToBase64 时转 base64；关闭时有效 URL 直接透传，相对路径视为无效图片丢弃。
    * 不在 FastGPT 服务端做 HEAD 可访问性校验，避免多图并发请求引发外部连接耗尽 DoS。
    */
   const normalizeImageContentPart = async (
@@ -549,6 +552,9 @@ export const loadRequestMessages = async ({
     }
 
     const imgUrl = imageItem.image_url.url;
+    if (isInvalidPassthroughMediaUrl(imgUrl)) {
+      return;
+    }
     if (multipleDataToBase64) {
       try {
         const { completeBase64: base64 } = await loadImageBase64(imgUrl);
@@ -571,7 +577,7 @@ export const loadRequestMessages = async ({
   };
 
   /**
-   * 归一化音频输入：仅在 multipleDataToBase64 开启时转成 data URL，关闭时直接保留原链接。
+   * 归一化音频输入：开启 multipleDataToBase64 时转成 data URL；关闭时保留有效链接，丢弃相对路径。
    */
   const normalizeAudioContentPart = async (
     item: Extract<ChatCompletionContentPart, { type: 'input_audio' }>
@@ -580,6 +586,9 @@ export const loadRequestMessages = async ({
     const audioData = audioItem.input_audio.data;
     if (audioData.startsWith('data:')) {
       return audioItem;
+    }
+    if (isInvalidPassthroughMediaUrl(audioData)) {
+      return;
     }
 
     if (!multipleDataToBase64) {
@@ -610,6 +619,9 @@ export const loadRequestMessages = async ({
     if (videoUrl.startsWith('data:')) {
       return videoItem;
     }
+    if (isInvalidPassthroughMediaUrl(videoUrl)) {
+      return;
+    }
 
     if (!multipleDataToBase64) {
       recordAttachedMedia(videoUrl, ChatFileTypeEnum.video);
@@ -635,6 +647,7 @@ export const loadRequestMessages = async ({
   ): Promise<ChatCompletionContentPart | undefined> => {
     const { key: _key, ...fileItem } = item;
     if (!useVision && !useAudio && !useVideo) return;
+    if (isInvalidPassthroughMediaUrl(fileItem.url)) return;
 
     const parsed = await classifyUrlMediaType({
       url: fileItem.url,

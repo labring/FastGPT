@@ -1316,22 +1316,32 @@ describe('loadRequestMessages function tests', () => {
   });
 
   describe('Image processing', () => {
-    it('should not convert relative media URLs to base64 when multipleDataToBase64 is false', async () => {
+    it('should drop relative media URLs as invalid when multipleDataToBase64 is false', async () => {
       getTestInstanceConfig().feature.multipleDataToBase64 = false;
+      const attachedMediaUrls = new Map<string, any>();
       const messages: ChatCompletionMessageParam[] = [
         {
           role: ChatCompletionRequestMessageRoleEnum.User,
           content: [
+            { type: 'text', text: '分析附件' },
             { type: 'image_url', image_url: { url: '/local/image.png' } },
             {
-              type: 'file_url',
-              fileType: ChatFileTypeEnum.audio,
-              url: '/api/system/file/d/a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B'
+              type: 'input_audio',
+              input_audio: {
+                data: '/api/system/file/d/a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B',
+                format: 'mp3'
+              }
+            },
+            {
+              type: 'video_url',
+              video_url: {
+                url: '/api/system/file/d/d9cLmJ9H2HD4HK5E.hskff.8LlrdnJ12jQaOdGs6htX2C'
+              }
             },
             {
               type: 'file_url',
-              fileType: ChatFileTypeEnum.video,
-              url: '/api/system/file/d/d9cLmJ9H2HD4HK5E.hskff.8LlrdnJ12jQaOdGs6htX2C'
+              fileType: ChatFileTypeEnum.image,
+              url: '/api/system/file/d/q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A'
             }
           ]
         }
@@ -1341,28 +1351,30 @@ describe('loadRequestMessages function tests', () => {
         messages,
         useVision: true,
         useAudio: true,
-        useVideo: true
+        useVideo: true,
+        attachedMediaUrls
       });
 
       expect(result).toHaveLength(1);
-      expect(result[0].content).toEqual([
-        { type: 'image_url', image_url: { url: '/local/image.png' } },
-        {
-          type: 'input_audio',
-          input_audio: {
-            data: '/api/system/file/d/a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B'
+      expect(result[0].content).toBe('分析附件');
+      expect(attachedMediaUrls.size).toBe(0);
+
+      const onlyRelative = await loadRequestMessages({
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: [{ type: 'image_url', image_url: { url: '/local/image.png' } }]
           }
-        },
-        {
-          type: 'video_url',
-          video_url: {
-            url: '/api/system/file/d/d9cLmJ9H2HD4HK5E.hskff.8LlrdnJ12jQaOdGs6htX2C'
-          }
-        }
+        ],
+        useVision: true
+      });
+      expect(onlyRelative).toEqual([
+        { role: ChatCompletionRequestMessageRoleEnum.User, content: 'null' }
       ]);
       expect(mockGetImageBase64).not.toHaveBeenCalled();
       expect(mockOpenS3DownloadAliasByUrl).not.toHaveBeenCalled();
       expect(mockAxiosGet).not.toHaveBeenCalled();
+      expect(mockAxiosHead).not.toHaveBeenCalled();
     });
 
     it('should load relative image to base64 when multipleDataToBase64 is true', async () => {
