@@ -1239,6 +1239,28 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
             data: bindingPayload
           })
         ).toBe('expired');
+
+        // 历史 app: null 微信渠道执行 logoutWechatChannel 不报非对象字段写入错误
+        const nullAppWechatId = createEntityId();
+        await ctx.insertRawRow({
+          table: OutLinkCollectionName,
+          row: {
+            _id: new Types.ObjectId(nullAppWechatId),
+            shareId: 'wechat-logout-null-app',
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            appId: new Types.ObjectId(appId),
+            type: PublishChannelEnum.wechat,
+            name: 'Legacy Null App Logout',
+            app: null
+          }
+        });
+        expect(await repo.logoutWechatChannel({ id: nullAppWechatId, teamId })).toBe(true);
+        expect((await repo.findByIdInTeam({ id: nullAppWechatId, teamId }))?.app).toEqual({
+          status: 'offline',
+          token: '',
+          lastError: ''
+        });
       });
 
       it('handles cross-chunk (>500) batch reads, owner transfers, and app deletions cleanly', async () => {

@@ -313,7 +313,7 @@ export async function getServerSideProps(context: any) {
       const app = await MongoApp.findById(appId, { teamId: 1 }).lean();
       if (!app?.teamId) return null;
 
-      return injectRepo(OutLinkRepoToken).findPlaygroundConfig({
+      return await injectRepo(OutLinkRepoToken).findPlaygroundConfig({
         teamId: String(app.teamId),
         appId
       });
