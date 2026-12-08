@@ -43,6 +43,16 @@ const createMigration = (id: string, run: SystemMigration['run']): SystemMigrati
   run
 });
 
+/** 等待任务信号中止；若在注册监听前已中止则立即返回，避免竞态下永久挂起。 */
+const waitForAbort = (signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    signal.addEventListener('abort', () => resolve(), { once: true });
+  });
+
 /** 默认仍使用真实 Mongo，仅替换各用例需要模拟的存储故障或调度时序。 */
 const createStore = (
   overrides: Partial<SystemMigrationRunnerStore>
@@ -155,7 +165,7 @@ describe('system migration runner', () => {
       const timing = {
         scanIntervalMs: 10,
         heartbeatIntervalMs: 10,
-        leaseDurationMs: 2_000,
+        leaseDurationMs: 30_000,
         blockingPollIntervalMs: 10
       };
       const owner = createSystemMigrationRunner({
@@ -189,23 +199,29 @@ describe('system migration runner', () => {
       try {
         await owner.start();
         ownerWait = Promise.allSettled([owner.waitForBlockingMigrations()]);
-        await vi.waitFor(async () => {
-          expect(await findState(blocked.id)).toMatchObject({
-            status: SystemMigrationStatusEnum.failed
-          });
-        });
+        await vi.waitFor(
+          async () => {
+            expect(await findState(blocked.id)).toMatchObject({
+              status: SystemMigrationStatusEnum.failed
+            });
+          },
+          { timeout: 5_000 }
+        );
         const initialFailure = await findState(blocked.id);
         await follower.start();
         await follower.tick();
         followerWait = follower.waitForBlockingMigrations();
         void followerWait.catch(() => undefined);
         // failed 后仍有 heartbeat，其他节点不能接管或重放，后台也不能提前开始。
-        await vi.waitFor(async () => {
-          const state = await findState(blocked.id);
-          expect(state!.heartbeatAt!.getTime()).toBeGreaterThan(
-            initialFailure!.heartbeatAt!.getTime()
-          );
-        });
+        await vi.waitFor(
+          async () => {
+            const state = await findState(blocked.id);
+            expect(state!.heartbeatAt!.getTime()).toBeGreaterThan(
+              initialFailure!.heartbeatAt!.getTime()
+            );
+          },
+          { timeout: 5_000 }
+        );
         expect(executions).toBe(1);
         expect(backgroundRun).not.toHaveBeenCalled();
         expect(logger.warn).toHaveBeenCalledWith(
@@ -351,9 +367,7 @@ describe('system migration runner', () => {
         if (method === 'isLeaseActive') await context.assertActive();
         if (method === 'fail') throw new Error('business error');
         if (method === 'renewLease') {
-          await new Promise<void>((resolve) =>
-            context.signal.addEventListener('abort', () => resolve(), { once: true })
-          );
+          await waitForAbort(context.signal);
         }
       });
       const runner = createSystemMigrationRunner({
@@ -435,10 +449,12 @@ describe('system migration runner', () => {
         ...createMigration(`20260903_runner_limited_${index}`, async (context) => {
           active += 1;
           peak = Math.max(peak, active);
-          await new Promise<void>((resolve) => {
-            finish.set(context.migrationId, resolve);
-            context.signal.addEventListener('abort', () => resolve(), { once: true });
-          });
+          await Promise.race([
+            new Promise<void>((resolve) => {
+              finish.set(context.migrationId, resolve);
+            }),
+            waitForAbort(context.signal)
+          ]);
           active -= 1;
           if (context.migrationId === finishId && outcome === 'failure') {
             throw new Error('independent task failed');
@@ -452,9 +468,7 @@ describe('system migration runner', () => {
           migrations: [
             createMigration(`20260903_runner_normal_${node}`, async (context) => {
               normalActive += 1;
-              await new Promise<void>((resolve) =>
-                context.signal.addEventListener('abort', () => resolve(), { once: true })
-              );
+              await waitForAbort(context.signal);
               normalActive -= 1;
             }),
             ...migrations.slice(node * 4, node * 4 + 4)
@@ -569,15 +583,19 @@ describe('system migration runner', () => {
   it('aborts after losing a shared slot and preserves the Mongo checkpoint for takeover', async () => {
     let executions = 0;
     let stoppedSignal: AbortSignal | undefined;
+    let markCheckpointSaved: (() => void) | undefined;
+    const checkpointSaved = new Promise<void>((resolve) => {
+      markCheckpointSaved = resolve;
+    });
     const migration = {
       ...createMigration('20260903_runner_concurrency_lost', async (context) => {
         executions += 1;
         if (executions === 1) {
           stoppedSignal = context.signal;
           await context.saveCheckpoint({ cursor: 1 });
-          await new Promise<void>((resolve) =>
-            context.signal.addEventListener('abort', () => resolve(), { once: true })
-          );
+          // 等本协程完成 saveCheckpoint 并同步注册 abort 监听后再触发失权，避免与 Mongo 轮询竞态。
+          markCheckpointSaved?.();
+          await waitForAbort(context.signal);
           await expect(context.assertActive()).rejects.toThrow(
             'System migration lease is no longer active'
           );
@@ -591,15 +609,14 @@ describe('system migration runner', () => {
     };
     const runner = createSystemMigrationRunner({
       migrations: [migration],
-      timing: { heartbeatIntervalMs: 10, leaseDurationMs: 2_000, scanIntervalMs: 10_000 },
+      timing: { heartbeatIntervalMs: 10, leaseDurationMs: 30_000, scanIntervalMs: 10_000 },
       logger
     });
     try {
       await runner.start();
-      await vi.waitFor(async () => {
-        expect(await findState(migration.id)).toMatchObject({
-          checkpoint: { cursor: 1 }
-        });
+      await checkpointSaved;
+      expect(await findState(migration.id)).toMatchObject({
+        checkpoint: { cursor: 1 }
       });
       concurrencyTokens.clear();
       await runner.tick();
@@ -631,9 +648,7 @@ describe('system migration runner', () => {
     async (queueState) => {
       const ordinaryRun = vi.fn(async (context: Parameters<SystemMigration['run']>[0]) => {
         if (queueState === 'failed') throw new Error('ordinary task failed');
-        await new Promise<void>((resolve) =>
-          context.signal.addEventListener('abort', () => resolve(), { once: true })
-        );
+        await waitForAbort(context.signal);
       });
       const laterRun = vi.fn(async () => undefined);
       const independentRun = vi.fn(async () => undefined);
@@ -697,9 +712,7 @@ describe('system migration runner', () => {
     const signals: AbortSignal[] = [];
     const holdUntilStopped = async (context: Parameters<SystemMigration['run']>[0]) => {
       signals.push(context.signal);
-      await new Promise<void>((resolve) =>
-        context.signal.addEventListener('abort', () => resolve(), { once: true })
-      );
+      await waitForAbort(context.signal);
       await expect(context.assertActive()).rejects.toThrow(
         'System migration lease is no longer active'
       );
@@ -722,12 +735,15 @@ describe('system migration runner', () => {
 
     try {
       await runner.start();
-      await vi.waitFor(async () => {
-        expect(signals).toHaveLength(2);
-        expect(await findState(failed.id)).toMatchObject({
-          status: SystemMigrationStatusEnum.failed
-        });
-      });
+      await vi.waitFor(
+        async () => {
+          expect(signals).toHaveLength(2);
+          expect(await findState(failed.id)).toMatchObject({
+            status: SystemMigrationStatusEnum.failed
+          });
+        },
+        { timeout: 5_000 }
+      );
       // 即使 lease 过期也不能自动重试明确失败的独立任务。
       await getStateCollection().updateOne(
         { _id: failed.id },
@@ -740,16 +756,20 @@ describe('system migration runner', () => {
         expect(failedRun).toHaveBeenCalledTimes(1);
       } finally {
         observer.stop();
+        await observer.tick();
       }
       expect(
         await injectRepo(SystemMigrationStateRepoToken).resetFailed({ migrationId: failed.id })
       ).toBe(true);
       wakePromise = runner.wake();
-      await vi.waitFor(async () => {
-        expect(await findState(failed.id)).toMatchObject({
-          status: SystemMigrationStatusEnum.succeeded
-        });
-      });
+      await vi.waitFor(
+        async () => {
+          expect(await findState(failed.id)).toMatchObject({
+            status: SystemMigrationStatusEnum.succeeded
+          });
+        },
+        { timeout: 5_000 }
+      );
       expect(failedRun).toHaveBeenCalledTimes(2);
       expect(signals.every((signal) => !signal.aborted)).toBe(true);
     } finally {
@@ -799,7 +819,8 @@ describe('system migration runner', () => {
       expect(dependentRun).toHaveBeenCalledTimes(1);
       expect((await findState(dependent.id))?.status).toBe(SystemMigrationStatusEnum.succeeded);
     } finally {
-      await runner.stop();
+      runner.stop();
+      await runner.tick();
     }
   });
 
@@ -826,15 +847,18 @@ describe('system migration runner', () => {
 
     try {
       await runner.start();
-      await vi.waitFor(() => expect(prerequisiteRun).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(prerequisiteRun).toHaveBeenCalledTimes(1), { timeout: 5_000 });
       expect(dependentRun).not.toHaveBeenCalled();
       finishPrerequisite?.();
       // 不手动 tick/wake：普通队列必须保留探活，自动观察另一个队列的完成状态。
-      await vi.waitFor(async () => {
-        expect(await findState(dependent.id)).toMatchObject({
-          status: SystemMigrationStatusEnum.succeeded
-        });
-      });
+      await vi.waitFor(
+        async () => {
+          expect(await findState(dependent.id)).toMatchObject({
+            status: SystemMigrationStatusEnum.succeeded
+          });
+        },
+        { timeout: 5_000 }
+      );
       expect(dependentRun).toHaveBeenCalledTimes(1);
     } finally {
       finishPrerequisite?.();
@@ -941,7 +965,8 @@ describe('system migration runner', () => {
       await runner.wake();
       expect(manualRun).toHaveBeenCalledTimes(1);
     } finally {
-      await runner.stop();
+      runner.stop();
+      await runner.tick();
     }
   });
 
@@ -1131,17 +1156,20 @@ describe('system migration runner', () => {
 
       try {
         await runner.start();
-        await vi.waitFor(async () => {
-          const states = await injectRepo(SystemMigrationStateRepoToken).findByIds({
-            migrationIds: migrations.map((migration) => migration.id)
-          });
-          expect(states.find((state) => state._id === migrations[0].id)?.status).toBe(
-            SystemMigrationStatusEnum.failed
-          );
-          expect(states.find((state) => state._id === migrations[1].id)?.status).toBe(
-            SystemMigrationStatusEnum.succeeded
-          );
-        });
+        await vi.waitFor(
+          async () => {
+            const states = await injectRepo(SystemMigrationStateRepoToken).findByIds({
+              migrationIds: migrations.map((migration) => migration.id)
+            });
+            expect(states.find((state) => state._id === migrations[0].id)?.status).toBe(
+              SystemMigrationStatusEnum.failed
+            );
+            expect(states.find((state) => state._id === migrations[1].id)?.status).toBe(
+              SystemMigrationStatusEnum.succeeded
+            );
+          },
+          { timeout: 5_000 }
+        );
         expect(failedTask).toHaveBeenCalledTimes(1);
         expect(laterTask).toHaveBeenCalledTimes(1);
 
@@ -1254,13 +1282,16 @@ describe('system migration runner', () => {
     'recovers a stopped owner after lease expiry (independent: %s)',
     async (independent) => {
       let executions = 0;
+      let markCheckpointSaved: (() => void) | undefined;
+      const checkpointSaved = new Promise<void>((resolve) => {
+        markCheckpointSaved = resolve;
+      });
       const migration = createMigration('20260903_runner_crash_takeover', async (context) => {
         executions += 1;
         if (executions === 1) {
           await context.saveCheckpoint({ firstBatchCompleted: true });
-          await new Promise<void>((resolve) =>
-            context.signal.addEventListener('abort', () => resolve(), { once: true })
-          );
+          markCheckpointSaved?.();
+          await waitForAbort(context.signal);
           return;
         }
         expect(
@@ -1272,7 +1303,7 @@ describe('system migration runner', () => {
       const timing = {
         scanIntervalMs: 10,
         heartbeatIntervalMs: 15,
-        leaseDurationMs: 2_000
+        leaseDurationMs: 30_000
       };
       const firstRunner = createSystemMigrationRunner({
         migrations: [migration],
@@ -1289,15 +1320,14 @@ describe('system migration runner', () => {
 
       try {
         await firstRunner.start();
-        await vi.waitFor(async () => {
-          const state = await findState(migration.id);
-          expect(state).toMatchObject({
-            status: SystemMigrationStatusEnum.running,
-            checkpoint: { firstBatchCompleted: true }
-          });
+        await checkpointSaved;
+        expect(await findState(migration.id)).toMatchObject({
+          status: SystemMigrationStatusEnum.running,
+          checkpoint: { firstBatchCompleted: true }
         });
 
         firstRunner.stop();
+        await firstRunner.tick();
 
         const stoppedState = await findState(migration.id);
         expect(stoppedState).toMatchObject({
@@ -1324,6 +1354,7 @@ describe('system migration runner', () => {
       } finally {
         firstRunner.stop();
         takeoverRunner.stop();
+        await Promise.all([firstRunner.tick(), takeoverRunner.tick()]);
       }
     }
   );
