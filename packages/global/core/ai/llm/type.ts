@@ -228,14 +228,14 @@ export const ChatCompletionAssistantMessageParamSchema = z.object({
   tool_calls: z.array(ChatCompletionMessageToolCallSchema).optional().meta({
     description: '工具调用'
   }),
-  // FastGPT 自定义扩展。为避免与 workflow/interactive 形成循环依赖，此处用 z.any() 占位，
-  // 真实类型见 packages/global/core/workflow/template/system/interactive/type.ts:WorkflowInteractiveResponseType
+  // 已弃用：服务端断点由 workflow_checkpoints 独占管理，入站 messages[].interactive 会被统一忽略。
   interactive: z
     .any()
     .optional()
     .meta({
       ...OpenObjectOpenApiMeta,
-      description: '交互式响应（FastGPT 自定义扩展）'
+      deprecated: true,
+      description: '已弃用：客户端入站交互载荷不再用于恢复工作流断点，服务端会统一忽略该字段'
     }),
   // 下面的几个，目前系统没用到
   audio: z.object({ id: z.string() }).nullish(),

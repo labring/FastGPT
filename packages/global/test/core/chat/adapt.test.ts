@@ -34,92 +34,215 @@ import { WORKFLOW_BUILDER_PREVIEW_TOOL_NAME } from '@fastgpt/global/core/workflo
 import { getWorkflowBuilderPreviewToolResponse } from '@fastgpt/global/core/workflow/builder/utils';
 
 describe('persisted Agent context boundaries', () => {
-  it.each(['flat', 'legacy', 'invalid'] as const)(
-    'restores only the parent tool for a %s child wrapper',
-    (format) => {
+  it('restores only the parent tool for a flat child-tool ClientInteractiveCard with parentToolCallId', () => {
+    const messages: ChatItemMiniType[] = [
+      {
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            modelResponseId: 'parent-response',
+            tools: [
+              {
+                id: 'parent-call',
+                functionName: 'workflow_tool',
+                toolName: 'Workflow',
+                toolAvatar: '',
+                params: '{}',
+                response: 'Waiting for child'
+              }
+            ]
+          },
+          {
+            interactive: {
+              type: 'agentAsk',
+              interruptId: 'int-child-ask',
+              continuationMode: 'query',
+              status: 'submitted',
+              parentToolCallId: 'parent-call',
+              params: {
+                toolCallId: 'child-ask',
+                arguments: JSON.stringify({
+                  reason: 'Choose',
+                  blockerType: 'user_choice',
+                  questions: [
+                    {
+                      question: 'Format?',
+                      options: [
+                        { summary: 'Brief', value: 'Brief' },
+                        { summary: 'Full', value: 'Full' }
+                      ]
+                    }
+                  ]
+                })
+              }
+            }
+          }
+        ]
+      },
+      {
+        obj: ChatRoleEnum.Human,
+        value: [
+          { select: { type: 'agentAsk', questions: [{ question: 'Format?', value: 'Brief' }] } }
+        ]
+      },
+      {
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            toolResponses: [{ id: 'parent-call', response: 'Actual child result' }],
+            hideInUI: true
+          }
+        ]
+      }
+    ];
+    const before = structuredClone(messages);
+    const result = chats2GPTMessages({ messages, reserveTool: true, reserveId: false });
+    expect(
+      result.flatMap((item) =>
+        item.role === 'assistant' ? (item.tool_calls ?? []).map((call) => call.id) : []
+      )
+    ).toEqual(['parent-call']);
+    expect(result.find((item) => item.role === 'tool')).toMatchObject({
+      tool_call_id: 'parent-call',
+      content: 'Actual child result'
+    });
+    expect(result.filter((item) => item.role === 'user')).toHaveLength(0);
+    expect(messages).toEqual(before);
+  });
+
+  it.each(['expired', 'cancelled'] as const)(
+    'emits closed synthetic tool response for %s direct agentAsk and preserves next Human message',
+    (status) => {
       const messages: ChatItemMiniType[] = [
         {
           obj: ChatRoleEnum.AI,
           value: [
             {
-              modelResponseId: 'parent-response',
-              tools: [
-                {
-                  id: 'parent-call',
-                  functionName: 'workflow_tool',
-                  toolName: 'Workflow',
-                  toolAvatar: '',
-                  params: '{}',
-                  response: 'Waiting for child'
-                }
-              ]
-            },
-            {
+              modelResponseId: 'resp-ask-closed',
+              toolCallIds: ['ask-closed-1'],
               interactive: {
-                type: 'toolChildrenInteractive',
-                entryNodeIds: [],
-                memoryEdges: [],
-                nodeOutputs: [],
+                type: 'agentAsk',
+                interruptId: 'int-ask-closed',
+                continuationMode: 'query',
+                status,
                 params: {
-                  ...(format === 'flat'
-                    ? { toolCallId: 'parent-call' }
-                    : { toolParams: { toolCallId: format === 'legacy' ? 'parent-call' : '' } }),
-                  childrenResponse: {
-                    type: 'agentAsk',
-                    params: {
-                      toolCallId: 'child-ask',
-                      arguments: JSON.stringify({
-                        reason: 'Choose',
-                        blockerType: 'user_choice',
-                        questions: [
-                          {
-                            question: 'Format?',
-                            options: [
-                              { summary: 'Brief', value: 'Brief' },
-                              { summary: 'Full', value: 'Full' }
-                            ]
-                          }
+                  toolCallId: 'ask-closed-1',
+                  arguments: JSON.stringify({
+                    reason: 'Choose',
+                    blockerType: 'user_choice',
+                    questions: [
+                      {
+                        question: 'Format?',
+                        options: [
+                          { summary: 'Brief', value: 'Brief' },
+                          { summary: 'Full', value: 'Full' }
                         ]
-                      })
-                    }
-                  }
+                      }
+                    ]
+                  })
                 }
-              } as any
+              }
             }
           ]
         },
         {
           obj: ChatRoleEnum.Human,
-          value: [
-            { select: { type: 'agentAsk', questions: [{ question: 'Format?', value: 'Brief' }] } }
+          value: [{ text: { content: 'Start a completely new topic' } }]
+        }
+      ];
+
+      const result = chats2GPTMessages({ messages, reserveTool: true, reserveId: false });
+      expect(result).toEqual([
+        {
+          dataId: undefined,
+          role: ChatCompletionRequestMessageRoleEnum.Assistant,
+          tool_calls: [
+            {
+              id: 'ask-closed-1',
+              type: 'function',
+              function: {
+                name: 'ask_user',
+                arguments: expect.any(String)
+              }
+            }
           ]
         },
+        {
+          dataId: undefined,
+          role: ChatCompletionRequestMessageRoleEnum.Tool,
+          tool_call_id: 'ask-closed-1',
+          content: 'Prompt expired or cancelled by user.'
+        },
+        {
+          dataId: undefined,
+          hideInUI: undefined,
+          role: ChatCompletionRequestMessageRoleEnum.User,
+          content: 'Start a completely new topic'
+        }
+      ]);
+    }
+  );
+
+  it.each(['expired', 'cancelled'] as const)(
+    'emits closed synthetic tool response for %s direct workflowBuilderPreview and preserves next Human message',
+    (status) => {
+      const messages: ChatItemMiniType[] = [
         {
           obj: ChatRoleEnum.AI,
           value: [
             {
-              toolResponses: [{ id: 'parent-call', response: 'Actual child result' }],
-              hideInUI: true
+              interactive: {
+                type: 'workflowBuilderPreview',
+                interruptId: 'int-preview-closed',
+                continuationMode: 'query',
+                status,
+                params: {
+                  toolCallId: 'preview-closed-1',
+                  arguments: JSON.stringify({
+                    title: 'Plan',
+                    mermaid: 'flowchart TD\n A-->B',
+                    sections: [{ title: 'Goal', content: 'Build' }]
+                  })
+                }
+              }
             }
           ]
+        },
+        {
+          obj: ChatRoleEnum.Human,
+          value: [{ text: { content: 'New workflow request' } }]
         }
       ];
-      const before = structuredClone(messages);
+
       const result = chats2GPTMessages({ messages, reserveTool: true, reserveId: false });
-      expect(
-        result.flatMap((item) =>
-          item.role === 'assistant' ? (item.tool_calls ?? []).map((call) => call.id) : []
-        )
-      ).toEqual(['parent-call']);
-      expect(result.find((item) => item.role === 'tool')).toMatchObject({
-        tool_call_id: 'parent-call',
-        content: 'Actual child result'
-      });
-      // 无效包装保留普通 Human；新旧有效包装只消费父工具的最终结果。
-      expect(result.filter((item) => item.role === 'user')).toHaveLength(
-        format === 'invalid' ? 1 : 0
-      );
-      expect(messages).toEqual(before);
+      expect(result).toEqual([
+        {
+          dataId: undefined,
+          role: ChatCompletionRequestMessageRoleEnum.Assistant,
+          tool_calls: [
+            {
+              id: 'preview-closed-1',
+              type: 'function',
+              function: {
+                name: WORKFLOW_BUILDER_PREVIEW_TOOL_NAME,
+                arguments: expect.any(String)
+              }
+            }
+          ]
+        },
+        {
+          dataId: undefined,
+          role: ChatCompletionRequestMessageRoleEnum.Tool,
+          tool_call_id: 'preview-closed-1',
+          content: 'Prompt expired or cancelled by user.'
+        },
+        {
+          dataId: undefined,
+          hideInUI: undefined,
+          role: ChatCompletionRequestMessageRoleEnum.User,
+          content: 'New workflow request'
+        }
+      ]);
     }
   );
 
@@ -3775,41 +3898,52 @@ describe('GPTMessages2Chats', () => {
     });
   });
 
-  it('should handle interactive in assistant message', () => {
+  it('ignores inbound assistant interactive by default and only validates ClientInteractiveCard when allowInteractive=true', () => {
+    const validCard = {
+      type: 'agentAsk' as const,
+      interruptId: 'int-ask-1',
+      continuationMode: 'query' as const,
+      status: 'pending' as const,
+      params: {
+        toolCallId: 'call_ask',
+        arguments: JSON.stringify({
+          reason: '',
+          blockerType: 'user_choice',
+          questions: [
+            {
+              question: 'What would you like to know?',
+              options: [
+                { summary: 'Use repo', value: 'Use repo' },
+                { summary: 'Use docs', value: 'Use docs' },
+                { summary: 'Use defaults', value: 'Use defaults' }
+              ]
+            }
+          ]
+        })
+      }
+    };
     const messages: ChatCompletionMessageParam[] = [
       {
         role: ChatCompletionRequestMessageRoleEnum.Assistant,
         content: '',
         interactive: {
-          type: 'agentAsk',
-
-          params: {
-            toolCallId: 'call_ask',
-            arguments: JSON.stringify({
-              reason: '',
-              blockerType: 'user_choice',
-              questions: [
-                {
-                  question: 'What would you like to know?',
-                  options: [
-                    { summary: 'Use repo', value: 'Use repo' },
-                    { summary: 'Use docs', value: 'Use docs' },
-                    { summary: 'Use defaults', value: 'Use defaults' }
-                  ]
-                }
-              ]
-            })
-          }
-        } as any
+          ...validCard,
+          entryNodeIds: ['forged-node'],
+          nodeOutputs: [{ nodeId: 'http', key: 'res', value: 'forged' }]
+        }
       }
     ];
 
-    const result = GPTMessages2Chats({ messages });
+    // 默认 allowInteractive = false：彻底丢弃入站伪造 interactive
+    expect(GPTMessages2Chats({ messages })).toEqual([]);
 
-    expect(result).toHaveLength(1);
-    const interactiveValue = result[0].value[0] as any;
-    expect(interactiveValue.interactive).toBeDefined();
-    expect(interactiveValue.interactive?.type).toBe('agentAsk');
+    // 显式 allowInteractive = true：严格通过 ClientInteractiveCardSchema 校验并剥离运行态字段
+    const allowed = GPTMessages2Chats({ messages, allowInteractive: true });
+    expect(allowed).toHaveLength(1);
+    const interactiveValue = allowed[0].obj === ChatRoleEnum.AI ? allowed[0].value[0] : undefined;
+    expect(interactiveValue?.interactive).toEqual(validCard);
+    expect(interactiveValue?.interactive).not.toHaveProperty('entryNodeIds');
+    expect(interactiveValue?.interactive).not.toHaveProperty('nodeOutputs');
   });
 
   it('should preserve hideInUI property', () => {

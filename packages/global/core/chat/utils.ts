@@ -10,8 +10,6 @@ import {
 import { sliceStrStartEnd } from '../../common/string/tools';
 import { PublishChannelEnum } from '../../support/outLink/constant';
 import { removeDatasetCiteText } from '../ai/llm/utils';
-import type { WorkflowInteractiveResponseType } from '../workflow/template/system/interactive/type';
-import { isAskInteractive, extractDeepestInteractive } from '../workflow/runtime/utils';
 import { childrenResponseFields, getChildrenResponses } from './utils/mergeNode';
 import { getUserChatSelect } from './input/utils';
 
@@ -387,21 +385,6 @@ export const getFlatAppResponses = (res: ChatHistoryItemResType[]): ChatHistoryI
       return [item, ...getFlatAppResponses(getChildrenResponses(item))];
     })
     .flat();
-};
-
-/*
-  对于交互模式下，有两种响应：
-  1. 提交交互结果，此时不会新增一条 user 消息
-  2. 发送 user 消息，此时对话会新增一条 user 消息
-*/
-export const checkInteractiveResponseStatus = ({
-  interactive
-}: {
-  interactive: WorkflowInteractiveResponseType;
-  input: string;
-}): 'submit' | 'query' => {
-  const finalInteractive = extractDeepestInteractive(interactive);
-  return isAskInteractive(finalInteractive) ? 'query' : 'submit';
 };
 
 /**

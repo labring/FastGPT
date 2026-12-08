@@ -12,7 +12,7 @@ import { DispatchNodeResponseKeyEnum } from '../workflow/runtime/constants';
 import { AppSchemaTypeSchema } from '../app/type';
 import { VariableItemTypeSchema } from '../app/variable/type';
 import { DispatchNodeResponseSchema } from '../workflow/runtime/type';
-import { WorkflowInteractiveResponseTypeSchema } from '../workflow/template/system/interactive/type';
+import { ClientInteractiveCardSchema } from '../workflow/template/system/interactive/type';
 import { FlowNodeInputItemTypeSchema } from '../workflow/type/io';
 import z from 'zod';
 import {
@@ -293,7 +293,7 @@ export const AIChatItemValueSchema = z.object({
     .nullish(),
   tools: z.array(ToolModuleResponseItemSchema).nullish(),
   skills: z.array(SkillModuleResponseItemSchema).nullish(),
-  interactive: WorkflowInteractiveResponseTypeSchema.optional(),
+  interactive: ClientInteractiveCardSchema.optional(),
   plan: AgentPlanReadSchema.nullish(),
   planStatus: AgentPlanStatusSchema.nullish().meta({
     deprecated: true,

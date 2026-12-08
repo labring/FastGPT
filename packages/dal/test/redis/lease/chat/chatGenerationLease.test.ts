@@ -58,3 +58,48 @@ describe('ChatGenerationLeaseCache.tryAcquire', () => {
     expect(evalScript).not.toHaveBeenCalled();
   });
 });
+
+describe('ChatGenerationLeaseCache.updateToken', () => {
+  const redis = new RedisCacheAdapter({
+    getCommandClient: () => {
+      throw new Error('unexpected command client access');
+    }
+  });
+  const evalScript = vi.spyOn(redis, 'evalScript');
+  const cache = new ChatGenerationLeaseCache({ redis });
+  const params = { sourceType: 'app', sourceId: '507F1F77BCF86CD799439012', chatId: 'chat-1' };
+
+  beforeEach(() => {
+    evalScript.mockReset().mockResolvedValue(1);
+  });
+
+  it('atomically swaps token via Lua CAS with KEEPTTL, handles mismatch, and validates inputs/responses', async () => {
+    await expect(
+      cache.updateToken({ params, oldToken: 'old-token', newToken: 'new-token' })
+    ).resolves.toBe(true);
+    expect(evalScript).toHaveBeenCalledWith({
+      script: expect.stringContaining('KEEPTTL'),
+      keys: ['chat:generation:lease:app:507f1f77bcf86cd799439012:chat-1'],
+      args: ['old-token', 'new-token']
+    });
+
+    evalScript.mockResolvedValueOnce(0);
+    await expect(
+      cache.updateToken({ params, oldToken: 'stale-token', newToken: 'new-token' })
+    ).resolves.toBe(false);
+
+    evalScript.mockClear();
+    await expect(cache.updateToken({ params, oldToken: '', newToken: 'new' })).rejects.toThrow(
+      'oldToken'
+    );
+    await expect(cache.updateToken({ params, oldToken: 'old', newToken: '' })).rejects.toThrow(
+      'newToken'
+    );
+    expect(evalScript).not.toHaveBeenCalled();
+
+    evalScript.mockResolvedValueOnce('OK');
+    await expect(cache.updateToken({ params, oldToken: 'old', newToken: 'new' })).rejects.toThrow(
+      'unsupported response'
+    );
+  });
+});

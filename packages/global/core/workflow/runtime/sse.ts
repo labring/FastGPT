@@ -5,7 +5,7 @@ import type {
   ToolModuleResponseItemType
 } from '../../chat/type';
 import type { AgentPlanType } from '../../ai/agent/type';
-import type { WorkflowInteractiveResponseType } from '../template/system/interactive/type';
+import type { ClientInteractiveCard } from '../template/system/interactive/type';
 import type { WorkflowBuilderVersion } from '../builder/type';
 import { SseResponseEventEnum } from './constants';
 import { textAdaptGptResponse } from './utils';
@@ -34,7 +34,7 @@ export type WorkflowSsePayloadMap = {
   [SseResponseEventEnum.toolResponse]: { tool: WorkflowToolDeltaType };
   [SseResponseEventEnum.flowResponses]: Record<string, any>;
   [SseResponseEventEnum.updateVariables]: Record<string, any>;
-  [SseResponseEventEnum.interactive]: { interactive: WorkflowInteractiveResponseType };
+  [SseResponseEventEnum.interactive]: { interactive: ClientInteractiveCard };
   [SseResponseEventEnum.plan]: { plan: AgentPlanType };
   [SseResponseEventEnum.sandboxStatus]: SandboxStatusItemType;
   [SseResponseEventEnum.skillCall]: { skill: SkillModuleResponseItemType };
@@ -250,7 +250,7 @@ export const workflowSseEvent = {
    * 输出交互节点配置，前端据此渲染需要用户继续操作的交互表单。
    */
   interactive(
-    interactive: WorkflowInteractiveResponseType
+    interactive: ClientInteractiveCard
   ): WorkflowTypedSseEvent<SseResponseEventEnum.interactive> {
     return {
       event: SseResponseEventEnum.interactive,

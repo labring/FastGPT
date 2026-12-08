@@ -21,6 +21,7 @@ import {
 } from '../../workflow/node';
 import { AppChatConfigInputSchema } from '../../app/common/api';
 import { optionalNullToUndefined } from '../../../../common/zod';
+import { InteractiveActionSchema } from '../../../../core/workflow/template/system/interactive/type';
 
 /** 带默认值的字段仅归一空值，保留原 Schema 的必填输出类型和默认值。 */
 const nullishToUndefined = <T extends z.ZodTypeAny>(schema: T) =>
@@ -102,6 +103,12 @@ const CompletionsBodySchema = WebCompletionsSchema.extend({
   }),
   showSkillReferences: nullishToUndefined(z.boolean().default(false)).meta({
     description: '是否显示技能引用'
+  }),
+  interruptId: optionalNullToUndefined(z.string().min(1)).meta({
+    description: '交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝'
+  }),
+  interruptAction: optionalNullToUndefined(InteractiveActionSchema).meta({
+    description: '对当前活跃交互断点的显式控制动作（cancel 表示放弃断点并按普通新轮次执行）'
   })
 });
 
@@ -171,7 +178,7 @@ const ChatCompletionResponseMessageSchema = z.object({
   content: z.any().meta({
     anyOf: [{ type: 'string' }, { type: 'array', items: OpenObjectOpenApiMeta }],
     description:
-      '消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，只返回交互展示配置，不返回 entryNodeIds / memoryEdges / nodeOutputs 等内部运行态字段'
+      '消息内容。普通对话为字符串；detail=true 或工作流命中交互节点时，可能为按字段名区分的对象数组（如 text / interactive / tool / file / reasoning）。v1 会额外补充 type 字段，取值为 text / interactive / tool / file / reasoning；v2 不补充 type。当元素包含 interactive 字段时，仅返回扁平交互展示配置（{ type, params }），不包含任何服务端检查点运行态字段'
   }),
   reasoning_content: z.string().optional().meta({ description: '思考过程内容（仅推理模型有）' })
 });
@@ -293,6 +300,12 @@ export const ChatTestPropsSchema = z.object({
   chatId: ChatIdSchema.meta({
     example: 'chat-id',
     description: '会话 ID'
+  }),
+  interruptId: optionalNullToUndefined(z.string().min(1)).meta({
+    description: '交互断点续跑时传入的服务端中断 ID；显式传入但已过期或不匹配将被明确拒绝'
+  }),
+  interruptAction: optionalNullToUndefined(InteractiveActionSchema).meta({
+    description: '对当前活跃交互断点的显式控制动作（cancel 表示放弃断点并按普通新轮次执行）'
   })
 });
 export type ChatTestPropsType = z.infer<typeof ChatTestPropsSchema>;
