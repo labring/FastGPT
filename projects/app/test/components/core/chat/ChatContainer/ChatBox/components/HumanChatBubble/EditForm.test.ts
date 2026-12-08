@@ -8,7 +8,6 @@ import type {
   ChatBoxInputType,
   UserInputFileItemType
 } from '@/components/core/chat/ChatContainer/ChatBox/type';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
 type FilePreviewMockProps = {
   fileList: FieldArrayWithId<ChatBoxInputFormType, 'files', 'id'>[];
@@ -25,8 +24,13 @@ vi.mock('next-i18next', () => ({
 }));
 vi.mock('@chakra-ui/react', () => ({
   Box: ({ children }: { children?: React.ReactNode }) => React.createElement('div', null, children),
-  Flex: ({ children, onClick }: { children?: React.ReactNode; onClick?: (e: any) => void }) =>
-    React.createElement('div', { onClick }, children),
+  Flex: ({
+    children,
+    onClick
+  }: {
+    children?: React.ReactNode;
+    onClick?: React.MouseEventHandler<HTMLDivElement>;
+  }) => React.createElement('div', { onClick }, children),
   Button: ({
     children,
     onClick,
@@ -36,7 +40,19 @@ vi.mock('@chakra-ui/react', () => ({
     onClick?: () => void;
     isDisabled?: boolean;
   }) => React.createElement('button', { type: 'button', onClick, disabled: isDisabled }, children),
-  Textarea: React.forwardRef<any, any>(function MockTextarea({ value, onChange, onKeyDown }, ref) {
+  Textarea: React.forwardRef<
+    {
+      value: string;
+      focus: () => void;
+      selectionStart: number;
+      selectionEnd: number;
+    },
+    {
+      value?: string;
+      onChange?: React.ChangeEventHandler<HTMLTextAreaElement>;
+      onKeyDown?: React.KeyboardEventHandler<HTMLTextAreaElement>;
+    }
+  >(function MockTextarea({ value, onChange, onKeyDown }, ref) {
     React.useImperativeHandle(
       ref,
       () => ({
@@ -82,8 +98,6 @@ vi.mock('@/components/core/chat/ChatContainer/components/FilePreview', () => ({
   }
 }));
 
-import { ChatBoxContext } from '@/components/core/chat/ChatContainer/ChatBox/Provider';
-import { WorkflowRuntimeContextProvider } from '@/components/core/chat/ChatContainer/context/workflowRuntimeContext';
 import HumanChatBubbleEditForm from '@/components/core/chat/ChatContainer/ChatBox/components/HumanChatBubble/EditForm';
 
 describe('HumanChatBubbleEditForm', () => {
@@ -117,43 +131,14 @@ describe('HumanChatBubbleEditForm', () => {
     defaultFiles: UserInputFileItemType[];
     onSubmit?: ReturnType<typeof vi.fn<(input: ChatBoxInputType) => void>>;
   }) => {
-    const RuntimeProvider = WorkflowRuntimeContextProvider as React.ComponentType<
-      Omit<React.ComponentProps<typeof WorkflowRuntimeContextProvider>, 'children'>
-    >;
-    const ChatBoxProvider = ChatBoxContext.Provider as React.ComponentType<
-      Omit<React.ComponentProps<typeof ChatBoxContext.Provider>, 'children'>
-    >;
     await act(async () => {
       root.render(
-        React.createElement(
-          RuntimeProvider,
-          {
-            sourceTarget: { sourceType: ChatSourceTypeEnum.app, sourceId: 'app-1' },
-            chatId: 'chat-1',
-            fileUploadMode: 'runtime'
-          },
-          React.createElement(
-            ChatBoxProvider,
-            {
-              value: {
-                fileSelectConfig: {
-                  canSelectFile: true,
-                  canSelectImg: true,
-                  canSelectVideo: false,
-                  canSelectAudio: true,
-                  canSelectCustomFileExtension: false,
-                  customFileExtensionList: []
-                }
-              } as any
-            },
-            React.createElement(HumanChatBubbleEditForm, {
-              defaultValue: 'edited message',
-              defaultFiles,
-              onCancel: vi.fn(),
-              onSubmit
-            })
-          )
-        )
+        React.createElement(HumanChatBubbleEditForm, {
+          defaultValue: 'edited message',
+          defaultFiles,
+          onCancel: vi.fn(),
+          onSubmit
+        })
       );
     });
     return { onSubmit };
