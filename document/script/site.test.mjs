@@ -37,6 +37,26 @@ const hasLanguageSwitchAnchor = (markup, targetLocale, expectedHref) => {
 const varyTokens = (response) =>
   (response.headers.get('vary') ?? '').split(',').map((token) => token.trim().toLowerCase());
 
+test('robots.txt keeps a short cache lifetime without changing crawler policy', async () => {
+  const response = await fetch(`${origin}/robots.txt`, { redirect: 'manual' });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type') ?? '', /^text\/plain/);
+  const cacheControl = response.headers.get('cache-control') ?? '';
+  const text = await response.text();
+
+  if (isPreview) {
+    assert.match(cacheControl, /\bno-store\b/);
+    assert.equal(response.headers.get('x-robots-tag'), 'noindex, nofollow');
+  } else {
+    assert.match(cacheControl, /(?:^|,\s*)max-age=300(?:,|$)/);
+    assert.match(cacheControl, /(?:^|,\s*)s-maxage=300(?:,|$)/);
+    assert.match(cacheControl, /\bmust-revalidate\b/);
+    assert.match(text, /^Disallow: \/api\/$/m);
+    assert.doesNotMatch(text, /^Disallow: \/$/mi);
+    assert.ok(text.includes(`Sitemap: ${docsLocale.getFastGPTDocsOriginForLocale(ownerLocale)}/sitemap.xml`));
+  }
+});
+
 test('tutorial downloads preserve their bytes for both language preferences', async () => {
   for (const filename of ['sales.csv', 'civil-code-lease.txt', 'content-review-workflow.json', 'content-review-workflow.en.json']) {
     const expected = await readFile(new URL(`../public/examples/${filename}`, import.meta.url), 'utf8');
