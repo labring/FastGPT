@@ -141,7 +141,22 @@ describe('useChatInputDraft', () => {
     expect(chatForm.getValues('input')).toBe('');
     await act(async () => result.resetInputVal({ text: 'no DOM', files: [uploadedFile] }));
     expect(chatForm.getValues('input')).toBe('no DOM');
+    expect(chatForm.getValues('files')[0].uploadId).toBe(uploadedFile.uploadId);
     expect(readChatInputDraft(identity)?.files).toEqual([attachment]);
+    await act(async () =>
+      result.resetInputVal({
+        text: 'legacy files',
+        files: [
+          { ...attachment, id: attachment.url, icon: 'icon', status: 1 },
+          { ...attachment, id: attachment.url, uploadId: '', icon: 'icon', status: 1 }
+        ]
+      })
+    );
+    const resetFiles = chatForm.getValues('files');
+    expect(resetFiles).toHaveLength(2);
+    expect(resetFiles[0].uploadId).toBeTruthy();
+    expect(resetFiles[1].uploadId).toBeTruthy();
+    expect(resetFiles[0].uploadId).not.toBe(resetFiles[1].uploadId);
     await act(async () => chatForm.reset({}));
     expect(readChatInputDraft(identity)).toBeUndefined();
     await act(async () => result.resetInputVal({ text: 'clear by typing' }));
