@@ -319,7 +319,14 @@ for (const [homeOrigin, docsOrigin] of [
     });
     const response = GET();
     assert.equal(response.status, 200);
+    assert.equal(
+      response.headers.get('cache-control'),
+      'public, max-age=300, s-maxage=3600, must-revalidate'
+    );
     const text = await response.text();
+    assert.ok(!/User-Agent:\s*bingbot/i.test(text), 'robots.txt must not block bingbot');
+    assert.ok(!/User-Agent:\s*googlebot/i.test(text), 'robots.txt must not block Googlebot');
+    assert.ok(!/^Disallow:\s*\/\s*$/m.test(text), 'robots.txt must not disallow root');
     for (const agent of [
       '*',
       'OAI-SearchBot',
