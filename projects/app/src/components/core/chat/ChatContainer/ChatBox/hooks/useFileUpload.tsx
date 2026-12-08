@@ -253,13 +253,34 @@ export const useFileUpload = (props: UseFileUploadOptions) => {
     (uploadId: string) => {
       const files = getValues('files');
       const fileIndex = findFileIndexByUploadId(files, uploadId);
-      if (fileIndex === -1) return false;
+      if (fileIndex !== -1) {
+        removeFiles(fileIndex);
+        return true;
+      }
 
-      removeFiles(fileIndex);
+      // 兜底处理外部直接写入表单且缺少 uploadId 的旧文件：useFieldArray 会覆写 fields[i].id，
+      // 导致预览项的 getFileUploadId(field) 返回 RHF 内部 id 而与 getValues('files')[i].id 不一致。
+      // 仅对原本无 uploadId 的项回退按 field array 快照定位，避免已删除的带 uploadId 任务误删其他项。
+      const fieldIndex = fileList.findIndex((field) => !field.uploadId && field.id === uploadId);
+      if (fieldIndex === -1) return false;
+
+      const sourceField = fileList[fieldIndex];
+      const targetFile = files[fieldIndex];
+      if (
+        !targetFile ||
+        targetFile.uploadId ||
+        targetFile.url !== sourceField.url ||
+        targetFile.key !== sourceField.key ||
+        targetFile.name !== sourceField.name
+      ) {
+        return false;
+      }
+
+      removeFiles(fieldIndex);
 
       return true;
     },
-    [getValues, removeFiles]
+    [fileList, getValues, removeFiles]
   );
 
   const cancelUploadFile = useCallback(

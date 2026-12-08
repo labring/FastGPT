@@ -17,6 +17,20 @@ type ApplyUploadResultParams<T extends UploadFileIdentity> = {
 export const createUploadId = () => getNanoid(12);
 
 /**
+ * 为尚未分配 `uploadId` 的文件补充本地稳定 ID。
+ *
+ * `react-hook-form` 的 `useFieldArray` 默认会以 `id` 作为 keyName 并覆写 `fields[i].id`，
+ * 而 `getValues('files')` 仍保留原始 `id`。为历史消息或外部回填文件补齐 `uploadId` 后，
+ * 渲染列表与表单值始终共享同一稳定身份，避免删除或重复 URL 场景发生错配。
+ */
+export const ensureFileUploadId = <T extends UploadFileIdentity>(
+  file: T
+): T & { uploadId: string } => ({
+  ...file,
+  uploadId: file.uploadId || createUploadId()
+});
+
+/**
  * 获取文件在前端上传任务中的有效身份。
  *
  * 历史消息里的文件可能没有 `uploadId`，需要 fallback 到既有 `id`，避免编辑历史消息时
