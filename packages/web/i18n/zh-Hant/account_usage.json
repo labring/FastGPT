@@ -10,7 +10,7 @@
   "department_invalid": "所選部門已失效，篩選條件已更新",
   "group_invalid": "所選群組已失效，篩選條件已更新",
   "permission_changed": "權限已更新，使用記錄範圍已調整",
-  "no_matching_members": "找不到符合條件的成員，",
+  "no_matching_records": "找不到符合條件的使用記錄，",
   "clear_filters": "清空篩選項",
   "open_department": "查看 {{name}} 的下級部門",
   "export_dashboard_confirm_tip": "確認匯出目前篩選範圍內的使用記錄？",
