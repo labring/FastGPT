@@ -7,9 +7,40 @@ const { loadLanguageBundleWithRetry } = vi.hoisted(() => ({
 vi.mock('@fastgpt/web/i18n/resourceLoaders', () => ({ loadLanguageBundleWithRetry }));
 
 import { changeLanguageAtomically } from '@fastgpt/web/i18n/atomicLanguageChange';
-import { getClientLanguagePreference } from '@fastgpt/web/i18n/utils';
+import {
+  getClientLanguagePreference,
+  getLangFromCookie,
+  getLangFromLocalStorage,
+  getPersistedLang,
+  readLanguagePreference
+} from '@fastgpt/web/i18n/utils';
 import { LangEnum } from '@fastgpt/global/common/i18n/type';
 import { I18N_NAMESPACES } from '@fastgpt/web/i18n/constants';
+
+const installCookieDocument = () => {
+  const values = new Map<string, string>();
+  const cookieDocument = {
+    get cookie() {
+      return [...values].map(([key, value]) => `${key}=${value}`).join('; ');
+    },
+    set cookie(value: string) {
+      const [pair, ...attributes] = value.split(';').map((item) => item.trim());
+      const [key, cookieValue] = pair.split('=');
+      const maxAge = attributes.find((item) => item.toLowerCase().startsWith('max-age='));
+      const expires = attributes.find((item) => item.toLowerCase().startsWith('expires='));
+      if (
+        maxAge?.split('=')[1] === '0' ||
+        (expires && Date.parse(expires.slice('expires='.length)) <= 0)
+      ) {
+        values.delete(key);
+      } else {
+        values.set(key, cookieValue);
+      }
+    }
+  };
+  vi.stubGlobal('document', cookieDocument);
+  return cookieDocument;
+};
 
 const createLanguageBundle = (language: string) =>
   Object.fromEntries(I18N_NAMESPACES.map((namespace) => [namespace, { language, namespace }]));
@@ -295,5 +326,119 @@ describe('changeLanguageAtomically', () => {
     expect(i18n.changeLanguage).not.toHaveBeenCalled();
     expect(i18n.language).toBe(LangEnum.en);
     expect(localStorage.getItem(storageKey)).toBe(LangEnum.en);
+  });
+
+  it('preserves another tab preference saved while resource loading fails', async () => {
+    const cookieDocument = installCookieDocument();
+    const storageKey = 'cross-tab-preload-fail-language';
+    // 标签页 A：Cookie 已到期，仅有 localStorage=en。
+    localStorage.setItem(storageKey, LangEnum.en);
+
+    let rejectLoad!: (error: Error) => void;
+    loadLanguageBundleWithRetry.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectLoad = reject;
+        })
+    );
+
+    const i18n = createI18n(LangEnum.en);
+    const pendingChange = changeLanguageAtomically({
+      i18n,
+      language: LangEnum.zh_CN,
+      storageKey
+    });
+
+    // 等待 preloadResources 启动后，模拟同源标签页 B 成功切换并保存 ko-KR。
+    await Promise.resolve();
+    cookieDocument.cookie = `${storageKey}=${LangEnum.ko_KR}; path=/`;
+    localStorage.setItem(storageKey, LangEnum.ko_KR);
+
+    rejectLoad(new Error('network error'));
+    await expect(pendingChange).rejects.toThrow('network error');
+
+    expect(i18n.changeLanguage).not.toHaveBeenCalled();
+    expect(i18n.language).toBe(LangEnum.en);
+    expect(getLangFromCookie(storageKey)).toBe(LangEnum.ko_KR);
+    expect(getLangFromLocalStorage(storageKey)).toBe(LangEnum.ko_KR);
+    expect(getPersistedLang(storageKey)).toBe(LangEnum.ko_KR);
+    expect(getClientLanguagePreference(storageKey)).toBe(LangEnum.ko_KR);
+  });
+
+  it('preserves another tab preference and cleans up staged resources when pre-check fails', async () => {
+    const cookieDocument = installCookieDocument();
+    const storageKey = 'cross-tab-precheck-fail-language';
+    localStorage.setItem(storageKey, LangEnum.en);
+
+    let resolveLoad!: (bundle: Record<string, Record<string, unknown>>) => void;
+    loadLanguageBundleWithRetry.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLoad = resolve;
+        })
+    );
+
+    const i18n = createI18n(LangEnum.en);
+    const originalAddResourceBundle = i18n.addResourceBundle;
+    i18n.addResourceBundle = (lng: string, ns: string, resource: Record<string, unknown>) => {
+      if (resource) originalAddResourceBundle(lng, ns, resource);
+    };
+
+    const pendingChange = changeLanguageAtomically({
+      i18n,
+      language: LangEnum.zh_CN,
+      storageKey
+    });
+
+    await Promise.resolve();
+    cookieDocument.cookie = `${storageKey}=${LangEnum.ko_KR}; path=/`;
+    localStorage.setItem(storageKey, LangEnum.ko_KR);
+
+    const partialBundle = createLanguageBundle(LangEnum.zh_CN);
+    delete partialBundle.common;
+    resolveLoad(partialBundle);
+
+    await expect(pendingChange).rejects.toThrow('Language resources are incomplete');
+
+    expect(i18n.changeLanguage).not.toHaveBeenCalled();
+    expect(i18n.hasResourceBundle(LangEnum.zh_CN, 'app')).toBe(false);
+    expect(getLangFromCookie(storageKey)).toBe(LangEnum.ko_KR);
+    expect(getLangFromLocalStorage(storageKey)).toBe(LangEnum.ko_KR);
+    expect(getPersistedLang(storageKey)).toBe(LangEnum.ko_KR);
+  });
+
+  it('does not overwrite another tab preference when rollback happens after persisting', async () => {
+    const cookieDocument = installCookieDocument();
+    const storageKey = 'cross-tab-post-persist-fail-language';
+    cookieDocument.cookie = `${storageKey}=${LangEnum.en}; path=/`;
+    localStorage.setItem(storageKey, LangEnum.en);
+
+    loadLanguageBundleWithRetry.mockImplementation(async (language: string) =>
+      createLanguageBundle(language)
+    );
+    const i18n = createI18n(LangEnum.en);
+    const originalChangeLanguage = i18n.changeLanguage.getMockImplementation()!;
+    i18n.changeLanguage.mockImplementationOnce(async (lng: string) => {
+      await originalChangeLanguage(lng);
+      // 模拟 changeLanguage 期间同源标签页 B 保存了 ko-KR，随后当前标签页切换失败。
+      cookieDocument.cookie = `${storageKey}=${LangEnum.ko_KR}; path=/`;
+      localStorage.setItem(storageKey, LangEnum.ko_KR);
+      i18n.emit('failedLoading', lng, 'common', new Error('backend failure'));
+    });
+
+    await expect(
+      changeLanguageAtomically({
+        i18n,
+        language: LangEnum.zh_CN,
+        storageKey
+      })
+    ).rejects.toThrow('Language resources are incomplete');
+
+    expect(i18n.language).toBe(LangEnum.en);
+    expect(i18n.hasResourceBundle(LangEnum.zh_CN, 'common')).toBe(false);
+    expect(getLangFromCookie(storageKey)).toBe(LangEnum.ko_KR);
+    expect(getLangFromLocalStorage(storageKey)).toBe(LangEnum.ko_KR);
+    expect(getPersistedLang(storageKey)).toBe(LangEnum.ko_KR);
+    expect(readLanguagePreference(storageKey, 'memory')).toBeUndefined();
   });
 });

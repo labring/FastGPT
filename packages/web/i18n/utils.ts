@@ -98,6 +98,16 @@ const readLanguageStorage = (key: string, kind: LanguageStorageKind) => {
 export const readLanguagePreference = (key = LANG_KEY, kind = getLanguageStorageKind(key)) =>
   readLanguageStorage(key, kind);
 
+const writeLanguageCookie = (key: string, lang: localeType) => {
+  Cookies.set(key, lang, {
+    expires: PERSISTENT_LANG_COOKIE_EXPIRES_DAYS,
+    path: LANGUAGE_COOKIE_PATH,
+    ...(isInIframe() && key === SHARE_LANG_KEY && window.location.protocol === 'https:'
+      ? { sameSite: 'none' as const, secure: true }
+      : {})
+  });
+};
+
 /**
  * 写入语言偏好并立即读回校验。Cookie 作为权威存储时，localStorage 只做尽力镜像，
  * 镜像失败不会破坏已经成功提交的 Cookie。
@@ -114,13 +124,7 @@ export const persistLanguagePreference = ({
   const lang = getLangMapping(value);
 
   if (kind === 'cookie') {
-    Cookies.set(key, lang, {
-      expires: PERSISTENT_LANG_COOKIE_EXPIRES_DAYS,
-      path: LANGUAGE_COOKIE_PATH,
-      ...(isInIframe() && key === SHARE_LANG_KEY && window.location.protocol === 'https:'
-        ? { sameSite: 'none' as const, secure: true }
-        : {})
-    });
+    writeLanguageCookie(key, lang);
     if (readLanguageStorage(key, kind) !== lang) {
       throw new Error(`Failed to persist language preference in Cookie: ${key}`);
     }
@@ -182,41 +186,74 @@ export const getLanguageRequestHeaders = (pathname?: string): Record<string, str
     : {};
 };
 
-/** 恢复语言偏好事务快照。 */
-export const restoreLanguagePreference = (snapshot: LanguageStorageSnapshot, key = LANG_KEY) => {
+type RestoreLanguagePreferenceOptions = {
+  key?: string;
+  expectedValue?: localeType;
+};
+
+/**
+ * 恢复语言偏好事务快照。
+ * 传入 `expectedValue` 时仅回滚当前仍等于本次写入值的存储，避免覆写其他标签页的并发保存。
+ */
+export const restoreLanguagePreference = (
+  snapshot: LanguageStorageSnapshot,
+  keyOrOptions: string | RestoreLanguagePreferenceOptions = LANG_KEY
+) => {
+  const key = typeof keyOrOptions === 'string' ? keyOrOptions : (keyOrOptions.key ?? LANG_KEY);
+  const expectedValue = typeof keyOrOptions === 'string' ? undefined : keyOrOptions.expectedValue;
+  const shouldRestore = (currentValue: localeType | undefined) =>
+    expectedValue === undefined || currentValue === expectedValue;
+
   const restoreMemoryLanguage = (value?: localeType) => {
+    const current = memoryLanguage.get(key);
+    if (!shouldRestore(current) || current === value) return;
     if (value === undefined) memoryLanguage.delete(key);
     else memoryLanguage.set(key, value);
   };
 
+  const restoreLocalStorageValue = (value?: localeType, ignoreErrors = false) => {
+    if (typeof localStorage === 'undefined') return;
+    const apply = () => {
+      const current = getLangFromLocalStorage(key);
+      if (!shouldRestore(current) || current === value) return;
+      if (value === undefined) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    };
+    if (!ignoreErrors) {
+      apply();
+      return;
+    }
+    try {
+      apply();
+    } catch {
+      // Ignore localStorage cleanup errors when Cookie is authoritative.
+    }
+  };
+
   if (snapshot.kind === 'cookie') {
-    if (snapshot.value === undefined) {
-      Cookies.remove(key, { path: LANGUAGE_COOKIE_PATH });
-      // Cookie 为权威存储时，persistLanguagePreference 会同步写 localStorage 镜像；
-      // 回滚空 Cookie 快照时必须一并还原镜像，否则 getPersistedLang 会误读残留的失败语言。
-      if (typeof localStorage !== 'undefined') {
-        try {
-          if (snapshot.localStorageValue === undefined) {
-            localStorage.removeItem(key);
-          } else {
-            localStorage.setItem(key, snapshot.localStorageValue);
-          }
-        } catch {
-          // Ignore localStorage cleanup errors when Cookie is authoritative.
+    try {
+      const current = getLangFromCookie(key);
+      if (shouldRestore(current) && current !== snapshot.value) {
+        if (snapshot.value === undefined) {
+          Cookies.remove(key, { path: LANGUAGE_COOKIE_PATH });
+        } else {
+          writeLanguageCookie(key, snapshot.value);
         }
       }
+    } finally {
+      // Cookie 为权威存储时，persistLanguagePreference 会同步写 localStorage 镜像与内存；
+      // 回滚时按各存储快照独立恢复，不把 Cookie 值覆写到原本不同的镜像或内存。
+      restoreLocalStorageValue(snapshot.localStorageValue, true);
       restoreMemoryLanguage(snapshot.memoryValue);
-    } else persistLanguagePreference({ value: snapshot.value, key, kind: snapshot.kind });
+    }
     return;
   }
 
   if (snapshot.kind === 'localStorage') {
-    if (snapshot.value === undefined) {
-      localStorage.removeItem(key);
+    try {
+      restoreLocalStorageValue(snapshot.value);
+    } finally {
       restoreMemoryLanguage(snapshot.memoryValue);
-    } else {
-      localStorage.setItem(key, snapshot.value);
-      memoryLanguage.set(key, snapshot.value);
     }
     return;
   }

@@ -111,9 +111,9 @@ const restoreLanguage = async (i18n: I18nLike, language: localeType) => {
   }
 };
 
-const restorePreference = (snapshot: LanguagePreferenceSnapshot) => {
+const restorePreference = (snapshot: LanguagePreferenceSnapshot, expectedValue: localeType) => {
   try {
-    restoreLanguagePreference(snapshot, snapshot.key);
+    restoreLanguagePreference(snapshot, { key: snapshot.key, expectedValue });
   } catch {
     // Storage rollback is best effort; memory state and i18next still roll back below.
   }
@@ -125,15 +125,8 @@ const runAtomicLanguageChange = async ({
   storageKey
 }: AtomicLanguageChangeOptions) => {
   const language = getLangMapping(rawLanguage);
-  const previousLanguage = getLangMapping(i18n.language || language);
   const requiredLanguages = getRequiredI18nLanguages(language);
   const activeNamespaces = [...LANGUAGE_BUNDLE_NAMESPACES];
-  const storageKind: LanguageStorageKind = getLanguageStorageKind(storageKey);
-  const storageSnapshot: LanguagePreferenceSnapshot = {
-    ...snapshotLanguagePreference(storageKey, storageKind),
-    key: storageKey,
-    kind: storageKind
-  };
   const failedLoading: unknown[] = [];
   const onFailedLoading = (failedLanguage: unknown, failedNamespace: unknown, error: unknown) => {
     if (
@@ -146,6 +139,8 @@ const runAtomicLanguageChange = async ({
     }
   };
   let stagedResources: StagedResource[] = [];
+  let storageSnapshot: LanguagePreferenceSnapshot | undefined;
+  let previousLanguage: localeType | undefined;
 
   try {
     // 1. Prepare：先加载并校验完整语言链，避免在资源不完整时写入存储或切换语言。
@@ -155,12 +150,18 @@ const runAtomicLanguageChange = async ({
       throw new Error(`Language resources are incomplete: ${language}`);
     }
 
-    // 2. Persist before notify：先提交权威存储，紧接着同步进入 changeLanguage；
-    // 否则在 languageChanged 触发的同步渲染（如浏览器 click 微任务抢占 SyncLane）期间，
-    // ClientI18nGate 与 Layout 会读到旧存储值并反向入队切回旧语言，形成无限微任务乒乓。
+    // 2. Snapshot & persist before notify：资源预检通过后、首次写入前再捕获快照，
+    // 避免异步加载失败时用过期快照覆盖其他标签页已保存的偏好；
+    // 先提交权威存储再同步进入 changeLanguage，消除 languageChanged 触发同步渲染时的撕裂窗口。
+    const storageKind: LanguageStorageKind = getLanguageStorageKind(storageKey);
+    storageSnapshot = {
+      ...snapshotLanguagePreference(storageKey, storageKind),
+      key: storageKey
+    };
     persistLanguagePreference({ value: language, key: storageKey, kind: storageKind });
 
     // 3. Switch & verify：切换 i18next 并确认无 failedLoading、当前语言与资源链完整。
+    previousLanguage = getLangMapping(i18n.language || language);
     i18n.on('failedLoading', onFailedLoading);
     await i18n.changeLanguage(language);
     i18n.off('failedLoading', onFailedLoading);
@@ -174,9 +175,14 @@ const runAtomicLanguageChange = async ({
     }
   } catch (error) {
     i18n.off('failedLoading', onFailedLoading);
-    // 回滚与提交对称：先恢复权威存储，再回退 i18next，避免回滚事件触发订阅方读到新存储值而反向切换。
-    restorePreference(storageSnapshot);
-    await restoreLanguage(i18n, previousLanguage);
+    // 回滚与提交对称：仅在实际尝试写入后再按本次写入值回滚权威存储，再回退 i18next，
+    // 避免资源加载失败或跨标签页并发写入时覆写其他标签页已保存的偏好。
+    if (storageSnapshot) {
+      restorePreference(storageSnapshot, language);
+    }
+    if (previousLanguage) {
+      await restoreLanguage(i18n, previousLanguage);
+    }
     removeNewResources(i18n, stagedResources);
     throw error;
   }
