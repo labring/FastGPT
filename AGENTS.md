@@ -41,6 +41,7 @@ FastGPT 是使用 pnpm workspaces 的 AI Agent 构建平台。开发环境按根
 - 开发与提交前运行覆盖改动及受影响行为的测试，根目录执行 `pnpm test <测试文件或目录>`；修改 `packages/*` 导出签名、DAL 子路径或共享契约时，同步运行受影响应用的 `typecheck` 并核对 `pro` 引用。用户完成最终验收后才运行完整测试。
 - 使用公共 Mongo 初始化的套件默认在本机启动临时副本集。要复用专用测试副本集，在运行前设置 `FASTGPT_TEST_MONGODB_URI`。
 - 单测优先放在所属 workspace 的 `test/`，根 `test/` 存放仓库级测试和共享初始化。编写单测见[单测规范](./.agents/skills/system/test-case/SKILL.md)。业务验收用例在 [.agents/test/](./.agents/test/)，按[用例编写](./.agents/skills/system/fastgpt-integration-test-case/SKILL.md)和[执行规则](./.agents/skills/system/fastgpt-integration-test-runner/SKILL.md)维护。
+- **本地回归与影响面**：要分析改动影响面、在本地 `pnpm dev` 环境跑跨功能回归时，按 [test-case 回归入口](./test-case/.agents/skills/fastgpt-dev-regression/SKILL.md) 执行（首次使用先按其中「初始化」完成配置）。`.agents/test/` 仍用于单个需求的验收用例。`test-case` 在本机跟随测试仓最新版本，agent 会设置 `skip-worktree`，Git 不会把它的版本变化带进提交；本仓 PR 不应包含 `test-case` 的版本变化（CI 会检查），版本记录只在发版时由 QA 更新。
 
 ## 文档输出
 
