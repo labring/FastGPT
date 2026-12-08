@@ -1,6 +1,6 @@
 ---
 title: V4.18.1
-description: FastGPT V4.18.1 release notes optimizing self-issued download short link reads in Base64 mode and fixing relative-path media handling when Base64 conversion is disabled.
+description: FastGPT V4.18.1 release notes covering Base64 direct object-storage reads, relative media handling, and a custom navigation link modal layout fix.
 upgradeTags:
   - In dev
 ---
@@ -18,3 +18,4 @@ This update requires no new environment variables or app upgrade scripts.
 ## 🐛 Bug fixes
 
 1. Fixed an issue where relative media paths starting with `/` still triggered server-side Base64 conversion in chat when `multipleDataToBase64` was disabled: Base64 conversion is now strictly gated by this setting, and relative paths that model providers cannot access are dropped directly to prevent large files from exhausting server memory or causing invalid-URL errors.
+2. Fixed an issue in the admin panel under **Site info → Customization → Custom Navigation Links** where the **Redirect Link** input collapsed vertically in the add or edit sidebar item modal: removed improper vertical flex sizing and prevented flex shrinking so the input matches the name field height and scrolls within the modal body on shorter viewports.
