@@ -1842,6 +1842,9 @@ describe('compressToolResponse', () => {
 
     expect(createLLMResponseMock).not.toHaveBeenCalled();
     expect(result.compressed).toContain('JSON structural summary');
+    // 结构摘要替换了原文，必须报出原文规模，供上层决定是否落盘可读回。
+    expect(result.structuralSummary).toBe(true);
+    expect(result.originalOutputCharacters).toBe(response.length);
     expect(result.compressed).toContain('root keys: source, rows');
     expect(result.compressed).not.toContain('importantScalarSummary');
     expect(result.compressed).toContain('"importantScalarValues"');

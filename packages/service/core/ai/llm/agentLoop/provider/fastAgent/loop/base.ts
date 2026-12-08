@@ -17,6 +17,7 @@ import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import type { CreateLLMResponseProps } from '../../../../request';
 import { createLLMResponse } from '../../../../request';
 import { compressRequestMessages, compressToolResponse } from '../../../../compress';
+import { SANDBOX_READ_FILE_TOOL_NAME } from '@fastgpt/global/core/ai/sandbox/tools';
 import { filterEmptyAssistantMessages } from './message';
 import { countGptMessagesTokens } from '../../../../../../../common/string/tiktoken';
 import { formatModelChars2Points } from '../../../../../../../support/wallet/usage/utils';
@@ -56,6 +57,14 @@ type RunAgentCallProps<TChildrenResponse = unknown> = {
   getCheckpointContext?: () => Promise<string>;
   batchToolSize?: number;
   fileContext?: FileClassificationContext;
+  /**
+   * 把被结构摘要替换的原始工具响应落盘；由调用方注入沙盒写入能力，循环本身不依赖沙盒实例。
+   * 返回路径时循环会把可读位置附在压缩结果后，返回错误时附上失败原因。
+   */
+  spilToolResponse?: (e: {
+    callId: string;
+    content: string;
+  }) => Promise<{ path: string } | { error: string }>;
   body: CreateLLMResponseProps['body'] & {
     tools: ChatCompletionTool[];
     temperature?: number;
@@ -238,12 +247,43 @@ export const onCompressContext = async ({
  * 3. 调用工具（如有）： Call、Compress response
  * 4. 检查是否循环结束
  */
+/**
+ * 构造结构摘要后的“原文位置”提示。
+ *
+ * 未注入落盘能力、落盘失败、成功三种情况都给模型一句可执行的话，避免模型默认原文还在上下文里。
+ */
+const buildToolResponseSpilNote = async ({
+  spilToolResponse,
+  callId,
+  content,
+  originalCharacters
+}: {
+  spilToolResponse?: (e: { callId: string; content: string }) => Promise<{ path: string } | { error: string }>;
+  callId: string;
+  content: string;
+  originalCharacters: number;
+}) => {
+  const prefix = `Original tool output (${originalCharacters} chars) was replaced by the structural summary above.`;
+
+  if (!spilToolResponse) {
+    return `${prefix} Run the tool again with narrower arguments if you need exact values.`;
+  }
+
+  const result = await spilToolResponse({ callId, content });
+  if ('path' in result) {
+    return `${prefix} Its full text is saved at ${result.path}; read it with the ${SANDBOX_READ_FILE_TOOL_NAME} tool when you need exact values.`;
+  }
+
+  return `${prefix} Its full text could not be saved (${result.error}); run the tool again with narrower arguments if you need exact values.`;
+};
+
 export const runAgentLoop = async <TChildrenResponse = unknown>({
   maxRunAgentTimes,
   lang,
   completionPolicy,
   getCheckpointContext,
   batchToolSize = 1,
+  spilToolResponse,
   // 同次 Agent 运行的各轮模型请求共享分类缓存，支持上层传入已有上下文（如 WorkflowFileContext）。
   fileContext = createFileClassificationContext(),
   body: { model, messages, max_tokens, ...body },
@@ -831,8 +871,24 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
               checkIsStopping: isAborted,
               signal: stopSignal
             });
-            const { compressed: compressed_context, usage: compressionUsage } = compressionResult;
-            const normalizedCompressedContext = normalizeToolResponseContent(compressed_context);
+            const {
+              compressed: compressed_context,
+              usage: compressionUsage,
+              structuralSummary,
+              originalOutputCharacters
+            } = compressionResult;
+            // 结构摘要会丢掉具体值；把原文落到沙盒并在摘要后附上可读位置，模型需要核对时不必重跑工具。
+            const spilNote = structuralSummary
+              ? await buildToolResponseSpilNote({
+                  spilToolResponse,
+                  callId: tool.id,
+                  content: response,
+                  originalCharacters: originalOutputCharacters ?? response.length
+                })
+              : '';
+            const normalizedCompressedContext = normalizeToolResponseContent(
+              spilNote ? `${compressed_context}\n\n${spilNote}` : compressed_context
+            );
             if (compressionUsage) {
               return {
                 toolFinalResponse: normalizedCompressedContext,

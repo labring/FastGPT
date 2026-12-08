@@ -422,7 +422,7 @@ const lightProcessToolResponse = async ({
     if (parsed) {
       const compressed = JSON.stringify(parsed);
       const compressedTokens = await countPromptTokens(compressed);
-      if (compressedTokens <= targetTokenLimit) return compressed;
+      if (compressedTokens <= targetTokenLimit) return { compressed };
 
       const structuralSummary = summarizeJsonStructure({
         compressedTokenLimit: targetTokenLimit,
@@ -433,16 +433,24 @@ const lightProcessToolResponse = async ({
         structuralSummaryTokens <= targetTokenLimit &&
         structuralSummaryTokens < compressedTokens
       ) {
-        return structuralSummary;
+        return { compressed: structuralSummary, structuralSummary: true as const };
       }
 
-      return compressed;
+      return { compressed };
     }
   } catch {
     // Non-JSON tool responses continue through text cleanup.
   }
 
-  return response
+  // 文本分支：返回去噪后的内容（未做结构化丢弃）。
+  return { compressed: cleanToolResponseText(response) };
+};
+
+/**
+ * 对非 JSON 的大型文本工具响应做去噪：去掉 base64、长路径、时间戳等低语义字符。
+ */
+const cleanToolResponseText = (response: string) =>
+  response
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, '[$1]')
     .replace(/https?:\/\/[^\s"'(),}\]]+/gi, '')
     .replace(/\b[a-zA-Z0-9+\/]{100,}={0,2}\b/g, '[BASE64_DATA]')
@@ -456,7 +464,6 @@ const lightProcessToolResponse = async ({
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-};
 
 /**
  * 统计一次真实请求上下文 token。
@@ -1236,6 +1243,10 @@ export const compressToolResponse = async ({
   compressed: string;
   usage?: ChatNodeUsageType;
   requestIds?: string[];
+  /** 采用 JSON 结构摘要替换了原文，模型只看到结构而不包含全部值。 */
+  structuralSummary?: boolean;
+  /** 被摘要替换的原始响应字符数。 */
+  originalOutputCharacters?: number;
 }> => {
   const isStopped = () => isStopRequested({ stopSignal: signal, checkIsStopping });
   if (!response || isStopped()) {
@@ -1257,16 +1268,25 @@ export const compressToolResponse = async ({
     };
   }
 
-  const lightProcessedResponse = await lightProcessToolResponse({
+  const {
+    compressed: lightProcessedResponse,
+    structuralSummary
+  } = await lightProcessToolResponse({
     response,
     targetTokenLimit: directReturnTokenLimit
   });
   const lightProcessedTokens = await countPromptTokens(lightProcessedResponse);
 
+  // 原文已被结构摘要替换时，把丢失量随压缩结果一起返回，让调用方决定是否落盘原文。
+  const spillMeta = structuralSummary
+    ? { structuralSummary: true as const, originalOutputCharacters: response.length }
+    : {};
+
   // 大于 20% context 的工具结果先做本地精简；精简后不超过 50% context 则不进入 LLM 压缩。
   if (lightProcessedTokens <= lightProcessTokenLimit || isStopped()) {
     return {
-      compressed: lightProcessedResponse
+      compressed: lightProcessedResponse,
+      ...spillMeta
     };
   }
 
@@ -1284,7 +1304,7 @@ export const compressToolResponse = async ({
   });
 
   if (isStopped()) {
-    return result;
+    return { ...result, ...spillMeta };
   }
 
   const compressedTokens = await countPromptTokens(result.compressed);
@@ -1300,5 +1320,5 @@ export const compressToolResponse = async ({
     });
   }
 
-  return result;
+  return { ...result, ...spillMeta };
 };
