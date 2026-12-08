@@ -21,9 +21,11 @@ import { evalItemMongoCollection } from './evalItem/mongo/schema';
 import { evaluationMongoCollection } from './evaluation/mongo/schema';
 import { fullTextMigrationFailedMongoCollection } from './fullTextMigrationFailed/mongo/schema';
 import { fullTextMigrationLogMongoCollection } from './fullTextMigrationLog/mongo/schema';
+import { groupMemberMongoCollection } from './groupMember/mongo/schema';
 import { imageMongoCollection } from './image/mongo/schema';
 import { llmRequestRecordMongoCollection } from './llmRequestRecord/mongo/schema';
 import { mcpKeyMongoCollection } from './mcpKey/mongo/schema';
+import { memberGroupMongoCollection } from './memberGroup/mongo/schema';
 import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/mongo/schema';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
 import { openApiMongoCollection } from './openApi/mongo/schema';
@@ -73,9 +75,11 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   evaluationMongoCollection,
   fullTextMigrationFailedMongoCollection,
   fullTextMigrationLogMongoCollection,
+  groupMemberMongoCollection,
   imageMongoCollection,
   llmRequestRecordMongoCollection,
   mcpKeyMongoCollection,
+  memberGroupMongoCollection,
   modelStatusProbeRecordMongoCollection,
   moderationRecordMongoCollection,
   openApiMongoCollection,

@@ -13,7 +13,8 @@ import {
   getResourceOwnedClbs,
   getTmbPermissionMap
 } from '@fastgpt/service/support/permission/controller';
-import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
@@ -71,14 +72,11 @@ describe('test getClbsWithInfo', () => {
       }))
     );
 
-    await MongoMemberGroupModel.updateOne(
-      {
-        _id: groups[0]._id
-      },
-      {
-        avatar: 'test avatar'
-      }
-    );
+    await injectRepo(MemberGroupRepoToken).updateNonDefaultById({
+      id: groups[0]._id,
+      teamId: groups[0].teamId,
+      data: { avatar: 'test avatar' }
+    });
 
     await MongoOrgModel.updateOne(
       {

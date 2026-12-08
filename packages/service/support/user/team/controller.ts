@@ -17,10 +17,10 @@ import {
   TeamDefaultRoleVal,
   TeamDefaultPermissionVal
 } from '@fastgpt/global/support/permission/user/constant';
-import { MongoMemberGroupModel } from '../../permission/memberGroup/memberGroupSchema';
-import { mongoSessionRun } from '../../../common/mongo/sessionRun';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
 import { runMongoSessionTasks } from '../../../common/mongo/sessionTasks';
-import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { getAIApi } from '../../../core/ai/config';
 import { createRootOrg } from '../../permission/org/controllers';
 import { getS3AvatarSource } from '../../../common/s3/sources/avatar';
@@ -376,16 +376,11 @@ export async function updateTeam({
 
     // Update member group avatar
     if (avatar) {
-      await MongoMemberGroupModel.updateOne(
-        {
-          teamId: teamId,
-          name: DefaultGroupName
-        },
-        {
-          avatar
-        },
-        { session }
-      );
+      await injectRepo(MemberGroupRepoToken).updateDefaultGroupAvatar({
+        teamId,
+        avatar,
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
 
       await getS3AvatarSource().refreshAvatar(avatar, team?.avatar, session);
     }

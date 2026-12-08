@@ -1,4 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import type { MemberGroupRepository } from '@fastgpt/dal/db/repos/memberGroup/repo.type';
+import { resetDalRepoOverrides } from '../../../utils/dalRepoMock';
+
+const memberGroupRepoOverrides = vi.hoisted(() => ({}) as Partial<MemberGroupRepository>);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [actual, { createDalRepoContainerMock }] = await Promise.all([
+    importOriginal<typeof import('@fastgpt/dal/db/container')>(),
+    import('../../../utils/dalRepoMock')
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'MemberGroupRepository',
+    overrides: memberGroupRepoOverrides
+  });
+});
 import {
   buildUsageMatch,
   getUsageDepartmentSubtreeIds
@@ -10,8 +29,6 @@ import {
 import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
 import { MongoOrgMemberModel } from '@fastgpt/service/support/permission/org/orgMemberSchema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
-import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
-import { MongoGroupMemberModel } from '@fastgpt/service/support/permission/memberGroup/groupMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { Types } from '@fastgpt/service/common/mongo';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
@@ -117,8 +134,11 @@ describe('usage department subtree selection', () => {
 
 describe('usage scope resolution', () => {
   it('short circuits self before any organizational lookup', async () => {
-    const org = vi.spyOn(MongoOrgModel, 'find'),
-      groups = vi.spyOn(MongoMemberGroupModel, 'find');
+    const org = vi.spyOn(MongoOrgModel, 'find');
+    const listByIdsSpy = vi.fn<MemberGroupRepository['listByIds']>();
+    const findPageByTeamSpy = vi.fn<MemberGroupRepository['findPageByTeam']>();
+    memberGroupRepoOverrides.listByIds = listByIdsSpy;
+    memberGroupRepoOverrides.findPageByTeam = findPageByTeamSpy;
     try {
       const result = await resolveUsageScope({
         teamId: id(),
@@ -136,13 +156,14 @@ describe('usage scope resolution', () => {
         selectedItems: []
       });
       expect(org).not.toHaveBeenCalled();
-      expect(groups).not.toHaveBeenCalled();
+      expect(listByIdsSpy).not.toHaveBeenCalled();
+      expect(findPageByTeamSpy).not.toHaveBeenCalled();
       expect(
         (await getUsageFilterOptions({ result, teamId: id(), offset: 0, pageSize: 10 })).options
       ).toEqual([]);
     } finally {
       org.mockRestore();
-      groups.mockRestore();
+      resetDalRepoOverrides(memberGroupRepoOverrides);
     }
   });
 
@@ -254,13 +275,19 @@ describe('usage scope resolution', () => {
 
   it('validates groups, intersects corrupt relations, and resolves implicit default group membership', async () => {
     const { base, teamId, members } = await fixture();
-    const groups = await MongoMemberGroupModel.create([
-      { teamId, name: 'Group' },
-      { teamId, name: 'Empty' },
-      { teamId, name: DefaultGroupName }
+    const memberGroupRepo = injectRepo(MemberGroupRepoToken);
+    const groupMemberRepo = injectRepo(GroupMemberRepoToken);
+    const groups = await Promise.all([
+      memberGroupRepo.create({ data: { teamId, name: 'Group' } }),
+      memberGroupRepo.create({ data: { teamId, name: 'Empty' } }),
+      memberGroupRepo.create({ data: { teamId, name: DefaultGroupName } })
     ]);
-    await MongoGroupMemberModel.create(
-      [2, 4].map((i) => ({ groupId: groups[0]._id, tmbId: members[i]._id }))
+    await Promise.all(
+      [2, 4].map((i) =>
+        groupMemberRepo.create({
+          data: { groupId: groups[0]._id, tmbId: String(members[i]._id) }
+        })
+      )
     );
     const groupScope = async (ids: string[]) =>
       resolveUsageScope({ ...base, subjectFilter: { type: 'group', ids } });
@@ -353,10 +380,11 @@ describe('usage scope resolution', () => {
       ).options
     ).toEqual([]);
 
-    const groups = await MongoMemberGroupModel.create([
-      { teamId, name: DefaultGroupName },
-      { teamId, name: 'Default group 2' },
-      { teamId, name: 'Other' }
+    const memberGroupRepo = injectRepo(MemberGroupRepoToken);
+    const groups = await Promise.all([
+      memberGroupRepo.create({ data: { teamId, name: DefaultGroupName } }),
+      memberGroupRepo.create({ data: { teamId, name: 'Default group 2' } }),
+      memberGroupRepo.create({ data: { teamId, name: 'Other' } })
     ]);
     const groupResult = await resolveUsageScope({
       ...base,

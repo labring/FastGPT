@@ -5,9 +5,10 @@ import {
 import { defineIndex, connectionMongo, getMongoModel } from '../../common/mongo';
 import type { ResourcePermissionType } from '@fastgpt/global/support/permission/type';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { MemberGroupCollectionName } from './memberGroup/memberGroupSchema';
 import { OrgCollectionName } from '@fastgpt/global/support/user/team/org/constant';
 const { Schema } = connectionMongo;
+
+const MemberGroupCollectionName = 'team_member_groups';
 
 export const ResourcePermissionCollectionName = 'resource_permissions';
 

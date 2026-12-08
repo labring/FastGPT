@@ -6,10 +6,12 @@ import {
   TeamSkillCreateRoleVal
 } from '@fastgpt/global/support/permission/user/constant';
 
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 
-import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
 import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
 import { resourcePermissionRepo } from '@fastgpt/service/support/permission/repository/resourcePermissionRepo';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
@@ -76,7 +78,7 @@ describe('createDefaultTeam', () => {
     const teamId = String(member?.teamId);
     const [team, group, rootOrg] = await Promise.all([
       MongoTeam.findById(teamId).lean(),
-      MongoMemberGroupModel.findOne({ teamId, name: DefaultGroupName }).lean(),
+      injectRepo(MemberGroupRepoToken).findByTeamAndName({ teamId, name: DefaultGroupName }),
       MongoOrgModel.findOne({ teamId, path: '' }).lean()
     ]);
     const permission = await MongoResourcePermission.findOne({
@@ -117,7 +119,9 @@ describe('createDefaultTeam', () => {
       Promise.all([
         MongoTeam.findOne({ ownerId: owner._id }).lean(),
         MongoTeamMember.findOne({ userId: owner._id }).lean(),
-        MongoMemberGroupModel.findOne({ teamId: { $ne: null } }).lean(),
+        connectionMongo.connection
+          .collection('team_member_groups')
+          .findOne({ teamId: { $ne: null } }),
         MongoResourcePermission.findOne({ teamId: { $ne: null } }).lean(),
         MongoOrgModel.findOne({ teamId: { $ne: null } }).lean()
       ])
@@ -142,12 +146,14 @@ describe('createUserLoginTeam', () => {
       );
       const ownerTmb = await MongoTeamMember.findById(ownerTmbId).orFail().lean();
       const teamId = String(ownerTmb.teamId);
-      const group = await MongoMemberGroupModel.findOne({ teamId, name: DefaultGroupName })
-        .orFail()
-        .lean();
+      const group = await injectRepo(MemberGroupRepoToken).findByTeamAndName({
+        teamId,
+        name: DefaultGroupName
+      });
+      expect(group).not.toBeNull();
       const acl = await MongoResourcePermission.findOne({
         teamId,
-        groupId: group._id,
+        groupId: group!._id,
         resourceType: 'team',
         resourceId: null
       }).lean();
@@ -185,7 +191,7 @@ describe('createUserLoginTeam', () => {
       Promise.all([
         MongoTeam.findOne({ ownerId: owner._id }).lean(),
         MongoTeamMember.findOne({ userId: owner._id }).lean(),
-        MongoMemberGroupModel.findOne({}).lean(),
+        connectionMongo.connection.collection('team_member_groups').findOne({}),
         MongoResourcePermission.findOne({}).lean(),
         MongoOrgModel.findOne({}).lean(),
         MongoTeamSub.findOne({}).lean()

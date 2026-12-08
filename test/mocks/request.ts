@@ -1,7 +1,8 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import type { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
-import { MongoGroupMemberModel } from '@fastgpt/service/support/permission/memberGroup/groupMemberSchema';
 import { getTmbInfoByTmbId } from '@fastgpt/service/support/user/team/controller';
 import { vi } from 'vitest';
 
@@ -134,7 +135,7 @@ vi.mock('@fastgpt/service/support/permission/memberGroup/controllers', async (im
       };
     }
     const [groupMember, tmb] = await Promise.all([
-      MongoGroupMemberModel.findOne({ groupId, tmbId }),
+      injectRepo(GroupMemberRepoToken).findByGroupAndTmb({ groupId, tmbId }),
       getTmbInfoByTmbId({ tmbId })
     ]);
 

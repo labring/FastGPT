@@ -12,11 +12,12 @@ import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant
 import { Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { getTmbPermission } from '@fastgpt/service/support/permission/controller';
 import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';
-import { MongoGroupMemberModel } from '@fastgpt/service/support/permission/memberGroup/groupMemberSchema';
-import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
 import { createTeamDefaultGroup } from '@fastgpt/service/support/permission/memberGroup/teamDefaultGroup';
 import { resourcePermissionRepo } from '@fastgpt/service/support/permission/repository/resourcePermissionRepo';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
@@ -132,7 +133,7 @@ describe('createTeamDefaultGroup', () => {
 
     await expect(
       Promise.all([
-        MongoMemberGroupModel.findOne({ teamId, name: DefaultGroupName }).lean(),
+        injectRepo(MemberGroupRepoToken).findByTeamAndName({ teamId, name: DefaultGroupName }),
         MongoResourcePermission.findOne({ teamId, resourceType: 'team' }).lean()
       ])
     ).resolves.toEqual([null, null]);
@@ -147,7 +148,7 @@ describe('createTeamDefaultGroup', () => {
 
     await expect(createTeamDefaultGroup({ teamId })).rejects.toThrow('permission write failed');
     await expect(
-      MongoMemberGroupModel.findOne({ teamId, name: DefaultGroupName }).lean()
+      injectRepo(MemberGroupRepoToken).findByTeamAndName({ teamId, name: DefaultGroupName })
     ).resolves.toBeNull();
   });
 
@@ -160,14 +161,18 @@ describe('createTeamDefaultGroup', () => {
       role: 'member',
       status: 'active'
     });
-    const customGroup = await MongoMemberGroupModel.create({
-      teamId,
-      name: 'Engineering'
+    const customGroup = await injectRepo(MemberGroupRepoToken).create({
+      data: {
+        teamId,
+        name: 'Engineering'
+      }
     });
-    await MongoGroupMemberModel.create({
-      groupId: customGroup._id,
-      tmbId: member._id,
-      role: GroupMemberRole.owner
+    await injectRepo(GroupMemberRepoToken).create({
+      data: {
+        groupId: customGroup._id,
+        tmbId: String(member._id),
+        role: GroupMemberRole.owner
+      }
     });
 
     const txGroups = await mongoSessionRun(async (session) => {
