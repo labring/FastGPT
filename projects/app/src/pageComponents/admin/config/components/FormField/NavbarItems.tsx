@@ -317,7 +317,6 @@ const NavbarItemModal = ({
       </Box>
       <Input
         isInvalid={Boolean(form.getFieldState('url', form.formState).error)}
-        flex={1}
         bg={'myWhite.600'}
         placeholder={t('admin:navbar_item_url_placeholder')}
         {...register('url', {
