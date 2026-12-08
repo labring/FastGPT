@@ -153,7 +153,6 @@ export const shouldCreateResumeAiPlaceholder = (event: string) => {
     SseResponseEventEnum.toolResponse,
     SseResponseEventEnum.interactive,
     SseResponseEventEnum.plan,
-    SseResponseEventEnum.planStatus,
     SseResponseEventEnum.workflowBuilderVersion,
     SseResponseEventEnum.workflowDuration
   ]).has(event);

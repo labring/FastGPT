@@ -336,6 +336,10 @@ export const DeleteMarketplacePkgBodySchema = z.object({
   type: z.enum(['tool', 'moderation']).optional().meta({
     example: 'tool',
     description: '插件类型 (tool 或 moderation)'
+  }),
+  etag: z.string().trim().min(1).optional().meta({
+    example: 'abcdef123456',
+    description: '可选的预期 ETag，传入时仅在匹配该 ETag 时执行原子删除，避免同版本重发后误删新包'
   })
 });
 export type DeleteMarketplacePkgBodyType = z.infer<typeof DeleteMarketplacePkgBodySchema>;

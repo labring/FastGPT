@@ -23,8 +23,7 @@ vi.mock('@fastgpt/service/support/permission/model/auth', () => ({
 }));
 
 vi.mock('@fastgpt/service/support/permission/auth/common', () => ({
-  authCert: mocks.authCert,
-  clearCookie: vi.fn()
+  authCert: mocks.authCert
 }));
 
 vi.mock('@fastgpt/service/core/ai/llm/request', () => ({

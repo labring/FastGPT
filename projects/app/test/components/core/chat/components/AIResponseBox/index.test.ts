@@ -35,9 +35,6 @@ vi.mock('@/components/core/chat/components/AIResponseBox/RenderChatAgentBuilderV
   default: ({ isChatting }: { isChatting: boolean }) =>
     React.createElement('button', { disabled: isChatting }, 'interactive')
 }));
-vi.mock('@/components/core/chat/components/AIResponseBox/RenderPlanStatus', () => ({
-  default: () => React.createElement('span', null, 'interactive')
-}));
 vi.mock('@/components/core/chat/components/AIResponseBox/RenderProcessingCollapse', () => ({
   default: () => React.createElement('span', null, 'interactive')
 }));
@@ -158,6 +155,7 @@ describe('AIResponseBox interactive history compatibility', () => {
     );
     expect(html).toContain(`data-pending="${state.expected}"`);
   });
+
   it.each([true, false])(
     'only blocks the configuration card of the generating message (last: %s)',
     (isLastChild) => {

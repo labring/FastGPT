@@ -307,13 +307,15 @@ const isPureTextAiValue = (item: AIChatItemValueItemType) =>
   !item.askId &&
   !item.reasoning &&
   !item.tools &&
+  !item.toolCallIds &&
   !item.skills &&
   !item.interactive &&
-  !item.plan &&
-  !item.planStatus &&
+  item.plan === undefined &&
   !item.agentPlanUpdate &&
   !item.agentAsk &&
   !item.contextCheckpoint &&
+  !item.workflowBuilderVersion &&
+  !item.chatAgentBuilderVersion &&
   !item.tool &&
   !item.hideReason &&
   !item.hideInUI;
@@ -354,6 +356,142 @@ export const normalizeAIChatValue = (values: AIChatItemValueItemType[]) => {
   }
 
   return result;
+};
+
+const AI_CHAT_VALUE_META_KEYS = new Set([
+  'id',
+  'askId',
+  'modelResponseId',
+  'toolCallIds',
+  'hideInUI',
+  'hideReason',
+  'displayOnly'
+]);
+
+/** 判断单条 AI value 是否包含面向前端或公开响应展示的可见内容。 */
+export const hasVisibleAIChatValueContent = (value: AIChatItemValueItemType): boolean =>
+  Boolean(
+    value.text?.content ||
+    (value.reasoning?.content && !value.hideReason) ||
+    value.tools?.some((tool) => !tool.hideInUI) ||
+    (value.tool && !value.tool.hideInUI) ||
+    value.skills?.length ||
+    value.plan ||
+    value.interactive ||
+    value.workflowBuilderVersion ||
+    value.chatAgentBuilderVersion
+  );
+
+/**
+ * 判断单条 AI value 在排除关联元数据与指定字段后，是否仍携带可持久化语义内容。
+ * 显式 `plan: null` 代表终止标记，未被排除时视为有效语义值。
+ */
+export const hasAIChatSemanticValue = (
+  value: AIChatItemValueItemType,
+  excludeKeys: ReadonlyArray<keyof AIChatItemValueItemType> = []
+): boolean => {
+  const excluded = excludeKeys.length > 0 ? new Set<string>(excludeKeys) : undefined;
+
+  return Object.entries(value).some(([key, itemValue]) => {
+    if (AI_CHAT_VALUE_META_KEYS.has(key) || excluded?.has(key)) return false;
+    if (key === 'plan') return itemValue !== undefined;
+    if (itemValue === undefined || itemValue === null) return false;
+    if (key === 'text' || key === 'reasoning') return Boolean(value[key]?.content);
+    if (key === 'tools' || key === 'skills' || key === 'toolResponses') {
+      return Boolean(value[key]?.length);
+    }
+    return true;
+  });
+};
+
+/** 仅剩内部恢复字段或隐藏思考/工具时自动标记 `hideInUI: true`，保留裸 `{ plan: null }` 原样。 */
+export const hideInternalOnlyAIChatValue = (
+  value: AIChatItemValueItemType
+): AIChatItemValueItemType =>
+  !hasVisibleAIChatValueContent(value) && hasAIChatSemanticValue(value, ['plan'])
+    ? { ...value, hideInUI: true }
+    : value;
+
+type PlanCompactGroup = {
+  firstIndex: number;
+  lastIndex: number;
+  latestPlan: AIChatItemValueItemType['plan'];
+};
+
+/**
+ * 按 planId 将同一阶段内的多个 plan 快照收敛到首次出现位置并保留最新状态（含已完成态）。
+ * 显式 `plan: null` 作为独立终止边界保留并阻断跨边界合并（仅折叠相邻重复 `null`，不抹除前序计划卡）；
+ * 当最后一次计划操作被锚定到更早槽位时，在末位保留 `hideInUI: true` 恢复标记以保持逆序读取语义一致；
+ * `displayOnly` 子展示项不参与收敛。
+ */
+export const compactAssistantPlanSnapshots = (
+  values: AIChatItemValueItemType[]
+): AIChatItemValueItemType[] => {
+  const activeGroups = new Map<string, PlanCompactGroup>();
+  const groupByIndex = new Map<number, PlanCompactGroup>();
+  let lastGroup: PlanCompactGroup | undefined;
+  let maxFirstIndex = -1;
+
+  values.forEach((value, index) => {
+    if (value.displayOnly || value.plan === undefined) return;
+
+    if (value.plan === null) {
+      if (lastGroup?.latestPlan === null) {
+        lastGroup.lastIndex = index;
+        groupByIndex.set(index, lastGroup);
+      } else {
+        const nullGroup: PlanCompactGroup = {
+          firstIndex: index,
+          lastIndex: index,
+          latestPlan: null
+        };
+        groupByIndex.set(index, nullGroup);
+        lastGroup = nullGroup;
+        maxFirstIndex = index;
+      }
+      activeGroups.clear();
+      return;
+    }
+
+    const key = `plan:${value.plan.planId || '__legacy__'}`;
+    if (value.plan.planId) {
+      activeGroups.delete('plan:__legacy__');
+    }
+
+    let group = activeGroups.get(key);
+    if (group) {
+      group.latestPlan = value.plan;
+      group.lastIndex = index;
+    } else {
+      group = { firstIndex: index, lastIndex: index, latestPlan: value.plan };
+      activeGroups.set(key, group);
+      maxFirstIndex = index;
+    }
+    groupByIndex.set(index, group);
+    lastGroup = group;
+  });
+
+  if (groupByIndex.size === 0) return values;
+
+  return values.flatMap((value, index) => {
+    const group = groupByIndex.get(index);
+    if (!group) return [value];
+
+    const { plan: _removedPlan, ...rest } = value;
+    if (index === group.firstIndex) {
+      return [hideInternalOnlyAIChatValue({ ...rest, plan: group.latestPlan })];
+    }
+
+    const keptRest = hasAIChatSemanticValue(rest) ? [hideInternalOnlyAIChatValue(rest)] : [];
+    const needsRecoverySentinel =
+      group === lastGroup && index === group.lastIndex && group.firstIndex < maxFirstIndex;
+    if (!needsRecoverySentinel) return keptRest;
+
+    if (keptRest.length === 1 && !hasVisibleAIChatValueContent(keptRest[0])) {
+      return [{ ...keptRest[0], plan: group.latestPlan, hideInUI: true }];
+    }
+    return [{ plan: group.latestPlan, hideInUI: true }, ...keptRest];
+  });
 };
 
 /**
@@ -1180,12 +1318,21 @@ export const GPTMessages2Chats = ({
   const result = chatMessages.reduce((result: ChatItemMiniType[], currentItem) => {
     const lastItem = result[result.length - 1];
 
-    if (lastItem && lastItem.dataId === currentItem.dataId && lastItem.obj === currentItem.obj) {
-      // @ts-ignore
-      lastItem.value = lastItem.value.concat(currentItem.value);
-    } else {
-      result.push(currentItem);
+    if (lastItem && lastItem.dataId === currentItem.dataId) {
+      if (lastItem.obj === ChatRoleEnum.Human && currentItem.obj === ChatRoleEnum.Human) {
+        lastItem.value = lastItem.value.concat(currentItem.value);
+        return result;
+      }
+      if (lastItem.obj === ChatRoleEnum.AI && currentItem.obj === ChatRoleEnum.AI) {
+        lastItem.value = lastItem.value.concat(currentItem.value);
+        return result;
+      }
+      if (lastItem.obj === ChatRoleEnum.System && currentItem.obj === ChatRoleEnum.System) {
+        lastItem.value = lastItem.value.concat(currentItem.value);
+        return result;
+      }
     }
+    result.push(currentItem);
 
     return result;
   }, []);

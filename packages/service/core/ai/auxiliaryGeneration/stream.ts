@@ -4,7 +4,6 @@ import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { STREAM_RESUME_REQUEST_HEADER } from '@fastgpt/global/core/chat/constants';
 import { getSseErrorResponse } from '../../../common/response';
 import { createSseStreamContext } from '../../../common/response/sse';
-import { clearCookie } from '../../../support/permission/auth/common';
 import { getStreamResumeMirror, startStreamResumeMirrorKeepAlive } from '../../chat/resume';
 import { createChatCompletionDeltaResponse } from '@fastgpt/global/core/ai/llm/utils';
 
@@ -81,10 +80,7 @@ export const createAuxiliaryGenerationStream = async ({
   return {
     write,
     writeError(error) {
-      const { data, shouldClearCookie } = getSseErrorResponse(error, res);
-      if (shouldClearCookie) {
-        clearCookie(res);
-      }
+      const { data } = getSseErrorResponse(error, res);
       write({
         event: AuxiliaryGenerationEventEnum.error,
         data

@@ -77,7 +77,7 @@ describe('login verification service', () => {
 
     await expect(isLoginVerificationEnabled()).resolves.toBe(false);
     expect(mocks.getProConfig).toHaveBeenCalledWith({
-      url: '/support/user/account/login/verification/config'
+      url: '/support/user/account/session/login/verification/config'
     });
   });
 
@@ -285,11 +285,11 @@ describe('login verification service', () => {
     ).resolves.toEqual({ message: 'sent' });
     expect(mocks.getProConfig).toHaveBeenCalledTimes(2);
     expect(mocks.postToPro).toHaveBeenNthCalledWith(1, {
-      url: '/support/user/account/login/verification/captcha',
+      url: '/support/user/account/session/login/verification/captcha',
       data: { challengeHash: hashStr(challenge.challenge) }
     });
     expect(mocks.postToPro).toHaveBeenNthCalledWith(2, {
-      url: '/support/user/account/login/verification/sendCode',
+      url: '/support/user/account/session/login/verification/sendCode',
       data: expect.objectContaining({
         challengeHash: hashStr(challenge.challenge),
         channel: 'email'

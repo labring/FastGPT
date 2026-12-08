@@ -1,7 +1,6 @@
 import type { NodeHttpRequest, NodeHttpResponse } from '../../../../types/http';
 import { getSseErrorResponse } from '../../../../common/response';
 import { getLogger, LogCategories } from '../../../../common/logger';
-import { clearCookie } from '../../../../support/permission/auth/common';
 import { STREAM_RESUME_REQUEST_HEADER } from '@fastgpt/global/core/chat/constants';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
@@ -180,10 +179,7 @@ export async function createWorkflowStreamResponseContext({
     writeStreamError(error: unknown) {
       if (!stream) return;
 
-      const { event, data, shouldClearCookie } = getSseErrorResponse(error, res);
-      if (shouldClearCookie) {
-        clearCookie(res);
-      }
+      const { event, data } = getSseErrorResponse(error, res);
       responseWrite({
         event,
         data

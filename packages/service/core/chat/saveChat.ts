@@ -29,7 +29,12 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppChatLogRepoToken } from '@fastgpt/dal/db/repos/appChatLog/repo';
 import { ChatSourceSchema } from '@fastgpt/global/core/chat/schema';
 import { getLogger, LogCategories } from '../../common/logger';
-import { chatValue2RuntimePrompt } from '@fastgpt/global/core/chat/adapt';
+import {
+  chatValue2RuntimePrompt,
+  compactAssistantPlanSnapshots,
+  hasAIChatSemanticValue,
+  hideInternalOnlyAIChatValue
+} from '@fastgpt/global/core/chat/adapt';
 import type { ClientSession } from '../../common/mongo';
 import { writePrimary } from '../../common/mongo/utils';
 import { encryptSecretValue, anyValueDecrypt } from '../../common/secret/utils';
@@ -732,11 +737,7 @@ export const updateInteractiveChat = async ({
     workflowRuntimeSummary: props.workflowRuntimeSummary
   });
 
-  /**
-   * child interactive 恢复时合并需要原位更新的展示数据：
-   * 1. 按 toolCallId 回填上一轮的 tool response。
-   * 2. 按 planId 覆盖完整计划快照，保证刷新后只展示最新计划。
-   */
+  /** child interactive 恢复时按 toolCallId 回填上一轮的 tool response。 */
   const mergeExistingAssistantResponses = (
     value: AIChatItemValueItemType[]
   ): AIChatItemValueItemType[] => {
@@ -769,78 +770,19 @@ export const updateInteractiveChat = async ({
       return false;
     };
 
-    const updateExistingPlan = (incomingPlan: AIChatItemValueItemType['plan']) => {
-      const existingPlanIndex = chatItem.value.findLastIndex(
-        (item) => Object.prototype.hasOwnProperty.call(item, 'plan') && item.plan !== undefined
-      );
-      if (existingPlanIndex < 0) return false;
-
-      chatItem.value = chatItem.value.flatMap((item, index) => {
-        if (!Object.prototype.hasOwnProperty.call(item, 'plan') || item.plan === undefined) {
-          return [item];
-        }
-
-        const itemWithoutPlan = Object.fromEntries(
-          Object.entries(item).filter(
-            ([key, itemValue]) => key !== 'plan' && itemValue !== undefined && itemValue !== null
-          )
-        ) as AIChatItemValueItemType;
-        if (index === existingPlanIndex) {
-          return [{ ...itemWithoutPlan, plan: incomingPlan }];
-        }
-
-        const hasRemainingValue = Object.entries(itemWithoutPlan).some(
-          ([key, itemValue]) => key !== 'id' && itemValue !== undefined && itemValue !== null
-        );
-        return hasRemainingValue ? [itemWithoutPlan] : [];
-      });
-      return true;
-    };
-
-    const hasRemainingSemanticValue = (item: AIChatItemValueItemType) =>
-      Object.entries(item).some(([key, itemValue]) => {
-        // id 只是工具容器的关联键，不能单独构成一条可持久化的 assistant value。
-        if (
-          [
-            'id',
-            'tools',
-            'modelResponseId',
-            'toolCallIds',
-            'hideInUI',
-            'hideReason',
-            'displayOnly'
-          ].includes(key)
-        )
-          return false;
-        return itemValue !== undefined && itemValue !== null;
-      });
-
     return value.flatMap((item) => {
-      const hasPlan = Object.prototype.hasOwnProperty.call(item, 'plan') && item.plan !== undefined;
-      if (hasPlan && updateExistingPlan(item.plan)) {
-        const restItem = Object.fromEntries(
-          Object.entries(item).filter(([key]) => key !== 'plan')
-        ) as AIChatItemValueItemType;
-        const hasRemainingValue = Object.values(restItem).some(
-          (itemValue) => itemValue !== undefined && itemValue !== null
-        );
-
-        if (!hasRemainingValue) return [];
-        item = restItem;
-      }
-
       if (!item.tools?.length) return [item];
 
       const unmergedTools = item.tools.filter((tool) => !updateExistingTool(tool));
       if (unmergedTools.length === item.tools.length) return [item];
 
-      const mergedItem = {
-        ...item,
-        tools: unmergedTools.length ? unmergedTools : undefined
-      };
-      if (unmergedTools.length === 0 && !hasRemainingSemanticValue(mergedItem)) return [];
+      const { tools: _removedTools, ...rest } = item;
+      const mergedItem: AIChatItemValueItemType = unmergedTools.length
+        ? { ...rest, tools: unmergedTools }
+        : rest;
+      if (unmergedTools.length === 0 && !hasAIChatSemanticValue(mergedItem)) return [];
 
-      return [mergedItem];
+      return [hideInternalOnlyAIChatValue(mergedItem)];
     });
   };
 
@@ -907,9 +849,9 @@ export const updateInteractiveChat = async ({
     }
     if (aiContent.value) {
       const mergedAiContentValue = mergeExistingAssistantResponses(aiContent.value);
-      chatItem.value = chatItem.value
-        ? [...chatItem.value, ...mergedAiContentValue]
-        : mergedAiContentValue;
+      chatItem.value = compactAssistantPlanSnapshots(
+        chatItem.value ? [...chatItem.value, ...mergedAiContentValue] : mergedAiContentValue
+      );
     }
     if (aiResponse.citeCollectionIds) {
       chatItem.citeCollectionIds = chatItem.citeCollectionIds

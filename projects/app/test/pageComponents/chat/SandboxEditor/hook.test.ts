@@ -17,6 +17,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/web/common/api/request', () => ({ POST: mocks.post, POSTRawFile: vi.fn() }));
+vi.mock('@fastgpt/web/common/auth/session', () => ({
+  fetchWithSession: (...args: Parameters<typeof fetch>) => mocks.fetch(...args)
+}));
 vi.mock('@/pageComponents/chat/SandboxEditor/modal', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({

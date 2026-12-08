@@ -210,7 +210,6 @@ export const useChatGenerate = ({
         displayOnly,
         interactive,
         plan,
-        planStatus,
         sandboxStatus,
         skill,
         workflowBuilderVersion,
@@ -345,7 +344,6 @@ export const useChatGenerate = ({
               !latestValue.skills?.length &&
               !latestValue.interactive &&
               !latestValue.plan &&
-              !latestValue.planStatus &&
               !latestValue.agentPlanUpdate &&
               !latestValue.agentAsk &&
               !latestValue.contextCheckpoint
@@ -452,58 +450,31 @@ export const useChatGenerate = ({
           };
         }
 
-        if (event === SseResponseEventEnum.planStatus && planStatus) {
-          const planStatusIndex = item.value.findIndex(
-            (value) => !!value.planStatus || (!!responseValueId && value.id === responseValueId)
-          );
-          const nextPlanStatusValue: AIChatItemValueItemType = {
-            id: responseValueId,
-            planStatus
-          };
-
-          if (planStatusIndex >= 0) {
-            return {
-              ...item,
-              value: [
-                ...item.value.slice(0, planStatusIndex),
-                {
-                  ...item.value[planStatusIndex],
-                  ...nextPlanStatusValue
-                },
-                ...item.value.slice(planStatusIndex + 1)
-              ]
-            };
-          }
-
-          return {
-            ...item,
-            value: [...item.value, nextPlanStatusValue]
-          };
-        }
         if (event === SseResponseEventEnum.plan && plan) {
           const planIndex = item.value.findIndex(
             (value) =>
-              (!!responseValueId && value.id === responseValueId) ||
-              !!value.planStatus ||
-              (value.plan?.planId && value.plan.planId === plan.planId)
+              !value.displayOnly &&
+              (plan.planId
+                ? value.plan?.planId === plan.planId
+                : Boolean(responseValueId) && value.id === responseValueId && !value.plan?.planId)
           );
-          const nextPlanValue = {
+          const nextPlanValue: AIChatItemValueItemType = {
             id: responseValueId || plan.planId,
-            plan,
-            planStatus: undefined
+            plan
           };
 
           if (planIndex >= 0) {
             return {
               ...item,
-              value: [
-                ...item.value.slice(0, planIndex),
-                {
-                  ...item.value[planIndex],
-                  ...nextPlanValue
-                },
-                ...item.value.slice(planIndex + 1)
-              ]
+              value: item.value.map((value, index) =>
+                index === planIndex
+                  ? {
+                      ...value,
+                      ...nextPlanValue,
+                      id: responseValueId || value.id || plan.planId
+                    }
+                  : value
+              )
             };
           }
 

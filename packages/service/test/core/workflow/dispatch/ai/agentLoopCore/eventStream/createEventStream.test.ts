@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { createAgentLoopCoreEventStream } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/adapter/eventStream';
 import {
@@ -6,6 +7,12 @@ import {
   createTestWorkflowFileContext,
   runWithTestWorkflowContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
+
+const createPlan = (planId: string): AgentPlanType => ({
+  planId,
+  name: `Plan ${planId}`,
+  steps: [{ id: `s_${planId}`, name: 'Step', status: 'in_progress' }]
+});
 
 const createCall = (overrides: Record<string, any> = {}) =>
   ({
@@ -42,14 +49,14 @@ describe('createAgentLoopCoreEventStream', () => {
       toolCallId: 'call_search',
       response: 'tool response'
     });
-    stream.streamPlanStatus('generating');
-    stream.streamPlan({ planId: 'plan_1' });
+    const plan1 = createPlan('plan_1');
+    stream.streamPlan(plan1);
     stream.streamFlowNodeStatus({
       status: 'running',
       name: 'GPT-4'
     });
 
-    expect(workflowStreamResponse).toHaveBeenCalledTimes(8);
+    expect(workflowStreamResponse).toHaveBeenCalledTimes(7);
     expect(workflowStreamResponse).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
@@ -119,24 +126,13 @@ describe('createAgentLoopCoreEventStream', () => {
       }
     });
     expect(workflowStreamResponse).toHaveBeenNthCalledWith(6, {
-      id: 'agent-plan-stream',
-      event: SseResponseEventEnum.planStatus,
+      id: 'plan_1',
+      event: SseResponseEventEnum.plan,
       data: {
-        planStatus: {
-          status: 'generating'
-        }
+        plan: plan1
       }
     });
     expect(workflowStreamResponse).toHaveBeenNthCalledWith(7, {
-      id: 'agent-plan-stream',
-      event: SseResponseEventEnum.plan,
-      data: {
-        plan: {
-          planId: 'plan_1'
-        }
-      }
-    });
-    expect(workflowStreamResponse).toHaveBeenNthCalledWith(8, {
       event: SseResponseEventEnum.flowNodeStatus,
       data: {
         status: 'running',
@@ -167,8 +163,7 @@ describe('createAgentLoopCoreEventStream', () => {
       toolCallId: 'call_search',
       response: 'response'
     });
-    disabled.streamPlanStatus('generating');
-    disabled.streamPlan({ planId: 'plan_1' });
+    disabled.streamPlan(createPlan('plan_1'));
 
     expect(workflowStreamResponse).not.toHaveBeenCalled();
   });
@@ -213,5 +208,35 @@ describe('createAgentLoopCoreEventStream', () => {
         data: expect.objectContaining({ displayOnly: true })
       })
     );
+  });
+
+  it('uses planId as stream id and isolates fallback ids across instances when planId is empty', () => {
+    const mk = () => {
+      const spy = vi.fn();
+      return {
+        spy,
+        stream: createAgentLoopCoreEventStream({
+          workflowStreamResponse: spy,
+          getToolInfo: () => undefined
+        })
+      };
+    };
+    const a = mk();
+    const b = mk();
+
+    a.stream.streamPlan(createPlan('plan_1'));
+    a.stream.streamPlan(createPlan('plan_2'));
+    a.stream.streamPlan(createPlan(''));
+    b.stream.streamPlan(createPlan(''));
+
+    expect(a.spy.mock.calls.map(([e]) => e.id)).toEqual([
+      'plan_1',
+      'plan_2',
+      expect.stringMatching(/^plan-/)
+    ]);
+    const fallbackA = a.spy.mock.calls[2][0].id;
+    const fallbackB = b.spy.mock.calls[0][0].id;
+    expect(fallbackB).toMatch(/^plan-/);
+    expect(fallbackA).not.toBe(fallbackB);
   });
 });

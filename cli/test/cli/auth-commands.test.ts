@@ -3,11 +3,20 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import pkg from '../../package.json';
 import { runCli } from '../../src/cli/run';
 import type { Prompter, SelectOption } from '../../src/infra/ui/prompter';
 import type { CliFetchFn } from '../../src/shared/types';
+import {
+  createFileConfigRepository,
+  type ConfigRepository
+} from '../../src/infra/config/config-repository';
+import { withCredentialLock } from '../../src/infra/secrets/credential-lock';
+import { createDefaultSecretStore } from '../../src/infra/secrets/secret-store';
+import type { SecretStore } from '../../src/infra/secrets/types';
+import { encodeSessionCredential } from '../../src/domain/auth/session-credentials';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 
 const OBJECT_ID_USER = '68ad85a7463006c963799a01';
 const OBJECT_ID_TEAM = '68ad85a7463006c963799a02';
@@ -109,7 +118,10 @@ async function execCli({
   fetchFn,
   stdinText = '',
   prompter,
-  openExternal
+  openExternal,
+  env = {},
+  configRepo,
+  secretStore
 }: {
   argv: string[];
   configDir: string;
@@ -118,6 +130,9 @@ async function execCli({
   stdinText?: string;
   prompter?: Prompter;
   openExternal?: (path: string) => Promise<boolean>;
+  env?: NodeJS.ProcessEnv;
+  configRepo?: ConfigRepository;
+  secretStore?: SecretStore;
 }) {
   const stdoutLines: string[] = [];
   const stderrLines: string[] = [];
@@ -126,9 +141,12 @@ async function execCli({
     argv,
     env: {
       FASTGPT_CONFIG_DIR: configDir,
-      FASTGPT_SECRET_STORE: 'file'
+      FASTGPT_SECRET_STORE: 'file',
+      ...env
     },
     isTTY,
+    configRepo,
+    secretStore,
     fetchFn,
     prompter,
     readStdin: async () => stdinText,
@@ -145,6 +163,272 @@ async function execCli({
 }
 
 describe('CLI auth command integration', () => {
+  const seedTokenProfile = async ({
+    accessTtlMs = 30_000,
+    dual = true,
+    rawSecret
+  }: {
+    accessTtlMs?: number;
+    dual?: boolean;
+    rawSecret?: string;
+  } = {}) => {
+    const configDir = await makeConfigDir();
+    const repo = createFileConfigRepository({ configDir });
+    const secrets = createDefaultSecretStore({
+      configDir,
+      env: { FASTGPT_SECRET_STORE: 'file' }
+    });
+    const now = Date.now();
+    const session = {
+      sessionId: `${OBJECT_ID_USER}:device`,
+      serverTime: now,
+      createdAt: now,
+      accessExpiresAt: now + accessTtlMs,
+      refreshExpiresAt: now + 604_800_000,
+      absoluteExpiresAt: now + 2_592_000_000,
+      contextVersion: 1,
+      generation: 1
+    };
+    const token = `at.${session.sessionId}.1.1.${'a'.repeat(43)}`;
+    const auth = {
+      authType: 'token' as const,
+      secret: token,
+      refreshToken: `rt.${session.sessionId}.1.1.${'b'.repeat(43)}`,
+      session
+    };
+    await repo.write({
+      schemaVersion: 1,
+      currentProfile: 'default',
+      profiles: {
+        default: { baseUrl: 'https://cloud.fastgpt.cn/api', authType: 'token', updatedAt: now }
+      }
+    });
+    await secrets.setSecret('default', rawSecret ?? (dual ? encodeSessionCredential(auth) : token));
+    return { configDir, repo, secrets, session, auth, now };
+  };
+
+  const whoamiTokenResp = ({
+    session,
+    teamId = OBJECT_ID_TEAM,
+    teamName = 'Team'
+  }: {
+    session: { refreshExpiresAt: number } & Record<string, unknown>;
+    teamId?: string;
+    teamName?: string;
+  }) =>
+    jsonResp({
+      authType: 'token',
+      user: { userId: OBJECT_ID_USER, username: 'alice', avatar: null },
+      team: {
+        teamId,
+        teamName,
+        tmbId: OBJECT_ID_TMB,
+        role: 'owner',
+        permission: fullPermission
+      },
+      isRoot: false,
+      session: { ...session, expiresAt: session.refreshExpiresAt }
+    });
+
+  it.each(['baseUrl', 'login'] as const)(
+    'rejects a switch-team command whose stored %s changes while it waits for the credential lock',
+    async (mutation) => {
+      const { configDir, repo, secrets } = await seedTokenProfile({
+        rawSecret: 'original-session'
+      });
+      let observed!: () => void;
+      const resolvedSnapshot = new Promise<void>((resolve) => {
+        observed = resolve;
+      });
+      const secretStore = {
+        ...secrets,
+        getSecret: async (profile: string) => {
+          const snapshot = await secrets.getSecret(profile);
+          observed();
+          return snapshot;
+        }
+      };
+      const fetchFn = vi.fn();
+      let pending!: ReturnType<typeof execCli>;
+      await withCredentialLock({
+        configDir,
+        fn: async () => {
+          pending = execCli({
+            argv: [
+              'auth',
+              'switch-team',
+              OBJECT_ID_TEAM_2,
+              '--base-url',
+              'https://alias.fastgpt.test/api'
+            ],
+            configDir,
+            configRepo: repo,
+            secretStore,
+            fetchFn
+          });
+          // 先让命令解析旧 Profile，再让已经持锁的另一个写入者提交变更。
+          await resolvedSnapshot;
+          if (mutation === 'login') await secrets.setSecret('default', 'replacement-session');
+          else {
+            const { config } = await repo.read();
+            config.profiles.default.baseUrl = 'https://replacement.fastgpt.test/api';
+            await repo.write(config);
+          }
+        }
+      });
+      const result = await pending;
+      expect(result.exitCode).toBe(3);
+      expect(JSON.parse(result.stderr).error.code).toBe('AUTH_CONFLICT');
+      expect(fetchFn).not.toHaveBeenCalled();
+      expect(
+        mutation === 'login'
+          ? await secrets.getSecret('default')
+          : (await repo.read()).config.profiles.default.baseUrl
+      ).toBe(mutation === 'login' ? 'replacement-session' : 'https://replacement.fastgpt.test/api');
+    }
+  );
+
+  it.each([
+    { source: 'flag', dual: true, command: 'whoami' },
+    { source: 'env', dual: true, command: 'switch-team' },
+    { source: 'flag', dual: false, command: 'whoami' }
+  ] as const)(
+    'uses a $source URL override for $command with a stored Token (dual=$dual)',
+    async ({ source, dual, command }) => {
+      const { configDir, repo, session, now } = await seedTokenProfile({ dual });
+      const alias = 'https://alias.fastgpt.test/api';
+      const paths: string[] = [];
+      let currentSession = session;
+      const result = await execCli({
+        argv: [
+          ...(command === 'whoami' ? ['whoami'] : ['auth', 'switch-team', OBJECT_ID_TEAM_2]),
+          ...(source === 'flag' ? ['--base-url', alias] : [])
+        ],
+        configDir,
+        env: source === 'env' ? { FASTGPT_BASE_URL: alias } : {},
+        fetchFn: async (input) => {
+          const request = input as Request;
+          expect(request.url.startsWith(alias + '/')).toBe(true);
+          paths.push(new URL(request.url).pathname);
+          if (request.url.endsWith('/session/refresh')) {
+            currentSession = { ...session, generation: 2, accessExpiresAt: now + 900_000 };
+            return jsonResp({
+              status: 'rotated',
+              token: `at.${session.sessionId}.1.2.${'c'.repeat(43)}`,
+              refreshToken: `rt.${session.sessionId}.1.2.${'d'.repeat(43)}`,
+              session: currentSession
+            });
+          }
+          if (request.url.endsWith('/team/switch')) {
+            currentSession = { ...currentSession, contextVersion: 2, generation: 3 };
+            return jsonResp({
+              token: `at.${session.sessionId}.2.3.${'e'.repeat(43)}`,
+              refreshToken: `rt.${session.sessionId}.2.3.${'f'.repeat(43)}`,
+              session: currentSession
+            });
+          }
+          return whoamiTokenResp({
+            session: currentSession,
+            teamId: command === 'whoami' ? OBJECT_ID_TEAM : OBJECT_ID_TEAM_2
+          });
+        }
+      });
+      expect(result.exitCode).toBe(0);
+      expect(paths).toEqual([
+        ...(dual ? ['/api/support/user/account/session/refresh'] : []),
+        ...(command === 'switch-team' ? ['/api/proApi/support/user/team/switch'] : []),
+        '/api/support/user/account/whoami'
+      ]);
+      expect((await repo.read()).config.profiles.default.user?.username).toBe('alice');
+      expect((await repo.read()).config.profiles.default.baseUrl).toBe(
+        'https://cloud.fastgpt.cn/api'
+      );
+    }
+  );
+
+  it('switches a stored session team through server Access expiry with one recovery', async () => {
+    const { configDir, repo, secrets, session, now } = await seedTokenProfile({
+      accessTtlMs: 900_000
+    });
+    let refreshes = 0;
+    let switches = 0;
+    const next = {
+      token: `at.${session.sessionId}.2.3.${'c'.repeat(43)}`,
+      refreshToken: `rt.${session.sessionId}.2.3.${'d'.repeat(43)}`,
+      session: { ...session, contextVersion: 2, generation: 3, accessExpiresAt: now + 900_000 }
+    };
+    const result = await execCli({
+      argv: ['auth', 'switch-team', OBJECT_ID_TEAM_2],
+      configDir,
+      fetchFn: async (input) => {
+        const request = input as Request;
+        if (request.url.endsWith('/session/refresh')) {
+          refreshes++;
+          return jsonResp({
+            status: 'rotated',
+            token: `at.${session.sessionId}.1.2.${'e'.repeat(43)}`,
+            refreshToken: `rt.${session.sessionId}.1.2.${'f'.repeat(43)}`,
+            session: { ...session, generation: 2, accessExpiresAt: now + 900_000 }
+          });
+        }
+        if (request.url.endsWith('/team/switch')) {
+          switches++;
+          expect(await request.json()).toEqual({ teamId: OBJECT_ID_TEAM_2 });
+          if (switches === 1)
+            return Response.json(
+              { code: 401, statusText: SessionErrEnum.accessExpired },
+              { status: 401 }
+            );
+          return jsonResp(next);
+        }
+        return whoamiTokenResp({
+          session: next.session,
+          teamId: OBJECT_ID_TEAM_2,
+          teamName: 'New team'
+        });
+      }
+    });
+    expect(result.exitCode).toBe(0);
+    expect(refreshes).toBe(1);
+    expect(switches).toBe(2);
+    expect((await secrets.getSecret('default'))?.includes(next.refreshToken)).toBe(true);
+    expect((await repo.read()).config.profiles.default.team?.teamId).toBe(OBJECT_ID_TEAM_2);
+  });
+
+  it('does not let a late whoami response overwrite a concurrent team switch', async () => {
+    const { configDir, repo, secrets, session, auth } = await seedTokenProfile({
+      accessTtlMs: 900_000
+    });
+    const result = await execCli({
+      argv: ['whoami'],
+      configDir,
+      fetchFn: async () => {
+        await secrets.setSecret(
+          'default',
+          encodeSessionCredential({
+            ...auth,
+            secret: `at.${session.sessionId}.2.2.${'c'.repeat(43)}`,
+            refreshToken: `rt.${session.sessionId}.2.2.${'d'.repeat(43)}`,
+            session: { ...session, contextVersion: 2, generation: 2 }
+          })
+        );
+        const { config } = await repo.read();
+        await repo.write({
+          ...config,
+          profiles: {
+            default: {
+              ...config.profiles.default,
+              team: { teamId: OBJECT_ID_TEAM_2, teamName: 'New team', tmbId: OBJECT_ID_TMB }
+            }
+          }
+        });
+        return whoamiTokenResp({ session, teamName: 'Old team' });
+      }
+    });
+    expect(result.exitCode).toBe(0);
+    expect((await repo.read()).config.profiles.default.team?.teamId).toBe(OBJECT_ID_TEAM_2);
+  });
+
   it.each([404, 200])(
     'reports an unsupported CLI server when whoami returns code 404 with HTTP %i',
     async (status) => {
@@ -295,15 +579,26 @@ describe('CLI auth command integration', () => {
     const expectedSha = createHash('sha256').update(rawPassword, 'utf8').digest('hex');
     const seenCaptchaPaths: string[] = [];
     let activeTeamId = OBJECT_ID_TEAM;
+    const now = Date.now();
+    let currentLifecycle = {
+      sessionId: `${OBJECT_ID_USER}:dev`,
+      serverTime: now,
+      createdAt: now,
+      accessExpiresAt: now + 900_000,
+      refreshExpiresAt: now + 7 * 86400 * 1000,
+      absoluteExpiresAt: now + 30 * 86400 * 1000,
+      generation: 1,
+      contextVersion: 1
+    };
 
     const mockFetch: CliFetchFn = async (input) => {
       const url = input instanceof Request ? input.url : String(input);
       const body = input instanceof Request && input.body ? await input.clone().json() : undefined;
 
-      if (url.includes('/support/user/account/preLogin')) {
+      if (url.includes('/support/user/account/session/preLogin')) {
         return jsonResp({ code: 'pre-123' });
       }
-      if (url.endsWith('/support/user/account/loginByPassword')) {
+      if (url.endsWith('/support/user/account/session/loginByPassword')) {
         expect(body.password).toBe(expectedSha);
         expect(body.code).toBe('pre-123');
         return jsonResp({
@@ -315,21 +610,31 @@ describe('CLI auth command integration', () => {
           expiredAt: '2026-11-10T16:00:00.000Z'
         });
       }
-      if (url.endsWith('/support/user/account/login/verification/captcha')) {
+      if (url.endsWith('/support/user/account/session/login/verification/captcha')) {
         return jsonResp({ captchaImage: 'data:image/png;base64,iVBORw0KGgo=' });
       }
-      if (url.endsWith('/support/user/account/login/verification/sendCode')) {
+      if (url.endsWith('/support/user/account/session/login/verification/sendCode')) {
         expect(body).toEqual({ challenge: 'chal-1', captcha: 'ABCD' });
         return jsonResp({ message: 'sent' });
       }
-      if (url.endsWith('/support/user/account/login/verification/verify')) {
+      if (url.endsWith('/support/user/account/session/login/verification/verify')) {
         expect(body).toEqual({ challenge: 'chal-1', code: '654321' });
-        return jsonResp({ user: sampleUser, token: `${OBJECT_ID_USER}:tok-2fa` });
+        return jsonResp({
+          user: sampleUser,
+          token: `at.${OBJECT_ID_USER}:dev.1.1.${'a'.repeat(39)}-2fa`,
+          refreshToken: `rt.${OBJECT_ID_USER}:dev.1.1.${'b'.repeat(43)}`,
+          session: currentLifecycle
+        });
       }
       if (url.endsWith('/proApi/support/user/team/switch')) {
         expect(body).toEqual({ teamId: OBJECT_ID_TEAM_2 });
         activeTeamId = OBJECT_ID_TEAM_2;
-        return jsonResp(`${OBJECT_ID_USER}:tok-team2`);
+        currentLifecycle = { ...currentLifecycle, contextVersion: 2, generation: 2 };
+        return jsonResp({
+          token: `at.${OBJECT_ID_USER}:dev.2.2.${'c'.repeat(43)}`,
+          refreshToken: `rt.${OBJECT_ID_USER}:dev.2.2.${'d'.repeat(43)}`,
+          session: currentLifecycle
+        });
       }
       if (url.endsWith('/support/user/account/whoami')) {
         return jsonResp({
@@ -348,12 +653,16 @@ describe('CLI auth command integration', () => {
           },
           isRoot: false,
           session: {
-            createdAt: Date.now(),
-            expiresAt: Date.now() + 7 * 86400 * 1000
+            ...currentLifecycle,
+            expiresAt: currentLifecycle.refreshExpiresAt
           }
         });
       }
-      if (url.endsWith('/support/user/account/loginout')) {
+      if (url.endsWith('/support/user/account/session/logout')) {
+        const request = input as Request;
+        expect(request.headers.get('x-fastgpt-session-transport')).toBe('header');
+        expect(request.headers.get('x-fastgpt-refresh-token')).toMatch(/^rt\./);
+        expect(request.headers.get('cookie')).toBeNull();
         return jsonResp(null);
       }
 

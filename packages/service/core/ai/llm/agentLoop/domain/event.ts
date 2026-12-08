@@ -121,10 +121,6 @@ export type AgentLoopEvent =
       seconds: number;
       contextCheckpoint?: string;
     }
-  | {
-      type: 'plan_status';
-      status: 'generating' | 'updating';
-    }
   | AgentLoopPlanOperationEvent
   | {
       type: 'tool_interactive';

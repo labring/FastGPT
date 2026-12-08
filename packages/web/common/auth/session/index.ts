@@ -1,0 +1,72 @@
+import { SessionCoordinator } from './coordinator';
+import { SessionLifecycleSchema } from '@fastgpt/global/support/user/session/type';
+import {
+  SESSION_API_PATH,
+  SESSION_REFRESH_REQUEST_TIMEOUT_MS
+} from '@fastgpt/global/support/user/session/constants';
+import {
+  FASTGPT_WEB_REQUEST_HEADER,
+  FASTGPT_WEB_REQUEST_VALUE
+} from '@fastgpt/global/common/system/constants';
+import { getWebReqUrl } from '../../system/utils';
+import { createSessionFetch } from './fetch';
+
+/** 独立 fetch 传输避免刷新接口递归进入 Axios / SSE 的认证恢复链。 */
+export const browserSession = new SessionCoordinator({
+  onContextChanged: () => {
+    if (typeof window !== 'undefined') window.location.reload();
+  },
+  request: async (action) => {
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(new Error('Session request timed out')),
+      SESSION_REFRESH_REQUEST_TIMEOUT_MS
+    );
+    try {
+      const response = await fetch(getWebReqUrl(`/api${SESSION_API_PATH}/${action}`), {
+        method: action === 'refresh' ? 'POST' : 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          [FASTGPT_WEB_REQUEST_HEADER]: FASTGPT_WEB_REQUEST_VALUE
+        },
+        body: action === 'refresh' ? '{}' : undefined,
+        signal: controller.signal
+      });
+      const body = await response.json();
+      if (!response.ok || body.code !== 200) throw body;
+      return {
+        session: SessionLifecycleSchema.parse(body.data?.session)
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+});
+
+/** 所有第一方直接 fetch / SSE 入口使用同一页内协调器。 */
+export const fetchWithSession = createSessionFetch({ coordinator: browserSession });
+
+/** 接收响应头公开生命周期元数据，驱动客户端预刷新时钟校准。 */
+export const observeSessionHeader = (
+  value: unknown,
+  { login = false }: { login?: boolean } = {}
+) => {
+  if (typeof value !== 'string') return;
+  try {
+    browserSession.observe(JSON.parse(value), { login });
+  } catch {
+    /* 展示元数据损坏不替代真实服务端鉴权。 */
+  }
+};
+
+// 页面挂起时单调时钟可能暂停，恢复前台 / 网络后重新向服务端校准，不使用后台保活定时器。
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  const synchronize = () => {
+    if (browserSession.hasSession && document.visibilityState === 'visible' && navigator.onLine)
+      void browserSession.synchronize().catch(() => {});
+  };
+  document.addEventListener('visibilitychange', synchronize);
+  window.addEventListener('online', synchronize);
+}

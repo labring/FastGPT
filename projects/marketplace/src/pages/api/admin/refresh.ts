@@ -1,23 +1,21 @@
-import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
-import { NextAPI } from '@/service/middleware/entry';
-import { AUTH_TOKEN } from '@/service/auth';
+import { AdminRefreshResponseSchema } from '@/global/admin/type';
+import { createAdminApiHandler } from '@/service/admin/handler';
 import { refreshToolList } from '@/service/tool/data';
 
-export type AdminRefreshQuery = {};
-export type AdminRefreshBody = {};
-export type AdminRefreshResponse = {};
+/* ============================================================================
+ * API: 刷新 Marketplace 插件列表缓存
+ * Route: POST /api/admin/refresh
+ * Method: POST
+ * Description: 需 official AUTH_TOKEN 鉴权，立即清空前台工具缓存与仓储索引缓存
+ * Tags: ['Plugin', 'Marketplace', 'Admin']
+ * ============================================================================ */
 
-async function handler(
-  req: ApiRequestProps<AdminRefreshBody, AdminRefreshQuery>,
-  res: ApiResponseType<any>
-): Promise<AdminRefreshResponse> {
-  if (!!AUTH_TOKEN && req.headers['authorization'] !== AUTH_TOKEN) {
-    res.status(401);
-    return Promise.reject('Unauthorized');
+export default createAdminApiHandler({
+  method: 'POST',
+  handler: async () => {
+    await refreshToolList();
+    return AdminRefreshResponseSchema.parse({
+      message: 'ok'
+    });
   }
-  await refreshToolList();
-  return {
-    message: 'ok'
-  };
-}
-export default NextAPI(handler);
+});
