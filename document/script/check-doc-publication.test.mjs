@@ -25,7 +25,18 @@ const cases = [
     body: productionPolicy + '#' + 'x'.repeat(512 * 1024 - Buffer.byteLength(productionPolicy) - 1),
     cacheControl: normalCacheControl
   },
-  { name: 'rejects a stale Bingbot block even when the endpoint is healthy', body: `User-agent: bingbot\nDisallow: / # cached\n\n${productionPolicy}`, cacheControl: 's-maxage=31536000', error: /仍有全站禁止抓取规则/ },
+  ...[
+    ['LF', '\n', '\n'],
+    ['CRLF', '\r\n', '\r\n'],
+    ['CR', '\r', '\r'],
+    ['mixed line endings', '\n', '\r']
+  ].map(([name, policyEol, blockEol]) => ({
+    name: `rejects a stale Bingbot block with ${name}`,
+    body: productionPolicy.replaceAll('\n', policyEol) +
+      ['User-agent: bingbot', 'Disallow: / # cached', ''].join(blockEol),
+    cacheControl: normalCacheControl,
+    error: /仍有全站禁止抓取规则/
+  })),
   { name: 'rejects an excessive TTL even with a current crawler policy', body: productionPolicy, cacheControl: 's-maxage=31536000', error: /共享缓存有效期/ }
 ];
 

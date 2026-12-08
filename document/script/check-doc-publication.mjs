@@ -48,7 +48,7 @@ export async function checkPublishedRobots(baseUrl) {
   }
 
   const directives = body
-    .split(/\r?\n/)
+    .split(/\r\n|\r|\n/) // RFC 9309 §2.2：CR、LF 和 CRLF 都是有效换行。
     .map((line) => line.split('#', 1)[0].trim());
   assert.ok(directives.some((line) => /^user-agent\s*:\s*\*$/i.test(line)), `缺少默认爬虫规则: ${detail}`);
   assert.ok(!directives.some((line) => /^disallow\s*:\s*\/\*?$/i.test(line)), `仍有全站禁止抓取规则: ${detail}`);
