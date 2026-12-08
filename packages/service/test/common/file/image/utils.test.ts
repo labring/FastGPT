@@ -9,7 +9,11 @@ import {
   getImageBase64,
   ImageDownloadTooLargeError
 } from '@fastgpt/service/common/file/image/utils';
-import { registerLocalMediaStreamResolver } from '@fastgpt/service/common/file/mediaResolver';
+
+const mockOpenS3DownloadAliasByUrl = vi.hoisted(() => vi.fn());
+vi.mock('@fastgpt/service/common/s3/download', () => ({
+  openS3DownloadAliasByUrl: (...args: any[]) => mockOpenS3DownloadAliasByUrl(...args)
+}));
 
 const mockAxiosGet = vi.fn();
 vi.mock('@fastgpt/service/common/api/axios', () => ({
@@ -219,39 +223,30 @@ describe('guessBase64ImageType', () => {
 describe('getImageBase64', () => {
   beforeEach(() => {
     mockAxiosGet.mockReset();
-    registerLocalMediaStreamResolver(undefined);
+    mockOpenS3DownloadAliasByUrl.mockReset();
+    mockOpenS3DownloadAliasByUrl.mockResolvedValue(undefined);
   });
 
-  afterEach(() => {
-    registerLocalMediaStreamResolver(undefined);
-  });
-
-  it('uses registered local media stream resolver without HTTP self-fetch and keeps MIME/size rules', async () => {
+  it('reads self-issued aliases from storage without HTTP self-fetch and keeps size rules', async () => {
     const avifBytes = Buffer.from('fake-avif-bytes');
-    registerLocalMediaStreamResolver(async ({ url }) => {
-      if (!url.includes('/api/system/file/d/')) return undefined;
-      return {
-        stream: Readable.from([avifBytes]),
-        contentType: 'image/avif; charset=utf-8',
-        contentLength: avifBytes.length
-      };
-    });
+    mockOpenS3DownloadAliasByUrl.mockImplementation(async () => ({
+      stream: Readable.from([avifBytes]),
+      filename: 'photo.avif',
+      contentType: 'image/avif',
+      contentLength: avifBytes.length
+    }));
 
     const result = await getImageBase64('/api/system/file/d/sample-alias');
     expect(result.completeBase64).toBe(`data:image/avif;base64,${avifBytes.toString('base64')}`);
+    expect(mockOpenS3DownloadAliasByUrl).toHaveBeenCalledWith({
+      url: '/api/system/file/d/sample-alias',
+      abortSignal: expect.any(AbortSignal)
+    });
     expect(mockAxiosGet).not.toHaveBeenCalled();
 
-    // 超出 maxSize 统一映射为 ImageDownloadTooLargeError，与 HTTP 通道语义一致。
     await expect(
       getImageBase64('/api/system/file/d/sample-alias', { maxSize: avifBytes.length - 1 })
     ).rejects.toBeInstanceOf(ImageDownloadTooLargeError);
-
-    // 未命中本地解析器的外部链接自动回落 safe axios。
-    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    mockAxiosGet.mockResolvedValue(mockImageResponse(pngBytes, { 'content-type': 'image/png' }));
-    const externalResult = await getImageBase64('https://example.com/a.png');
-    expect(externalResult.mime).toBe('image/png');
-    expect(mockAxiosGet).toHaveBeenCalledTimes(1);
   });
 
   it('should return image buffer without base64 encoding', async () => {

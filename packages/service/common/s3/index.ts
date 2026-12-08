@@ -3,8 +3,6 @@ import { S3PrivateBucket } from './buckets/private';
 import { resetS3AvatarSource } from './sources/avatar';
 import { getLogger, LogCategories } from '../logger';
 import { startS3DelWorker } from './queue/delete';
-import { registerLocalMediaStreamResolver } from '../file/mediaResolver';
-import { openS3DownloadAliasByUrl } from './download';
 
 const logger = getLogger(LogCategories.INFRA.S3);
 
@@ -25,8 +23,6 @@ export function initS3Buckets() {
 
   // 丢弃旧头像单例，下次 getS3AvatarSource() 会用新的存储配置重新构造
   resetS3AvatarSource();
-  // 注册本实例短链的受控直读解析器，让强制 Base64 路径复用共享 S3 原语，免走 HTTP 自取
-  registerLocalMediaStreamResolver(openS3DownloadAliasByUrl);
 }
 
 export const initS3MQWorker = async () => {

@@ -21,7 +21,6 @@ import { axios } from '../../../common/api/axios';
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getImageBase64 } from '../../../common/file/image/utils';
-import { readLocalMediaBuffer } from '../../../common/file/mediaResolver';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import {
   parseFileExtensionFromUrl,
@@ -34,6 +33,8 @@ import {
   getMultipleDataToBase64,
   getServiceAxiosMaxContentLength
 } from '../../../common/system/constants';
+import { openS3DownloadAliasByUrl } from '../../../common/s3/download';
+import { readStreamToBuffer } from '../../../common/s3/utils';
 import {
   classifyUrlMediaType,
   createFileClassificationContext,
@@ -292,21 +293,20 @@ export const loadRequestMessages = async ({
    * 用于供应商不能访问内部文件或模型配置要求 base64 的媒体输入。
    */
   const loadUrlAsBase64Data = async (url: string) => {
-    const localMedia = await readLocalMediaBuffer({
-      url,
-      maxSize: getServiceAxiosMaxContentLength(),
-      timeoutMs: 10000
-    });
-    if (localMedia) {
-      return `data:;base64,${localMedia.buffer.toString('base64')}`;
-    }
+    // 本实例签发的下载短链直读存储，沿用网络通道的 10s 时限与共享 axios 响应体上限。
+    const signal = AbortSignal.timeout(10000);
+    const local = await openS3DownloadAliasByUrl({ url, abortSignal: signal });
+    const buffer = local
+      ? await readStreamToBuffer({
+          stream: local.stream,
+          maxBytes: getServiceAxiosMaxContentLength(),
+          signal
+        })
+      : Buffer.from(
+          (await axios.get<ArrayBuffer>(url, { responseType: 'arraybuffer', timeout: 10000 })).data
+        );
 
-    const response = await axios.get<ArrayBuffer>(url, {
-      responseType: 'arraybuffer',
-      timeout: 10000
-    });
-
-    return `data:;base64,${Buffer.from(response.data).toString('base64')}`;
+    return `data:;base64,${buffer.toString('base64')}`;
   };
 
   /**

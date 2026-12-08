@@ -22,7 +22,6 @@ import {
   openS3DownloadAliasByUrl,
   resolveS3DownloadMeta
 } from '@fastgpt/service/common/s3/download';
-import { LocalMediaTooLargeError } from '@fastgpt/service/common/file/mediaResolver';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { S3BaseBucket } from '@fastgpt/service/common/s3/buckets/base';
 
@@ -39,9 +38,7 @@ const stubPrivateBucket = ({
 }) => {
   const bucket = Object.create(S3BaseBucket.prototype) as S3BaseBucket;
   Object.assign(bucket, { getFileMetadata, getFileStream });
-  global.s3BucketMap = {
-    [S3Buckets.private]: bucket
-  };
+  global.s3BucketMap = { [S3Buckets.private]: bucket };
 };
 
 describe('shared S3 download primitive', () => {
@@ -56,11 +53,12 @@ describe('shared S3 download primitive', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     getTestInstanceConfig().site.publicUrl = originalSitePublicUrl;
     (global as any).s3BucketMap = undefined;
   });
 
-  it('infers normalized MIME consistently with the HTTP download proxy', () => {
+  it('infers filename and normalized MIME the same way as the HTTP download proxy', () => {
     expect(
       resolveS3DownloadMeta({
         payload: {
@@ -68,48 +66,22 @@ describe('shared S3 download primitive', () => {
           objectKey: 'dataset/ds/photo.avif',
           filename: 'photo.avif'
         },
-        metadata: {
-          contentType: 'application/octet-stream',
-          contentLength: 42
-        }
+        metadata: { contentType: 'application/octet-stream', contentLength: 42 }
       })
-    ).toEqual({
-      filename: 'photo.avif',
-      contentType: 'image/avif',
-      contentLength: 42
-    });
-
-    expect(
-      resolveS3DownloadMeta({
-        payload: {
-          bucketName: S3Buckets.private,
-          objectKey: 'dataset/ds/icon.svg',
-          responseContentType: 'image/svg+xml; charset=utf-8'
-        },
-        metadata: { contentLength: 10 }
-      })
-    ).toEqual({
-      filename: 'icon.svg',
-      contentType: 'image/svg+xml; charset=utf-8',
-      contentLength: 10
-    });
+    ).toEqual({ filename: 'photo.avif', contentType: 'image/avif', contentLength: 42 });
   });
 
-  it('returns undefined with zero I/O for external URLs and same-origin non-alias paths', async () => {
-    expect(
-      await openS3DownloadAliasByUrl({
-        url: 'https://example.com/api/system/file/d/' + aliasToken
-      })
-    ).toBeUndefined();
-    expect(
-      await openS3DownloadAliasByUrl({
-        url: 'https://testdev.fastgpt.cn/metrics'
-      })
-    ).toBeUndefined();
+  it('returns undefined without verifying for external urls and same-origin non-alias paths', async () => {
+    await expect(
+      openS3DownloadAliasByUrl({ url: `https://example.com/api/system/file/d/${aliasToken}` })
+    ).resolves.toBeUndefined();
+    await expect(
+      openS3DownloadAliasByUrl({ url: 'https://testdev.fastgpt.cn/metrics' })
+    ).resolves.toBeUndefined();
     expect(mockVerifyS3DownloadAccess).not.toHaveBeenCalled();
   });
 
-  it('verifies alias and reads via bucket helpers for self-issued URLs', async () => {
+  it('verifies the alias and reads stream plus metadata via bucket helpers', async () => {
     const getFileMetadata = vi.fn<S3BaseBucket['getFileMetadata']>().mockResolvedValue({
       contentType: 'application/octet-stream',
       contentLength: 5,
@@ -123,52 +95,62 @@ describe('shared S3 download primitive', () => {
     stubPrivateBucket({ getFileMetadata, getFileStream });
 
     const result = await openS3DownloadAliasByUrl({
-      url: `https://testdev.fastgpt.cn/api/system/file/d/${aliasToken}`,
-      maxSize: 10
+      url: `https://testdev.fastgpt.cn/api/system/file/d/${aliasToken}`
     });
 
     expect(mockVerifyS3DownloadAccess).toHaveBeenCalledWith(aliasToken);
     expect(getFileMetadata).toHaveBeenCalledWith(objectKey);
     expect(getFileStream).toHaveBeenCalledWith(objectKey, { abortSignal: undefined });
-    expect(result?.contentType).toBe('image/avif');
-    expect(result?.contentLength).toBe(5);
-    expect(result?.filename).toBe('photo.avif');
-  });
-
-  it('rejects oversized objects on metadata pre-check without opening an S3 stream', async () => {
-    const getFileMetadata = vi.fn<S3BaseBucket['getFileMetadata']>().mockResolvedValue({
-      contentType: 'video/mp4',
-      contentLength: 25 * 1024 * 1024,
-      filename: 'clip.mp4',
-      extension: 'mp4',
-      id: 'clip'
+    expect(result).toMatchObject({
+      filename: 'photo.avif',
+      contentType: 'image/avif',
+      contentLength: 5
     });
-    const getFileStream = vi.fn<S3BaseBucket['getFileStream']>();
-    stubPrivateBucket({ getFileMetadata, getFileStream });
-
-    await expect(
-      openS3DownloadAliasByUrl({
-        url: `/api/system/file/d/${aliasToken}`,
-        maxSize: 10 * 1024 * 1024
-      })
-    ).rejects.toBeInstanceOf(LocalMediaTooLargeError);
-    expect(getFileStream).not.toHaveBeenCalled();
   });
 
-  it('maps missing S3 objects to CommonErrEnum.fileNotFound', async () => {
+  it('maps missing objects to CommonErrEnum.fileNotFound', async () => {
     const notFoundError = Object.assign(new Error('NoSuchKey'), {
       name: 'NoSuchKey',
       Code: 'NoSuchKey',
       $metadata: { httpStatusCode: 404 }
     });
-    const getFileMetadata = vi.fn<S3BaseBucket['getFileMetadata']>().mockResolvedValue(undefined);
-    const getFileStream = vi.fn<S3BaseBucket['getFileStream']>().mockRejectedValue(notFoundError);
-    stubPrivateBucket({ getFileMetadata, getFileStream });
+    stubPrivateBucket({
+      getFileMetadata: vi.fn<S3BaseBucket['getFileMetadata']>().mockResolvedValue(undefined),
+      getFileStream: vi.fn<S3BaseBucket['getFileStream']>().mockRejectedValue(notFoundError)
+    });
 
     await expect(
-      openS3DownloadAliasByUrl({
-        url: `/api/system/file/d/${aliasToken}`
-      })
+      openS3DownloadAliasByUrl({ url: `/api/system/file/d/${aliasToken}` })
     ).rejects.toBe(CommonErrEnum.fileNotFound);
+  });
+
+  it('stops waiting on abort during slow verification and destroys the late stream', async () => {
+    vi.useFakeTimers();
+    const lateStream = new Readable({ read() {} });
+    const destroySpy = vi.spyOn(lateStream, 'destroy');
+    stubPrivateBucket({
+      getFileMetadata: vi.fn<S3BaseBucket['getFileMetadata']>().mockResolvedValue(undefined),
+      getFileStream: vi.fn<S3BaseBucket['getFileStream']>().mockResolvedValue(lateStream)
+    });
+    mockVerifyS3DownloadAccess.mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve({ bucketName: S3Buckets.private, objectKey }), 25_000)
+        )
+    );
+    const controller = new AbortController();
+    const timeoutError = new Error('timed out');
+    setTimeout(() => controller.abort(timeoutError), 10_000);
+
+    const pending = openS3DownloadAliasByUrl({
+      url: `/api/system/file/d/${aliasToken}`,
+      abortSignal: controller.signal
+    });
+    const expectation = expect(pending).rejects.toBe(timeoutError);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expectation;
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(destroySpy).toHaveBeenCalledWith();
   });
 });

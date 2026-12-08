@@ -6,16 +6,21 @@ import { resolveS3DownloadAliasFromUrl } from './accessLink/url';
 import { DEFAULT_CONTENT_TYPE, ensureTextContentTypeCharset } from './utils/mime';
 import { isFileNotFoundError } from './utils/assert';
 import { decodeMultipartFilename, decodeS3Filename } from './filename';
-import { LocalMediaTooLargeError, type LocalMediaStreamResult } from '../file/mediaResolver';
 
-const parseObjectKeyFilename = (objectKey: string) =>
+export type S3DownloadStream = {
+  stream: Readable;
+  filename: string;
+  contentType: string;
+  contentLength?: number;
+};
+
+/** 从对象键末段解析展示文件名，缺省回退 `file`。 */
+export const parseObjectKeyFilename = (objectKey: string) =>
   decodeS3Filename(path.basename(objectKey)) || 'file';
 
 /**
- * 统一解析 S3 下载对象的对外文件名与规范化 Content-Type。
- *
- * HTTP 下载代理（`/api/system/file/d/[signedAlias]`）与服务端强制 Base64 直读共用此实现，
- * 保证两条消费路径的 MIME 与文件名推断完全一致，不发生双轨漂移。
+ * 解析 S3 下载对象的对外文件名与规范化 Content-Type。
+ * HTTP 下载代理与服务端直读共用，保证两条路径的 MIME/文件名推断一致。
  */
 export const resolveS3DownloadMeta = ({
   payload,
@@ -33,126 +38,95 @@ export const resolveS3DownloadMeta = ({
     filename
   });
 
-  return {
-    filename,
-    contentType,
-    contentLength: metadata?.contentLength
-  };
+  return { filename, contentType, contentLength: metadata?.contentLength };
 };
 
 /**
- * 共享的 S3 对象下载原语：经桶封装读取元数据与对象流（保留历史对象键回退与路径校验）。
- *
- * - 未指定 `maxSize`（HTTP 代理流式输出）时并发取元数据与流，保持 1-RTT 延迟；
- * - 指定 `maxSize`（强制 Base64 有界内存读取）时先检元数据大小，超限直接拒绝而不再发起 S3 GET。
+ * 读取已验签对象的流与元信息（经桶封装，保留历史对象键回退）。
+ * 流与元数据并发获取；`onStreamError` 在流就绪时立即挂载，避免等待元数据期间的 error 事件无人监听。
+ * 大小上限由消费方按 `contentLength` 与累计字节裁决，本原语不感知业务预算。
  */
 export const openS3DownloadStream = async ({
   payload,
   abortSignal,
-  maxSize,
   onStreamError
 }: {
   payload: S3ProxyDownloadPayload;
   abortSignal?: AbortSignal;
-  maxSize?: number;
   onStreamError?: (error: unknown) => void;
-}): Promise<LocalMediaStreamResult & { filename: string; contentType: string }> => {
+}): Promise<S3DownloadStream> => {
   const { objectKey, bucketName } = payload;
   const bucket = global.s3BucketMap?.[bucketName];
-
   if (!bucket) {
     throw new Error('S3 bucket not found');
   }
 
-  let resolvedStream: Readable | undefined;
-
-  const openStream = () =>
-    bucket
-      .getFileStream(objectKey, { abortSignal })
-      .then((value) => {
-        resolvedStream = value;
-        if (value && onStreamError) {
-          value.once('error', onStreamError);
-        }
-        return value;
-      })
-      .catch((error) => {
-        if (isFileNotFoundError(error)) {
-          throw CommonErrEnum.fileNotFound;
-        }
-        throw error;
-      });
-
+  let stream: Readable | undefined;
   try {
-    let downloadStream: Readable | undefined;
-    let metadata: Awaited<ReturnType<typeof bucket.getFileMetadata>>;
-
-    if (typeof maxSize === 'number') {
-      metadata = await bucket.getFileMetadata(objectKey);
-      if (abortSignal?.aborted) {
-        throw abortSignal.reason ?? new Error('S3 download aborted');
-      }
-      const declaredLength = metadata?.contentLength;
-      if (typeof declaredLength === 'number' && declaredLength > maxSize) {
-        throw new LocalMediaTooLargeError(declaredLength, maxSize);
-      }
-      downloadStream = await openStream();
-    } else {
-      [downloadStream, metadata] = await Promise.all([
-        openStream(),
-        bucket.getFileMetadata(objectKey)
-      ]);
-    }
-
-    if (abortSignal?.aborted) {
-      downloadStream?.destroy();
-      throw abortSignal.reason ?? new Error('S3 download aborted');
-    }
-
+    const [downloadStream, metadata] = await Promise.all([
+      bucket
+        .getFileStream(objectKey, { abortSignal })
+        .then((value) => {
+          stream = value;
+          if (onStreamError) value?.once('error', onStreamError);
+          return value;
+        })
+        .catch((error) => {
+          throw isFileNotFoundError(error) ? CommonErrEnum.fileNotFound : error;
+        }),
+      bucket.getFileMetadata(objectKey)
+    ]);
     if (!downloadStream) {
       throw CommonErrEnum.fileNotFound;
     }
 
-    const { filename, contentType, contentLength } = resolveS3DownloadMeta({ payload, metadata });
-    return {
-      stream: downloadStream,
-      filename,
-      contentType,
-      contentLength
-    };
+    return { stream: downloadStream, ...resolveS3DownloadMeta({ payload, metadata }) };
   } catch (error) {
-    if (resolvedStream && !resolvedStream.destroyed) {
-      resolvedStream.destroy();
-    }
+    if (stream && !stream.destroyed) stream.destroy();
     throw error;
   }
 };
 
 /**
- * 面向本地媒体流插槽的 S3 短链解析器：
- * - 先纯内存判定是否命中本实例下载短链，未命中返回 undefined（0 I/O 开销），交由网络通道；
- * - 命中后先验签短链，再复用 `openS3DownloadStream` 读取私有对象流与规范化元信息。
+ * 按 URL 直读本实例签发的下载短链。
+ *
+ * - 未命中本实例短链（外链、同域非短链路径）时纯内存返回 undefined，调用方继续走网络通道；
+ * - 命中后验签并读取对象流。验签与 HEAD 不支持中止信号，这里以 `abortSignal` 提前结束等待，
+ *   截止后迟到的流无错误销毁释放。
  */
 export const openS3DownloadAliasByUrl = async ({
   url,
-  maxSize,
   abortSignal
 }: {
   url: string;
-  maxSize?: number;
   abortSignal?: AbortSignal;
-}): Promise<LocalMediaStreamResult | undefined> => {
+}): Promise<S3DownloadStream | undefined> => {
   const signedAlias = resolveS3DownloadAliasFromUrl(url);
   if (!signedAlias) return undefined;
 
-  const payload = await verifyS3DownloadAccess(signedAlias);
-  if (abortSignal?.aborted) {
-    throw abortSignal.reason ?? new Error('S3 download aborted');
-  }
+  const opening = verifyS3DownloadAccess(signedAlias).then((payload) =>
+    openS3DownloadStream({ payload, abortSignal })
+  );
+  if (!abortSignal) return opening;
 
-  return openS3DownloadStream({
-    payload,
-    maxSize,
-    abortSignal
+  return new Promise<S3DownloadStream>((resolve, reject) => {
+    const onAbort = () => reject(abortSignal.reason);
+    if (abortSignal.aborted) onAbort();
+    else abortSignal.addEventListener('abort', onAbort, { once: true });
+
+    opening.then(
+      (result) => {
+        abortSignal.removeEventListener('abort', onAbort);
+        if (abortSignal.aborted) {
+          result.stream.destroy();
+          return;
+        }
+        resolve(result);
+      },
+      (error) => {
+        abortSignal.removeEventListener('abort', onAbort);
+        reject(abortSignal.aborted ? abortSignal.reason : error);
+      }
+    );
   });
 };

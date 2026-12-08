@@ -19,9 +19,8 @@ import {
 } from '@fastgpt/global/core/ai/llm/type';
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { Readable } from 'node:stream';
-import { registerLocalMediaStreamResolver } from '@fastgpt/service/common/file/mediaResolver';
 
 // Mock external dependencies
 vi.mock('@fastgpt/service/common/string/tiktoken/index', () => {
@@ -45,15 +44,21 @@ vi.mock('@fastgpt/service/common/api/axios', () => ({
   }
 }));
 
+vi.mock('@fastgpt/service/common/s3/download', () => ({
+  openS3DownloadAliasByUrl: vi.fn()
+}));
+
 import { countGptMessagesTokens } from '@fastgpt/service/common/string/tiktoken/index';
 import { getImageBase64 } from '@fastgpt/service/common/file/image/utils';
 import { axios } from '@fastgpt/service/common/api/axios';
+import { openS3DownloadAliasByUrl } from '@fastgpt/service/common/s3/download';
 import { createFileClassificationContext } from '@fastgpt/service/common/file/classification';
 
 const mockCountGptMessagesTokens = vi.mocked(countGptMessagesTokens);
 const mockGetImageBase64 = vi.mocked(getImageBase64);
 const mockAxiosHead = vi.mocked(axios.head);
 const mockAxiosGet = vi.mocked(axios.get);
+const mockOpenS3DownloadAliasByUrl = vi.mocked(openS3DownloadAliasByUrl);
 const originalMultipleDataToBase64 = getTestInstanceConfig().feature.multipleDataToBase64;
 const originalPreviewProxyUrl = getTestInstanceConfig().subservice.agentSandbox.proxy.previewUrl;
 
@@ -450,11 +455,6 @@ describe('loadRequestMessages function tests', () => {
       mime: 'image/png'
     });
     mockAxiosHead.mockResolvedValue({ status: 200 });
-    registerLocalMediaStreamResolver(undefined);
-  });
-
-  afterEach(() => {
-    registerLocalMediaStreamResolver(undefined);
   });
 
   describe('Basic message processing', () => {
@@ -788,52 +788,34 @@ describe('loadRequestMessages function tests', () => {
       expect(mockAxiosGet).toHaveBeenCalledTimes(1);
     });
 
-    it('强制 Base64 时命中本地媒体解析器的音频短链跳过 HTTP 自取，关闭开关时保持透传', async () => {
-      const audioUrl =
-        'https://testdev.fastgpt.cn/api/system/file/d/a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B';
+    it('强制 base64 时本实例音频短链直读存储，不走 HTTP 自取', async () => {
+      getTestInstanceConfig().feature.multipleDataToBase64 = true;
+      const url = '/api/system/file/d/a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B';
       const buffer = Buffer.from('audio bytes');
-      const resolver = vi.fn().mockResolvedValue({
+      mockOpenS3DownloadAliasByUrl.mockResolvedValueOnce({
         stream: Readable.from([buffer]),
+        filename: 'voice.mp3',
         contentType: 'audio/mpeg',
         contentLength: buffer.length
       });
-      registerLocalMediaStreamResolver(resolver);
 
-      // 开关关闭：绝对短链原样透传，不触发本地读取或网络请求
-      getTestInstanceConfig().feature.multipleDataToBase64 = false;
-      const passthroughResult = await loadRequestMessages({
+      const result = await loadRequestMessages({
         messages: [
           {
             role: ChatCompletionRequestMessageRoleEnum.User,
-            content: [{ type: 'file_url', fileType: ChatFileTypeEnum.audio, url: audioUrl }]
+            content: [{ type: 'file_url', fileType: ChatFileTypeEnum.audio, url }]
           }
         ],
         useAudio: true
       });
-      expect(passthroughResult[0].content).toEqual([
-        { type: 'input_audio', input_audio: { data: audioUrl } }
-      ]);
-      expect(resolver).not.toHaveBeenCalled();
-      expect(mockAxiosGet).not.toHaveBeenCalled();
 
-      // 开关开启：命中本地解析器直接读流转 Base64，不走 axios HTTP 自取
-      getTestInstanceConfig().feature.multipleDataToBase64 = true;
-      const forcedResult = await loadRequestMessages({
-        messages: [
-          {
-            role: ChatCompletionRequestMessageRoleEnum.User,
-            content: [{ type: 'file_url', fileType: ChatFileTypeEnum.audio, url: audioUrl }]
-          }
-        ],
-        useAudio: true
-      });
-      expect(forcedResult[0].content).toEqual([
-        {
-          type: 'input_audio',
-          input_audio: { data: `data:;base64,${buffer.toString('base64')}` }
-        }
+      expect(result[0].content).toEqual([
+        { type: 'input_audio', input_audio: { data: `data:;base64,${buffer.toString('base64')}` } }
       ]);
-      expect(resolver).toHaveBeenCalledTimes(1);
+      expect(mockOpenS3DownloadAliasByUrl).toHaveBeenCalledWith({
+        url,
+        abortSignal: expect.any(AbortSignal)
+      });
       expect(mockAxiosGet).not.toHaveBeenCalled();
     });
 

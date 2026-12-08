@@ -1,10 +1,11 @@
+import type { Readable } from 'node:stream';
 import { axios, axiosWithoutSSRF } from '../../api/axios';
 import { serverRequestBaseUrl } from '../../api/serverRequest';
 import { getAxiosContentType, getAxiosHeaderValue } from '@fastgpt/global/common/axios/utils';
 import { getLogger, LogCategories } from '../../logger';
 import { serviceEnv } from '../../../env';
 import { getSystemInstanceConfig } from '../../system/systemInstanceConfig/runtime';
-import { readLocalMediaBuffer } from '../mediaResolver';
+import { openS3DownloadAliasByUrl } from '../../s3/download';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.FILE);
 
@@ -165,12 +166,107 @@ export const getImageBuffer = async (
   try {
     const timeoutMs = options.timeoutMs ?? DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS;
     const maxSize = options.maxSize ?? DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE;
+    const isTrustedOrigin = isTrustedOriginUrl(url, options.trustedOrigin);
+    const requestClient = isTrustedOrigin ? axiosWithoutSSRF : axios;
+    const abortController = new AbortController();
     const createTimeoutError = () => new Error(`Image download timed out after ${timeoutMs}ms`);
-    const resolveImageResult = (
-      buffer: Buffer,
-      rawContentType?: Parameters<typeof getAxiosContentType>[0]
-    ) => {
-      const headerContentType = getAxiosContentType(rawContentType);
+    // 贯穿连接、响应头与响应体流读取的总截止定时器：Axios stream 模式的 timeout 不覆盖慢速滴水响应体。
+    const timeoutTimer = setTimeout(() => {
+      abortController.abort(createTimeoutError());
+    }, timeoutMs);
+
+    try {
+      /**
+       * 获取图片字节流：本实例签发的下载短链直读存储（免 HTTP 自取被 SSRF 拦截），
+       * 其余地址走网络通道。两者共用后续的大小、超时与 MIME 判定。
+       */
+      const source = await (async () => {
+        const local = await openS3DownloadAliasByUrl({ url, abortSignal: abortController.signal });
+        if (local) {
+          return {
+            stream: local.stream,
+            contentLength: local.contentLength ?? 0,
+            contentType: getAxiosContentType(local.contentType)
+          };
+        }
+
+        const response = await requestClient.get(url, {
+          baseURL: serverRequestBaseUrl,
+          responseType: 'stream',
+          timeout: timeoutMs,
+          signal: abortController.signal,
+          maxContentLength: maxSize,
+          // 不跟随 3xx：跨 origin 跳转会绕开内网校验，同 origin 跳转也不值得放开。
+          ...(isTrustedOrigin ? { maxRedirects: 0 } : {})
+        });
+
+        // 兜底校验：axios 默认 validateStatus 已拒绝非 2xx，这里再显式拒绝一次，
+        // 避免换成不抛错的自定义客户端时把跳转响应当成图片内容继续读取。
+        const status = response?.status;
+        if (typeof status === 'number' && (status < 200 || status >= 300)) {
+          response.data?.destroy?.();
+          throw new Error(`Unexpected image response status: ${status}`);
+        }
+
+        return {
+          stream: response.data as Readable,
+          contentLength: Number(getAxiosHeaderValue(response?.headers?.['content-length']) || 0),
+          contentType: getAxiosContentType(response?.headers?.['content-type'])
+        };
+      })();
+
+      const { stream, contentLength } = source;
+      if (contentLength > maxSize) {
+        stream.destroy();
+        throw new ImageDownloadTooLargeError(contentLength, maxSize);
+      }
+
+      const chunks: Buffer[] = [];
+      let totalLength = 0;
+
+      const buffer = await new Promise<Buffer>((resolve, reject) => {
+        let settled = false;
+        const finish = (fn: () => void) => {
+          if (settled) return;
+          settled = true;
+          abortController.signal.removeEventListener('abort', onAbort);
+          fn();
+        };
+        const onAbort = () => {
+          stream.destroy();
+          finish(() => reject(createTimeoutError()));
+        };
+
+        if (abortController.signal.aborted) {
+          onAbort();
+          return;
+        }
+        abortController.signal.addEventListener('abort', onAbort, { once: true });
+
+        stream.on('data', (chunk: Buffer) => {
+          totalLength += chunk.length;
+
+          if (totalLength > maxSize) {
+            stream.destroy();
+            return finish(() => reject(new ImageDownloadTooLargeError(totalLength, maxSize)));
+          }
+
+          chunks.push(chunk);
+        });
+
+        stream.on('end', () => {
+          if (abortController.signal.aborted) {
+            return finish(() => reject(createTimeoutError()));
+          }
+          finish(() => resolve(Buffer.concat(chunks)));
+        });
+
+        stream.on('error', (err: Error) => {
+          finish(() => reject(abortController.signal.aborted ? createTimeoutError() : err));
+        });
+      });
+
+      const headerContentType = source.contentType;
 
       if (options.allowedMimeTypes) {
         const detectedType = detectImageTypeFromBuffer(buffer);
@@ -209,100 +305,6 @@ export const getImageBuffer = async (
         buffer,
         mime: imageType
       };
-    };
-
-    // 若已注册本地受控媒体流解析器且命中（如本实例 S3 下载短链），直接消费共享原语流，
-    // 跳过本机 HTTP 自取以避免内网域名触发 SSRF 拦截；未命中（0 I/O）回落原网络通道。
-    const localMedia = await readLocalMediaBuffer({
-      url,
-      maxSize,
-      timeoutMs,
-      createTimeoutError,
-      createTooLargeError: (sizeBytes, limit) => new ImageDownloadTooLargeError(sizeBytes, limit)
-    });
-    if (localMedia) {
-      return resolveImageResult(localMedia.buffer, localMedia.contentType);
-    }
-
-    const isTrustedOrigin = isTrustedOriginUrl(url, options.trustedOrigin);
-    const requestClient = isTrustedOrigin ? axiosWithoutSSRF : axios;
-    const abortController = new AbortController();
-    // 贯穿连接、响应头与响应体流读取的总截止定时器：Axios stream 模式的 timeout 不覆盖慢速滴水响应体。
-    const timeoutTimer = setTimeout(() => {
-      abortController.abort(createTimeoutError());
-    }, timeoutMs);
-
-    try {
-      const response = await requestClient.get(url, {
-        baseURL: serverRequestBaseUrl,
-        responseType: 'stream',
-        timeout: timeoutMs,
-        signal: abortController.signal,
-        maxContentLength: maxSize,
-        // 不跟随 3xx：跨 origin 跳转会绕开内网校验，同 origin 跳转也不值得放开。
-        ...(isTrustedOrigin ? { maxRedirects: 0 } : {})
-      });
-
-      // 兜底校验：axios 默认 validateStatus 已拒绝非 2xx，这里再显式拒绝一次，
-      // 避免换成不抛错的自定义客户端时把跳转响应当成图片内容继续读取。
-      const status = response?.status;
-      if (typeof status === 'number' && (status < 200 || status >= 300)) {
-        response.data?.destroy?.();
-        throw new Error(`Unexpected image response status: ${status}`);
-      }
-
-      const contentLength = Number(getAxiosHeaderValue(response?.headers?.['content-length']) || 0);
-      if (contentLength > maxSize) {
-        response.data?.destroy?.();
-        throw new ImageDownloadTooLargeError(contentLength, maxSize);
-      }
-
-      const chunks: Buffer[] = [];
-      let totalLength = 0;
-
-      const buffer = await new Promise<Buffer>((resolve, reject) => {
-        let settled = false;
-        const finish = (fn: () => void) => {
-          if (settled) return;
-          settled = true;
-          abortController.signal.removeEventListener('abort', onAbort);
-          fn();
-        };
-        const onAbort = () => {
-          response.data?.destroy?.();
-          finish(() => reject(createTimeoutError()));
-        };
-
-        if (abortController.signal.aborted) {
-          onAbort();
-          return;
-        }
-        abortController.signal.addEventListener('abort', onAbort, { once: true });
-
-        response.data.on('data', (chunk: Buffer) => {
-          totalLength += chunk.length;
-
-          if (totalLength > maxSize) {
-            response.data.destroy();
-            return finish(() => reject(new ImageDownloadTooLargeError(totalLength, maxSize)));
-          }
-
-          chunks.push(chunk);
-        });
-
-        response.data.on('end', () => {
-          if (abortController.signal.aborted) {
-            return finish(() => reject(createTimeoutError()));
-          }
-          finish(() => resolve(Buffer.concat(chunks)));
-        });
-
-        response.data.on('error', (err: Error) => {
-          finish(() => reject(abortController.signal.aborted ? createTimeoutError() : err));
-        });
-      });
-
-      return resolveImageResult(buffer, response?.headers?.['content-type']);
     } finally {
       clearTimeout(timeoutTimer);
     }

@@ -1,6 +1,5 @@
 import type { FastGPTFeConfigsType } from '@fastgpt/global/common/system/types';
 import type { SystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
-import type { LocalMediaStreamResolver } from './common/file/mediaResolver';
 import type { WorkerNameEnum } from './worker/utils';
 
 declare global {
@@ -13,9 +12,6 @@ declare global {
   /** Pro 进程读取统一快照中的 SSO 状态；App 未注入时通过服务间接口读取。 */
   var getSsoConfiguredHandler: (() => boolean | Promise<boolean>) | undefined;
   var agentUserTmbIds: ReadonlySet<string> | undefined;
-
-  /** 通用媒体下载器的本地受控媒体流解析器（由 S3 初始化入口注册）。 */
-  var fastgptLocalMediaStreamResolver: LocalMediaStreamResolver | undefined;
 
   // 不同 worker name 对应不同 Props/Response 泛型，注册表只负责保存实例，读取处再按 name 收窄。
   var workerPoll: Partial<Record<WorkerNameEnum, unknown>>;

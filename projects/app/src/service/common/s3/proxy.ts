@@ -1,7 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import path from 'node:path';
 import {
   getFilePreviewSecurityHeaders,
   isActiveFilePreview
@@ -23,7 +22,11 @@ import type {
 } from '@fastgpt/service/common/s3/accessLink';
 import type { UploadFileHint } from '@fastgpt/global/common/file/s3/type';
 import type { UploadPolicy } from '@fastgpt/service/common/s3/uploadPolicy/type';
-import { openS3DownloadStream, resolveS3DownloadMeta } from '@fastgpt/service/common/s3/download';
+import {
+  openS3DownloadStream,
+  parseObjectKeyFilename,
+  resolveS3DownloadMeta
+} from '@fastgpt/service/common/s3/download';
 import {
   canUseStorageDownloadRedirect,
   replaceS3UrlWithCdnEndpoint,
@@ -101,9 +104,6 @@ export const createS3ProxyAbortContext = ({
     }
   };
 };
-
-const parseObjectKeyFilename = (objectKey: string) =>
-  decodeS3Filename(path.basename(objectKey)) || 'file';
 
 export const parseS3ProxyContentLength = (value: string | string[] | undefined) => {
   const raw = Array.isArray(value) ? value[0] : value;
