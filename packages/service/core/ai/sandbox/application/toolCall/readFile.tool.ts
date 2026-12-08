@@ -8,19 +8,22 @@ import { defineTool } from './type';
 import { SANDBOX_TOOL_MAX_BYTES, SANDBOX_TOOL_MAX_LINES } from '../../constants';
 import { throwIfSandboxToolAborted } from './utils';
 
-const SandboxReadFileToolSchema = z.object({
-  path: z.string(),
-  offset: z.number().int().positive().optional(),
-  limit: z.number().int().positive().optional(),
-  /** 超长单行 JSON 等场景按 0-based 字节偏移读取；与 offset/limit 的行模式互斥。 */
-  byteOffset: z.number().int().nonnegative().optional(),
-  byteLimit: z.number().int().positive().optional(),
-  /** 标准 HTTP Range 表达；与 byteOffset/byteLimit 等价，供直接调用方按字节读取。 */
-  range: z.string().optional(),
-  /** 字节范围兼容别名。 */
-  startByte: z.number().int().nonnegative().optional(),
-  maxBytes: z.number().int().positive().optional()
-});
+const SandboxReadFileToolSchema = z
+  .object({
+    path: z.string(),
+    offset: z.number().int().positive().optional(),
+    limit: z.number().int().positive().optional(),
+    /** 超长单行 JSON 等场景按 0-based 字节偏移读取；与 offset/limit 的行模式互斥。 */
+    byteOffset: z.number().int().nonnegative().optional(),
+    byteLimit: z.number().int().positive().optional()
+  })
+  .strict()
+  .refine(
+    ({ offset, limit, byteOffset, byteLimit }) =>
+      (offset === undefined && limit === undefined) ||
+      (byteOffset === undefined && byteLimit === undefined),
+    { message: 'offset/limit (line mode) and byteOffset/byteLimit (byte mode) cannot be mixed' }
+  );
 
 export const sandboxReadFileTool = defineTool({
   zodSchema: SandboxReadFileToolSchema,
@@ -61,32 +64,34 @@ export const sandboxReadFileTool = defineTool({
     };
 
     // 单行 JSON 无法用行号翻页：按 byteOffset/byteLimit 返回可定位、可继续的字节窗口。
-    const rangeMatch = params.range ? /^bytes=(\d+)-(\d*)$/.exec(params.range) : undefined;
-    const hasByteRange =
-      params.range !== undefined ||
-      params.byteOffset !== undefined ||
-      params.byteLimit !== undefined ||
-      params.startByte !== undefined ||
-      params.maxBytes !== undefined;
-    if (hasByteRange) {
-      const byteOffset = rangeMatch
-        ? Number(rangeMatch[1])
-        : (params.byteOffset ?? params.startByte ?? 0);
-      const requestedLimit = rangeMatch
-        ? rangeMatch[2]
-          ? Number(rangeMatch[2]) - byteOffset + 1
-          : SANDBOX_TOOL_MAX_BYTES
-        : (params.byteLimit ?? params.maxBytes ?? SANDBOX_TOOL_MAX_BYTES);
+    if (params.byteOffset !== undefined || params.byteLimit !== undefined) {
+      const byteOffset = params.byteOffset ?? 0;
       const byteLimit = Math.min(
-        requestedLimit > 0 ? requestedLimit : SANDBOX_TOOL_MAX_BYTES,
+        params.byteLimit ?? SANDBOX_TOOL_MAX_BYTES,
         SANDBOX_TOOL_MAX_BYTES
       );
+      // 多读 3 字节只用于判断窗口末尾是否切断字符，以及补齐窗口末尾的完整字符；Range 不暴露给模型。
+      const maxUtf8CharBytes = 4;
       const buffer = await readProviderFile(
-        { range: `bytes=${byteOffset}-${byteOffset + byteLimit}` },
-        byteLimit + 1
+        { range: `bytes=${byteOffset}-${byteOffset + byteLimit + maxUtf8CharBytes - 1}` },
+        byteLimit + maxUtf8CharBytes
       );
-      const hasMore = buffer.byteLength > byteLimit;
-      const selected = hasMore ? buffer.subarray(0, byteLimit) : buffer;
+      const isContinuationByte = (byte: number | undefined) =>
+        byte !== undefined && (byte & 0xc0) === 0x80;
+
+      // 窗口末尾若落在多字节 UTF-8 字符中间，回退到该字符首字节，让下一页从完整字符开始。
+      let selectedEnd = Math.min(buffer.byteLength, byteLimit);
+      while (selectedEnd > 0 && isContinuationByte(buffer[selectedEnd])) {
+        selectedEnd -= 1;
+      }
+      if (selectedEnd === 0 && buffer.byteLength > 0 && !isContinuationByte(buffer[0])) {
+        // byteLimit 小于首个字符时至少返回一个完整字符，避免提示在同一个空窗口上循环。
+        const lead = buffer[0]!;
+        const charLength = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+        selectedEnd = Math.min(charLength, buffer.byteLength);
+      }
+
+      const selected = buffer.subarray(0, selectedEnd);
       const content = new TextDecoder('utf-8', { ignoreBOM: byteOffset > 0 }).decode(selected);
 
       if (selected.byteLength === 0) {
@@ -96,6 +101,7 @@ export const sandboxReadFileTool = defineTool({
       }
 
       const endByte = byteOffset + selected.byteLength - 1;
+      const hasMore = selectedEnd < buffer.byteLength;
       const notice = hasMore
         ? `[Showing bytes ${byteOffset}-${endByte} (${SANDBOX_TOOL_MAX_BYTES} byte limit). Use byteOffset=${endByte + 1} and byteLimit=${byteLimit} to continue.]`
         : '';

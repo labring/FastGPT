@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { sandboxReadFileTool } from '@fastgpt/service/core/ai/sandbox/application/toolCall/readFile.tool';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { SANDBOX_TOOL_MAX_BYTES } from '@fastgpt/service/core/ai/sandbox/constants';
 
 const sliceLines = (
   content: string | Uint8Array,
@@ -62,6 +63,32 @@ const executeRead = (
     sandboxInstance,
     params
   });
+
+const extractByteWindowBody = (response: string) => {
+  const withoutHeader = response.startsWith('[Bytes ')
+    ? response.slice(response.indexOf('\n\n') + 2)
+    : response;
+  const noticeIndex = withoutHeader.indexOf('\n\n[Showing bytes ');
+  return noticeIndex === -1 ? withoutHeader : withoutHeader.slice(0, noticeIndex);
+};
+
+/** 按工具提示连续读取，模拟模型逐页翻完整个字节窗口。 */
+const readByteWindowsByHint = async (sandboxInstance: any, path: string) => {
+  let byteOffset = 0;
+  const chunks: string[] = [];
+  for (let page = 0; page < 10; page += 1) {
+    const result = await executeRead(sandboxInstance, {
+      path,
+      byteOffset,
+      byteLimit: SANDBOX_TOOL_MAX_BYTES
+    });
+    chunks.push(extractByteWindowBody(result.response));
+    const next = /Use byteOffset=(\d+) and byteLimit=(\d+) to continue\./.exec(result.response);
+    if (!next) return chunks.join('');
+    byteOffset = Number(next[1]);
+  }
+  throw new Error('byte read did not finish within 10 pages');
+};
 
 describe('sandboxReadFileTool', () => {
   it('reads a whole file with 1-based line numbers and multi-chunk UTF-8 decoding', async () => {
@@ -255,8 +282,40 @@ describe('sandboxReadFileTool', () => {
     expect(result.response).not.toContain('→');
     expect(sandboxInstance.opensandbox.readFileStream).toHaveBeenCalledWith(
       '/workspace/sessions/chat_1/orders.json',
-      { range: `bytes=${byteOffset}-${byteOffset + 256}` }
+      // 多读 3 字节用于判断窗口末尾是否切断多字节字符；Range 仍是内部传输细节。
+      { range: `bytes=${byteOffset}-${byteOffset + 256 + 3}` }
     );
+  });
+
+  it('keeps UTF-8 characters intact when reading consecutive default byte windows', async () => {
+    // 第一个窗口在第 51,200 字节处切断「仓」，第二个窗口再切断一个 emoji。
+    const content = `${'A'.repeat(SANDBOX_TOOL_MAX_BYTES - 1)}仓库${'B'.repeat(
+      SANDBOX_TOOL_MAX_BYTES - 7
+    )}🙂${'C'.repeat(10)}`;
+    const sandboxInstance = createSandboxInstance(content);
+
+    const readBack = await readByteWindowsByHint(sandboxInstance, 'utf8.json');
+
+    expect(readBack).not.toContain('\uFFFD');
+    expect(readBack).toBe(content);
+  });
+
+  it('rejects mixed line/byte modes and undocumented byte aliases at the schema boundary', () => {
+    const schema = sandboxReadFileTool.zodSchema;
+
+    expect(schema.safeParse({ path: 'notes.txt', offset: 30, limit: 10 }).success).toBe(true);
+    expect(schema.safeParse({ path: 'notes.txt', byteOffset: 30, byteLimit: 10 }).success).toBe(
+      true
+    );
+    for (const params of [
+      { path: 'notes.txt', offset: 30, byteLimit: 10 },
+      { path: 'notes.txt', byteOffset: 30, limit: 10 },
+      { path: 'notes.txt', range: 'bytes=0-10' },
+      { path: 'notes.txt', startByte: 0 },
+      { path: 'notes.txt', maxBytes: 10 }
+    ]) {
+      expect(schema.safeParse(params).success).toBe(false);
+    }
   });
 
   it('wraps stream errors with cause preserved', async () => {

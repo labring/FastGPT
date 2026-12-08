@@ -19,7 +19,6 @@ import {
 } from './quota';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { throwIfAborted } from '@fastgpt/global/common/system/utils';
-import { raceSandboxWithAbortSignal } from '../utils';
 
 export type SandboxUrlFile = {
   path: string;
@@ -38,12 +37,11 @@ const TOOL_RESPONSE_SPILL_DIRECTORY = '.fastgpt/tool-results';
 /** 落盘结果：成功时返回会话相对路径，失败时返回可直接展示给模型的原因。 */
 export type ToolResponseSpillResult = { path: string } | { error: string };
 
-/** 快照写入只需要路径解析和文件原语；生产 SandboxClient 另带连接自愈，可注入时一并复用。 */
+/** 快照写入需要路径解析、文件原语和连接自愈；生产 SandboxClient 与测试替身都提供 runWithRecovery。 */
 export type SandboxToolResponseSpillTarget = Pick<
   SandboxClient,
-  'resolveRuntimePath' | 'opensandbox'
-> &
-  Partial<Pick<SandboxClient, 'runWithRecovery'>>;
+  'resolveRuntimePath' | 'opensandbox' | 'runWithRecovery'
+>;
 
 /** 只保留文件名安全字符；随机后缀保证不同调用即使复用供应商 call id 也不会互相覆盖。 */
 const buildToolResponseSpillFileName = (callId: string) => {
@@ -71,7 +69,7 @@ export async function spillToolResponseToSandbox({
   const relativePath = `${TOOL_RESPONSE_SPILL_DIRECTORY}/${buildToolResponseSpillFileName(callId)}`;
   let writeStarted = false;
   const runSandboxOperation = <T>(operation: () => Promise<T>) =>
-    sandbox.runWithRecovery ? sandbox.runWithRecovery(operation, { signal }) : operation();
+    sandbox.runWithRecovery(operation, { signal });
 
   try {
     throwIfAborted(signal);
@@ -89,13 +87,14 @@ export async function spillToolResponseToSandbox({
     // 建目录期间可能收到停止信号，落盘前必须再复核，不能继续产生文件副作用。
     throwIfAborted(signal);
 
-    writeStarted = true;
-    const [result] = await runSandboxOperation(() =>
-      raceSandboxWithAbortSignal(
-        sandbox.opensandbox.writeFiles([{ path: providerPath, data: content }]),
-        signal
-      )
-    );
+    const [result] = await runSandboxOperation(async () => {
+      // 连接准备阶段仍可能被取消；真正发写入前再复核一次，writeStarted 只标记已经发出的写入。
+      throwIfAborted(signal);
+      writeStarted = true;
+      // 写入已经发出后不再用取消信号提前结束等待：必须等实际写入完成，
+      // 否则会把“结果未知”误报成“未保存”，也会提前触发写后采样。
+      return sandbox.opensandbox.writeFiles([{ path: providerPath, data: content }]);
+    });
     if (!result || result.error) {
       return {
         error: result?.error?.message ?? 'unknown write error'
@@ -105,9 +104,10 @@ export async function spillToolResponseToSandbox({
     return { path: relativePath };
   } catch (error) {
     return {
-      error: signal?.aborted
-        ? 'the run was stopped before the response could be saved'
-        : getErrText(error, 'unknown write error')
+      error:
+        !writeStarted && signal?.aborted
+          ? 'the run was stopped before the response could be saved'
+          : getErrText(error, 'unknown write error')
     };
   } finally {
     if (writeStarted) {

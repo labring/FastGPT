@@ -12,6 +12,28 @@ import {
   getSandboxRuntimePaths,
   resolveSandboxRuntimePath
 } from '@fastgpt/service/core/ai/sandbox/utils';
+import type { SandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
+import type { OpenSandboxClient } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
+import type { FileWriteResult } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/type';
+
+/** 按真实 writeFiles 契约写入内存文件，测试替身与调用处共用同一份返回结构。 */
+const writeMemoryEntries = (
+  files: Map<string, string>,
+  entries: Parameters<OpenSandboxClient['writeFiles']>[0]
+): FileWriteResult[] =>
+  entries.map((entry) => {
+    if (typeof entry.data !== 'string' && !(entry.data instanceof Uint8Array)) {
+      throw new Error('memory sandbox only supports string or Uint8Array writes');
+    }
+    const bytes =
+      typeof entry.data === 'string' ? Buffer.from(entry.data, 'utf8') : Buffer.from(entry.data);
+    files.set(entry.path, bytes.toString('utf8'));
+    return {
+      path: entry.path,
+      bytesWritten: bytes.byteLength,
+      error: null
+    };
+  });
 
 const createMemorySandbox = ({
   sourceType = ChatSourceTypeEnum.app,
@@ -33,15 +55,9 @@ const createMemorySandbox = ({
   const createDirectories = vi.fn(async (paths: string[]) => {
     paths.forEach((path) => directories.add(path));
   });
-  const writeFiles = vi.fn(async (entries: { path: string; data: string | Uint8Array }[]) =>
-    entries.map((entry) => {
-      files.set(entry.path, entry.data.toString());
-      return {
-        path: entry.path,
-        bytesWritten: Buffer.byteLength(entry.data),
-        error: null
-      };
-    })
+  const writeFiles = vi.fn(
+    async (entries: Parameters<OpenSandboxClient['writeFiles']>[0]): Promise<FileWriteResult[]> =>
+      writeMemoryEntries(files, entries)
   );
   const readFileStream = vi.fn(
     (path: string, options?: { range?: string; offset?: number; limit?: number }) =>
@@ -74,27 +90,28 @@ const createMemorySandbox = ({
         }
       })()
   );
+  const readWriteOperations = {
+    createDirectories,
+    writeFiles,
+    readFileStream
+  } satisfies Pick<OpenSandboxClient, 'createDirectories' | 'writeFiles' | 'readFileStream'>;
 
   const opensandbox = {
     sandboxId: 'sandbox_spill',
     workspaceClaimName: 'claim_spill',
     sourceType,
-    createDirectories,
-    writeFiles,
-    readFileStream
+    ...readWriteOperations
   };
   const resolveRuntimePath = vi.fn(
     (path?: string, options?: { allowAbsolutePath?: boolean; allowOutsideWorkspace?: boolean }) =>
       resolveSandboxRuntimePath({ path, runtimePaths, options })
   );
-  const client = {
+  // execute 需要完整 SandboxClient；在工厂边界用真实类型收货，调用处不再重复 as any。
+  const client: SandboxClient = Object.assign(Object.create(null), {
     opensandbox,
     resolveRuntimePath,
-    runWithRecovery: vi.fn(async <T>(fn: () => Promise<T>) => fn()),
-    // 旧实现直接调用裸 writer；保留别名，让修复前用例能真正跑到路径/覆盖问题而不是模块缺失。
-    createDirectories,
-    writeFiles
-  };
+    runWithRecovery: vi.fn(async <T>(fn: () => Promise<T>) => fn())
+  });
 
   return { client, files, directories, opensandbox, runtimePaths };
 };
@@ -108,7 +125,7 @@ const expectPath = (result: ToolResponseSpillResult) => {
 
 const readPath = async (sandbox: ReturnType<typeof createMemorySandbox>, path: string) =>
   sandboxReadFileTool.execute({
-    sandboxInstance: sandbox.client as any,
+    sandboxInstance: sandbox.client,
     params: { path }
   });
 
@@ -136,7 +153,7 @@ describe('spillToolResponseToSandbox', () => {
     });
 
     const result = await spillToolResponseToSandbox({
-      sandbox: sandbox.client as any,
+      sandbox: sandbox.client,
       callId: 'call_1',
       content
     });
@@ -158,14 +175,14 @@ describe('spillToolResponseToSandbox', () => {
 
     const firstPath = expectPath(
       await spillToolResponseToSandbox({
-        sandbox: sandbox.client as any,
+        sandbox: sandbox.client,
         callId: 'same_vendor_call_id',
         content: firstContent
       })
     );
     const secondPath = expectPath(
       await spillToolResponseToSandbox({
-        sandbox: sandbox.client as any,
+        sandbox: sandbox.client,
         callId: 'same_vendor_call_id',
         content: secondContent
       })
@@ -192,7 +209,7 @@ describe('spillToolResponseToSandbox', () => {
 
     const path = expectPath(
       await spillToolResponseToSandbox({
-        sandbox: sandbox.client as any,
+        sandbox: sandbox.client,
         callId: 'call_large_orders',
         content
       })
@@ -204,7 +221,7 @@ describe('spillToolResponseToSandbox', () => {
     const target = orders[500];
     const targetOffset = Buffer.byteLength(content.slice(0, content.indexOf(target.id)), 'utf8');
     const byteRead = await sandboxReadFileTool.execute({
-      sandboxInstance: sandbox.client as any,
+      sandboxInstance: sandbox.client,
       params: {
         path,
         byteOffset: targetOffset,
@@ -220,7 +237,7 @@ describe('spillToolResponseToSandbox', () => {
     const sandbox = createMemorySandbox();
 
     await spillToolResponseToSandbox({
-      sandbox: sandbox.client as any,
+      sandbox: sandbox.client,
       callId: 'call_quota_ok',
       content: '{"ok":true}'
     });
@@ -240,7 +257,7 @@ describe('spillToolResponseToSandbox', () => {
     quotaSpy.mockRejectedValueOnce(new Error('sandbox disk quota exceeded'));
 
     const result = await spillToolResponseToSandbox({
-      sandbox: sandbox.client as any,
+      sandbox: sandbox.client,
       callId: 'call_quota_rejected',
       content: '{"large":true}'
     });
@@ -260,7 +277,7 @@ describe('spillToolResponseToSandbox', () => {
     const controller = new AbortController();
 
     const pending = spillToolResponseToSandbox({
-      sandbox: sandbox.client as any,
+      sandbox: sandbox.client,
       callId: 'call_stopped',
       content: '{"should":"not be written"}',
       signal: controller.signal
@@ -274,6 +291,71 @@ describe('spillToolResponseToSandbox', () => {
     expect(sandbox.opensandbox.writeFiles).not.toHaveBeenCalled();
   });
 
+  it('reports the actual write result when cancellation arrives after the write was sent', async () => {
+    const sandbox = createMemorySandbox();
+    const writeStarted = Promise.withResolvers<void>();
+    const finishWrite = Promise.withResolvers<void>();
+    sandbox.opensandbox.writeFiles.mockImplementationOnce(async (entries) => {
+      writeStarted.resolve();
+      await finishWrite.promise;
+      return writeMemoryEntries(sandbox.files, entries);
+    });
+    const controller = new AbortController();
+
+    const pending = spillToolResponseToSandbox({
+      sandbox: sandbox.client,
+      callId: 'call_cancel_after_dispatch',
+      content: '{"already":"sent"}',
+      signal: controller.signal
+    });
+    await writeStarted.promise;
+    controller.abort();
+    // 写入已经发出，不能提前返回“未保存”；采样也必须等实际写入完成。
+    const earlyResult = await Promise.race([
+      pending,
+      new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 0))
+    ]);
+    expect(earlyResult).toBe('pending');
+    expect(enqueueSpy).not.toHaveBeenCalled();
+
+    finishWrite.resolve();
+    const result = await pending;
+
+    const path = expectPath(result);
+    expect(sandbox.files.get(`${sandbox.runtimePaths.sessionWorkDirectory}/${path}`)).toBe(
+      '{"already":"sent"}'
+    );
+    expect(enqueueSpy).toHaveBeenCalledTimes(1);
+    expect(enqueueSpy.mock.invocationCallOrder[0]).toBeGreaterThan(
+      sandbox.opensandbox.writeFiles.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('reports the actual write error instead of a pre-write stop when a sent write fails after cancellation', async () => {
+    const sandbox = createMemorySandbox();
+    const writeStarted = Promise.withResolvers<void>();
+    const failWrite = Promise.withResolvers<void>();
+    sandbox.opensandbox.writeFiles.mockImplementationOnce(async () => {
+      writeStarted.resolve();
+      await failWrite.promise;
+      throw new Error('disk full');
+    });
+    const controller = new AbortController();
+
+    const pending = spillToolResponseToSandbox({
+      sandbox: sandbox.client,
+      callId: 'call_fail_after_dispatch',
+      content: '{"already":"sent"}',
+      signal: controller.signal
+    });
+    await writeStarted.promise;
+    controller.abort();
+    failWrite.resolve();
+
+    await expect(pending).resolves.toEqual({ error: 'disk full' });
+    expect(enqueueSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('reports a write error instead of throwing so compression can continue', async () => {
     const sandbox = createMemorySandbox();
     sandbox.opensandbox.writeFiles.mockResolvedValueOnce([
@@ -282,10 +364,10 @@ describe('spillToolResponseToSandbox', () => {
         bytesWritten: 0,
         error: new Error('disk full')
       }
-    ] as any);
+    ]);
 
     const result = await spillToolResponseToSandbox({
-      sandbox: sandbox.client as any,
+      sandbox: sandbox.client,
       callId: 'call_1',
       content: 'x'
     });
@@ -298,7 +380,7 @@ describe('spillToolResponseToSandbox', () => {
     sandbox.opensandbox.createDirectories.mockRejectedValueOnce(new Error('sandbox gone'));
 
     const result = await spillToolResponseToSandbox({
-      sandbox: sandbox.client as any,
+      sandbox: sandbox.client,
       callId: 'call_1',
       content: 'x'
     });
@@ -310,7 +392,7 @@ describe('spillToolResponseToSandbox', () => {
     const sandbox = createMemorySandbox();
 
     const result = await spillToolResponseToSandbox({
-      sandbox: sandbox.client as any,
+      sandbox: sandbox.client,
       callId: '../escape/../../etc',
       content: 'x'
     });

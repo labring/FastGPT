@@ -877,6 +877,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
@@ -918,6 +919,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     ]);
 
     await runAgentLoop({
+      teamId: 'team-1',
       maxRunAgentTimes: 5,
       body: {
         model: modelData,
