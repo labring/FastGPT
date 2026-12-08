@@ -19,13 +19,22 @@ export const createDbRuntimeMetrics = (): DbMetrics => {
   });
 
   return {
-    operationCompleted: ({ dialect, datasource, operation, durationMs, success, readReplica }) => {
+    operationCompleted: ({
+      dialect,
+      datasource,
+      effectiveDatasource,
+      operation,
+      durationMs,
+      success,
+      readReplica
+    }) => {
+      const physicalDatasource = effectiveDatasource ?? datasource;
       const attributes = {
         dialect,
         datasource,
         operation,
         outcome: success ? 'success' : 'error',
-        pool_role: readReplica ? 'read_replica' : datasource === 'log' ? 'log' : 'primary'
+        pool_role: readReplica ? 'read_replica' : physicalDatasource === 'log' ? 'log' : 'primary'
       };
       const safeDurationMs = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
       operationsTotal.add(1, attributes);

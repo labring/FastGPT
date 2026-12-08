@@ -1,4 +1,5 @@
 import { sql } from 'kysely';
+import * as mysql2 from 'mysql2';
 import { createPool } from 'mysql2';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -591,10 +592,81 @@ describe('@fastgpt/dal/db/oceanbase runtime, read replica & Kysely observability
   });
 });
 
-const withDatabaseNameInUrl = (rawUri: string, dbName: string): string => {
+const withDatabaseNameInUrl = (
+  rawUri: string,
+  dbName: string,
+  searchParams?: Record<string, string>
+): string => {
   const parsed = new URL(rawUri);
   parsed.pathname = `/${dbName}`;
+  if (searchParams !== undefined) {
+    for (const [key, value] of Object.entries(searchParams)) {
+      parsed.searchParams.set(key, value);
+    }
+  }
   return parsed.toString();
+};
+
+/**
+ * 在真实 SeekDB 连接的 `mysql2` 底层 `Connection.prototype.query` 响应回调处注入一次性延迟，
+ * 并在 `finally` 中完整恢复原型方法与清理残留定时器，用于实库验证控制阶段超时边界。
+ */
+const withDelayedLiveMysql2Callback = async <T>({
+  matchSql,
+  delayMs,
+  run
+}: {
+  matchSql: (sqlText: string) => boolean;
+  delayMs: number;
+  run: () => Promise<T>;
+}): Promise<T> => {
+  const connectionCtor: unknown = Reflect.get(mysql2, 'Connection');
+  if (typeof connectionCtor !== 'function') {
+    throw new Error('mysql2 Connection constructor is unavailable');
+  }
+  const proto: unknown = Reflect.get(connectionCtor, 'prototype');
+  if (typeof proto !== 'object' || proto === null) {
+    throw new Error('mysql2 Connection.prototype is unavailable');
+  }
+  const originalQuery: unknown = Reflect.get(proto, 'query');
+  if (typeof originalQuery !== 'function') {
+    throw new Error('mysql2 Connection.prototype.query is unavailable');
+  }
+
+  const timers: Array<ReturnType<typeof setTimeout>> = [];
+  const patchedQuery = function (this: unknown, ...args: unknown[]): unknown {
+    const firstArg = args[0];
+    const sqlText =
+      typeof firstArg === 'string'
+        ? firstArg
+        : typeof firstArg === 'object' && firstArg !== null && 'sql' in firstArg
+          ? String(Reflect.get(firstArg, 'sql'))
+          : '';
+    const lastIdx = args.length - 1;
+    const maybeCb = lastIdx >= 0 ? args[lastIdx] : undefined;
+    if (typeof maybeCb === 'function' && matchSql(sqlText)) {
+      const nextArgs = [...args];
+      nextArgs[lastIdx] = function (this: unknown, ...cbArgs: unknown[]) {
+        const timer = setTimeout(() => {
+          Reflect.apply(maybeCb, this, cbArgs);
+        }, delayMs);
+        timer.unref?.();
+        timers.push(timer);
+      };
+      return Reflect.apply(originalQuery, this, nextArgs);
+    }
+    return Reflect.apply(originalQuery, this, args);
+  };
+
+  Reflect.set(proto, 'query', patchedQuery);
+  try {
+    return await run();
+  } finally {
+    Reflect.set(proto, 'query', originalQuery);
+    for (const timer of timers) {
+      clearTimeout(timer);
+    }
+  }
 };
 
 const liveOceanBaseUri = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
@@ -966,6 +1038,273 @@ describeLiveOceanBase(
           repo.create({ data: { teamId, tmbId, appId: healthyAppId }, tx })
         );
         expect(await repo.findById({ id: committed._id, teamId })).toEqual(committed);
+      } finally {
+        await closeDbRuntime();
+        await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
+        await adminPool.end().catch(() => undefined);
+      }
+    }, 25_000);
+
+    it('re-applies session timeouts across reused connections when mysql2 resetOnRelease=true on real SeekDB', async () => {
+      const dbName = buildWorkerIsolatedDatabaseName('fg_wp22_reset');
+      const adminPool = createPool({ uri: liveOceanBaseUri, connectionLimit: 2 }).promise();
+      await adminPool.query(
+        `CREATE DATABASE IF NOT EXISTS \`${dbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
+      );
+
+      try {
+        for (const resetFlag of ['true', 'false'] as const) {
+          await closeDbRuntime();
+          const mainWriteUrl = withDatabaseNameInUrl(liveOceanBaseUri, dbName, {
+            resetOnRelease: resetFlag
+          });
+          const deps = createOceanBaseRuntimeDeps({
+            mainWriteUrl,
+            maxConnections: 1,
+            queryTimeoutMs: 450,
+            trxTimeoutMs: 1_400
+          });
+          configureDbRuntime({
+            dialect: 'oceanbase',
+            mainWriteUrl,
+            ...deps
+          });
+
+          const db = deps.oceanBaseExecutorResolver({ datasource: 'main', useReadReplica: false });
+          const readSessionVars = async () => {
+            const res = await sql<{
+              cid: string | number;
+              qt: string | number;
+              tt: string | number;
+            }>`
+              SELECT CONNECTION_ID() AS cid, @@session.ob_query_timeout AS qt, @@session.ob_trx_timeout AS tt
+            `.execute(db);
+            return res.rows[0];
+          };
+
+          const first = await readSessionVars();
+          const second = await readSessionVars();
+
+          expect(String(second?.cid), `resetOnRelease=${resetFlag}`).toBe(String(first?.cid));
+          expect(Number(first?.qt), `resetOnRelease=${resetFlag} checkout #1 qt`).toBe(450_000);
+          expect(Number(first?.tt), `resetOnRelease=${resetFlag} checkout #1 tt`).toBe(1_400_000);
+          expect(Number(second?.qt), `resetOnRelease=${resetFlag} checkout #2 qt`).toBe(450_000);
+          expect(Number(second?.tt), `resetOnRelease=${resetFlag} checkout #2 tt`).toBe(1_400_000);
+        }
+      } finally {
+        await closeDbRuntime();
+        await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
+        await adminPool.end().catch(() => undefined);
+      }
+    }, 25_000);
+
+    it('aborts and rolls back transaction on real SeekDB when callback returns early with an in-flight INSERT', async () => {
+      const dbName = buildWorkerIsolatedDatabaseName('fg_wp22_inflight');
+      const adminPool = createPool({ uri: liveOceanBaseUri, connectionLimit: 2 }).promise();
+      await adminPool.query(
+        `CREATE DATABASE IF NOT EXISTS \`${dbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
+      );
+
+      const mainWriteUrl = withDatabaseNameInUrl(liveOceanBaseUri, dbName);
+      const deps = createOceanBaseRuntimeDeps({
+        mainWriteUrl,
+        maxConnections: 2,
+        queryTimeoutMs: 5_000,
+        trxTimeoutMs: 10_000
+      });
+
+      try {
+        configureDbRuntime({
+          dialect: 'oceanbase',
+          mainWriteUrl,
+          ...deps
+        });
+        const db = deps.oceanBaseExecutorResolver({ datasource: 'main', useReadReplica: false });
+        for (const ddl of coreOceanBaseDdls) {
+          await sql.raw(ddl).execute(db);
+        }
+        const repo = injectRepo(AppRegistrationRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+
+        // 1. 让真实 INSERT 先发往 SeekDB（延迟驱动响应回调 120ms 保持在途），业务回调在 30ms 后提前返回：
+        //    外层事务与写入 Promise 必须同报失败，且最终落库行数为 0（杜绝「报错但已提交」）
+        const delayedAppId = createEntityId();
+        let delayedInsertPromise!: Promise<unknown>;
+        let delayedAttempts = 0;
+        await withDelayedLiveMysql2Callback({
+          matchSql: (sqlText) => /insert\s+into/i.test(sqlText),
+          delayMs: 120,
+          run: async () => {
+            await expect(
+              runInTransaction(async (tx) => {
+                delayedAttempts += 1;
+                delayedInsertPromise = repo.create({
+                  data: { teamId, tmbId, appId: delayedAppId },
+                  tx
+                });
+                await new Promise((resolve) => setTimeout(resolve, 30));
+                return 'early-return';
+              })
+            ).rejects.toBeInstanceOf(DbConfigurationError);
+          }
+        });
+        expect(delayedAttempts).toBe(1);
+        await expect(delayedInsertPromise).rejects.toBeInstanceOf(DbConfigurationError);
+        const delayedCountRes = await sql<{ cnt: string | number }>`
+          SELECT COUNT(*) AS cnt FROM app_registrations WHERE app_id = ${delayedAppId}
+        `.execute(db);
+        expect(Number(delayedCountRes.rows[0]?.cnt)).toBe(0);
+
+        // 2. 同步发起 INSERT 后不 await 立即返回：同样中止并回滚，零落库
+        const immediateAppId = createEntityId();
+        let immediateInsertPromise!: Promise<unknown>;
+        let immediateAttempts = 0;
+        await expect(
+          runInTransaction(async (tx) => {
+            immediateAttempts += 1;
+            immediateInsertPromise = repo.create({
+              data: { teamId, tmbId, appId: immediateAppId },
+              tx
+            });
+            return 'early-immediate';
+          })
+        ).rejects.toBeInstanceOf(DbConfigurationError);
+        expect(immediateAttempts).toBe(1);
+        await expect(immediateInsertPromise).rejects.toBeInstanceOf(DbConfigurationError);
+        const immediateCountRes = await sql<{ cnt: string | number }>`
+          SELECT COUNT(*) AS cnt FROM app_registrations WHERE app_id = ${immediateAppId}
+        `.execute(db);
+        expect(Number(immediateCountRes.rows[0]?.cnt)).toBe(0);
+      } finally {
+        await closeDbRuntime();
+        await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
+        await adminPool.end().catch(() => undefined);
+      }
+    }, 25_000);
+
+    it('enforces deadline across BEGIN, ROLLBACK, and post-COMMIT session restore on real SeekDB while preserving confirmed commits', async () => {
+      const dbName = buildWorkerIsolatedDatabaseName('fg_wp22_phases');
+      const adminPool = createPool({ uri: liveOceanBaseUri, connectionLimit: 2 }).promise();
+      await adminPool.query(
+        `CREATE DATABASE IF NOT EXISTS \`${dbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
+      );
+
+      const mainWriteUrl = withDatabaseNameInUrl(liveOceanBaseUri, dbName);
+      const deps = createOceanBaseRuntimeDeps({
+        mainWriteUrl,
+        maxConnections: 1,
+        queryTimeoutMs: 5_000,
+        trxTimeoutMs: 10_000
+      });
+
+      try {
+        configureDbRuntime({
+          dialect: 'oceanbase',
+          mainWriteUrl,
+          ...deps
+        });
+        const db = deps.oceanBaseExecutorResolver({ datasource: 'main', useReadReplica: false });
+        for (const ddl of coreOceanBaseDdls) {
+          await sql.raw(ddl).execute(db);
+        }
+        const repo = injectRepo(AppRegistrationRepoToken);
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+
+        // 先预热连接与 SeekDB 表执行计划，避免冷编译耗时耗尽 150ms 事务预算掩盖 ROLLBACK/恢复阶段的延迟注入
+        const warmup = await repo.create({ data: { teamId, tmbId, appId: createEntityId() } });
+        expect(warmup._id).toBeTruthy();
+
+        // 1. 延迟 BEGIN 回调 450ms @ 150ms 预算 -> ~150ms 即超时失败，不等待 450ms
+        let beginDelayedOnce = false;
+        const tBegin = Date.now();
+        await withDelayedLiveMysql2Callback({
+          matchSql: (sqlText) => {
+            if (!beginDelayedOnce && sqlText === 'BEGIN') {
+              beginDelayedOnce = true;
+              return true;
+            }
+            return false;
+          },
+          delayMs: 450,
+          run: async () => {
+            await expect(
+              runInTransaction(async () => 'never', { timeoutMs: 150 })
+            ).rejects.toBeInstanceOf(DbTransactionTimeoutError);
+          }
+        });
+        expect(beginDelayedOnce).toBe(true);
+        expect(Date.now() - tBegin).toBeLessThan(360);
+
+        // 重建连接后再测 ROLLBACK 延迟（保证预算聚焦在 ROLLBACK 阶段本身）
+        await sql`SELECT 1`.execute(db);
+
+        // 2. 业务抛错后延迟 ROLLBACK 回调 450ms @ 150ms 预算 -> ~150ms 销毁连接回滚并原样抛业务错，零落库
+        const rollbackAppId = createEntityId();
+        let rollbackDelayedOnce = false;
+        const tRollback = Date.now();
+        await withDelayedLiveMysql2Callback({
+          matchSql: (sqlText) => {
+            if (!rollbackDelayedOnce && sqlText === 'ROLLBACK') {
+              rollbackDelayedOnce = true;
+              return true;
+            }
+            return false;
+          },
+          delayMs: 450,
+          run: async () => {
+            await expect(
+              runInTransaction(
+                async (tx) => {
+                  await repo.create({ data: { teamId, tmbId, appId: rollbackAppId }, tx });
+                  throw new Error('biz-rollback-timeout-check');
+                },
+                { timeoutMs: 150 }
+              )
+            ).rejects.toThrow('biz-rollback-timeout-check');
+          }
+        });
+        expect(rollbackDelayedOnce).toBe(true);
+        expect(Date.now() - tRollback).toBeLessThan(360);
+        expect(await repo.findByTeamAndApp({ teamId, appId: rollbackAppId })).toBeNull();
+
+        // 3. COMMIT 已确认成功后延迟会话恢复 SET SESSION 450ms @ 150ms 预算 -> ~150ms 丢弃连接并保留成功结果，数据已落库
+        const restoreAppId = createEntityId();
+        const defaultRestoreSql = buildOceanBaseSessionTimeoutsSql({
+          queryTimeoutMs: 5_000,
+          trxTimeoutMs: 10_000
+        });
+        // 先预热唯一连接，避免建连初始化 SET SESSION 命中恢复延迟匹配
+        await sql`SELECT 1`.execute(db);
+        let restoreDelayedOnce = false;
+        const tRestore = Date.now();
+        const committed = await withDelayedLiveMysql2Callback({
+          matchSql: (sqlText) => {
+            if (!restoreDelayedOnce && sqlText === defaultRestoreSql) {
+              restoreDelayedOnce = true;
+              return true;
+            }
+            return false;
+          },
+          delayMs: 450,
+          run: () =>
+            runInTransaction(
+              async (tx) => repo.create({ data: { teamId, tmbId, appId: restoreAppId }, tx }),
+              { timeoutMs: 150 }
+            )
+        });
+        expect(restoreDelayedOnce).toBe(true);
+        expect(Date.now() - tRestore).toBeLessThan(360);
+        expect(committed.appId).toBe(restoreAppId);
+        expect(await repo.findById({ id: committed._id, teamId })).toEqual(committed);
+
+        // 被丢弃的连接由池重建，默认会话超时保持 5s / 10s 未受污染
+        const freshVars = await sql<{ qt: string | number; tt: string | number }>`
+          SELECT @@session.ob_query_timeout AS qt, @@session.ob_trx_timeout AS tt
+        `.execute(db);
+        expect(Number(freshVars.rows[0]?.qt)).toBe(5_000_000);
+        expect(Number(freshVars.rows[0]?.tt)).toBe(10_000_000);
       } finally {
         await closeDbRuntime();
         await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);

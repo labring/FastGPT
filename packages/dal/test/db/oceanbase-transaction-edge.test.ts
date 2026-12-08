@@ -13,6 +13,7 @@ type FakeConn = {
   id: number;
   queries: string[];
   released: number;
+  resetCount: number;
   destroyed: number;
   streamDestroyed: number;
   stream: {
@@ -20,6 +21,7 @@ type FakeConn = {
     destroy: () => void;
   };
   query: (sqlText: string, params: unknown[], cb: (err: unknown, result?: unknown) => void) => void;
+  reset: (cb?: (err: unknown) => void) => void;
   release: () => void;
   destroy: () => void;
 };
@@ -33,58 +35,81 @@ type QueryHandler = (
 const mysql2Mocks = vi.hoisted(() => {
   let nextConnId = 1;
   let handler: QueryHandler = (_sql, _conn, cb) => cb(null, []);
+  let resetOnRelease = false;
   const createdConnections: FakeConn[] = [];
   const freeConnections: FakeConn[] = [];
   let poolEnded = 0;
 
-  const reset = (nextHandler: QueryHandler) => {
+  const reset = (nextHandler: QueryHandler, options?: { resetOnRelease?: boolean }) => {
     nextConnId = 1;
     handler = nextHandler;
+    resetOnRelease = options?.resetOnRelease ?? false;
     createdConnections.length = 0;
     freeConnections.length = 0;
     poolEnded = 0;
   };
 
-  const createPool = vi.fn(() => ({
-    getConnection(cb: (err: unknown, conn?: FakeConn) => void) {
-      const reused = freeConnections.pop();
-      if (reused !== undefined) {
-        cb(null, reused);
-        return;
-      }
-      const conn: FakeConn = {
-        id: nextConnId++,
-        queries: [],
-        released: 0,
-        destroyed: 0,
-        streamDestroyed: 0,
-        stream: {
-          destroyed: false,
-          destroy() {
-            conn.stream.destroyed = true;
-            conn.streamDestroyed += 1;
-          }
-        },
-        query(sqlText, _params, queryCb) {
-          conn.queries.push(sqlText);
-          handler(sqlText, conn, queryCb);
-        },
-        release() {
-          conn.released += 1;
-          freeConnections.push(conn);
-        },
-        destroy() {
-          conn.destroyed += 1;
+  const createPool = vi.fn(() => {
+    const pool = {
+      config: {
+        resetOnRelease
+      },
+      getConnection(cb: (err: unknown, conn?: FakeConn) => void) {
+        const reused = freeConnections.pop();
+        if (reused !== undefined) {
+          cb(null, reused);
+          return;
         }
-      };
-      createdConnections.push(conn);
-      cb(null, conn);
-    },
-    end(cb: (err: unknown) => void) {
-      poolEnded += 1;
-      cb(null);
-    }
-  }));
+        const conn: FakeConn = {
+          id: nextConnId++,
+          queries: [],
+          released: 0,
+          resetCount: 0,
+          destroyed: 0,
+          streamDestroyed: 0,
+          stream: {
+            destroyed: false,
+            destroy() {
+              conn.stream.destroyed = true;
+              conn.streamDestroyed += 1;
+            }
+          },
+          query(sqlText, _params, queryCb) {
+            conn.queries.push(sqlText);
+            handler(sqlText, conn, queryCb);
+          },
+          reset(resetCb) {
+            conn.resetCount += 1;
+            resetCb?.(null);
+          },
+          release() {
+            conn.released += 1;
+            if (pool.config.resetOnRelease) {
+              conn.reset((resetErr) => {
+                if (resetErr) {
+                  conn.destroy();
+                  return;
+                }
+                freeConnections.push(conn);
+              });
+              return;
+            }
+            freeConnections.push(conn);
+          },
+          destroy() {
+            conn.destroyed += 1;
+          }
+        };
+        createdConnections.push(conn);
+        cb(null, conn);
+      },
+      end(cb: (err: unknown) => void) {
+        poolEnded += 1;
+        cb(null);
+      }
+    };
+    return pool;
+  });
 
   return {
     createPool,
@@ -400,7 +425,8 @@ describe('@fastgpt/dal/db/oceanbase fault-injection edge cases', () => {
     expect(mysql2Mocks.createdConnections[0]?.streamDestroyed).toBe(1);
     expect(metricEvents).toContainEqual({ operation: 'select', success: false });
 
-    // 2. 事务回调提前返回时，仍排队在 waiters 中的多并发查询必须全部以 DbConfigurationError settle 而非永久挂起
+    // 2. 事务回调提前返回时若仍有在途或排队 SQL：必须销毁连接回滚并中止整笔事务（绝不发 COMMIT），
+    //    保证外层事务与未完成查询 Promise 同报失败且全部立即 settle 无死锁
     await closeDbRuntime();
     let releaseFirstQuery: (() => void) | undefined;
     mysql2Mocks.reset((sqlText, _conn, cb) => {
@@ -421,23 +447,27 @@ describe('@fastgpt/dal/db/oceanbase fault-injection edge cases', () => {
     });
 
     let detachedPromises: Promise<unknown>[] = [];
-    const txRes = await runInTransaction(async (tx) => {
-      const nativeTx = unwrapNativeDbSession<ReturnType<typeof deps2.oceanBaseExecutorResolver>>(
-        tx,
-        { dialect: 'oceanbase', datasource: 'main' }
-      )!;
-      // 发起 3 个并发查询但不 await，模拟业务提前返回导致事务关闭
-      detachedPromises = [
-        sql`SELECT 'FIRST_SLOW'`.execute(nativeTx),
-        sql`SELECT 2`.execute(nativeTx),
-        sql`SELECT 3`.execute(nativeTx)
-      ];
-      // 等待一拍让 q1 持锁、q2/q3 进入 waiters 队列
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      return 'early-return';
-    });
+    let earlyReturnAttempts = 0;
+    await expect(
+      runInTransaction(async (tx) => {
+        earlyReturnAttempts += 1;
+        const nativeTx = unwrapNativeDbSession<ReturnType<typeof deps2.oceanBaseExecutorResolver>>(
+          tx,
+          { dialect: 'oceanbase', datasource: 'main' }
+        )!;
+        // 发起 3 个并发查询但不 await，模拟业务提前返回
+        detachedPromises = [
+          sql`SELECT 'FIRST_SLOW'`.execute(nativeTx),
+          sql`SELECT 2`.execute(nativeTx),
+          sql`SELECT 3`.execute(nativeTx)
+        ];
+        // 等待一拍让 q1 持锁、q2/q3 进入 waiters 队列
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return 'early-return';
+      })
+    ).rejects.toBeInstanceOf(DbConfigurationError);
 
-    expect(txRes).toBe('early-return');
+    expect(earlyReturnAttempts).toBe(1);
     const detachedResults = await Promise.allSettled(detachedPromises);
     releaseFirstQuery?.();
     expect(detachedResults).toHaveLength(3);
@@ -447,6 +477,224 @@ describe('@fastgpt/dal/db/oceanbase fault-injection edge cases', () => {
         expect(item.reason).toBeInstanceOf(DbConfigurationError);
       }
     }
+    const earlyConn = mysql2Mocks.createdConnections[0];
+    expect(earlyConn?.queries).not.toContain('COMMIT');
+    expect(earlyConn?.destroyed).toBe(1);
+    expect(earlyConn?.streamDestroyed).toBe(1);
+    expect(earlyConn?.released).toBe(0);
+
+    // 3. 业务回调在仍有在途查询时抛错：同样 0 RTT 销毁连接触发服务端回滚，不向脏连接排队发送 ROLLBACK
+    await closeDbRuntime();
+    mysql2Mocks.reset((sqlText, _conn, cb) => {
+      if (sqlText.includes('ORPHANED_SQL')) {
+        return;
+      }
+      cb(null, []);
+    });
+
+    const deps3 = createOceanBaseRuntimeDeps({
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+    });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      ...deps3
+    });
+
+    let orphanedQueryPromise!: Promise<unknown>;
+    await expect(
+      runInTransaction(async (tx) => {
+        const nativeTx = unwrapNativeDbSession<ReturnType<typeof deps3.oceanBaseExecutorResolver>>(
+          tx,
+          { dialect: 'oceanbase', datasource: 'main' }
+        )!;
+        orphanedQueryPromise = sql`SELECT 'ORPHANED_SQL'`.execute(nativeTx);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        throw new Error('business-abort');
+      })
+    ).rejects.toThrow('business-abort');
+
+    await expect(orphanedQueryPromise).rejects.toBeInstanceOf(DbConfigurationError);
+    const throwConn = mysql2Mocks.createdConnections[0];
+    expect(throwConn?.queries).not.toContain('ROLLBACK');
+    expect(throwConn?.queries).not.toContain('COMMIT');
+    expect(throwConn?.destroyed).toBe(1);
+    expect(throwConn?.streamDestroyed).toBe(1);
+    expect(throwConn?.released).toBe(0);
+  });
+
+  it('bounds pre-BEGIN SET SESSION, BEGIN, ROLLBACK, and post-COMMIT restore within transaction deadline', async () => {
+    const delayedTimers: Array<ReturnType<typeof setTimeout>> = [];
+    const scheduleDelayedCallback = (cb: () => void, ms: number) => {
+      const t = setTimeout(cb, ms);
+      t.unref?.();
+      delayedTimers.push(t);
+    };
+
+    try {
+      // 1. 延迟 pre-BEGIN 会话覆盖 SET SESSION (350ms) @ 80ms 预算 -> 超时销毁连接并抛 DbTransactionTimeoutError
+      let setCount1 = 0;
+      mysql2Mocks.reset((sqlText, _conn, cb) => {
+        if (sqlText.startsWith('SET SESSION')) {
+          setCount1 += 1;
+          if (setCount1 === 2) {
+            scheduleDelayedCallback(() => cb(null, []), 350);
+            return;
+          }
+        }
+        cb(null, []);
+      });
+      const deps1 = createOceanBaseRuntimeDeps({
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        queryTimeoutMs: 5_000,
+        trxTimeoutMs: 10_000
+      });
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        ...deps1
+      });
+      const t1 = Date.now();
+      await expect(runInTransaction(async () => 'never', { timeoutMs: 80 })).rejects.toBeInstanceOf(
+        DbTransactionTimeoutError
+      );
+      expect(Date.now() - t1).toBeLessThan(260);
+      expect(mysql2Mocks.createdConnections[0]?.destroyed).toBe(1);
+      expect(mysql2Mocks.createdConnections[0]?.released).toBe(0);
+
+      // 2. 延迟 BEGIN (350ms) @ 80ms 预算 -> 超时销毁连接并抛 DbTransactionTimeoutError
+      await closeDbRuntime();
+      mysql2Mocks.reset((sqlText, _conn, cb) => {
+        if (sqlText === 'BEGIN') {
+          scheduleDelayedCallback(() => cb(null, []), 350);
+          return;
+        }
+        cb(null, []);
+      });
+      const deps2 = createOceanBaseRuntimeDeps({
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        queryTimeoutMs: 5_000,
+        trxTimeoutMs: 10_000
+      });
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        ...deps2
+      });
+      const t2 = Date.now();
+      await expect(runInTransaction(async () => 'never', { timeoutMs: 80 })).rejects.toBeInstanceOf(
+        DbTransactionTimeoutError
+      );
+      expect(Date.now() - t2).toBeLessThan(260);
+      expect(mysql2Mocks.createdConnections[0]?.destroyed).toBe(1);
+      expect(mysql2Mocks.createdConnections[0]?.released).toBe(0);
+
+      // 3. 业务抛错后延迟 ROLLBACK (350ms) @ 80ms 预算 -> 按预算超时销毁连接并原样上抛业务错
+      await closeDbRuntime();
+      mysql2Mocks.reset((sqlText, _conn, cb) => {
+        if (sqlText === 'ROLLBACK') {
+          scheduleDelayedCallback(() => cb(null, []), 350);
+          return;
+        }
+        cb(null, []);
+      });
+      const deps3 = createOceanBaseRuntimeDeps({
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        queryTimeoutMs: 5_000,
+        trxTimeoutMs: 10_000
+      });
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        ...deps3
+      });
+      const t3 = Date.now();
+      await expect(
+        runInTransaction(
+          async () => {
+            throw new Error('biz-error');
+          },
+          { timeoutMs: 80 }
+        )
+      ).rejects.toThrow('biz-error');
+      expect(Date.now() - t3).toBeLessThan(260);
+      expect(mysql2Mocks.createdConnections[0]?.destroyed).toBe(1);
+      expect(mysql2Mocks.createdConnections[0]?.released).toBe(0);
+
+      // 4. COMMIT 已确认成功后延迟会话恢复 SET SESSION (350ms) @ 80ms 预算 -> 丢弃脏连接并保留成功结果
+      await closeDbRuntime();
+      let setCount4 = 0;
+      mysql2Mocks.reset((sqlText, _conn, cb) => {
+        if (sqlText.startsWith('SET SESSION')) {
+          setCount4 += 1;
+          if (setCount4 === 3) {
+            scheduleDelayedCallback(() => cb(null, []), 350);
+            return;
+          }
+        }
+        cb(null, []);
+      });
+      const deps4 = createOceanBaseRuntimeDeps({
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        queryTimeoutMs: 5_000,
+        trxTimeoutMs: 10_000
+      });
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+        ...deps4
+      });
+      const t4 = Date.now();
+      await expect(runInTransaction(async () => 'committed-ok', { timeoutMs: 80 })).resolves.toBe(
+        'committed-ok'
+      );
+      expect(Date.now() - t4).toBeLessThan(260);
+      expect(mysql2Mocks.createdConnections[0]?.destroyed).toBe(1);
+      expect(mysql2Mocks.createdConnections[0]?.streamDestroyed).toBe(1);
+      expect(mysql2Mocks.createdConnections[0]?.released).toBe(0);
+    } finally {
+      for (const t of delayedTimers) {
+        clearTimeout(t);
+      }
+    }
+  });
+
+  it('re-injects default session timeouts after mysql2 resetOnRelease resets a pooled connection', async () => {
+    // 1. resetOnRelease=true：同一物理连接第二次借用前必须重新注入 SET SESSION
+    mysql2Mocks.reset((_sqlText, _conn, cb) => cb(null, []), { resetOnRelease: true });
+    const resetDeps = createOceanBaseRuntimeDeps({
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt?resetOnRelease=true',
+      maxConnections: 1,
+      queryTimeoutMs: 450,
+      trxTimeoutMs: 1_400
+    });
+    const resetDb = resetDeps.oceanBaseExecutorResolver({ datasource: 'main' });
+    await sql`SELECT 1`.execute(resetDb);
+    await sql`SELECT 2`.execute(resetDb);
+
+    expect(mysql2Mocks.createdConnections).toHaveLength(1);
+    const resetConn = mysql2Mocks.createdConnections[0]!;
+    expect(resetConn.resetCount).toBe(2);
+    expect(resetConn.queries.filter((q) => q.startsWith('SET SESSION'))).toHaveLength(2);
+    await resetDeps.closeHandler();
+
+    // 2. 对照组 resetOnRelease=false：同一物理连接复用跳过重复 SET SESSION
+    mysql2Mocks.reset((_sqlText, _conn, cb) => cb(null, []), { resetOnRelease: false });
+    const normalDeps = createOceanBaseRuntimeDeps({
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      maxConnections: 1,
+      queryTimeoutMs: 450,
+      trxTimeoutMs: 1_400
+    });
+    const normalDb = normalDeps.oceanBaseExecutorResolver({ datasource: 'main' });
+    await sql`SELECT 1`.execute(normalDb);
+    await sql`SELECT 2`.execute(normalDb);
+
+    expect(mysql2Mocks.createdConnections).toHaveLength(1);
+    const normalConn = mysql2Mocks.createdConnections[0]!;
+    expect(normalConn.resetCount).toBe(0);
+    expect(normalConn.queries.filter((q) => q.startsWith('SET SESSION'))).toHaveLength(1);
+    await normalDeps.closeHandler();
   });
 
   it('destroys connection when restoring default session timeouts fails after overridden transaction commits', async () => {

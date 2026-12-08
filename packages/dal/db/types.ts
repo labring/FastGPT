@@ -26,6 +26,8 @@ export type DbLogger = {
 export type DbOperationMetric = {
   dialect: DbDialect;
   datasource: DbDatasource;
+  /** 经 `DbRuntime.resolveEffectiveDatasource` 解析后的物理承接数据源（`shared` 模式下 `log` 映射为 `main`）。 */
+  effectiveDatasource?: DbDatasource;
   table?: string;
   operation: string;
   durationMs: number;

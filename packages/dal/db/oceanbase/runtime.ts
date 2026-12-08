@@ -78,6 +78,7 @@ export const DEFAULT_OCEANBASE_KEEP_ALIVE_INITIAL_DELAY_MS = 10_000;
 export const DEFAULT_OCEANBASE_QUEUE_LIMIT = 0;
 export const DEFAULT_OCEANBASE_QUERY_TIMEOUT_MS = 30_000;
 export const DEFAULT_OCEANBASE_TRX_TIMEOUT_MS = DEFAULT_TRANSACTION_TIMEOUT_MS;
+const DEFAULT_OCEANBASE_CLEANUP_TIMEOUT_CAP_MS = 5_000;
 
 export type OceanBasePoolOptions = {
   maxConnections?: number;
@@ -407,20 +408,66 @@ const COMMIT_NETWORK_UNKNOWN_CODES = [
 const isCommitNetworkUnknownError = (error: unknown): boolean =>
   COMMIT_NETWORK_UNKNOWN_CODES.some((code) => hasDbErrorCode(error, code));
 
-const queryRawConnection = (
-  connection: PoolConnection,
-  sqlText: string,
-  parameters: readonly unknown[] = []
-): Promise<unknown> =>
-  new Promise((resolve, reject) => {
-    connection.query(sqlText, [...parameters], (err, result) => {
-      if (err) {
-        reject(err);
-      } else {
-        resolve(result);
+const queryRawConnectionWithTimeout = ({
+  connection,
+  sqlText,
+  parameters = [],
+  timeoutMs,
+  onTimeout
+}: {
+  connection: PoolConnection;
+  sqlText: string;
+  parameters?: readonly unknown[];
+  timeoutMs: number;
+  onTimeout: () => Error;
+}): Promise<unknown> => {
+  if (timeoutMs <= 0) {
+    return Promise.reject(onTimeout());
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) {
+        return;
       }
-    });
+      settled = true;
+      reject(onTimeout());
+    }, timeoutMs);
+    timer.unref?.();
+
+    try {
+      connection.query(sqlText, [...parameters], (err, result) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        if (err) {
+          reject(err);
+        } else {
+          resolve(result);
+        }
+      });
+    } catch (syncError) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(syncError);
+      }
+    }
   });
+};
+
+const isPoolResetOnReleaseEnabled = (pool: Pool): boolean => {
+  if (!('config' in pool)) {
+    return false;
+  }
+  const config: unknown = Reflect.get(pool, 'config');
+  return typeof config === 'object' && config !== null && 'resetOnRelease' in config
+    ? Reflect.get(config, 'resetOnRelease') === true
+    : false;
+};
 
 const destroyRawConnectionSafely = (connection: PoolConnection): void => {
   try {
@@ -468,16 +515,36 @@ type ManagedOceanBasePool = MysqlPool & {
 const createManagedOceanBasePool = ({
   poolOptions,
   defaultSessionTimeoutsSql,
+  queryTimeoutMs,
   assertOpen
 }: {
   poolOptions: OceanBaseMysqlPoolOptions;
   defaultSessionTimeoutsSql: string;
+  queryTimeoutMs: number;
   assertOpen: () => void;
 }): ManagedOceanBasePool => {
   assertOpen();
   const rawPool: Pool = createPool(poolOptions);
+  const resetOnRelease = isPoolResetOnReleaseEnabled(rawPool);
   const initializedConnections = new WeakSet<PoolConnection>();
+  const resetTrackedConnections = new WeakSet<PoolConnection>();
   let endPromise: Promise<void> | undefined;
+
+  const trackConnectionReset = (connection: PoolConnection): boolean => {
+    const hasResetMethod = typeof connection.reset === 'function';
+    if (!hasResetMethod || resetTrackedConnections.has(connection)) {
+      return hasResetMethod;
+    }
+    resetTrackedConnections.add(connection);
+    // 跟随 mysql2 连接 reset 生命周期（覆盖 resetOnRelease=true 经空闲池或等待队列复用，以及显式调用 reset()）：
+    // COM_RESET_CONNECTION 会清空服务端 ob_query_timeout / ob_trx_timeout，必须同步失效本地初始化缓存。
+    const originalReset = connection.reset;
+    connection.reset = (callback) => {
+      initializedConnections.delete(connection);
+      return originalReset.call(connection, callback);
+    };
+    return true;
+  };
 
   const acquireWithSessionInit = (
     callback: (error: unknown, connection?: PoolConnection) => void
@@ -495,22 +562,36 @@ const createManagedOceanBasePool = ({
         return;
       }
 
-      if (initializedConnections.has(connection)) {
+      const hasResetMethod = trackConnectionReset(connection);
+      if (initializedConnections.has(connection) && (!resetOnRelease || hasResetMethod)) {
         callback(null, connection);
         return;
       }
 
-      // 新建物理连接首次出池前注入 ob_query_timeout / ob_trx_timeout，绕过 Kysely.log 避免污染业务查询统计；
-      // 若注入失败则立即销毁连接，规避 Kysely onCreateConnection 抛错导致连接永不归还的泄露风险。
-      connection.query(defaultSessionTimeoutsSql, [], (initErr) => {
-        if (initErr) {
+      // 新建物理连接（或经 resetOnRelease / reset 重置后再次出池的连接）注入 ob_query_timeout / ob_trx_timeout，
+      // 绕过 Kysely.log 避免污染业务查询统计；注入超时或失败时立即销毁连接防止泄露。
+      void queryRawConnectionWithTimeout({
+        connection,
+        sqlText: defaultSessionTimeoutsSql,
+        timeoutMs: queryTimeoutMs,
+        onTimeout: () => {
+          destroyRawConnectionSafely(connection);
+          return new Error(
+            `Timed out initializing OceanBase session timeouts after ${queryTimeoutMs}ms`
+          );
+        }
+      }).then(
+        () => {
+          if (!resetOnRelease || hasResetMethod) {
+            initializedConnections.add(connection);
+          }
+          callback(null, connection);
+        },
+        (initErr) => {
           destroyRawConnectionSafely(connection);
           callback(initErr);
-          return;
         }
-        initializedConnections.add(connection);
-        callback(null, connection);
-      });
+      );
     });
   };
 
@@ -570,6 +651,7 @@ const createManagedOceanBasePool = ({
 
 type SingleConnectionTransactionHandle = {
   trx: Kysely<any>;
+  hasPendingWork: () => boolean;
   close: (reason?: Error) => void;
 };
 
@@ -770,7 +852,9 @@ const createSingleConnectionTransactionKysely = ({
     log
   });
 
-  return { trx, close };
+  const hasPendingWork = (): boolean => locked || activeCancels.size > 0 || waiters.length > 0;
+
+  return { trx, hasPendingWork, close };
 };
 
 type OceanBasePoolHandle = {
@@ -816,6 +900,7 @@ const createOceanBasePoolHandle = ({
       managedPool = createManagedOceanBasePool({
         poolOptions: mysqlPoolOptions,
         defaultSessionTimeoutsSql,
+        queryTimeoutMs,
         assertOpen
       });
     }
@@ -860,41 +945,72 @@ const createOceanBasePoolHandle = ({
       }
     };
 
+    const deadlineAt = Date.now() + effectiveTrxTimeoutMs;
+    const getRemainingBudgetMs = (): number => deadlineAt - Date.now();
+    const getCleanupTimeoutMs = (): number =>
+      Math.min(getRemainingBudgetMs(), queryTimeoutMs, DEFAULT_OCEANBASE_CLEANUP_TIMEOUT_CAP_MS);
+    const createPreCommitTimeoutError = (cause?: unknown): DbTransactionTimeoutError =>
+      new DbTransactionTimeoutError({
+        message: `OceanBase transaction timed out after ${effectiveTrxTimeoutMs}ms before commit`,
+        timeoutMs: effectiveTrxTimeoutMs,
+        ...(cause !== undefined ? { cause } : {})
+      });
+
     try {
-      // 1. 仅在本次事务预算异于连接池默认值时，于 BEGIN 之前设置会话级超时变量（OceanBase 在 BEGIN 时绑定 ob_trx_timeout）。
+      // 1. 仅在本次事务预算异于连接池默认值时，于 BEGIN 之前设置会话级超时变量（OceanBase 在 BEGIN 时绑定 ob_trx_timeout），
+      //    并与后续 BEGIN / 执行 / 清理共享同一截止时间，避免弱网下任一控制阶段无限挂起。
       if (needsTimeoutOverride) {
+        const remainingForOverrideMs = Math.min(getRemainingBudgetMs(), effectiveQueryTimeoutMs);
+        if (remainingForOverrideMs <= 0) {
+          destroyConnectionOnce();
+          throw createPreCommitTimeoutError();
+        }
         try {
-          await queryRawConnection(
+          await queryRawConnectionWithTimeout({
             connection,
-            buildOceanBaseSessionTimeoutsSql({
+            sqlText: buildOceanBaseSessionTimeoutsSql({
               queryTimeoutMs: effectiveQueryTimeoutMs,
               trxTimeoutMs: effectiveTrxTimeoutMs
-            })
-          );
+            }),
+            timeoutMs: remainingForOverrideMs,
+            onTimeout: () => {
+              destroyConnectionOnce();
+              return createPreCommitTimeoutError();
+            }
+          });
         } catch (error) {
           mustDestroy = true;
           throw error;
         }
       }
 
-      // 2. 在发送 BEGIN 之前锚定本地截止时间，确保本地 deadline 不晚于服务端 ob_trx_timeout 计时起点，
-      //    规避网络 RTT 窗口内服务端先触发超时返回 6002 却被本地误判为预算内写冲突并重试。
-      const deadlineAt = Date.now() + effectiveTrxTimeoutMs;
+      // 2. 在发送 BEGIN 起即施加本地截止时间约束，既保证本地 deadline 不晚于服务端 ob_trx_timeout 计时起点，
+      //    也防止 BEGIN 阶段丢包导致请求和连接池槽位永久阻塞。
+      const remainingForBeginMs = Math.min(getRemainingBudgetMs(), effectiveQueryTimeoutMs);
+      if (remainingForBeginMs <= 0) {
+        destroyConnectionOnce();
+        throw createPreCommitTimeoutError();
+      }
       try {
-        await queryRawConnection(connection, 'BEGIN');
+        await queryRawConnectionWithTimeout({
+          connection,
+          sqlText: 'BEGIN',
+          timeoutMs: remainingForBeginMs,
+          onTimeout: () => {
+            destroyConnectionOnce();
+            return createPreCommitTimeoutError();
+          }
+        });
         txBegun = true;
       } catch (error) {
         mustDestroy = true;
         throw error;
       }
 
-      const remainingAfterBeginMs = deadlineAt - Date.now();
+      const remainingAfterBeginMs = getRemainingBudgetMs();
       if (remainingAfterBeginMs <= 0) {
         destroyConnectionOnce();
-        throw new DbTransactionTimeoutError({
-          message: `OceanBase transaction timed out after ${effectiveTrxTimeoutMs}ms before commit`,
-          timeoutMs: effectiveTrxTimeoutMs
-        });
+        throw createPreCommitTimeoutError();
       }
 
       let timedOutBeforeCommit = false;
@@ -912,10 +1028,7 @@ const createOceanBasePoolHandle = ({
             return;
           }
           timedOutBeforeCommit = true;
-          const timeoutError = new DbTransactionTimeoutError({
-            message: `OceanBase transaction timed out after ${effectiveTrxTimeoutMs}ms before commit`,
-            timeoutMs: effectiveTrxTimeoutMs
-          });
+          const timeoutError = createPreCommitTimeoutError();
           // 先销毁物理连接与底层 TCP socket 触发 OceanBase 服务端回滚，再立即关闭单连接事务执行器，
           // 让在途 Kysely 查询日志/OTel 指标、排队等待者与业务 try/finally 同步闭环。
           destroyConnectionOnce();
@@ -933,6 +1046,7 @@ const createOceanBasePoolHandle = ({
         result = await Promise.race([executePromise, timeoutPromise]);
         executeCompleted = true;
       } catch (error) {
+        const hadPendingWork = txHandle.hasPendingWork();
         txHandle.close();
         if (timer !== undefined) {
           clearTimeout(timer);
@@ -947,14 +1061,28 @@ const createOceanBasePoolHandle = ({
           hasDbErrorCode(error, 4012) || (hasDbErrorCode(error, 6002) && Date.now() >= deadlineAt);
 
         if (txBegun && !mustDestroy) {
-          if (isPreCommitTimeout) {
-            // 提交前已超时：直接销毁连接以 0 RTT 触发服务端回滚，避免向异常连接再发无超时 ROLLBACK。
+          if (isPreCommitTimeout || hadPendingWork) {
+            // 提交前已超时或回调退出时物理连接上仍有未决在途查询/流：直接 0 RTT 销毁连接触发服务端回滚，
+            // 避免在异常或被占用连接上排队发送 ROLLBACK。
             destroyConnectionOnce();
           } else {
-            try {
-              await queryRawConnection(connection, 'ROLLBACK');
-            } catch {
-              mustDestroy = true;
+            const rollbackTimeoutMs = getCleanupTimeoutMs();
+            if (rollbackTimeoutMs <= 0) {
+              destroyConnectionOnce();
+            } else {
+              try {
+                await queryRawConnectionWithTimeout({
+                  connection,
+                  sqlText: 'ROLLBACK',
+                  timeoutMs: rollbackTimeoutMs,
+                  onTimeout: () => {
+                    destroyConnectionOnce();
+                    return createPreCommitTimeoutError();
+                  }
+                });
+              } catch {
+                destroyConnectionOnce();
+              }
             }
           }
         }
@@ -962,11 +1090,7 @@ const createOceanBasePoolHandle = ({
         // COMMIT 尚未发送且已完成回滚（或已销毁连接），命中 OceanBase 4012 或过截止时间 6002 时
         // 统一归类为确定已回滚的超时异常，避免上层经 cause 链误判为提交结果未知或瞬态冲突盲目重放。
         if (isPreCommitTimeout) {
-          throw new DbTransactionTimeoutError({
-            message: `OceanBase transaction timed out after ${effectiveTrxTimeoutMs}ms before commit`,
-            timeoutMs: effectiveTrxTimeoutMs,
-            cause: error
-          });
+          throw createPreCommitTimeoutError(error);
         }
         throw error;
       }
@@ -976,42 +1100,42 @@ const createOceanBasePoolHandle = ({
         timer = undefined;
       }
 
-      // 3. 业务回调完成后立即封闭事务执行器并复核预算：若已耗尽则直接 0 RTT 销毁连接回滚，绝不冒然提交。
+      // 3. 若业务回调返回时仍有未完成或排队的在途 SQL，mysql2 管线会先执行在途语句再执行 COMMIT，
+      //    导致业务收到写入失败而数据库已落库。必须直接销毁连接回滚并中止整笔事务，保证上报结果与落库一致。
+      if (txHandle.hasPendingWork()) {
+        const pendingWorkError = new DbConfigurationError(
+          'OceanBase transaction callback completed with unfinished queries; transaction aborted'
+        );
+        destroyConnectionOnce();
+        txHandle.close(pendingWorkError);
+        throw pendingWorkError;
+      }
+
+      // 业务回调完成后立即封闭事务执行器并复核预算：若已耗尽则直接 0 RTT 销毁连接回滚，绝不冒然提交。
       txHandle.close();
-      const remainingBeforeCommitMs = deadlineAt - Date.now();
+      const remainingBeforeCommitMs = getRemainingBudgetMs();
       if (remainingBeforeCommitMs <= 0) {
         destroyConnectionOnce();
-        throw new DbTransactionTimeoutError({
-          message: `OceanBase transaction timed out after ${effectiveTrxTimeoutMs}ms before commit`,
-          timeoutMs: effectiveTrxTimeoutMs
-        });
+        throw createPreCommitTimeoutError();
       }
 
       // 4. 提交阶段：严禁在 COMMIT 异常后叠加 ROLLBACK 掩盖歧义错误；超时、4012/6225 或断链一律上报结果未知。
       let commitTimedOut = false;
-      const commitTimeoutPromise = new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          commitTimedOut = true;
-          destroyConnectionOnce();
-          reject(
-            new DbTransactionOutcomeUnknownError(
-              new Error(`OceanBase transaction commit timed out after ${effectiveTrxTimeoutMs}ms`)
-            )
-          );
-        }, remainingBeforeCommitMs);
-        timer.unref?.();
-      });
-
       try {
-        const commitPromise = queryRawConnection(connection, 'COMMIT');
-        commitPromise.catch(() => undefined);
-        await Promise.race([commitPromise, commitTimeoutPromise]);
+        await queryRawConnectionWithTimeout({
+          connection,
+          sqlText: 'COMMIT',
+          timeoutMs: remainingBeforeCommitMs,
+          onTimeout: () => {
+            commitTimedOut = true;
+            destroyConnectionOnce();
+            return new DbTransactionOutcomeUnknownError(
+              new Error(`OceanBase transaction commit timed out after ${effectiveTrxTimeoutMs}ms`)
+            );
+          }
+        });
       } catch (commitError) {
         mustDestroy = true;
-        if (timer !== undefined) {
-          clearTimeout(timer);
-          timer = undefined;
-        }
         if (
           commitTimedOut ||
           isDbTransactionOutcomeUnknownError(commitError) ||
@@ -1043,12 +1167,28 @@ const createOceanBasePoolHandle = ({
       if (mustDestroy) {
         destroyConnectionOnce();
       } else if (needsTimeoutOverride) {
-        // 归还连接前必须恢复连接池默认超时变量；恢复失败则销毁连接，避免污染后续复用该连接的业务请求。
-        try {
-          await queryRawConnection(connection, defaultSessionTimeoutsSql);
-          connection.release();
-        } catch {
+        // 归还连接前必须恢复连接池默认超时变量（受剩余事务预算与清理上限双重约束）；
+        // 恢复超时或失败时丢弃连接但不抛错，确保已确认成功的 COMMIT 结果不被覆盖。
+        const restoreTimeoutMs = getCleanupTimeoutMs();
+        if (restoreTimeoutMs <= 0) {
           destroyConnectionOnce();
+        } else {
+          try {
+            await queryRawConnectionWithTimeout({
+              connection,
+              sqlText: defaultSessionTimeoutsSql,
+              timeoutMs: restoreTimeoutMs,
+              onTimeout: () => {
+                destroyConnectionOnce();
+                return new Error(
+                  `Timed out restoring OceanBase default session timeouts after ${restoreTimeoutMs}ms`
+                );
+              }
+            });
+            connection.release();
+          } catch {
+            destroyConnectionOnce();
+          }
         }
       } else {
         connection.release();

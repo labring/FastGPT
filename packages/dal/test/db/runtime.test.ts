@@ -169,12 +169,41 @@ describe('@fastgpt/dal/db runtime & errors', () => {
     runtime.recordOperation({ table: 'apps', operation: 'agg', durationMs: 2_200, success: true });
     expect(error).toHaveBeenCalledWith(
       'Slow database operation > 2000ms',
-      expect.objectContaining({ dialect: 'mongo', table: 'apps', durationMs: 2_200 })
+      expect.objectContaining({
+        dialect: 'mongo',
+        table: 'apps',
+        durationMs: 2_200,
+        effectiveDatasource: 'main'
+      })
     );
     expect(operationCompleted).toHaveBeenCalledTimes(3);
     expect(operationCompleted).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ dialect: 'mongo', table: 'apps', readReplica: true })
+      expect.objectContaining({
+        dialect: 'mongo',
+        datasource: 'main',
+        effectiveDatasource: 'main',
+        table: 'apps',
+        readReplica: true
+      })
+    );
+
+    // shared 模式下逻辑 log 数据源必须解析出 effectiveDatasource: 'main'
+    runtime.recordOperation({
+      datasource: 'log',
+      table: 'app_chat_logs',
+      operation: 'save',
+      durationMs: 10,
+      success: true
+    });
+    expect(operationCompleted).toHaveBeenNthCalledWith(
+      4,
+      expect.objectContaining({
+        dialect: 'mongo',
+        datasource: 'log',
+        effectiveDatasource: 'main',
+        table: 'app_chat_logs'
+      })
     );
   });
 
