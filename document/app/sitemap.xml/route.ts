@@ -11,6 +11,9 @@ import {
 
 export const dynamic = 'force-static';
 
+const SITEMAP_CACHE_CONTROL = 'public, max-age=300, s-maxage=3600, must-revalidate';
+const PREVIEW_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
+
 const isLocaleFileMatch = (filePath: string, targetLocale: 'zh-CN' | 'en') =>
   filePath.endsWith('.en.mdx') === (targetLocale === 'en');
 
@@ -21,6 +24,7 @@ export function GET() {
     return new NextResponse(emptyXml, {
       headers: {
         'Content-Type': 'application/xml; charset=utf-8',
+        'Cache-Control': PREVIEW_CACHE_CONTROL,
         'X-Robots-Tag': 'noindex, nofollow'
       }
     });
@@ -92,6 +96,9 @@ ${urlEntries}
 </urlset>`;
 
   return new NextResponse(xml, {
-    headers: { 'Content-Type': 'application/xml; charset=utf-8' }
+    headers: {
+      'Content-Type': 'application/xml; charset=utf-8',
+      'Cache-Control': SITEMAP_CACHE_CONTROL
+    }
   });
 }
