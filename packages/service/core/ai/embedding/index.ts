@@ -15,6 +15,7 @@ import {
   normalizeEmbeddingFailure,
   pickEmbeddingRetryHeaders
 } from './error';
+import { isFixedUpstreamModelError } from '../error';
 
 const logger = getLogger(LogCategories.MODULE.AI.EMBEDDING);
 const MAX_EMBEDDING_RETRY_WAIT_MS = 10_000;
@@ -267,7 +268,11 @@ async function executeGetVectors({
     throw error;
   }
 
-  logger.error('Embedding request failed', {
+  // 内容风控、无效图片、拉图失败等上游固定错误记为 warn，避免污染 error 告警。
+  const logFailure = isFixedUpstreamModelError(classification)
+    ? logger.warn.bind(logger)
+    : logger.error.bind(logger);
+  logFailure('Embedding request failed', {
     model: model.model,
     inputTypes,
     inputCount: inputs.length,

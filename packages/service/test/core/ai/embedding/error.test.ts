@@ -680,5 +680,93 @@ describe('classifyEmbeddingError & normalizeEmbeddingError', () => {
         expect(getErrText(normalized)).toBe(ERROR_RESPONSE[errorCode].message);
       }
     );
+
+    it.each([
+      {
+        name: 'image_url_unsafe content moderation',
+        status: 400,
+        code: 'image_url_unsafe',
+        type: 'unsafe_request',
+        message: 'the content of image_url.url field is unsafe',
+        category: 'contentModeration',
+        retryable: false,
+        errorCode: ModelErrEnum.contentBlocked
+      },
+      {
+        name: 'DashScope DataInspectionFailed',
+        status: 400,
+        code: 'data_inspection_failed',
+        type: 'data_inspection_failed',
+        message:
+          '<400> InternalError.Algo.DataInspectionFailed: Input text data may contain inappropriate content.',
+        category: 'contentModeration',
+        retryable: false,
+        errorCode: ModelErrEnum.contentBlocked
+      },
+      {
+        name: 'multimodal download failure',
+        status: 400,
+        code: 'invalid_parameter_error',
+        type: 'invalid_request_error',
+        message: '<400> InternalError.Algo.InvalidParameter: Failed to download multimodal content',
+        category: 'imageDownloadFailed',
+        retryable: false,
+        errorCode: ModelErrEnum.imageDownloadFailed
+      },
+      {
+        name: 'fetch object failed',
+        status: 400,
+        code: 'invalid_argument',
+        type: 'invalid_request_error',
+        message: 'fetch object failed',
+        category: 'imageDownloadFailed',
+        retryable: false,
+        errorCode: ModelErrEnum.imageDownloadFailed
+      },
+      {
+        name: 'tongyi-embedding-vision-plus Failed to process image',
+        status: 400,
+        code: 'BadRequest',
+        type: 'upstream_error',
+        message: 'get feature error: Failed to process image',
+        category: 'invalidImage',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidImage
+      },
+      {
+        name: 'invalid base64 url',
+        status: 400,
+        code: 'invalid_argument',
+        type: 'invalid_request_error',
+        message: 'invalid base64 url',
+        category: 'invalidImage',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidImage
+      },
+      {
+        name: 'VLM invalid_argument inner error',
+        status: 400,
+        code: 'invalid_argument',
+        type: 'invalid_request_error',
+        message: 'inner error',
+        category: 'invalidRequest',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidRequest
+      }
+    ])(
+      'classifies production upstream error ($name) into ModelErrEnum',
+      ({ status, code, type, message, category, retryable, errorCode }) => {
+        const raw = makeApiError({ status, code, type, message });
+        expect(classifyEmbeddingError(raw)).toMatchObject({
+          category,
+          retryable,
+          errorCode
+        });
+
+        const normalized = normalizeEmbeddingError(raw);
+        expect(getErrText(normalized)).toBe(ERROR_RESPONSE[errorCode].message);
+        expect(processError({ error: normalized }).statusText).toBe(errorCode);
+      }
+    );
   });
 });

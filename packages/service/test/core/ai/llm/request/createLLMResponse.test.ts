@@ -2472,6 +2472,78 @@ describe('createLLMResponse', () => {
       ]);
       expect(result.completeMessages).toEqual(result.requestMessages);
     });
+
+    it('should normalize mid-stream fixed upstream moderation error to ModelErrEnum without logging error', async () => {
+      const logger = getLogger(LogCategories.MODULE.AI.LLM);
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+
+      const moderationError = Object.assign(
+        new Error('400 Input text data may contain inappropriate content.'),
+        {
+          status: 400,
+          code: 'data_inspection_failed',
+          type: 'data_inspection_failed'
+        }
+      );
+
+      const generator = (async function* () {
+        yield {
+          id: '1',
+          choices: [{ index: 0, delta: { content: 'Hi' }, finish_reason: null }]
+        };
+        throw moderationError;
+      })();
+
+      const mockStreamResponse = wrapMockStreamResponse(generator);
+
+      mockGetAIApi.mockReturnValue(
+        createMockAIApiResult({
+          chat: { completions: { create: vi.fn().mockResolvedValue(mockStreamResponse) } }
+        })
+      );
+
+      let capturedError: any = null;
+      mockParseLLMStreamResponse.mockReturnValue({
+        parsePart: ({ part }: { part: any }) => ({
+          reasoningContent: '',
+          content: part.choices?.[0]?.delta?.content || '',
+          responseContent: part.choices?.[0]?.delta?.content || '',
+          finishReason: part.choices?.[0]?.finish_reason || null
+        }),
+        getResponseData: () => ({
+          error: capturedError,
+          reasoningContent: '',
+          content: 'Hi',
+          finish_reason: null,
+          usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 }
+        }),
+        updateFinishReason: vi.fn(),
+        updateError: (error: any) => {
+          capturedError = error;
+        }
+      });
+
+      const result = await createLLMResponse({
+        throwError: false,
+        body: {
+          model: createMockModelData(),
+          messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'test' }],
+          stream: true
+        }
+      });
+
+      expect(result.error).toMatchObject({
+        name: 'ModelRequestError',
+        message: 'modelContentBlocked',
+        cause: moderationError
+      });
+      expect(warnSpy).toHaveBeenCalledWith(
+        'LLM upstream error',
+        expect.objectContaining({ errorCode: 'modelContentBlocked' })
+      );
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
   });
 
   describe('User abort before response vs continuation rounds', () => {

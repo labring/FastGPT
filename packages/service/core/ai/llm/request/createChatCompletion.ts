@@ -8,6 +8,12 @@ import { getLogger, LogCategories } from '../../../../common/logger';
 import { isStreamCompletionResponse } from './response/normalize';
 import type { CreateChatCompletionProps, CreateChatCompletionResult } from './types';
 import { sanitizeLLMRequestRecordPayload } from '../../record/controller';
+import {
+  classifyModelUpstreamError,
+  createModelRequestError,
+  isFixedUpstreamModelError,
+  type ModelRequestError
+} from '../../error';
 
 const logger = getLogger(LogCategories.MODULE.AI.LLM);
 
@@ -40,6 +46,38 @@ export const createUserKeyError = ({
   return new UserConfigError(`您的 OpenAI key 出错了: ${getErrText(error)}`, undefined, {
     cause: error
   });
+};
+
+/**
+ * 识别属于上游固定拒绝（内容风控、多模态图片/拉取失败、输入超限等）的平台调用错误：
+ * 降级为 warn 日志并归一化为稳定的 ModelRequestError(ModelErrEnum)，避免打成系统 error。
+ */
+export const normalizeLLMUpstreamError = ({
+  error,
+  request
+}: {
+  error: unknown;
+  request?: CreateChatCompletionProps['body'];
+}): ModelRequestError | undefined => {
+  const classification = classifyModelUpstreamError(error);
+  if (!isFixedUpstreamModelError(classification)) {
+    return undefined;
+  }
+
+  const errorSnapshot = sanitizeLLMRequestRecordPayload({
+    request,
+    error
+  });
+  logger.warn('LLM upstream error', {
+    errorCategory: classification.category,
+    errorCode: classification.errorCode,
+    upstreamStatus: classification.upstreamStatus,
+    upstreamCode: classification.upstreamCode,
+    upstreamType: classification.upstreamType,
+    ...errorSnapshot
+  });
+
+  return createModelRequestError({ error, classification });
 };
 
 /**
@@ -112,6 +150,11 @@ export const createChatCompletion = async ({
     if (isAbortedRequestError(error)) {
       logger.warn('LLM request aborted');
       return Promise.reject(error);
+    }
+
+    const normalizedUpstreamError = normalizeLLMUpstreamError({ error, request: body });
+    if (normalizedUpstreamError) {
+      return Promise.reject(normalizedUpstreamError);
     }
 
     const errorSnapshot = sanitizeLLMRequestRecordPayload({

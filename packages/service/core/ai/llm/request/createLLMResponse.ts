@@ -12,7 +12,7 @@ import { promptToolCallMessageRewrite } from '../promptCall';
 import { loadRequestMessages } from '../utils';
 import { createLLMRequestId, sanitizeLLMRequestRecordPayload } from '../../record/controller';
 import type { AIApiRequestMeta } from '../../config';
-import { createChatCompletion } from './createChatCompletion';
+import { createChatCompletion, normalizeLLMUpstreamError } from './createChatCompletion';
 import { useLLMResponseAccumulator } from './hooks/useLLMResponseAccumulator';
 import { llmCompletionsBodyFormat } from './requestBody';
 import {
@@ -441,10 +441,16 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
       rawAssistantMessage,
       finish_reason: rawFinishReason,
       usage,
-      error: responseError,
+      error: rawResponseError,
       isStreamResponse
     } = accumulator.getResponse();
-    let error = responseError;
+    let error =
+      rawResponseError && !resolveUsedUserOpenAIKey() && !isUserAborted()
+        ? (normalizeLLMUpstreamError({
+            error: rawResponseError,
+            request: requestBody as ChatCompletionCreateParams
+          }) ?? rawResponseError)
+        : rawResponseError;
     // 底层供应商有时会漏 finish_reason。stream 有内容但没结束标记时记录 abnormal_close，非 stream 补 stop。
     const finish_reason = normalizeCompletionFinishReason({
       rawFinishReason,
