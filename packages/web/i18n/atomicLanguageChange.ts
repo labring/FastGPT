@@ -148,15 +148,23 @@ const runAtomicLanguageChange = async ({
   let stagedResources: StagedResource[] = [];
 
   try {
-    // Prepare：先直接加载完整语言链，避免把 changeLanguage 的 resolve 当作成功信号。
+    // 1. Prepare：先加载并校验完整语言链，避免在资源不完整时写入存储或切换语言。
     stagedResources = await preloadResources(requiredLanguages, i18n);
     addResources(i18n, stagedResources);
+    if (!hasRequiredResources(i18n, requiredLanguages, activeNamespaces)) {
+      throw new Error(`Language resources are incomplete: ${language}`);
+    }
 
+    // 2. Persist before notify：先提交权威存储，紧接着同步进入 changeLanguage；
+    // 否则在 languageChanged 触发的同步渲染（如浏览器 click 微任务抢占 SyncLane）期间，
+    // ClientI18nGate 与 Layout 会读到旧存储值并反向入队切回旧语言，形成无限微任务乒乓。
+    persistLanguagePreference({ value: language, key: storageKey, kind: storageKind });
+
+    // 3. Switch & verify：切换 i18next 并确认无 failedLoading、当前语言与资源链完整。
     i18n.on('failedLoading', onFailedLoading);
     await i18n.changeLanguage(language);
     i18n.off('failedLoading', onFailedLoading);
 
-    // Commit 前同时检查实际语言、资源完整性和 failedLoading 事件。
     if (
       failedLoading.length > 0 ||
       getLangMapping(i18n.language || '') !== language ||
@@ -164,14 +172,12 @@ const runAtomicLanguageChange = async ({
     ) {
       throw new Error(`Language resources are incomplete: ${language}`);
     }
-
-    // Persist：只有 i18next 状态验证成功后，才提交权威语言偏好。
-    persistLanguagePreference({ value: language, key: storageKey, kind: storageKind });
   } catch (error) {
     i18n.off('failedLoading', onFailedLoading);
+    // 回滚与提交对称：先恢复权威存储，再回退 i18next，避免回滚事件触发订阅方读到新存储值而反向切换。
+    restorePreference(storageSnapshot);
     await restoreLanguage(i18n, previousLanguage);
     removeNewResources(i18n, stagedResources);
-    restorePreference(storageSnapshot);
     throw error;
   }
 };

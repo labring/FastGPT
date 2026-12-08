@@ -17,6 +17,8 @@ export type LanguageStorageKind = 'cookie' | 'localStorage' | 'memory';
 type LanguageStorageSnapshot = {
   kind: LanguageStorageKind;
   value?: localeType;
+  localStorageValue?: localeType;
+  memoryValue?: localeType;
 };
 
 const memoryLanguage = new Map<string, localeType>();
@@ -182,10 +184,28 @@ export const getLanguageRequestHeaders = (pathname?: string): Record<string, str
 
 /** 恢复语言偏好事务快照。 */
 export const restoreLanguagePreference = (snapshot: LanguageStorageSnapshot, key = LANG_KEY) => {
+  const restoreMemoryLanguage = (value?: localeType) => {
+    if (value === undefined) memoryLanguage.delete(key);
+    else memoryLanguage.set(key, value);
+  };
+
   if (snapshot.kind === 'cookie') {
     if (snapshot.value === undefined) {
-      Cookies.remove(key, { path: '/' });
-      memoryLanguage.delete(key);
+      Cookies.remove(key, { path: LANGUAGE_COOKIE_PATH });
+      // Cookie 为权威存储时，persistLanguagePreference 会同步写 localStorage 镜像；
+      // 回滚空 Cookie 快照时必须一并还原镜像，否则 getPersistedLang 会误读残留的失败语言。
+      if (typeof localStorage !== 'undefined') {
+        try {
+          if (snapshot.localStorageValue === undefined) {
+            localStorage.removeItem(key);
+          } else {
+            localStorage.setItem(key, snapshot.localStorageValue);
+          }
+        } catch {
+          // Ignore localStorage cleanup errors when Cookie is authoritative.
+        }
+      }
+      restoreMemoryLanguage(snapshot.memoryValue);
     } else persistLanguagePreference({ value: snapshot.value, key, kind: snapshot.kind });
     return;
   }
@@ -193,7 +213,7 @@ export const restoreLanguagePreference = (snapshot: LanguageStorageSnapshot, key
   if (snapshot.kind === 'localStorage') {
     if (snapshot.value === undefined) {
       localStorage.removeItem(key);
-      memoryLanguage.delete(key);
+      restoreMemoryLanguage(snapshot.memoryValue);
     } else {
       localStorage.setItem(key, snapshot.value);
       memoryLanguage.set(key, snapshot.value);
@@ -201,8 +221,7 @@ export const restoreLanguagePreference = (snapshot: LanguageStorageSnapshot, key
     return;
   }
 
-  if (snapshot.value === undefined) memoryLanguage.delete(key);
-  else memoryLanguage.set(key, snapshot.value);
+  restoreMemoryLanguage(snapshot.value);
 };
 
 /** 捕获指定语言偏好的旧值，供原子切换失败时回滚。 */
@@ -210,7 +229,12 @@ export const snapshotLanguagePreference = (
   key = LANG_KEY,
   kind = getLanguageStorageKind(key)
 ): LanguageStorageSnapshot => {
-  return { kind, value: readLanguageStorage(key, kind) };
+  return {
+    kind,
+    value: readLanguageStorage(key, kind),
+    ...(kind === 'cookie' ? { localStorageValue: getLangFromLocalStorage(key) } : {}),
+    memoryValue: memoryLanguage.get(key)
+  };
 };
 
 /**
