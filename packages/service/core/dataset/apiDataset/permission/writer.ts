@@ -104,7 +104,7 @@ export type ApplyCollectionPermissionStatesDeps = {
     oldParentCollaborators: CollaboratorItemType[];
     newParentCollaborators: CollaboratorItemType[];
     stopResourceIds?: ReadonlySet<string>;
-    tx?: DbSession;
+    tx: DbSession;
   }) => Promise<void>;
 };
 

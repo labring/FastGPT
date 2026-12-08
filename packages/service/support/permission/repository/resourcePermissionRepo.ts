@@ -726,9 +726,9 @@ export const resourcePermissionRepo = {
     session?: ClientSession;
     tx?: DbSession;
   }) => {
+    const sessionOpts = toMongoSessionOptions(session, tx, 'grantCollaboratorOnResources');
     if (resourceIds.length === 0) return;
 
-    const activeSession = session ?? bridgeDbSessionToClientSession(tx);
     await MongoResourcePermission.bulkWrite(
       resourceIds.flatMap((resourceId) =>
         resourceTypes.map((resourceType) => ({
@@ -744,7 +744,7 @@ export const resourcePermissionRepo = {
           }
         }))
       ) as AnyBulkWriteOperation<ResourcePermissionType>[],
-      withSession(activeSession)
+      sessionOpts
     );
   },
 
@@ -844,9 +844,9 @@ export const resourcePermissionRepo = {
     resourceIds: string[];
     tx?: DbSession;
   }): Promise<void> => {
+    const sessionOpts = toMongoSessionOptions(undefined, tx, 'deleteByResourceIdsForTeams');
     if (resourceIds.length === 0) return;
 
-    const mongoSession = bridgeDbSessionToClientSession(tx, 'main');
     await MongoResourcePermission.deleteMany(
       {
         resourceType,
@@ -855,7 +855,7 @@ export const resourcePermissionRepo = {
           : {}),
         resourceId: { $in: resourceIds }
       },
-      withSession(mongoSession)
+      sessionOpts
     );
   },
 
@@ -901,7 +901,7 @@ export const resourcePermissionRepo = {
     items: { id: string; resourceId: string }[];
     nextCursor?: string;
   }> => {
-    const activeSession = session ?? bridgeDbSessionToClientSession(tx);
+    const sessionOpts = toMongoSessionOptions(session, tx, 'findCollaboratorResourcePage');
     const rows = await MongoResourcePermission.find(
       {
         teamId,
@@ -911,7 +911,7 @@ export const resourcePermissionRepo = {
         ...(afterId ? { _id: { $gt: afterId } } : {})
       },
       '_id resourceId',
-      withSession(activeSession)
+      sessionOpts
     )
       .sort({ _id: 1 })
       .limit(limit)
@@ -930,7 +930,7 @@ export const resourcePermissionRepo = {
     };
   },
 
-  deleteCollaborator: ({
+  deleteCollaborator: async ({
     teamId,
     collaborator,
     resourceType,
@@ -947,10 +947,10 @@ export const resourcePermissionRepo = {
     session?: ClientSession;
     tx?: DbSession;
   }): Promise<MongoDeleteResult> => {
+    const sessionOpts = toMongoSessionOptions(session, tx, 'deleteCollaborator');
     if (resourceIds && resourceIds.length === 0) {
-      return Promise.resolve({ acknowledged: true, deletedCount: 0 });
+      return { acknowledged: true, deletedCount: 0 };
     }
-    const activeSession = session ?? bridgeDbSessionToClientSession(tx);
     const resourceTypeFilter = resourceType
       ? { resourceType: Array.isArray(resourceType) ? { $in: resourceType } : resourceType }
       : excludeResourceType
@@ -967,7 +967,7 @@ export const resourcePermissionRepo = {
         ...(resourceIds ? { resourceId: { $in: resourceIds } } : {}),
         ...pickCollaboratorIdFields(collaborator)
       },
-      withSession(activeSession)
+      sessionOpts
     );
   },
 
@@ -1257,11 +1257,11 @@ export const resourcePermissionRepo = {
     session?: ClientSession;
     tx?: DbSession;
   }) => {
+    const sessionOpts = toMongoSessionOptions(session, tx, 'transferTmbPermissions');
     const normalizedOldTmbId = normalizeEntityId(String(oldTmbId));
     const normalizedNewTmbId = normalizeEntityId(String(newTmbId));
     if (normalizedOldTmbId === normalizedNewTmbId) return;
 
-    const activeSession = session ?? bridgeDbSessionToClientSession(tx);
     const rows = await MongoResourcePermission.find(
       {
         teamId,
@@ -1272,7 +1272,7 @@ export const resourcePermissionRepo = {
         ...(resourceIds ? { resourceId: { $in: resourceIds } } : {})
       },
       undefined,
-      withSession(activeSession)
+      sessionOpts
     ).lean();
 
     const oldRows = rows.filter(
@@ -1331,7 +1331,7 @@ export const resourcePermissionRepo = {
         MongoResourcePermission.find(
           { teamId, ...filter, $or: inheritedCollaboratorFilters },
           'resourceType resourceId resourceName permission',
-          withSession(activeSession)
+          sessionOpts
         ).lean();
 
       // Mongo 事务内同一 session 不允许并发查询，按资源类型与 1000 条批次顺序读取。
@@ -1437,8 +1437,7 @@ export const resourcePermissionRepo = {
       }
     }
 
-    if (operations.length > 0)
-      await MongoResourcePermission.bulkWrite(operations, withSession(activeSession));
+    if (operations.length > 0) await MongoResourcePermission.bulkWrite(operations, sessionOpts);
   },
 
   /** 按组织 pathId 替换组织 ACL，目标组织冲突时按位合并权限位。 */

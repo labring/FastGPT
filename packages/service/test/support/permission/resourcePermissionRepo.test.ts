@@ -17,6 +17,7 @@ import {
   AppReadChatLogRoleVal
 } from '@fastgpt/global/support/permission/app/constant';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import { resourcePermissionRepo } from '@fastgpt/service/support/permission/repository/resourcePermissionRepo';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1166,79 +1167,400 @@ describe('resourcePermissionRepo collection permission helpers and session guard
     ).toBe(1);
   });
 
-  it('validates session and tx consistency before empty-array early returns', async () => {
+  it('validates session and tx consistency before early returns and reads/writes across all dual-session methods', async () => {
     const teamId = String(objectId());
+    const resourceId = String(objectId());
+    const oldTmbId = String(objectId());
+    const newTmbId = String(objectId());
+    await MongoResourcePermission.create({
+      teamId,
+      resourceType: PerResourceTypeEnum.collection,
+      resourceId,
+      tmbId: oldTmbId,
+      permission: ReadRoleVal
+    });
+
     const otherSession = await connectionMongo.startSession();
     const oceanbaseTx = createManagedDbSession({
       dialect: 'oceanbase',
       datasource: 'main',
       nativeTx: null
     });
+
+    type SessionOpts = { session?: typeof otherSession; tx?: typeof oceanbaseTx.session };
+    const dualSessionCases: Array<{
+      name: string;
+      mode: 'noop' | 'normal';
+      supportsClientSession: boolean;
+      invoke: (opts: SessionOpts) => Promise<unknown>;
+    }> = [
+      {
+        name: 'findByResource',
+        mode: 'normal',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.findByResource({
+            teamId,
+            resourceType: PerResourceTypeEnum.collection,
+            resourceId,
+            ...opts
+          })
+      },
+      {
+        name: 'findByResourceIdsAndCollaborators',
+        mode: 'noop',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.findByResourceIdsAndCollaborators({
+            teamId,
+            resourceType: PerResourceTypeEnum.collection,
+            resourceIds: [],
+            collaborators: [],
+            ...opts
+          })
+      },
+      {
+        name: 'findByResourceIdsAndCollaborators',
+        mode: 'normal',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.findByResourceIdsAndCollaborators({
+            teamId,
+            resourceType: PerResourceTypeEnum.collection,
+            resourceIds: [resourceId],
+            collaborators: [{ tmbId: oldTmbId }],
+            ...opts
+          })
+      },
+      {
+        name: 'grantCollaboratorOnResources',
+        mode: 'noop',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.grantCollaboratorOnResources({
+            teamId,
+            resourceTypes: [PerResourceTypeEnum.collection],
+            resourceIds: [],
+            collaborator: { tmbId: newTmbId },
+            permission: WriteRoleVal,
+            ...opts
+          })
+      },
+      {
+        name: 'grantCollaboratorOnResources',
+        mode: 'normal',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.grantCollaboratorOnResources({
+            teamId,
+            resourceTypes: [PerResourceTypeEnum.collection],
+            resourceIds: [resourceId],
+            collaborator: { tmbId: newTmbId },
+            permission: WriteRoleVal,
+            ...opts
+          })
+      },
+      {
+        name: 'upsertResourceCollaborators',
+        mode: 'noop',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.upsertResourceCollaborators({
+            teamId,
+            resourceType: PerResourceTypeEnum.collection,
+            entries: [],
+            ...opts
+          })
+      },
+      {
+        name: 'upsertResourceCollaborators',
+        mode: 'normal',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.upsertResourceCollaborators({
+            teamId,
+            resourceType: PerResourceTypeEnum.collection,
+            entries: [
+              {
+                resourceId,
+                collaborator: { tmbId: newTmbId },
+                permission: WriteRoleVal
+              }
+            ],
+            ...opts
+          })
+      },
+      {
+        name: 'deleteByResources',
+        mode: 'noop',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.deleteByResources({
+            teamId,
+            resourceType: PerResourceTypeEnum.collection,
+            resourceIds: [],
+            ...opts
+          })
+      },
+      {
+        name: 'deleteByResources',
+        mode: 'normal',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.deleteByResources({
+            teamId,
+            resourceType: PerResourceTypeEnum.collection,
+            resourceIds: [resourceId],
+            ...opts
+          })
+      },
+      {
+        name: 'deleteByResourceIdsForTeams',
+        mode: 'noop',
+        supportsClientSession: false,
+        invoke: ({ tx }) =>
+          resourcePermissionRepo.deleteByResourceIdsForTeams({
+            teamIds: [teamId],
+            resourceType: PerResourceTypeEnum.collection,
+            resourceIds: [],
+            tx
+          })
+      },
+      {
+        name: 'deleteByResourceIdsForTeams',
+        mode: 'normal',
+        supportsClientSession: false,
+        invoke: ({ tx }) =>
+          resourcePermissionRepo.deleteByResourceIdsForTeams({
+            teamIds: [teamId],
+            resourceType: PerResourceTypeEnum.collection,
+            resourceIds: [resourceId],
+            tx
+          })
+      },
+      {
+        name: 'findCollaboratorResourcePage',
+        mode: 'normal',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.findCollaboratorResourcePage({
+            teamId,
+            collaborator: { tmbId: oldTmbId },
+            resourceType: PerResourceTypeEnum.collection,
+            limit: 10,
+            ...opts
+          })
+      },
+      {
+        name: 'deleteCollaborator',
+        mode: 'noop',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.deleteCollaborator({
+            teamId,
+            collaborator: { tmbId: oldTmbId },
+            resourceType: PerResourceTypeEnum.collection,
+            resourceIds: [],
+            ...opts
+          })
+      },
+      {
+        name: 'deleteCollaborator',
+        mode: 'normal',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.deleteCollaborator({
+            teamId,
+            collaborator: { tmbId: oldTmbId },
+            resourceType: PerResourceTypeEnum.collection,
+            resourceIds: [resourceId],
+            ...opts
+          })
+      },
+      {
+        name: 'replaceResource',
+        mode: 'noop',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.replaceResource({
+            teamId,
+            resourceType: PerResourceTypeEnum.collection,
+            resourceId,
+            collaborators: [],
+            ...opts
+          })
+      },
+      {
+        name: 'replaceResource',
+        mode: 'normal',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.replaceResource({
+            teamId,
+            resourceType: PerResourceTypeEnum.collection,
+            resourceId,
+            collaborators: [{ tmbId: newTmbId, permission: WriteRoleVal }],
+            ...opts
+          })
+      },
+      {
+        name: 'replaceResources',
+        mode: 'noop',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.replaceResources({
+            teamId,
+            resourceType: PerResourceTypeEnum.collection,
+            resources: [],
+            ...opts
+          })
+      },
+      {
+        name: 'replaceResources',
+        mode: 'normal',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.replaceResources({
+            teamId,
+            resourceType: PerResourceTypeEnum.collection,
+            resources: [
+              { resourceId, collaborators: [{ tmbId: newTmbId, permission: WriteRoleVal }] }
+            ],
+            ...opts
+          })
+      },
+      {
+        name: 'patchResources',
+        mode: 'noop',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.patchResources({
+            teamId,
+            resourceType: PerResourceTypeEnum.collection,
+            patches: [],
+            ...opts
+          })
+      },
+      {
+        name: 'patchResources',
+        mode: 'normal',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.patchResources({
+            teamId,
+            resourceType: PerResourceTypeEnum.collection,
+            patches: [
+              {
+                resourceId,
+                collaborator: { tmbId: oldTmbId },
+                action: 'delete'
+              }
+            ],
+            ...opts
+          })
+      },
+      {
+        name: 'transferTmbPermissions',
+        mode: 'noop',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.transferTmbPermissions({
+            teamId,
+            oldTmbId,
+            newTmbId: oldTmbId,
+            resourceType: PerResourceTypeEnum.collection,
+            ...opts
+          })
+      },
+      {
+        name: 'transferTmbPermissions',
+        mode: 'normal',
+        supportsClientSession: true,
+        invoke: (opts) =>
+          resourcePermissionRepo.transferTmbPermissions({
+            teamId,
+            oldTmbId,
+            newTmbId,
+            resourceType: PerResourceTypeEnum.collection,
+            ...opts
+          })
+      }
+    ];
+
     try {
       await runInTransaction(
         async (tx) => {
-          await expect(
-            resourcePermissionRepo.findByResourceIdsAndCollaborators({
-              teamId,
-              resourceType: PerResourceTypeEnum.collection,
-              resourceIds: [],
-              collaborators: [],
-              session: otherSession,
-              tx
-            })
-          ).rejects.toBeInstanceOf(DbConfigurationError);
-
-          await expect(
-            resourcePermissionRepo.replaceResources({
-              teamId,
-              resourceType: PerResourceTypeEnum.collection,
-              resources: [],
-              session: otherSession,
-              tx
-            })
-          ).rejects.toBeInstanceOf(DbConfigurationError);
-
-          await expect(
-            resourcePermissionRepo.patchResources({
-              teamId,
-              resourceType: PerResourceTypeEnum.collection,
-              patches: [],
-              session: otherSession,
-              tx
-            })
-          ).rejects.toBeInstanceOf(DbConfigurationError);
-
-          await expect(
-            resourcePermissionRepo.upsertResourceCollaborators({
-              teamId,
-              resourceType: PerResourceTypeEnum.collection,
-              entries: [],
-              session: otherSession,
-              tx
-            })
-          ).rejects.toBeInstanceOf(DbConfigurationError);
-
-          await expect(
-            resourcePermissionRepo.deleteByResources({
-              teamId,
-              resourceType: PerResourceTypeEnum.collection,
-              resourceIds: [],
-              session: otherSession,
-              tx
-            })
-          ).rejects.toBeInstanceOf(DbConfigurationError);
+          for (const testCase of dualSessionCases) {
+            if (testCase.supportsClientSession) {
+              await expect(
+                testCase.invoke({ session: otherSession, tx }),
+                `${testCase.name} (${testCase.mode}) should reject mismatched session/tx`
+              ).rejects.toBeInstanceOf(DbConfigurationError);
+            }
+            await expect(
+              testCase.invoke({ tx: oceanbaseTx.session }),
+              `${testCase.name} (${testCase.mode}) should reject non-mongo tx`
+            ).rejects.toBeInstanceOf(DbConfigurationError);
+          }
         },
         { dialect: 'mongo' }
       );
 
-      await expect(
-        resourcePermissionRepo.deleteByResources({
-          teamId,
-          resourceType: PerResourceTypeEnum.collection,
-          resourceIds: [],
-          tx: oceanbaseTx.session
-        })
-      ).rejects.toBeInstanceOf(DbConfigurationError);
+      // 所有拒绝调用均发生在读写前，原始行保持不变
+      const unchangedRows = await MongoResourcePermission.find({ teamId }).lean();
+      expect(unchangedRows).toHaveLength(1);
+      expect(String(unchangedRows[0].tmbId)).toBe(oldTmbId);
+      expect(unchangedRows[0].permission).toBe(ReadRoleVal);
+
+      // 一致的 (session, tx) 组合在 4 个新收口入口均正常读写
+      await runInTransaction(
+        async (tx) => {
+          const matchedSession = bridgeDbSessionToClientSession(tx, 'main');
+          expect(matchedSession).toBeDefined();
+
+          await resourcePermissionRepo.grantCollaboratorOnResources({
+            teamId,
+            resourceTypes: [PerResourceTypeEnum.collection],
+            resourceIds: [resourceId],
+            collaborator: { tmbId: newTmbId },
+            permission: WriteRoleVal,
+            session: matchedSession,
+            tx
+          });
+
+          const page = await resourcePermissionRepo.findCollaboratorResourcePage({
+            teamId,
+            collaborator: { tmbId: newTmbId },
+            resourceType: PerResourceTypeEnum.collection,
+            limit: 10,
+            session: matchedSession,
+            tx
+          });
+          expect(page.items.map((item) => item.resourceId)).toEqual([resourceId]);
+
+          await resourcePermissionRepo.transferTmbPermissions({
+            teamId,
+            oldTmbId,
+            newTmbId,
+            resourceType: PerResourceTypeEnum.collection,
+            session: matchedSession,
+            tx
+          });
+
+          const deleted = await resourcePermissionRepo.deleteCollaborator({
+            teamId,
+            collaborator: { tmbId: newTmbId },
+            resourceType: PerResourceTypeEnum.collection,
+            resourceIds: [resourceId],
+            session: matchedSession,
+            tx
+          });
+          expect(deleted.deletedCount).toBe(1);
+        },
+        { dialect: 'mongo' }
+      );
+
+      expect(await MongoResourcePermission.countDocuments({ teamId })).toBe(0);
     } finally {
       oceanbaseTx.dispose('aborted');
       await otherSession.endSession();

@@ -21,7 +21,8 @@ import {
 } from '@fastgpt/service/support/permission/controller';
 import {
   resumeInheritPermission,
-  syncChildrenPermission
+  syncChildrenPermission,
+  syncCollaborators
 } from '@fastgpt/service/support/permission/inheritPermission';
 import {
   createResourcePermissions,
@@ -1088,7 +1089,7 @@ describe.sequential('resource permission inheritance', () => {
     );
   });
 
-  it('rejects invalid adapter/model combinations and mismatched sessions fail-closed', async () => {
+  it('rejects invalid adapter/model combinations, missing/mismatched sessions, and preserves transaction rollback', async () => {
     const readOnlyAdapter: ResourceTreePermissionAdapter = {
       findDirectChildren: vi.fn().mockResolvedValue([])
     };
@@ -1098,55 +1099,52 @@ describe.sequential('resource permission inheritance', () => {
       type: AppTypeEnum.folder
     };
 
-    // 同时传 resourceTreeAdapter 与 resourceModel 或两者皆空时立即拒绝
-    await expect(
-      Reflect.apply(syncResourceTreePermissions, undefined, [
-        {
-          resource,
-          resourceTreeAdapter: readOnlyAdapter,
-          resourceModel: MongoApp,
-          resourceType: PerResourceTypeEnum.app,
-          oldParentCollaborators: [],
-          newParentCollaborators: []
-        }
-      ])
-    ).rejects.toThrow('not both');
+    // 编译期契约验证：5 个多步写入入口均禁止同时省略 session 与 tx
+    const assertCompileTimeRequiredSession = (
+      writableAdapter: WritableResourceTreePermissionAdapter
+    ) => {
+      // @ts-expect-error syncResourceTreePermissions requires session or tx
+      void syncResourceTreePermissions({
+        resource,
+        resourceTreeAdapter: readOnlyAdapter,
+        resourceType: PerResourceTypeEnum.app,
+        oldParentCollaborators: [],
+        newParentCollaborators: []
+      });
+      // @ts-expect-error updateResourceCollaborators requires session or tx
+      void updateResourceCollaborators({
+        resource,
+        resourceTreeAdapter: writableAdapter,
+        resourceType: PerResourceTypeEnum.app,
+        oldCollaborators: [],
+        newCollaborators: []
+      });
+      // @ts-expect-error moveResourcePermissions requires session or tx
+      void moveResourcePermissions({
+        resource,
+        resourceTreeAdapter: readOnlyAdapter,
+        resourceType: PerResourceTypeEnum.app,
+        newParentCollaborators: []
+      });
+      // @ts-expect-error syncChildrenPermission requires session or tx
+      void syncChildrenPermission({
+        resource,
+        resourceTreeAdapter: readOnlyAdapter,
+        resourceType: PerResourceTypeEnum.app,
+        oldParentCollaborators: [],
+        newParentCollaborators: []
+      });
+      // @ts-expect-error syncCollaborators requires session or tx
+      void syncCollaborators({
+        teamId: resource.teamId,
+        resourceId: resource._id,
+        resourceType: PerResourceTypeEnum.app,
+        collaborators: [],
+        oldParentCollaborators: []
+      });
+    };
+    expect(typeof assertCompileTimeRequiredSession).toBe('function');
 
-    await expect(
-      Reflect.apply(syncResourceTreePermissions, undefined, [
-        {
-          resource,
-          resourceType: PerResourceTypeEnum.app,
-          oldParentCollaborators: [],
-          newParentCollaborators: []
-        }
-      ])
-    ).rejects.toThrow('requires resourceTreeAdapter or resourceModel');
-
-    // 写入口缺少 setInheritPermission 时在进入事务前立即拒绝
-    await expect(
-      Reflect.apply(updateResourceCollaborators, undefined, [
-        {
-          resource,
-          resourceTreeAdapter: readOnlyAdapter,
-          resourceType: PerResourceTypeEnum.app,
-          oldCollaborators: [],
-          newCollaborators: []
-        }
-      ])
-    ).rejects.toThrow('setInheritPermission');
-
-    await expect(
-      Reflect.apply(resumeResourcePermissionInheritance, undefined, [
-        {
-          resource,
-          resourceTreeAdapter: readOnlyAdapter,
-          resourceType: PerResourceTypeEnum.app
-        }
-      ])
-    ).rejects.toThrow('setInheritPermission');
-
-    // 双会话不一致与跨方言 tx 在 affectedCollaborators 为空早退之前即被拒绝
     const otherSession = await connectionMongo.startSession();
     const oceanbaseTx = createManagedDbSession({
       dialect: 'oceanbase',
@@ -1156,34 +1154,306 @@ describe.sequential('resource permission inheritance', () => {
     try {
       await runInTransaction(
         async (tx: DbSession) => {
+          // 同时传 resourceTreeAdapter 与 resourceModel、两者皆空或写入口缺 setInheritPermission 时立即拒绝
           await expect(
-            syncResourceTreePermissions({
-              resource,
-              resourceTreeAdapter: readOnlyAdapter,
-              resourceType: PerResourceTypeEnum.app,
-              oldParentCollaborators: [],
-              newParentCollaborators: [],
-              session: otherSession,
-              tx
-            })
-          ).rejects.toBeInstanceOf(DbConfigurationError);
+            Reflect.apply(syncResourceTreePermissions, undefined, [
+              {
+                resource,
+                resourceTreeAdapter: readOnlyAdapter,
+                resourceModel: MongoApp,
+                resourceType: PerResourceTypeEnum.app,
+                oldParentCollaborators: [],
+                newParentCollaborators: [],
+                tx
+              }
+            ])
+          ).rejects.toThrow('not both');
+
+          await expect(
+            Reflect.apply(syncResourceTreePermissions, undefined, [
+              {
+                resource,
+                resourceType: PerResourceTypeEnum.app,
+                oldParentCollaborators: [],
+                newParentCollaborators: [],
+                tx
+              }
+            ])
+          ).rejects.toThrow('requires resourceTreeAdapter or resourceModel');
+
+          await expect(
+            Reflect.apply(syncChildrenPermission, undefined, [
+              {
+                resource,
+                resourceTreeAdapter: readOnlyAdapter,
+                resourceModel: MongoApp,
+                resourceType: PerResourceTypeEnum.app,
+                oldParentCollaborators: [],
+                newParentCollaborators: [],
+                tx
+              }
+            ])
+          ).rejects.toThrow('not both');
+
+          await expect(
+            Reflect.apply(updateResourceCollaborators, undefined, [
+              {
+                resource,
+                resourceTreeAdapter: readOnlyAdapter,
+                resourceType: PerResourceTypeEnum.app,
+                oldCollaborators: [],
+                newCollaborators: [],
+                tx
+              }
+            ])
+          ).rejects.toThrow('setInheritPermission');
+
+          await expect(
+            Reflect.apply(resumeResourcePermissionInheritance, undefined, [
+              {
+                resource,
+                resourceTreeAdapter: readOnlyAdapter,
+                resourceType: PerResourceTypeEnum.app
+              }
+            ])
+          ).rejects.toThrow('setInheritPermission');
+
+          await expect(
+            Reflect.apply(resumeInheritPermission, undefined, [
+              {
+                resource,
+                resourceTreeAdapter: readOnlyAdapter,
+                resourceModel: MongoApp,
+                resourceType: PerResourceTypeEnum.app
+              }
+            ])
+          ).rejects.toThrow('not both');
+
+          // 表驱动校验 5 个多步写入入口：缺省双会话、双会话错配、跨方言 tx 均在读写前 fail-closed
+          const { adapter: writableAdapter } = createAppTreeAdapter();
+          const requiredSessionEntries: Array<{
+            name: string;
+            invoke: (sessionOpts: Record<string, unknown>) => Promise<unknown>;
+          }> = [
+            {
+              name: 'syncResourceTreePermissions',
+              invoke: (sessionOpts) =>
+                Reflect.apply(syncResourceTreePermissions, undefined, [
+                  {
+                    resource,
+                    resourceTreeAdapter: readOnlyAdapter,
+                    resourceType: PerResourceTypeEnum.app,
+                    oldParentCollaborators: [],
+                    newParentCollaborators: [],
+                    ...sessionOpts
+                  }
+                ])
+            },
+            {
+              name: 'updateResourceCollaborators',
+              invoke: (sessionOpts) =>
+                Reflect.apply(updateResourceCollaborators, undefined, [
+                  {
+                    resource,
+                    resourceTreeAdapter: writableAdapter,
+                    resourceType: PerResourceTypeEnum.app,
+                    oldCollaborators: [],
+                    newCollaborators: [],
+                    ...sessionOpts
+                  }
+                ])
+            },
+            {
+              name: 'moveResourcePermissions',
+              invoke: (sessionOpts) =>
+                Reflect.apply(moveResourcePermissions, undefined, [
+                  {
+                    resource,
+                    resourceTreeAdapter: readOnlyAdapter,
+                    resourceType: PerResourceTypeEnum.app,
+                    newParentCollaborators: [],
+                    ...sessionOpts
+                  }
+                ])
+            },
+            {
+              name: 'syncChildrenPermission',
+              invoke: (sessionOpts) =>
+                Reflect.apply(syncChildrenPermission, undefined, [
+                  {
+                    resource,
+                    resourceTreeAdapter: readOnlyAdapter,
+                    resourceType: PerResourceTypeEnum.app,
+                    oldParentCollaborators: [],
+                    newParentCollaborators: [],
+                    ...sessionOpts
+                  }
+                ])
+            },
+            {
+              name: 'syncCollaborators',
+              invoke: (sessionOpts) =>
+                Reflect.apply(syncCollaborators, undefined, [
+                  {
+                    teamId: resource.teamId,
+                    resourceId: resource._id,
+                    resourceType: PerResourceTypeEnum.app,
+                    collaborators: [],
+                    oldParentCollaborators: [],
+                    ...sessionOpts
+                  }
+                ])
+            }
+          ];
+
+          for (const entry of requiredSessionEntries) {
+            await expect(entry.invoke({})).rejects.toThrow(`${entry.name} requires session or tx`);
+            await expect(entry.invoke({})).rejects.toBeInstanceOf(DbConfigurationError);
+            await expect(entry.invoke({ session: otherSession, tx })).rejects.toBeInstanceOf(
+              DbConfigurationError
+            );
+            await expect(entry.invoke({ tx: oceanbaseTx.session })).rejects.toBeInstanceOf(
+              DbConfigurationError
+            );
+          }
         },
         { dialect: 'mongo' }
       );
-
-      await expect(
-        syncResourceTreePermissions({
-          resource,
-          resourceTreeAdapter: readOnlyAdapter,
-          resourceType: PerResourceTypeEnum.app,
-          oldParentCollaborators: [],
-          newParentCollaborators: [],
-          tx: oceanbaseTx.session
-        })
-      ).rejects.toBeInstanceOf(DbConfigurationError);
     } finally {
       oceanbaseTx.dispose('aborted');
       await otherSession.endSession();
     }
+
+    // 真实副本集事务语义：一致的 (session, tx) 组合正常执行；子树传播失败时父级 ACL 与继承开关整笔回滚
+    const users = await getFakeUsers(3);
+    const teamId = String(users.owner.teamId);
+    const ownerId = String(users.owner.tmbId);
+    const readerId = String(users.members[0].tmbId);
+    const writerId = String(users.members[1].tmbId);
+    const parent = await createApp({
+      user: users.owner,
+      name: 'tx-parent',
+      type: AppTypeEnum.folder
+    });
+    const child = await createApp({
+      user: users.owner,
+      name: 'tx-child',
+      type: AppTypeEnum.folder,
+      parentId: String(parent._id)
+    });
+
+    const { adapter } = createAppTreeAdapter();
+    const parentCollaborators = [
+      { tmbId: ownerId, permission: OwnerRoleVal },
+      { tmbId: readerId, permission: ReadRoleVal }
+    ];
+    await runInTransaction(
+      async (tx) => {
+        const bridgedSession = bridgeDbSessionToClientSession(tx, 'main')!;
+        const oldCollaborators = await resourcePermissionRepo.findByResource({
+          teamId,
+          resourceType: PerResourceTypeEnum.app,
+          resourceId: String(parent._id),
+          session: bridgedSession,
+          tx
+        });
+        await updateResourceCollaborators({
+          resource: {
+            _id: String(parent._id),
+            teamId,
+            type: parent.type,
+            inheritPermission: true
+          },
+          resourceTreeAdapter: adapter,
+          resourceType: PerResourceTypeEnum.app,
+          oldCollaborators,
+          newCollaborators: parentCollaborators,
+          session: bridgedSession,
+          tx
+        });
+        await syncCollaborators({
+          teamId,
+          resourceType: PerResourceTypeEnum.app,
+          resourceId: String(child._id),
+          oldParentCollaborators: parentCollaborators,
+          collaborators: [...parentCollaborators, { tmbId: writerId, permission: WriteRoleVal }],
+          session: bridgedSession,
+          tx
+        });
+      },
+      { dialect: 'mongo' }
+    );
+
+    expect(
+      toPermissionMap(
+        await getResourceOwnedClbs({
+          teamId,
+          resourceId: String(child._id),
+          resourceType: PerResourceTypeEnum.app
+        })
+      )
+    ).toEqual(
+      new Map([
+        [ownerId, OwnerRoleVal],
+        [readerId, ReadRoleVal],
+        [writerId, WriteRoleVal]
+      ])
+    );
+
+    const failingAdapter: WritableResourceTreePermissionAdapter = {
+      findDirectChildren: async () => {
+        throw new Error('simulated tree sync failure');
+      },
+      setInheritPermission: adapter.setInheritPermission
+    };
+
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          const oldChildClbs = await resourcePermissionRepo.findByResource({
+            teamId,
+            resourceType: PerResourceTypeEnum.app,
+            resourceId: String(child._id),
+            tx
+          });
+          await updateResourceCollaborators({
+            resource: {
+              _id: String(child._id),
+              teamId,
+              type: child.type,
+              parentId: String(parent._id),
+              inheritPermission: true
+            },
+            resourceTreeAdapter: failingAdapter,
+            resourceType: PerResourceTypeEnum.app,
+            oldCollaborators: oldChildClbs,
+            newCollaborators: [{ tmbId: ownerId, permission: OwnerRoleVal }],
+            parentCollaborators,
+            tx
+          });
+        },
+        { dialect: 'mongo' }
+      )
+    ).rejects.toThrow('simulated tree sync failure');
+
+    // 回滚验证：child 的 inheritPermission 与 ACL 均保持原值，没有留下半提交状态
+    await expect(MongoApp.findById(child._id).lean()).resolves.toMatchObject({
+      inheritPermission: true
+    });
+    expect(
+      toPermissionMap(
+        await getResourceOwnedClbs({
+          teamId,
+          resourceId: String(child._id),
+          resourceType: PerResourceTypeEnum.app
+        })
+      )
+    ).toEqual(
+      new Map([
+        [ownerId, OwnerRoleVal],
+        [readerId, ReadRoleVal],
+        [writerId, WriteRoleVal]
+      ])
+    );
   });
 });

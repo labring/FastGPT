@@ -275,6 +275,20 @@ export type WritableResourceTreePermissionSource =
       resourceTreeAdapter?: never;
     };
 
+/**
+ * 权限树多步写入的必填事务会话契约：要求调用方处于外层事务中，至少传入 `session` 或 `tx` 之一，
+ * 同时传入时必须指向同一底层会话。
+ */
+export type RequiredPermissionSession =
+  | {
+      session: ClientSession;
+      tx?: DbSession;
+    }
+  | {
+      session?: ClientSession;
+      tx: DbSession;
+    };
+
 /** 统一归一化双会话入口：禁止同时传入不同底层会话的 `session` 与 `tx`，并在早退分支前完成校验。 */
 const normalizePermissionSession = ({
   session,
@@ -303,6 +317,27 @@ const normalizePermissionSession = ({
     effectiveSession: normalizedSession ?? bridgedClientSession,
     effectiveTx: tx ?? bridgeClientSessionToDbSession(normalizedSession, 'main')
   };
+};
+
+/** 归一化必填双会话入口：要求至少传入 `session` 或 `tx` 之一并校验一致性，防止多步写入脱离事务边界。 */
+export const requirePermissionSession = ({
+  session,
+  tx,
+  operationName
+}: {
+  session?: ClientSession | null;
+  tx?: DbSession;
+  operationName: string;
+}): {
+  effectiveSession?: ClientSession;
+  effectiveTx?: DbSession;
+} => {
+  // TypeScript 经 RequiredPermissionSession 禁止省略两者或传入 null；
+  // 运行时仅兼容测试全局 mock（test/mocks/common/mongo.ts）透传的 `session: null` 占位值，漏传两者时立即 fail-closed。
+  if (session === undefined && tx === undefined) {
+    throw new DbConfigurationError(`${operationName} requires session or tx`);
+  }
+  return normalizePermissionSession({ session, tx, operationName });
 };
 
 const assertResourceTreeSource = ({
@@ -405,36 +440,26 @@ const resolveWritableResourceTreeAdapter = ({
   return resourceTreeAdapter ?? createMongooseResourceTreeAdapter(resourceModel!);
 };
 
-export const syncResourceTreePermissions = async ({
+/** 在已校验来源与会话边界后按层传播资源树 ACL 变更。 */
+const propagateResourceTreePermissions = async ({
   resource,
-  resourceTreeAdapter,
-  resourceModel,
+  adapter,
   resourceType,
   oldParentCollaborators,
   newParentCollaborators,
   stopResourceIds,
-  session,
-  tx
+  effectiveSession,
+  effectiveTx
 }: {
   resource: SyncChildrenPermissionResourceType;
+  adapter: ResourceTreePermissionAdapter;
   resourceType: PerResourceTypeEnum;
   oldParentCollaborators: CollaboratorItemType[];
   newParentCollaborators: CollaboratorItemType[];
-  /** 停在这些节点之前：它们会由调用方使用各自的新快照单独同步。 */
   stopResourceIds?: ReadonlySet<string>;
-  session?: ClientSession;
-  tx?: DbSession;
-} & ResourceTreePermissionSource) => {
-  const { effectiveSession, effectiveTx } = normalizePermissionSession({
-    session,
-    tx,
-    operationName: 'syncResourceTreePermissions'
-  });
-  const adapter = resolveResourceTreeAdapter({
-    resourceTreeAdapter,
-    resourceModel,
-    operationName: 'syncResourceTreePermissions'
-  });
+  effectiveSession?: ClientSession;
+  effectiveTx?: DbSession;
+}) => {
   const oldInheritedCollaborators = toInheritedCollaborators(oldParentCollaborators);
   const newInheritedCollaborators = toInheritedCollaborators(newParentCollaborators);
   const parentCollaboratorsById = new Map(
@@ -627,6 +652,47 @@ export const syncResourceTreePermissions = async ({
   }
 };
 
+export const syncResourceTreePermissions = async ({
+  resource,
+  resourceTreeAdapter,
+  resourceModel,
+  resourceType,
+  oldParentCollaborators,
+  newParentCollaborators,
+  stopResourceIds,
+  session,
+  tx
+}: {
+  resource: SyncChildrenPermissionResourceType;
+  resourceType: PerResourceTypeEnum;
+  oldParentCollaborators: CollaboratorItemType[];
+  newParentCollaborators: CollaboratorItemType[];
+  /** 停在这些节点之前：它们会由调用方使用各自的新快照单独同步。 */
+  stopResourceIds?: ReadonlySet<string>;
+} & ResourceTreePermissionSource &
+  RequiredPermissionSession) => {
+  const { effectiveSession, effectiveTx } = requirePermissionSession({
+    session,
+    tx,
+    operationName: 'syncResourceTreePermissions'
+  });
+  const adapter = resolveResourceTreeAdapter({
+    resourceTreeAdapter,
+    resourceModel,
+    operationName: 'syncResourceTreePermissions'
+  });
+  return propagateResourceTreePermissions({
+    resource,
+    adapter,
+    resourceType,
+    oldParentCollaborators,
+    newParentCollaborators,
+    stopResourceIds,
+    effectiveSession,
+    effectiveTx
+  });
+};
+
 /**
  * 更新一个资源自身 ACL，并以 old/new 快照传播到所有继承子资源。
  * 调用方必须在写入父级 ACL 前取得 oldCollaborators。
@@ -648,10 +714,9 @@ export const updateResourceCollaborators = async ({
   newCollaborators: CollaboratorItemType[];
   /** 兼容旧版协作者 API，用于判断继承冲突。 */
   parentCollaborators?: CollaboratorItemType[];
-  session?: ClientSession;
-  tx?: DbSession;
-} & WritableResourceTreePermissionSource) => {
-  const { effectiveSession, effectiveTx } = normalizePermissionSession({
+} & WritableResourceTreePermissionSource &
+  RequiredPermissionSession) => {
+  const { effectiveSession, effectiveTx } = requirePermissionSession({
     session,
     tx,
     operationName: 'updateResourceCollaborators'
@@ -688,14 +753,14 @@ export const updateResourceCollaborators = async ({
     session: effectiveSession,
     tx: effectiveTx
   });
-  await syncResourceTreePermissions({
+  await propagateResourceTreePermissions({
     resource,
-    resourceTreeAdapter: adapter,
+    adapter,
     resourceType,
     oldParentCollaborators: oldCollaborators,
     newParentCollaborators: newCollaborators,
-    session: effectiveSession,
-    tx: effectiveTx
+    effectiveSession,
+    effectiveTx
   });
 };
 
@@ -717,10 +782,9 @@ export const moveResourcePermissions = async ({
   newParentCollaborators: CollaboratorItemType[];
   /** 旧父级快照覆盖（'从根移动'：根 collection 旧父级 = dataset，缺省时内部按 resource.parentId 读取）。 */
   oldParentCollaborators?: CollaboratorItemType[];
-  session?: ClientSession;
-  tx?: DbSession;
-} & ResourceTreePermissionSource) => {
-  const { effectiveSession, effectiveTx } = normalizePermissionSession({
+} & ResourceTreePermissionSource &
+  RequiredPermissionSession) => {
+  const { effectiveSession, effectiveTx } = requirePermissionSession({
     session,
     tx,
     operationName: 'moveResourcePermissions'
@@ -765,14 +829,14 @@ export const moveResourcePermissions = async ({
     tx: effectiveTx
   });
 
-  await syncResourceTreePermissions({
+  await propagateResourceTreePermissions({
     resource,
-    resourceTreeAdapter: adapter,
+    adapter,
     resourceType,
     oldParentCollaborators: oldResourceCollaborators,
     newParentCollaborators: newResourceCollaborators,
-    session: effectiveSession,
-    tx: effectiveTx
+    effectiveSession,
+    effectiveTx
   });
 
   return { newParentId, collaborators: newResourceCollaborators };
@@ -847,14 +911,14 @@ export const resumeResourcePermissionInheritance = async ({
       session: activeSession,
       tx: activeTx
     });
-    await syncResourceTreePermissions({
+    await propagateResourceTreePermissions({
       resource,
-      resourceTreeAdapter: adapter,
+      adapter,
       resourceType,
       oldParentCollaborators: oldResourceCollaborators,
       newParentCollaborators: newResourceCollaborators,
-      session: activeSession,
-      tx: activeTx
+      effectiveSession: activeSession,
+      effectiveTx: activeTx
     });
     await adapter.setInheritPermission({
       teamId: resource.teamId,
@@ -869,7 +933,7 @@ export const resumeResourcePermissionInheritance = async ({
   }
   return mongoSessionRun((activeSession) =>
     fn({
-      activeSession,
+      activeSession: activeSession ?? undefined,
       activeTx: bridgeClientSessionToDbSession(activeSession, 'main')
     })
   );
