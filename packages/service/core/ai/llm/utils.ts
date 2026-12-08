@@ -26,6 +26,7 @@ import {
   parseFileExtensionFromUrl,
   parseFilenameExtension
 } from '@fastgpt/global/common/string/tools';
+import type { LLMAttachedMediaType } from './request/types';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { getMultipleDataToBase64 } from '../../../common/system/constants';
@@ -264,7 +265,8 @@ export const loadRequestMessages = async ({
   useVideo = false,
   extractFiles,
   fileContext = createFileClassificationContext(),
-  supportReason = false
+  supportReason = false,
+  attachedMediaUrls
 }: {
   messages: ChatCompletionMessageParam[];
   useVision?: boolean;
@@ -274,7 +276,13 @@ export const loadRequestMessages = async ({
   /** 在一次请求或 Agent 运行内复用分类和降级结果，不跨请求共享。 */
   fileContext?: FileClassificationContext;
   supportReason?: boolean;
+  /** 收集本轮实际归一化成功并保留在出站消息中的媒体原始 URL 及其媒体类型。 */
+  attachedMediaUrls?: Map<string, LLMAttachedMediaType>;
 }) => {
+  const recordAttachedMedia = (url: string | undefined, type: LLMAttachedMediaType) => {
+    if (!attachedMediaUrls || !url || url.startsWith('data:')) return;
+    attachedMediaUrls.set(url, type);
+  };
   /**
    * 从 URL 下载二进制内容并转成 data URL。
    * 用于供应商不能访问内部文件或模型配置要求 base64 的媒体输入。
@@ -526,6 +534,7 @@ export const loadRequestMessages = async ({
     if (shouldLoadMediaAsBase64(imgUrl)) {
       try {
         const { completeBase64: base64 } = await loadImageBase64(imgUrl);
+        recordAttachedMedia(imgUrl, ChatFileTypeEnum.image);
 
         return {
           ...imageItem,
@@ -539,6 +548,7 @@ export const loadRequestMessages = async ({
       }
     }
 
+    recordAttachedMedia(imgUrl, ChatFileTypeEnum.image);
     return imageItem;
   };
 
@@ -555,10 +565,12 @@ export const loadRequestMessages = async ({
     }
 
     if (!shouldLoadMediaAsBase64(audioData)) {
+      recordAttachedMedia(audioData, ChatFileTypeEnum.audio);
       return audioItem;
     }
 
     const data = await loadUrlAsBase64Data(audioData);
+    recordAttachedMedia(audioData, ChatFileTypeEnum.audio);
     return {
       ...audioItem,
       input_audio: {
@@ -582,10 +594,12 @@ export const loadRequestMessages = async ({
     }
 
     if (!shouldLoadMediaAsBase64(videoUrl)) {
+      recordAttachedMedia(videoUrl, ChatFileTypeEnum.video);
       return videoItem;
     }
 
     const url = await loadUrlAsBase64Data(videoUrl);
+    recordAttachedMedia(videoUrl, ChatFileTypeEnum.video);
     return {
       ...videoItem,
       video_url: {
@@ -674,6 +688,7 @@ export const loadRequestMessages = async ({
 
           const base64 = await loadCachedToolImageDataUri(toolCallId, imageItem.image_url.url);
           if (!base64) return undefined;
+          recordAttachedMedia(imageItem.image_url.url, ChatFileTypeEnum.image);
           return {
             ...imageItem,
             image_url: {

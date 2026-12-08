@@ -2221,6 +2221,92 @@ describe('loadRequestMessages function tests', () => {
         }
       ]);
     });
+
+    it('records original URLs for short-text extracted media even when converted to base64', async () => {
+      getTestInstanceConfig().feature.multipleDataToBase64 = true;
+      const extractedUrl = 'https://example.com/extracted.png';
+      mockGetImageBase64.mockResolvedValue({
+        completeBase64: 'data:image/png;base64,extracted',
+        base64: 'extracted',
+        mime: 'image/png'
+      });
+      const attachedMediaUrls = new Map<
+        string,
+        ChatFileTypeEnum.image | ChatFileTypeEnum.audio | ChatFileTypeEnum.video
+      >();
+
+      const result = await loadRequestMessages({
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: `Please check ${extractedUrl}`
+          }
+        ],
+        useVision: true,
+        extractFiles: true,
+        attachedMediaUrls
+      });
+
+      expect(result[0].content).toEqual([
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,extracted' } },
+        { type: 'text', text: `Please check ${extractedUrl}` }
+      ]);
+      expect(attachedMediaUrls).toEqual(new Map([[extractedUrl, ChatFileTypeEnum.image]]));
+    });
+
+    it('records tool images only when download succeeds and omits dropped tool images', async () => {
+      const okUrl = 'https://example.com/tool-ok.png';
+      const failedUrl = 'https://example.com/tool-failed.png';
+      mockGetImageBase64.mockImplementation(async (url: string) => {
+        if (url === okUrl) {
+          return {
+            completeBase64: 'data:image/png;base64,ok',
+            base64: 'ok',
+            mime: 'image/png'
+          };
+        }
+        throw new Error('404 Not Found');
+      });
+      const attachedMediaUrls = new Map<
+        string,
+        ChatFileTypeEnum.image | ChatFileTypeEnum.audio | ChatFileTypeEnum.video
+      >();
+
+      const result = await loadRequestMessages({
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.Assistant,
+            content: null,
+            tool_calls: [
+              {
+                id: 'call_tool_img',
+                type: 'function',
+                function: { name: 'screenshot', arguments: '{}' }
+              }
+            ]
+          },
+          {
+            role: ChatCompletionRequestMessageRoleEnum.Tool,
+            tool_call_id: 'call_tool_img',
+            content: [
+              { type: 'text', text: 'screenshots captured' },
+              { type: 'image_url', image_url: { url: okUrl } },
+              { type: 'image_url', image_url: { url: failedUrl } }
+            ]
+          }
+        ],
+        useVision: true,
+        attachedMediaUrls
+      });
+
+      expect(result).toHaveLength(3);
+      expect(result[2]).toEqual({
+        role: ChatCompletionRequestMessageRoleEnum.User,
+        content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,ok' } }]
+      });
+      expect(attachedMediaUrls).toEqual(new Map([[okUrl, ChatFileTypeEnum.image]]));
+      expect(attachedMediaUrls.has(failedUrl)).toBe(false);
+    });
   });
 });
 
