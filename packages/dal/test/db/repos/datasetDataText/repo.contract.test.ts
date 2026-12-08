@@ -803,124 +803,175 @@ describe('DatasetDataTextRepository real MongoDB transactions, bridged sessions 
 
     try {
       const repo = injectRepo(DatasetDataTextRepoToken);
+      const model = getDbRuntime('mongo').bindMongoModel<
+        DatasetDataTextMongoDoc,
+        Model<DatasetDataTextMongoDoc>
+      >(datasetDataTextMongoCollection);
       const teamId = createEntityId();
       const datasetId = createEntityId();
       const collectionId = createEntityId();
       const dataId1 = createEntityId();
       const dataId2 = createEntityId();
-
-      // 1. runInTransaction 提交 + 事务内读己之写 + CSOT 下 deleteByDatasetIds 无 maxTimeMS 冲突
-      await runInTransaction(async (tx) => {
-        await repo.upsertMany({
-          items: [
-            {
-              teamId,
-              datasetId,
-              collectionId,
-              dataId: dataId1,
-              fullTextToken: 'tx_commit_token'
-            }
-          ],
-          tx
-        });
-        const inTxHits = await repo.search({
-          teamId,
-          datasetIds: [datasetId],
-          searchText: 'tx_commit_token',
-          limit: 5,
-          useReadReplica: true,
-          tx
-        });
-        expect(inTxHits).toHaveLength(1);
+      const capturedDeleteOptions: Array<Record<string, unknown> | undefined> = [];
+      const originalDeleteMany = model.deleteMany;
+      Object.defineProperty(model, 'deleteMany', {
+        configurable: true,
+        writable: true,
+        value: function (
+          this: Model<DatasetDataTextMongoDoc>,
+          filter: unknown,
+          options?: Record<string, unknown>
+        ) {
+          capturedDeleteOptions.push(options ? { ...options } : undefined);
+          return Reflect.apply(originalDeleteMany, this, [filter, options]);
+        }
       });
 
-      // 2. runInTransaction 回滚：写入与删除均回滚
-      await expect(
-        runInTransaction(async (tx) => {
+      try {
+        // 1. runInTransaction 提交 + 事务内读己之写 + CSOT 下 deleteByDatasetIds 省略 maxTimeMS
+        await runInTransaction(async (tx) => {
           await repo.upsertMany({
             items: [
               {
                 teamId,
                 datasetId,
                 collectionId,
-                dataId: dataId2,
-                fullTextToken: 'tx_rollback_token'
+                dataId: dataId1,
+                fullTextToken: 'tx_commit_token'
               }
             ],
             tx
           });
-          await repo.deleteByDatasetIds({ teamId, datasetIds: [datasetId], tx });
-          throw new Error('force rollback');
-        })
-      ).rejects.toThrow('force rollback');
-
-      expect(
-        await repo.search({
-          teamId,
-          datasetIds: [datasetId],
-          searchText: 'tx_commit_token',
-          limit: 5
-        })
-      ).toHaveLength(1);
-      expect(
-        await repo.search({
-          teamId,
-          datasetIds: [datasetId],
-          searchText: 'tx_rollback_token',
-          limit: 5
-        })
-      ).toEqual([]);
-
-      // 3. 原生 ClientSession 桥接事务（模拟 bridgeClientSessionToDbSession）回滚与提交
-      const nativeSession = await harness.client.startSession();
-      try {
-        await expect(
-          nativeSession.withTransaction(async () => {
-            const managed = createManagedDbSession({
-              dialect: 'mongo',
-              datasource: 'main',
-              nativeTx: nativeSession
-            });
-            try {
-              await repo.deleteByDataId({ dataId: dataId1, tx: managed.session });
-              throw new Error('abort bridged tx');
-            } finally {
-              managed.dispose('aborted');
-            }
-          })
-        ).rejects.toThrow('abort bridged tx');
-
-        // 普通非事务 ClientSession（inTransaction() === false）透传执行
-        expect(nativeSession.inTransaction()).toBe(false);
-        const plainManaged = createManagedDbSession({
-          dialect: 'mongo',
-          datasource: 'main',
-          nativeTx: nativeSession
-        });
-        try {
-          await repo.upsertMany({
-            items: [
-              {
-                teamId,
-                datasetId,
-                collectionId,
-                dataId: dataId2,
-                fullTextToken: 'plain_session_token'
-              }
-            ],
-            tx: plainManaged.session
-          });
-          const deleted = await repo.deleteByDatasetIds({
+          const inTxHits = await repo.search({
             teamId,
             datasetIds: [datasetId],
-            tx: plainManaged.session
+            searchText: 'tx_commit_token',
+            limit: 5,
+            useReadReplica: true,
+            tx
           });
-          expect(deleted).toBe(2);
+          expect(inTxHits).toHaveLength(1);
+        });
+
+        // 2. runInTransaction 回滚：写入与删除均回滚，且 CSOT 会话不叠加 maxTimeMS
+        capturedDeleteOptions.length = 0;
+        await expect(
+          runInTransaction(async (tx) => {
+            await repo.upsertMany({
+              items: [
+                {
+                  teamId,
+                  datasetId,
+                  collectionId,
+                  dataId: dataId2,
+                  fullTextToken: 'tx_rollback_token'
+                }
+              ],
+              tx
+            });
+            await repo.deleteByDatasetIds({ teamId, datasetIds: [datasetId], tx });
+            throw new Error('force rollback');
+          })
+        ).rejects.toThrow('force rollback');
+        expect(capturedDeleteOptions).toHaveLength(1);
+        expect(capturedDeleteOptions[0]?.maxTimeMS).toBeUndefined();
+
+        expect(
+          await repo.search({
+            teamId,
+            datasetIds: [datasetId],
+            searchText: 'tx_commit_token',
+            limit: 5
+          })
+        ).toHaveLength(1);
+        expect(
+          await repo.search({
+            teamId,
+            datasetIds: [datasetId],
+            searchText: 'tx_rollback_token',
+            limit: 5
+          })
+        ).toEqual([]);
+
+        // 3. 原生 ClientSession 桥接非 CSOT 事务（模拟 mongoSessionRun 的 maxCommitTimeMS 事务）保留 maxTimeMS: 300_000
+        const nativeSession = await harness.client.startSession();
+        try {
+          capturedDeleteOptions.length = 0;
+          await expect(
+            nativeSession.withTransaction(
+              async () => {
+                const managed = createManagedDbSession({
+                  dialect: 'mongo',
+                  datasource: 'main',
+                  nativeTx: nativeSession
+                });
+                try {
+                  await repo.deleteByDatasetIds({
+                    teamId,
+                    datasetIds: [datasetId],
+                    tx: managed.session
+                  });
+                  throw new Error('abort bridged tx');
+                } finally {
+                  managed.dispose('aborted');
+                }
+              },
+              { maxCommitTimeMS: 60_000 }
+            )
+          ).rejects.toThrow('abort bridged tx');
+          expect(capturedDeleteOptions).toHaveLength(1);
+          expect(capturedDeleteOptions[0]?.maxTimeMS).toBe(300_000);
+          expect(capturedDeleteOptions[0]?.session).toBe(nativeSession);
+
+          // 普通非事务 ClientSession（inTransaction() === false，timeoutContext === null）同样保留 maxTimeMS: 300_000
+          expect(nativeSession.inTransaction()).toBe(false);
+          capturedDeleteOptions.length = 0;
+          const plainManaged = createManagedDbSession({
+            dialect: 'mongo',
+            datasource: 'main',
+            nativeTx: nativeSession
+          });
+          try {
+            await repo.upsertMany({
+              items: [
+                {
+                  teamId,
+                  datasetId,
+                  collectionId,
+                  dataId: dataId2,
+                  fullTextToken: 'plain_session_token'
+                }
+              ],
+              tx: plainManaged.session
+            });
+            const deleted = await repo.deleteByDatasetIds({
+              teamId,
+              datasetIds: [datasetId],
+              tx: plainManaged.session
+            });
+            expect(deleted).toBe(2);
+          } finally {
+            plainManaged.dispose('committed');
+          }
+          expect(capturedDeleteOptions).toHaveLength(1);
+          expect(capturedDeleteOptions[0]?.maxTimeMS).toBe(300_000);
+          expect(capturedDeleteOptions[0]?.session).toBe(nativeSession);
         } finally {
-          plainManaged.dispose('committed');
+          await nativeSession.endSession();
         }
+
+        // 4. 无会话调用 deleteByDatasetIds 同样透传 maxTimeMS: 300_000
+        capturedDeleteOptions.length = 0;
+        expect(await repo.deleteByDatasetIds({ teamId, datasetIds: [datasetId] })).toBe(0);
+        expect(capturedDeleteOptions).toHaveLength(1);
+        expect(capturedDeleteOptions[0]?.maxTimeMS).toBe(300_000);
+        expect(capturedDeleteOptions[0]?.session).toBeUndefined();
       } finally {
-        await nativeSession.endSession();
+        Object.defineProperty(model, 'deleteMany', {
+          configurable: true,
+          writable: true,
+          value: originalDeleteMany
+        });
       }
     } finally {
       await harness.close();

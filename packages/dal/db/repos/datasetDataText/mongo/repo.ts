@@ -211,11 +211,20 @@ export class MongoDatasetDataTextRepository
       return 0;
     }
 
-    // CSOT 事务（runInTransaction）已由会话级 timeoutContext 统一管控超时，避免再叠显式 maxTimeMS。
+    // CSOT 事务（runInTransaction）已由会话级 timeoutContext 统一管控超时，避免再叠显式 maxTimeMS；
+    // mongodb@6.20.0 在非 CSOT 会话（含 mongoSessionRun 的 maxCommitTimeMS 事务与普通 ClientSession）下
+    // 会将 timeoutContext 初始化为 null，因此必须同时排除 null 与 undefined，并核验 csotEnabled()。
+    const timeoutContext =
+      txOpts.session !== undefined && 'timeoutContext' in txOpts.session
+        ? txOpts.session.timeoutContext
+        : null;
     const hasCsotTimeout =
-      txOpts.session !== undefined &&
-      'timeoutContext' in txOpts.session &&
-      txOpts.session.timeoutContext !== undefined;
+      timeoutContext !== null &&
+      timeoutContext !== undefined &&
+      (typeof timeoutContext !== 'object' ||
+        !('csotEnabled' in timeoutContext) ||
+        typeof timeoutContext.csotEnabled !== 'function' ||
+        timeoutContext.csotEnabled() === true);
     const deleteOpts = hasCsotTimeout
       ? txOpts
       : { ...txOpts, maxTimeMS: DATASET_DATA_TEXT_DELETE_MAX_TIME_MS };

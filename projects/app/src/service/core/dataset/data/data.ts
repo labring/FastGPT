@@ -271,9 +271,9 @@ export class DatasetDataOperation {
           await getFullTextStore().write(
             [
               {
-                teamId,
-                datasetId,
-                collectionId,
+                teamId: String(teamId),
+                datasetId: String(datasetId),
+                collectionId: String(collectionId),
                 dataId: String(_id),
                 fullText:
                   synonymContext?.transformText(`${indexQ}\n${a}`.trim()) ??
