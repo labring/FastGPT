@@ -20,6 +20,9 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
       if (token.name === 'DatasetApiSyncRepository') {
         return { findPermissionSyncContext };
       }
+      if (token.name === 'ResourcePermissionRepository') {
+        return { findByResourceIds };
+      }
       return actual.injectRepo(token);
     }
   };
@@ -30,9 +33,6 @@ vi.mock('@fastgpt/service/core/dataset/collection/schema', () => ({
 vi.mock('@fastgpt/service/core/dataset/apiDataset/index', () => ({ getApiDatasetRequest }));
 vi.mock('@fastgpt/service/core/dataset/apiDataset/permission/adapters', () => ({
   fetchApiFilePermissions
-}));
-vi.mock('@fastgpt/service/support/permission/repository/resourcePermissionRepo', () => ({
-  resourcePermissionRepo: { findByResourceIds }
 }));
 vi.mock('@fastgpt/service/core/dataset/apiDataset/permission/resolver', async (importOriginal) => {
   const actual =

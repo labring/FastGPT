@@ -32,7 +32,7 @@ import { getSandboxInstanceCollection } from '@test/utils/sandboxInstanceFixture
 import { buildDebugRuntimeNodes } from '@fastgpt/service/core/ai/skill/debugChat';
 import { getEditDebugSandboxId } from '@fastgpt/service/core/ai/skill/edit/config';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getUser } from '@test/datas/users';
 import { setModelTestMap, setModelTestSnapshot } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -566,7 +566,7 @@ describe('debugChat handler — parameter validation', () => {
   it('should reject read-only collaborators before running edit-debug sandbox', async () => {
     const reader = await getUser(`debug-chat-reader-${getNanoid(6)}`, testUser.teamId);
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.agentSkill,
       teamId: testUser.teamId,
       resourceId: skillId,
@@ -714,7 +714,7 @@ describe('debugChat handler — parameter validation', () => {
         config: { maxContext: 8192, maxResponse: 2048, quoteMaxToken: 4000 }
       });
       if (scenario === 'collaborator') {
-        await MongoResourcePermission.create({
+        await insertResourcePermissionDoc({
           resourceType: PerResourceTypeEnum.model,
           resourceId: modelId,
           teamId: testUser.teamId,

@@ -12,7 +12,7 @@ import {
   type GetAppFolderPathResponseType
 } from '@fastgpt/global/openapi/core/app/folder/api';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 
@@ -49,7 +49,7 @@ describe('GET /api/core/app/folder/path', () => {
       ]);
     await MongoApp.updateOne({ _id: childFolder._id }, { $set: { parentId: rootFolder._id } });
     await MongoApp.updateOne({ _id: readableApp._id }, { $set: { parentId: childFolder._id } });
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.app,
         teamId: owner.teamId,

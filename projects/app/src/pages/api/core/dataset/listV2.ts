@@ -29,10 +29,9 @@ import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
-import {
-  findResourceKeysByCollaboratorsPermission,
-  getResourcePermissionsByResourceIds
-} from '@fastgpt/service/support/permission/resourcePermissionService';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { findResourceKeysByCollaboratorsPermission } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { addSourceMember } from '@fastgpt/service/support/user/utils';
 import { getVisibleChildren } from '@fastgpt/global/common/parentFolder/visibleChildren';
@@ -241,9 +240,9 @@ async function handler(
       folderAccessModeMap.set(String(dataset._id), 'read');
     }
   }
-  const pageRoleList = await getResourcePermissionsByResourceIds({
+  const pageRoleList = await injectRepo(ResourcePermissionRepoToken).findByResourceIds({
     resourceType: PerResourceTypeEnum.dataset,
-    teamId,
+    teamId: String(teamId),
     resourceIds: myDatasets.map((dataset) => String(dataset._id))
   });
   const roleListMap = new Map<string, (typeof pageRoleList)[number][]>();

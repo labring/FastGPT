@@ -28,7 +28,12 @@ import {
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  deleteResourcePermissionDocs,
+  findOneResourcePermissionDoc,
+  findResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import JSZip from 'jszip';
 import { Readable } from 'node:stream';
 
@@ -49,7 +54,7 @@ describe('AgentSkill Controller', () => {
       injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({
         skillIds: skillIds.map((skill) => String(skill._id))
       }),
-      MongoResourcePermission.deleteMany({
+      deleteResourcePermissionDocs({
         teamId: testTeamId,
         resourceType: PerResourceTypeEnum.agentSkill
       })
@@ -64,7 +69,7 @@ describe('AgentSkill Controller', () => {
       injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({
         skillIds: skillIds.map((skill) => String(skill._id))
       }),
-      MongoResourcePermission.deleteMany({
+      deleteResourcePermissionDocs({
         teamId: testTeamId,
         resourceType: PerResourceTypeEnum.agentSkill
       })
@@ -430,12 +435,12 @@ describe('AgentSkill Controller', () => {
       expect(skill?.source).toBe(AgentSkillSourceEnum.personal);
       expect(skill?.currentRuntimeSkills).toHaveLength(0);
       await expect(
-        MongoResourcePermission.findOne({
+        findOneResourcePermissionDoc({
           teamId: testTeamId,
           resourceType: PerResourceTypeEnum.agentSkill,
           resourceId: skillId,
           tmbId: testTmbId
-        }).lean()
+        })
       ).resolves.toMatchObject({ permission: OwnerRoleVal });
     });
 
@@ -478,7 +483,7 @@ describe('AgentSkill Controller', () => {
         tmbId: testTmbId
       });
       const collaboratorTmbId = new Types.ObjectId();
-      await MongoResourcePermission.create({
+      await insertResourcePermissionDoc({
         teamId: testTeamId,
         resourceType: PerResourceTypeEnum.agentSkill,
         resourceId: folder._id,
@@ -499,11 +504,11 @@ describe('AgentSkill Controller', () => {
         contentLength: packageContent.length
       });
 
-      const permissions = await MongoResourcePermission.find({
+      const permissions = await findResourcePermissionDocs({
         teamId: testTeamId,
         resourceType: PerResourceTypeEnum.agentSkill,
         resourceId: skillId
-      }).lean();
+      });
       expect(
         new Map(permissions.map((permission) => [String(permission.tmbId), permission.permission]))
       ).toEqual(
@@ -525,7 +530,7 @@ describe('AgentSkill Controller', () => {
         } catch {
           await Promise.all([
             MongoAgentSkills.deleteMany({ teamId: testTeamId }),
-            MongoResourcePermission.deleteMany({
+            deleteResourcePermissionDocs({
               teamId: testTeamId,
               resourceType: PerResourceTypeEnum.agentSkill
             })

@@ -30,7 +30,11 @@ import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/ser
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
 import { ChatSettingRepoToken } from '@fastgpt/dal/db/repos/chatSetting/repo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  countResourcePermissionDocs,
+  deleteResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { appLogKeysService } from '@fastgpt/service/core/app/logs/logKeysService';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -785,7 +789,7 @@ describe('App Delete Data Cleanup Verification', () => {
     });
 
     // 10. 创建权限记录
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.app,
       teamId: teamId,
       tmbId: rootUser.tmbId,
@@ -820,7 +824,7 @@ describe('App Delete Data Cleanup Verification', () => {
     expect(chatSettings?.quickAppIds).toContain(String(appId));
 
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         resourceType: PerResourceTypeEnum.app,
         teamId,
         resourceId: appId
@@ -861,7 +865,7 @@ describe('App Delete Data Cleanup Verification', () => {
 
     // 验证权限数据被删除
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         resourceType: PerResourceTypeEnum.app,
         teamId,
         resourceId: appId
@@ -899,14 +903,11 @@ describe('App Delete Data Cleanup Verification', () => {
         appIds: [String(appId)],
         tx: bridgeClientSessionToDbSession(session, 'main')
       });
-      await MongoResourcePermission.deleteMany(
-        {
-          resourceType: PerResourceTypeEnum.app,
-          teamId,
-          resourceId: appId
-        },
-        { session }
-      );
+      await deleteResourcePermissionDocs({
+        resourceType: PerResourceTypeEnum.app,
+        teamId,
+        resourceId: appId
+      });
       await appLogKeysService.deleteByAppId({
         appId: String(appId),
         tx: bridgeClientSessionToDbSession(session, 'main')

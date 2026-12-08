@@ -11,9 +11,9 @@ import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 
 import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
 import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
-import { resourcePermissionRepo } from '@fastgpt/service/support/permission/repository/resourcePermissionRepo';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { findOneResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import {
   assertTargetMemberNotRoot,
   countEffectiveTeamMembers,
@@ -79,12 +79,12 @@ describe('createDefaultTeam', () => {
       MongoMemberGroupModel.findOne({ teamId, name: DefaultGroupName }).lean(),
       MongoOrgModel.findOne({ teamId, path: '' }).lean()
     ]);
-    const permission = await MongoResourcePermission.findOne({
+    const permission = await findOneResourcePermissionDoc({
       teamId,
       groupId: group?._id,
       resourceType: 'team',
       resourceId: null
-    }).lean();
+    });
 
     expect(member).toMatchObject({ name: 'Owner', role: 'owner', status: 'active' });
     expect(team).toMatchObject({ name: 'Root team', avatar: '/root-team.svg' });
@@ -99,7 +99,7 @@ describe('createDefaultTeam', () => {
       username: 'root-team-rollback-owner',
       password: 'password'
     });
-    vi.spyOn(resourcePermissionRepo, 'updateCollaborator').mockRejectedValueOnce(
+    vi.spyOn(resourcePermissionService, 'updateTeamCollaborator').mockRejectedValueOnce(
       new Error('permission write failed')
     );
 
@@ -118,7 +118,7 @@ describe('createDefaultTeam', () => {
         MongoTeam.findOne({ ownerId: owner._id }).lean(),
         MongoTeamMember.findOne({ userId: owner._id }).lean(),
         MongoMemberGroupModel.findOne({ teamId: { $ne: null } }).lean(),
-        MongoResourcePermission.findOne({ teamId: { $ne: null } }).lean(),
+        findOneResourcePermissionDoc({ teamId: { $ne: null } }),
         MongoOrgModel.findOne({ teamId: { $ne: null } }).lean()
       ])
     ).resolves.toEqual([null, null, null, null, null]);
@@ -145,12 +145,12 @@ describe('createUserLoginTeam', () => {
       const group = await MongoMemberGroupModel.findOne({ teamId, name: DefaultGroupName })
         .orFail()
         .lean();
-      const acl = await MongoResourcePermission.findOne({
+      const acl = await findOneResourcePermissionDoc({
         teamId,
         groupId: group._id,
         resourceType: 'team',
         resourceId: null
-      }).lean();
+      });
       const member = await MongoTeamMember.create({
         teamId,
         userId: user._id,
@@ -186,7 +186,7 @@ describe('createUserLoginTeam', () => {
         MongoTeam.findOne({ ownerId: owner._id }).lean(),
         MongoTeamMember.findOne({ userId: owner._id }).lean(),
         MongoMemberGroupModel.findOne({}).lean(),
-        MongoResourcePermission.findOne({}).lean(),
+        findOneResourcePermissionDoc({}),
         MongoOrgModel.findOne({}).lean(),
         MongoTeamSub.findOne({}).lean()
       ])

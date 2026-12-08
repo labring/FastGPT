@@ -11,7 +11,7 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -96,7 +96,7 @@ describe('support/mcp publish management', () => {
   it('rejects authProxy when a non-owner publishes MCP', async () => {
     const { members } = await getFakeUsers(1);
     const [member] = members;
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: member.teamId,
       resourceId: null,
@@ -386,7 +386,7 @@ describe('support/mcp publish management', () => {
   it('rechecks membership inside the team lock so concurrent handover leaves no orphan MCP key', async () => {
     const { owner, members } = await getFakeUsers(1);
     const [member] = members;
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: member.teamId,
       resourceId: null,

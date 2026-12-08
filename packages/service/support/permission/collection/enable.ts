@@ -2,10 +2,11 @@ import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permi
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { MongoDatasetCollection } from '../../../core/dataset/collection/schema';
 import { MongoDataset } from '../../../core/dataset/schema';
-import { resourcePermissionRepo } from '../repository/resourcePermissionRepo';
-import { mongoSessionRun } from '../../../common/mongo/sessionRun';
+import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
 import type { ClientSession } from '../../../common/mongo';
 import { getResourceOwnedClbs } from '../controller';
 import { syncRootCollections } from './controller';
@@ -200,25 +201,25 @@ const enableWithinSession = async ({
     );
 
     // 2. 旧 ACL 不能参与快照计算，否则会被误当成子级独有权限保留。
-    await resourcePermissionRepo.deleteByResources({
-      teamId,
+    await injectRepo(ResourcePermissionRepoToken).deleteByResources({
+      teamId: String(teamId),
       resourceType: PerResourceTypeEnum.collection,
       resourceIds: collectionsToRefresh.map((collection) => String(collection._id)),
-      session
+      tx: bridgeClientSessionToDbSession(session, 'main')
     });
   }
 
   if (collections.length > 0) {
     // 3. 重建 owner 行（待刷新记录刚被清空；独立态记录补 owner，保证 owner 唯一不变量）。
-    await resourcePermissionRepo.upsertResourceCollaborators({
-      teamId,
+    await injectRepo(ResourcePermissionRepoToken).upsertResourceCollaborators({
+      teamId: String(teamId),
       resourceType: PerResourceTypeEnum.collection,
       entries: collections.map((collection) => ({
         resourceId: String(collection._id),
         collaborator: { tmbId: String(collection.tmbId) },
         permission: OwnerRoleVal
       })),
-      session
+      tx: bridgeClientSessionToDbSession(session, 'main')
     });
   }
 
@@ -298,11 +299,11 @@ export const disableDatasetCollectionPermissions = async ({
       await MongoDatasetCollection.distinct('_id', { teamId, datasetId }).session(session)
     ).map(String);
     if (collectionIds.length > 0) {
-      await resourcePermissionRepo.deleteByResources({
-        teamId,
+      await injectRepo(ResourcePermissionRepoToken).deleteByResources({
+        teamId: String(teamId),
         resourceType: PerResourceTypeEnum.collection,
         resourceIds: collectionIds,
-        session
+        tx: bridgeClientSessionToDbSession(session, 'main')
       });
     }
 

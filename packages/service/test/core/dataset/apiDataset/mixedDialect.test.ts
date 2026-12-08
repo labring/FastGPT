@@ -25,7 +25,8 @@ const { LEGACY_SYSTEM_ROOT_API_FILE_ID } =
   await import('@fastgpt/service/core/dataset/apiDataset/utils');
 const { MongoDataset } = await import('@fastgpt/service/core/dataset/schema');
 const { MongoDatasetCollection } = await import('@fastgpt/service/core/dataset/collection/schema');
-const { MongoResourcePermission } = await import('@fastgpt/service/support/permission/schema');
+const { countResourcePermissionDocs, insertResourcePermissionDoc } =
+  await import('@test/utils/resourcePermissionFixture');
 
 describe('OceanBase mixed-mode compatibility for Mongo-only API dataset repositories', () => {
   afterEach(async () => {
@@ -108,7 +109,7 @@ describe('OceanBase mixed-mode compatibility for Mongo-only API dataset reposito
         inheritPermission: true
       }
     ]);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId,
       resourceType: PerResourceTypeEnum.collection,
       resourceId: sentinelId,
@@ -146,7 +147,7 @@ describe('OceanBase mixed-mode compatibility for Mongo-only API dataset reposito
     expect(reparentedChild?.parentId).toBeNull();
     expect(reparentedChild?.apiFileParentId).toBeUndefined();
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
         resourceId: sentinelId
@@ -185,7 +186,7 @@ describe('OceanBase mixed-mode compatibility for Mongo-only API dataset reposito
       false
     );
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         teamId,
         resourceType: PerResourceTypeEnum.collection,
         resourceId: childFileId,

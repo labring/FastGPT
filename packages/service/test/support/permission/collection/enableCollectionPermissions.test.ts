@@ -10,7 +10,10 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { createCollectionPermission } from '@fastgpt/service/support/permission/collection/controller';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  countResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import {
   analyzeCollectionTree,
   disableDatasetCollectionPermissions,
@@ -131,7 +134,7 @@ const datasetSwitchState = async (datasetId: string) =>
 
 /** 统计一组 collection 的 ACL 行数，用于校验幂等（不产生重复行 / 关闭后无残留）。 */
 const countCollectionAclRows = (teamId: string, collectionIds: string[]) =>
-  MongoResourcePermission.countDocuments({
+  countResourcePermissionDocs({
     resourceType: PerResourceTypeEnum.collection,
     teamId,
     resourceId: { $in: collectionIds }
@@ -353,7 +356,7 @@ describe.sequential('enableDatasetCollectionPermissions', () => {
       type: DatasetCollectionTypeEnum.file,
       name: 'legacy-with-stale-acl'
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.collection,
       teamId: users.owner.teamId,
       resourceId: String(collection._id),
@@ -386,7 +389,7 @@ describe.sequential('enableDatasetCollectionPermissions', () => {
       name: 'independent-without-owner-acl',
       inheritPermission: false
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.collection,
       teamId: users.owner.teamId,
       resourceId: String(independent._id),
@@ -508,7 +511,7 @@ describe.sequential('disableDatasetCollectionPermissions', () => {
       name: 'independent',
       inheritPermission: false
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.collection,
       teamId: users.owner.teamId,
       resourceId: String(independent._id),

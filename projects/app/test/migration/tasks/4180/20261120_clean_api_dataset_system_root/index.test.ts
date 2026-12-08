@@ -9,7 +9,10 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  countResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { LEGACY_SYSTEM_ROOT_API_FILE_ID } from '@fastgpt/service/core/dataset/apiDataset/utils';
 import { systemMigrations, type SystemMigrationContext } from '@/migration/registry';
@@ -71,7 +74,7 @@ describe('20261120_clean_api_dataset_system_root migration', () => {
       apiFileId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
       inheritPermission: false
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: owner.teamId,
       resourceType: PerResourceTypeEnum.collection,
       resourceId: String(sentinelPerm._id),
@@ -100,7 +103,7 @@ describe('20261120_clean_api_dataset_system_root migration', () => {
       parentId: sentinelPerm._id,
       inheritPermission: false
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: owner.teamId,
       resourceType: PerResourceTypeEnum.collection,
       resourceId: String(inheritedChild._id),
@@ -165,7 +168,7 @@ describe('20261120_clean_api_dataset_system_root migration', () => {
     await expect(MongoDatasetCollection.findById(sentinelPerm._id).lean()).resolves.toBeNull();
     await expect(MongoDatasetCollection.findById(sentinelNormal._id).lean()).resolves.toBeNull();
     expect(
-      await MongoResourcePermission.countDocuments({
+      await countResourcePermissionDocs({
         resourceType: PerResourceTypeEnum.collection,
         resourceId: String(sentinelPerm._id)
       })

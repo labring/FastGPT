@@ -18,9 +18,9 @@ import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGrou
 import { MongoGroupMemberModel } from '@fastgpt/service/support/permission/memberGroup/groupMemberSchema';
 import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
 import { createTeamDefaultGroup } from '@fastgpt/service/support/permission/memberGroup/teamDefaultGroup';
-import { resourcePermissionRepo } from '@fastgpt/service/support/permission/repository/resourcePermissionRepo';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { findOneResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
@@ -56,7 +56,7 @@ describe('createTeamDefaultGroup', () => {
       name: DefaultGroupName,
       avatar: '/default-team.svg'
     });
-    await expect(MongoResourcePermission.findOne({ teamId }).lean()).resolves.toBeNull();
+    await expect(findOneResourcePermissionDoc({ teamId })).resolves.toBeNull();
   });
 
   it('grants the configured basic roles using the caller transaction', async () => {
@@ -76,12 +76,12 @@ describe('createTeamDefaultGroup', () => {
       expect(role).toBe(defaultBasicRole);
       return group;
     });
-    const permissionRow = await MongoResourcePermission.findOne({
+    const permissionRow = await findOneResourcePermissionDoc({
       teamId,
       groupId: group._id,
       resourceType: 'team',
       resourceId: null
-    }).lean();
+    });
 
     expect(permissionRow?.permission).toBe(defaultBasicRole);
 
@@ -133,7 +133,7 @@ describe('createTeamDefaultGroup', () => {
     await expect(
       Promise.all([
         MongoMemberGroupModel.findOne({ teamId, name: DefaultGroupName }).lean(),
-        MongoResourcePermission.findOne({ teamId, resourceType: 'team' }).lean()
+        findOneResourcePermissionDoc({ teamId, resourceType: 'team' })
       ])
     ).resolves.toEqual([null, null]);
   });
@@ -141,7 +141,7 @@ describe('createTeamDefaultGroup', () => {
   it('rolls back the default group when permission initialization fails', async () => {
     setDefaultPermissionsEnabled(true);
     const teamId = String(new Types.ObjectId());
-    vi.spyOn(resourcePermissionRepo, 'updateCollaborator').mockRejectedValueOnce(
+    vi.spyOn(resourcePermissionService, 'updateTeamCollaborator').mockRejectedValueOnce(
       new Error('permission write failed')
     );
 

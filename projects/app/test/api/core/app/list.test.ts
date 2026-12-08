@@ -15,7 +15,10 @@ import type {
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  insertResourcePermissionDoc,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import { updateAppPin } from '@fastgpt/service/core/app/controller';
 import { onCreateApp } from '@/pages/api/core/app/create';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
@@ -327,7 +330,7 @@ describe('POST /api/core/app/list', () => {
         modules: []
       }
     ]);
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.app,
         teamId: owner.teamId,
@@ -385,7 +388,7 @@ describe('POST /api/core/app/list', () => {
       ]);
     await MongoApp.updateOne({ _id: nestedFolder._id }, { $set: { parentId: rootFolder._id } });
     await MongoApp.updateOne({ _id: readableApp._id }, { $set: { parentId: nestedFolder._id } });
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.app,
         teamId: owner.teamId,
@@ -552,7 +555,7 @@ describe('POST /api/core/app/list', () => {
         tmbId: owner.tmbId
       }))
     );
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.app,
       teamId: owner.teamId,
       resourceId: permittedApp._id,
@@ -1017,7 +1020,7 @@ describe('POST /api/core/app/list', () => {
         modules: []
       }
     ]);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.app,
       teamId: owner.teamId,
       resourceId: sharedApp._id,

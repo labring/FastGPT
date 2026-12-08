@@ -11,7 +11,7 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import type { SessionLifecycle } from '@fastgpt/global/support/user/session/type';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
@@ -40,7 +40,7 @@ describe('getWhoamiDetail', () => {
       owner,
       members: [member]
     } = await getFakeUsers(1);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.team,
       teamId: member.teamId,
       tmbId: member.tmbId,

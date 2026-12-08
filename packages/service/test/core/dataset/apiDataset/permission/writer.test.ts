@@ -37,13 +37,13 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
           findDirectChildren
         };
       }
+      if (token.name === 'ResourcePermissionRepository') {
+        return { replaceResources };
+      }
       throw new Error(`Unexpected repo token in writer.test.ts: ${token.name}`);
     }
   };
 });
-vi.mock('@fastgpt/service/support/permission/repository/resourcePermissionRepo', () => ({
-  resourcePermissionRepo: { replaceResources }
-}));
 vi.mock('@fastgpt/service/support/permission/resourcePermissionService', () => ({
   syncResourceTreePermissions
 }));

@@ -18,7 +18,7 @@ import { TeamManageRoleVal } from '@fastgpt/global/support/permission/user/const
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 
@@ -37,7 +37,7 @@ describe('hidden application chat permissions', () => {
     member = await getUser('hidden-member', owner.teamId);
     manager = await getUser('hidden-manager', owner.teamId);
     outsider = await getUser('hidden-outsider');
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: owner.teamId,
       tmbId: manager.tmbId,
       resourceType: PerResourceTypeEnum.team,

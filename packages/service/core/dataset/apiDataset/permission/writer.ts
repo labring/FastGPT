@@ -5,7 +5,7 @@ import { DatasetCollectionApiSyncRepoToken } from '@fastgpt/dal/db/repos/dataset
 import type { DatasetCollectionTreeNodeDTO } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { resourcePermissionRepo } from '../../../../support/permission/repository/resourcePermissionRepo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import {
   syncResourceTreePermissions,
   type ResourceTreePermissionAdapter
@@ -71,7 +71,7 @@ export type ApplyCollectionPermissionStatesDeps = {
       resourceId: string;
       collaborators: CollaboratorItemType[];
     }>;
-    tx?: DbSession;
+    tx: DbSession;
   }) => Promise<void>;
   markCollectionsIndependent?: (params: {
     teamId: string;
@@ -138,7 +138,9 @@ export const applyCollectionPermissionStates = async ({
   const bumpCollectionPermissionVersion =
     deps?.bumpCollectionPermissionVersion ??
     ((params) => datasetRepo.bumpCollectionPermissionVersion(params));
-  const replaceResources = deps?.replaceResources ?? resourcePermissionRepo.replaceResources;
+  const replaceResources =
+    deps?.replaceResources ??
+    ((params) => injectRepo(ResourcePermissionRepoToken).replaceResources(params));
   const markCollectionsIndependent =
     deps?.markCollectionsIndependent ?? ((params) => datasetCollectionRepo.markIndependent(params));
   const findCollectionDatasetId =

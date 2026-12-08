@@ -115,6 +115,8 @@
     "./db/repos/opsPerfEvent/repo.type": "./db/repos/opsPerfEvent/repo.type.ts",
     "./db/repos/org/repo": "./db/repos/org/repo.ts",
     "./db/repos/org/repo.type": "./db/repos/org/repo.type.ts",
+    "./db/repos/resourcePermission/repo": "./db/repos/resourcePermission/repo.ts",
+    "./db/repos/resourcePermission/repo.type": "./db/repos/resourcePermission/repo.type.ts",
     "./db/repos/s3DownloadAlias/repo": "./db/repos/s3DownloadAlias/repo.ts",
     "./db/repos/s3DownloadAlias/repo.type": "./db/repos/s3DownloadAlias/repo.type.ts",
     "./db/repos/s3Ttl/repo": "./db/repos/s3Ttl/repo.ts",

@@ -1,4 +1,7 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -11,6 +14,7 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import {
+  bridgeClientSessionToDbSession,
   bridgeDbSessionToClientSession,
   mongoSessionRun
 } from '@fastgpt/service/common/mongo/sessionRun';
@@ -25,18 +29,31 @@ import {
   syncCollaborators
 } from '@fastgpt/service/support/permission/inheritPermission';
 import {
+  ResourcePermissionService,
   createResourcePermissions,
   moveResourcePermissions,
   resumeResourcePermissionInheritance,
+  runWithResourcePermissionTx,
   syncResourceTreePermissions,
   updateResourceCollaborators,
   type ResourceTreePermissionAdapter,
   type WritableResourceTreePermissionAdapter
 } from '@fastgpt/service/support/permission/resourcePermissionService';
-import { resourcePermissionRepo } from '@fastgpt/service/support/permission/repository/resourcePermissionRepo';
 import { getFakeUsers } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { describe, expect, it, vi } from 'vitest';
+
+const createPartialRepoStub = (
+  overrides: Partial<ResourcePermissionRepository>
+): ResourcePermissionRepository =>
+  new Proxy(injectRepo(ResourcePermissionRepoToken), {
+    get(target, prop, receiver) {
+      if (typeof prop === 'string' && prop in overrides) {
+        return Reflect.get(overrides, prop);
+      }
+      return Reflect.get(target, prop, receiver);
+    }
+  });
 
 const toPermissionMap = (collaborators: { tmbId?: string; permission: number }[]) =>
   new Map(collaborators.map((collaborator) => [collaborator.tmbId, collaborator.permission]));
@@ -58,10 +75,16 @@ describe.sequential('resource permission inheritance', () => {
       const findOne = vi.fn(() => ({
         lean: () => ({ session: vi.fn().mockResolvedValue({ datasetId: 'dataset-id' }) })
       }));
-      vi.spyOn(resourcePermissionRepo, 'findByResourceIdsAndCollaborators').mockResolvedValue([]);
-      vi.spyOn(resourcePermissionRepo, 'patchResources').mockResolvedValue(undefined);
+      const findByResourceIdsAndCollaborators = vi.fn().mockResolvedValue([]);
+      const patchResources = vi.fn().mockResolvedValue(undefined);
+      const service = new ResourcePermissionService({
+        resourcePermissionRepo: createPartialRepoStub({
+          findByResourceIdsAndCollaborators,
+          patchResources
+        })
+      });
       try {
-        await syncResourceTreePermissions({
+        await service.syncResourceTreePermissions({
           resource: {
             _id: 'root',
             teamId: 'team-id',
@@ -198,15 +221,17 @@ describe.sequential('resource permission inheritance', () => {
         }))
       };
     });
-    const findByResourceIdsAndCollaborators = vi
-      .spyOn(resourcePermissionRepo, 'findByResourceIdsAndCollaborators')
-      .mockResolvedValue([]);
-    const patchResources = vi
-      .spyOn(resourcePermissionRepo, 'patchResources')
-      .mockResolvedValue(undefined);
+    const findByResourceIdsAndCollaborators = vi.fn().mockResolvedValue([]);
+    const patchResources = vi.fn().mockResolvedValue(undefined);
+    const service = new ResourcePermissionService({
+      resourcePermissionRepo: createPartialRepoStub({
+        findByResourceIdsAndCollaborators,
+        patchResources
+      })
+    });
 
     try {
-      await syncResourceTreePermissions({
+      await service.syncResourceTreePermissions({
         resource: {
           _id: resourceId,
           teamId: 'team-id',
@@ -252,18 +277,20 @@ describe.sequential('resource permission inheritance', () => {
         }))
       };
     });
-    const findByResourceIdsAndCollaborators = vi
-      .spyOn(resourcePermissionRepo, 'findByResourceIdsAndCollaborators')
-      .mockResolvedValue([
-        { resourceId: 'update-child', tmbId: 'owner-id', permission: ReadRoleVal },
-        { resourceId: 'delete-child', tmbId: 'removed-id', permission: ReadRoleVal }
-      ] as any);
-    const patchResources = vi
-      .spyOn(resourcePermissionRepo, 'patchResources')
-      .mockResolvedValue(undefined);
+    const findByResourceIdsAndCollaborators = vi.fn().mockResolvedValue([
+      { resourceId: 'update-child', tmbId: 'owner-id', permission: ReadRoleVal },
+      { resourceId: 'delete-child', tmbId: 'removed-id', permission: ReadRoleVal }
+    ]);
+    const patchResources = vi.fn().mockResolvedValue(undefined);
+    const service = new ResourcePermissionService({
+      resourcePermissionRepo: createPartialRepoStub({
+        findByResourceIdsAndCollaborators,
+        patchResources
+      })
+    });
 
     try {
-      await syncResourceTreePermissions({
+      await service.syncResourceTreePermissions({
         resource: {
           _id: 'folder-id',
           teamId: 'team-id',
@@ -529,15 +556,19 @@ describe.sequential('resource permission inheritance', () => {
         resourceType: PerResourceTypeEnum.app,
         session
       });
-      await resourcePermissionRepo.replaceResource({
-        teamId: String(users.owner.teamId),
-        resourceType: PerResourceTypeEnum.app,
-        resourceId: String(child._id),
-        collaborators: [
-          ...childBefore,
-          { tmbId: String(users.members[2].tmbId), permission: ManageRoleVal }
-        ],
-        session
+      await runWithResourcePermissionTx({
+        tx: bridgeClientSessionToDbSession(session, 'main'),
+        fn: (tx) =>
+          injectRepo(ResourcePermissionRepoToken).replaceResource({
+            teamId: String(users.owner.teamId),
+            resourceType: PerResourceTypeEnum.app,
+            resourceId: String(child._id),
+            collaborators: [
+              ...childBefore,
+              { tmbId: String(users.members[2].tmbId), permission: ManageRoleVal }
+            ],
+            tx
+          })
       });
 
       await updateResourceCollaborators({
@@ -638,12 +669,16 @@ describe.sequential('resource permission inheritance', () => {
         })),
         { tmbId: String(users.members[0].tmbId), permission: ReadRoleVal }
       ];
-      await resourcePermissionRepo.replaceResource({
-        teamId: String(users.owner.teamId),
-        resourceType: PerResourceTypeEnum.app,
-        resourceId: String(newParent._id),
-        collaborators: newParentCollaborators,
-        session
+      await runWithResourcePermissionTx({
+        tx: bridgeClientSessionToDbSession(session, 'main'),
+        fn: (tx) =>
+          injectRepo(ResourcePermissionRepoToken).replaceResource({
+            teamId: String(users.owner.teamId),
+            resourceType: PerResourceTypeEnum.app,
+            resourceId: String(newParent._id),
+            collaborators: newParentCollaborators,
+            tx
+          })
       });
 
       const moved = await moveResourcePermissions({
@@ -742,15 +777,19 @@ describe.sequential('resource permission inheritance', () => {
         resourceType: PerResourceTypeEnum.app,
         session
       });
-      await resourcePermissionRepo.replaceResource({
-        teamId: String(users.owner.teamId),
-        resourceType: PerResourceTypeEnum.app,
-        resourceId: String(child._id),
-        collaborators: [
-          ...childCollaborators,
-          { tmbId: String(users.members[1].tmbId), permission: ManageRoleVal }
-        ],
-        session
+      await runWithResourcePermissionTx({
+        tx: bridgeClientSessionToDbSession(session, 'main'),
+        fn: (tx) =>
+          injectRepo(ResourcePermissionRepoToken).replaceResource({
+            teamId: String(users.owner.teamId),
+            resourceType: PerResourceTypeEnum.app,
+            resourceId: String(child._id),
+            collaborators: [
+              ...childCollaborators,
+              { tmbId: String(users.members[1].tmbId), permission: ManageRoleVal }
+            ],
+            tx
+          })
       });
 
       const moved = await moveResourcePermissions({
@@ -883,7 +922,7 @@ describe.sequential('resource permission inheritance', () => {
     ];
     await runInTransaction(
       async (tx) => {
-        const oldCollaborators = await resourcePermissionRepo.findByResource({
+        const oldCollaborators = await injectRepo(ResourcePermissionRepoToken).findByResource({
           teamId,
           resourceType: PerResourceTypeEnum.app,
           resourceId: String(parent._id),
@@ -924,7 +963,7 @@ describe.sequential('resource permission inheritance', () => {
     // 2. 子目录修改父级继承协作者产生冲突：通过 adapter.setInheritPermission 断开继承并保留 tx
     await runInTransaction(
       async (tx) => {
-        const oldChildCollaborators = await resourcePermissionRepo.findByResource({
+        const oldChildCollaborators = await injectRepo(ResourcePermissionRepoToken).findByResource({
           teamId,
           resourceType: PerResourceTypeEnum.app,
           resourceId: String(childFolder._id),
@@ -1003,7 +1042,7 @@ describe.sequential('resource permission inheritance', () => {
     ];
     await runInTransaction(
       async (tx) => {
-        await resourcePermissionRepo.replaceResource({
+        await injectRepo(ResourcePermissionRepoToken).replaceResource({
           teamId,
           resourceType: PerResourceTypeEnum.app,
           resourceId: String(targetParent._id),
@@ -1350,11 +1389,10 @@ describe.sequential('resource permission inheritance', () => {
     await runInTransaction(
       async (tx) => {
         const bridgedSession = bridgeDbSessionToClientSession(tx, 'main')!;
-        const oldCollaborators = await resourcePermissionRepo.findByResource({
+        const oldCollaborators = await injectRepo(ResourcePermissionRepoToken).findByResource({
           teamId,
           resourceType: PerResourceTypeEnum.app,
           resourceId: String(parent._id),
-          session: bridgedSession,
           tx
         });
         await updateResourceCollaborators({
@@ -1410,7 +1448,7 @@ describe.sequential('resource permission inheritance', () => {
     await expect(
       runInTransaction(
         async (tx) => {
-          const oldChildClbs = await resourcePermissionRepo.findByResource({
+          const oldChildClbs = await injectRepo(ResourcePermissionRepoToken).findByResource({
             teamId,
             resourceType: PerResourceTypeEnum.app,
             resourceId: String(child._id),

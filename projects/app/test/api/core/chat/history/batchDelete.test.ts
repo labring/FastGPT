@@ -14,7 +14,7 @@ import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemRespon
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, beforeEach } from 'vitest';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/constant';
 import {
   AuthUserTypeEnum,
@@ -44,7 +44,7 @@ describe('batchDelete api test', () => {
     });
     appId = String(app._id);
     // Create log permission
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: testUser.teamId,
       tmbId: testUser.tmbId,
       resourceId: appId,
@@ -167,7 +167,7 @@ describe('batchDelete api test', () => {
     expect(await MongoChatItem.countDocuments(target)).toBe(1);
     expect(await MongoChatItemResponse.countDocuments(target)).toBe(1);
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: testUser.teamId,
       tmbId: caller.tmbId,
       resourceId: appId,
@@ -402,7 +402,7 @@ describe('batchDelete api test', () => {
 
   it('should not delete another member workflow builder chat', async () => {
     const otherMember = await getUser('workflow-builder-batch-delete-other', testUser.teamId);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: testUser.teamId,
       tmbId: otherMember.tmbId,
       resourceId: appId,

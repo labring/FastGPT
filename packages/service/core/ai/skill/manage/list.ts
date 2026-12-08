@@ -5,10 +5,9 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import {
-  findResourceKeysByCollaboratorsPermission,
-  getResourcePermissionsByResourceIds
-} from '../../../../support/permission/resourcePermissionService';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { findResourceKeysByCollaboratorsPermission } from '../../../../support/permission/resourcePermissionService';
 import { normalizeParentId } from '@fastgpt/global/common/parentFolder/depth';
 import { parseParentIdInMongo } from '@fastgpt/global/common/parentFolder/utils';
 import { getVisibleChildren } from '@fastgpt/global/common/parentFolder/visibleChildren';
@@ -269,9 +268,9 @@ export const listReadableAgentSkills = async (params: ListReadableAgentSkillsPar
       : Promise.resolve(undefined)
   ]);
 
-  const pageRoleList = await getResourcePermissionsByResourceIds({
+  const pageRoleList = await injectRepo(ResourcePermissionRepoToken).findByResourceIds({
     resourceType: PerResourceTypeEnum.agentSkill,
-    teamId,
+    teamId: String(teamId),
     resourceIds: mySkills.map((skill) => String(skill._id))
   });
   const pageRoleListMap = new Map<string, (typeof pageRoleList)[number][]>();

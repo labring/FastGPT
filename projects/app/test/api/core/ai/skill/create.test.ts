@@ -8,7 +8,10 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import type { CreateSkillBody, CreateSkillResponse } from '@fastgpt/global/core/ai/skill/api';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  findResourcePermissionDocs,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
@@ -28,7 +31,7 @@ const setupParentFolder = async () => {
     teamId,
     tmbId: owner.tmbId
   });
-  await MongoResourcePermission.create([
+  await insertResourcePermissionDocs([
     {
       resourceType: PerResourceTypeEnum.agentSkill,
       teamId,
@@ -48,10 +51,11 @@ const setupParentFolder = async () => {
 };
 
 const skillPermissions = async ({ teamId, skillId }: { teamId: string; skillId: string }) => {
-  const rows = await MongoResourcePermission.find(
-    { resourceType: PerResourceTypeEnum.agentSkill, teamId, resourceId: skillId },
-    'tmbId permission'
-  ).lean();
+  const rows = await findResourcePermissionDocs({
+    resourceType: PerResourceTypeEnum.agentSkill,
+    teamId,
+    resourceId: skillId
+  });
   return rows.map((row) => `${String(row.tmbId)}:${row.permission}`).sort();
 };
 

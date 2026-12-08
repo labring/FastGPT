@@ -31,7 +31,10 @@ import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { checkAppResourceReadPermissions } from '@fastgpt/service/support/permission/app/resource';
 import { resolveAppResourcesByPermission } from '@fastgpt/service/core/app/resource/service';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  insertResourcePermissionDoc,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import { getUser } from '@test/datas/users';
 import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
 import { describe, expect, it, vi } from 'vitest';
@@ -770,7 +773,7 @@ describe('checkAppResourceReadPermissions', () => {
         teamId: new Types.ObjectId(owner.teamId),
         tmbId: new Types.ObjectId(owner.tmbId)
       }),
-      MongoResourcePermission.create([
+      insertResourcePermissionDocs([
         {
           resourceType: PerResourceTypeEnum.app,
           resourceId: appFolder._id,
@@ -818,7 +821,7 @@ describe('checkAppResourceReadPermissions', () => {
     });
 
     try {
-      await MongoResourcePermission.create({
+      await insertResourcePermissionDoc({
         teamId: owner.teamId,
         tmbId: owner.tmbId,
         resourceType: PerResourceTypeEnum.model,
@@ -1022,7 +1025,7 @@ describe('resolveAppResourcesByPermission', () => {
     });
 
     // 仅授权 owner 拥有该工具集的权限，member 无个人权限
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.app,
       resourceId: toolset._id,
       teamId: owner.teamId,

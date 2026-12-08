@@ -8,7 +8,10 @@ import {
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  insertResourcePermissionDoc,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import pathsHandler from '@/pages/api/core/dataset/collection/paths';
 import detailHandler from '@/pages/api/core/dataset/collection/detail';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
@@ -78,7 +81,7 @@ describe('collection listV2 permission', () => {
       tmbId: member.tmbId,
       datasetId: dataset._id
     });
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.dataset,
         teamId: users.owner.teamId,
@@ -176,14 +179,14 @@ describe('collection listV2 navigation folders', () => {
     });
     const emptyFolder = await create('empty', DatasetCollectionTypeEnum.folder, null);
     const file = await create('file', DatasetCollectionTypeEnum.file, String(folder._id));
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,
       teamId: users.owner.teamId,
       resourceId: dataset._id,
       tmbId: member.tmbId,
       permission: ReadPermissionVal
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.collection,
       teamId: users.owner.teamId,
       resourceId: file._id,
@@ -529,7 +532,7 @@ describe('collection listV2 sort', () => {
       });
     const readable = await create('readable');
     await create('hidden');
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.dataset,
         teamId: users.owner.teamId,
@@ -685,7 +688,7 @@ describe('collection listV2 sort', () => {
       teamId: users.owner.teamId,
       tmbId: users.owner.tmbId
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: users.owner.teamId,
       tmbId: member.tmbId,
       resourceType: PerResourceTypeEnum.dataset,
@@ -713,7 +716,7 @@ describe('collection listV2 sort', () => {
       tmbId: users.owner.tmbId,
       datasetId: dataset._id
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       teamId: users.owner.teamId,
       tmbId: member.tmbId,
       resourceType: PerResourceTypeEnum.collection,

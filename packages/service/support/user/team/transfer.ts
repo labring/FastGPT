@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
@@ -32,7 +33,6 @@ import { clearMemberModelsCache } from '../../permission/model/cache';
 import { findMemberOrgIdsWithParents } from '../../permission/org/mongo/orgTransfer';
 import {
   deleteCollaboratorPermissions,
-  findCollaboratorResourcePage,
   grantCollaboratorOnResources,
   transferTmbPermissions
 } from '../../permission/resourcePermissionService';
@@ -251,7 +251,9 @@ export async function transferTeamMemberResources({
 
     let collectionAclCursor: string | undefined;
     while (true) {
-      const { items, nextCursor } = await findCollaboratorResourcePage({
+      const { items, nextCursor } = await injectRepo(
+        ResourcePermissionRepoToken
+      ).findCollaboratorResourcePage({
         teamId: normalizedTeamId,
         collaborator: { tmbId: sourceTmbId },
         resourceType: PerResourceTypeEnum.collection,

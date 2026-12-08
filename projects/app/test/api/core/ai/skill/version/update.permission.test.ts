@@ -4,7 +4,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import {
   PerResourceTypeEnum,
@@ -43,7 +43,7 @@ describe('skill/version/update permission', () => {
     writableSkillId = String(writableSkill._id);
     protectedSkillId = String(protectedSkill._id);
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.agentSkill,
       teamId: owner.teamId,
       resourceId: writableSkillId,
