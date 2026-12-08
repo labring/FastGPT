@@ -290,6 +290,11 @@ export const runInTransaction = async <T>(
       `Invalid maxConflictRetries: expected non-negative integer, received ${String(maxConflictRetries)}`
     );
   }
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new DbConfigurationError(
+      `Invalid timeoutMs: expected positive finite number, received ${String(timeoutMs)}`
+    );
+  }
 
   const resolvedDialect = (() => {
     if (repos !== undefined && repos.length > 0) {

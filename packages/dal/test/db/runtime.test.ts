@@ -149,10 +149,21 @@ describe('@fastgpt/dal/db runtime & errors', () => {
     runtime.recordOperation({ table: 'apps', operation: 'find', durationMs: 25, success: true });
     expect(error).not.toHaveBeenCalled();
 
-    runtime.recordOperation({ table: 'apps', operation: 'list', durationMs: 650, success: true });
+    runtime.recordOperation({
+      table: 'apps',
+      operation: 'list',
+      durationMs: 650,
+      success: true,
+      readReplica: true
+    });
     expect(warn).toHaveBeenCalledWith(
       'Slow database operation > 500ms',
-      expect.objectContaining({ dialect: 'mongo', table: 'apps', durationMs: 650 })
+      expect.objectContaining({
+        dialect: 'mongo',
+        table: 'apps',
+        durationMs: 650,
+        readReplica: true
+      })
     );
 
     runtime.recordOperation({ table: 'apps', operation: 'agg', durationMs: 2_200, success: true });
@@ -161,6 +172,10 @@ describe('@fastgpt/dal/db runtime & errors', () => {
       expect.objectContaining({ dialect: 'mongo', table: 'apps', durationMs: 2_200 })
     );
     expect(operationCompleted).toHaveBeenCalledTimes(3);
+    expect(operationCompleted).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ dialect: 'mongo', table: 'apps', readReplica: true })
+    );
   });
 
   it('classifies Mongo and OceanBase unique, transient conflict, and outcome-unknown errors uniformly', () => {

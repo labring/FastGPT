@@ -80,6 +80,17 @@ const resolveMongoOpName = (context: any, fallbackOp?: string): string => {
   return typeof context?.constructor?.name === 'string' ? context.constructor.name : 'unknown';
 };
 
+const isMongoReadReplicaContext = (context: any): boolean => {
+  const pref = context?.options?.readPreference;
+  if (pref === 'secondaryPreferred' || pref === 'secondary') {
+    return true;
+  }
+  if (typeof pref === 'object' && pref !== null && 'mode' in pref) {
+    return pref.mode === 'secondaryPreferred' || pref.mode === 'secondary';
+  }
+  return false;
+};
+
 /**
  * 为 DAL Mongo Schema 安装统一操作计时与慢查询上报中间件（每 Schema 幂等安装一次）。
  *
@@ -113,12 +124,14 @@ const installDalMongoObservabilityMiddleware = (
     }
 
     const runtime = getConfiguredDbRuntime('mongo');
+    const readReplica = isMongoReadReplicaContext(context);
     runtime?.recordOperation({
       datasource,
       table,
       operation: resolveMongoOpName(context, timing.operation),
       durationMs: Date.now() - timing.startedAt,
-      success
+      success,
+      ...(readReplica ? { readReplica: true } : {})
     });
   };
 

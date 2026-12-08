@@ -30,6 +30,8 @@ export type DbOperationMetric = {
   operation: string;
   durationMs: number;
   success: boolean;
+  /** 是否路由至只读副本连接池 / 从节点（用于慢查询日志与 OTel 池角色区分）。 */
+  readReplica?: boolean;
 };
 
 /** 数据库底座可观测性回调（接入 Profiling / 指标上报）。 */

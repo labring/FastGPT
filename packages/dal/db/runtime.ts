@@ -189,13 +189,15 @@ export class DbRuntime {
     table,
     operation,
     durationMs,
-    success
+    success,
+    readReplica
   }: {
     datasource?: DbDatasource;
     table?: string;
     operation: string;
     durationMs: number;
     success: boolean;
+    readReplica?: boolean;
   }): void {
     const metric = {
       dialect: this.dialect,
@@ -203,7 +205,8 @@ export class DbRuntime {
       table,
       operation,
       durationMs,
-      success
+      success,
+      ...(readReplica !== undefined ? { readReplica } : {})
     };
 
     if (durationMs >= SLOW_QUERY_ERROR_THRESHOLD_MS) {

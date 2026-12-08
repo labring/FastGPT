@@ -3,6 +3,7 @@ export type DbErrorCode =
   | 'DB_RUNTIME_NOT_CONFIGURED'
   | 'DB_UNIQUE_CONFLICT'
   | 'DB_TRANSACTION_CONFLICT'
+  | 'DB_TRANSACTION_TIMEOUT'
   | 'DB_TRANSACTION_OUTCOME_UNKNOWN'
   | 'DB_RECORD_CORRUPTED'
   | 'DB_OPERATION_FAILED';
@@ -62,6 +63,28 @@ export class DbUniqueConflictError extends DbError {
 export class DbTransactionConflictError extends DbError {
   constructor(cause?: unknown, message = 'Database transaction write conflict') {
     super({ message, code: 'DB_TRANSACTION_CONFLICT', cause });
+  }
+}
+
+/**
+ * 标记事务在提交前已明确超过 `timeoutMs` 预算并确定回滚的不可自动重试超时异常。
+ * 与提交阶段歧义异常 `DbTransactionOutcomeUnknownError` 区分：本异常仅用于已确定未提交或已回滚的超时，
+ * 避免外层误将其当作瞬态写冲突（如 OceanBase 6002）叠加重试，或误判为提交结果未知。
+ */
+export class DbTransactionTimeoutError extends DbError {
+  readonly timeoutMs?: number;
+
+  constructor({
+    message = 'Database transaction timed out before commit',
+    timeoutMs,
+    cause
+  }: {
+    message?: string;
+    timeoutMs?: number;
+    cause?: unknown;
+  } = {}) {
+    super({ message, code: 'DB_TRANSACTION_TIMEOUT', cause });
+    this.timeoutMs = timeoutMs;
   }
 }
 
@@ -252,6 +275,9 @@ export const withUniqueConflict = async <T>({
  * - 已封装的 `DbTransactionOutcomeUnknownError` 或携带明确提交结果未知文案的驱动错误。
  */
 export const isDbTransactionOutcomeUnknownError = (error: unknown): boolean => {
+  if (error instanceof DbTransactionTimeoutError) {
+    return false;
+  }
   if (error instanceof DbTransactionOutcomeUnknownError) {
     return true;
   }
@@ -273,7 +299,7 @@ export const isDbTransactionOutcomeUnknownError = (error: unknown): boolean => {
  * `UnknownTransactionCommitResult`）一律返回 `false`，防止对可能已提交的事务盲目重放。
  */
 export const isDbTransientConflictError = (error: unknown): boolean => {
-  if (isDbTransactionOutcomeUnknownError(error)) {
+  if (error instanceof DbTransactionTimeoutError || isDbTransactionOutcomeUnknownError(error)) {
     return false;
   }
   if (error instanceof DbTransactionConflictError) {
