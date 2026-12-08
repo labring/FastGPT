@@ -1319,6 +1319,11 @@ describe('loadRequestMessages function tests', () => {
     it('should drop relative media URLs as invalid when multipleDataToBase64 is false', async () => {
       getTestInstanceConfig().feature.multipleDataToBase64 = false;
       const attachedMediaUrls = new Map<string, any>();
+      const resolveFile = vi.fn();
+      const fileContext = {
+        ...createFileClassificationContext(),
+        resolveFile
+      };
       const messages: ChatCompletionMessageParam[] = [
         {
           role: ChatCompletionRequestMessageRoleEnum.User,
@@ -1340,7 +1345,6 @@ describe('loadRequestMessages function tests', () => {
             },
             {
               type: 'file_url',
-              fileType: ChatFileTypeEnum.image,
               url: '/api/system/file/d/q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A'
             }
           ]
@@ -1352,12 +1356,14 @@ describe('loadRequestMessages function tests', () => {
         useVision: true,
         useAudio: true,
         useVideo: true,
+        fileContext,
         attachedMediaUrls
       });
 
       expect(result).toHaveLength(1);
       expect(result[0].content).toBe('分析附件');
       expect(attachedMediaUrls.size).toBe(0);
+      expect(resolveFile).not.toHaveBeenCalled();
 
       const onlyRelative = await loadRequestMessages({
         messages: [
