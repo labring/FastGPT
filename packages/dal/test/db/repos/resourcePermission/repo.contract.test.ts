@@ -14,6 +14,7 @@ import {
   type ResourcePermissionMongoDoc
 } from '../../../../db/repos/resourcePermission/mongo/schema';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { ResourcePermissionValueWriteSchema } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
@@ -1000,6 +1001,134 @@ describe.each(createContractBackends({ mongoCollections: [resourcePermissionMong
       expect(afterReassign).toEqual([
         expect.objectContaining({ tmbId: tmbB, permission: OwnerRoleVal })
       ]);
+    });
+
+    it('preserves non-negative safe integer role values beyond 32-bit OwnerRoleVal across all write paths and rejects invalid values', async () => {
+      const repo = injectRepo(ResourcePermissionRepoToken);
+      const teamId = createEntityId();
+      const resourceId = createEntityId();
+      const tmbA = createEntityId();
+      const tmbB = createEntityId();
+      const aboveUint32 = OwnerRoleVal + 1;
+      const aboveUint32WithRead = aboveUint32 + ReadRoleVal;
+
+      expect(ResourcePermissionValueWriteSchema.safeParse(0).success).toBe(true);
+      expect(ResourcePermissionValueWriteSchema.safeParse(OwnerRoleVal).success).toBe(true);
+      expect(ResourcePermissionValueWriteSchema.safeParse(aboveUint32).success).toBe(true);
+      expect(ResourcePermissionValueWriteSchema.safeParse(Number.MAX_SAFE_INTEGER).success).toBe(
+        true
+      );
+      expect(ResourcePermissionValueWriteSchema.safeParse(-1).success).toBe(false);
+      expect(ResourcePermissionValueWriteSchema.safeParse(1.5).success).toBe(false);
+      expect(
+        ResourcePermissionValueWriteSchema.safeParse(Number.MAX_SAFE_INTEGER + 1).success
+      ).toBe(false);
+      expect(ResourcePermissionValueWriteSchema.safeParse(Number.NaN).success).toBe(false);
+
+      await expect(
+        repo.upsertCollaborator({
+          teamId,
+          resourceType: PerResourceTypeEnum.team,
+          collaborator: { tmbId: tmbA },
+          permission: -1
+        })
+      ).rejects.toThrow();
+
+      // 单条 upsert（团队级）：兼容原有 API 接受的 > OwnerRoleVal 非负安全整数
+      await repo.upsertCollaborator({
+        teamId,
+        resourceType: PerResourceTypeEnum.team,
+        collaborator: { tmbId: tmbA },
+        permission: aboveUint32
+      });
+      await expect(
+        repo.findPermission({
+          teamId,
+          resourceType: PerResourceTypeEnum.team,
+          collaborator: { tmbId: tmbA }
+        })
+      ).resolves.toBe(aboveUint32);
+
+      // 批量全量替换（团队级 & 资源级）与增量补丁/行变更回写
+      await runInTransaction(
+        async (tx) => {
+          await repo.replaceTeam({
+            teamId,
+            collaborators: [
+              { tmbId: tmbA, permission: aboveUint32 },
+              { tmbId: tmbB, permission: Number.MAX_SAFE_INTEGER }
+            ],
+            tx
+          });
+          await repo.replaceResource({
+            teamId,
+            resourceType: PerResourceTypeEnum.app,
+            resourceId,
+            collaborators: [{ tmbId: tmbA, permission: aboveUint32 }],
+            tx
+          });
+          await repo.patchResources({
+            teamId,
+            resourceType: PerResourceTypeEnum.app,
+            patches: [
+              {
+                resourceId,
+                collaborator: { tmbId: tmbA },
+                action: 'update',
+                permission: aboveUint32WithRead
+              }
+            ],
+            tx
+          });
+        },
+        { repos: [ResourcePermissionRepoToken] }
+      );
+
+      const appRows = await repo.findByResource({
+        teamId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId
+      });
+      expect(appRows).toEqual([
+        expect.objectContaining({ tmbId: tmbA, permission: aboveUint32WithRead })
+      ]);
+
+      await runInTransaction(
+        async (tx) => {
+          await repo.applyRowMutations({
+            teamId,
+            operations: [
+              { action: 'updatePermission', id: appRows[0]._id, permission: aboveUint32WithRead }
+            ],
+            tx
+          });
+        },
+        { repos: [ResourcePermissionRepoToken] }
+      );
+
+      // 超 32 位非负整数落库后，$bitsAnySet 位掩码查询仍保持低位精确匹配
+      await expect(
+        repo.findDistinctResourceIdsWithAnyPermissionBits({
+          teamId,
+          resourceType: PerResourceTypeEnum.app,
+          resourceIds: [resourceId],
+          tmbId: tmbA,
+          groupIds: [],
+          orgIds: [],
+          permissionMask: ReadRoleVal
+        })
+      ).resolves.toEqual([resourceId]);
+      await expect(
+        repo.findDistinctResourceIdsWithAnyPermissionBits({
+          teamId,
+          resourceType: PerResourceTypeEnum.app,
+          resourceIds: [resourceId],
+          tmbId: tmbA,
+          groupIds: [],
+          orgIds: [],
+          permissionMask: WriteRoleVal
+        })
+      ).resolves.toEqual([]);
     });
   }
 );

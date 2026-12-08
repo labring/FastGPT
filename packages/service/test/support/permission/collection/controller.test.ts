@@ -43,10 +43,7 @@ import {
   createResourceDefaultCollaborators,
   getResourceOwnedClbs
 } from '@fastgpt/service/support/permission/controller';
-import {
-  createResourcePermissions,
-  updateResourceCollaborators
-} from '@fastgpt/service/support/permission/resourcePermissionService';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { getFakeUsers } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import {
@@ -155,7 +152,7 @@ const createCollection = async ({
       inheritPermission: collection.inheritPermission
     };
     if (legacySnapshot) {
-      await createResourcePermissions({
+      await resourcePermissionService.createResourcePermissions({
         resource,
         resourceType: PerResourceTypeEnum.collection,
         parentResourceType: parentId ? PerResourceTypeEnum.collection : PerResourceTypeEnum.dataset,
@@ -182,7 +179,7 @@ const setCollaborators = async ({
   collaborators: { tmbId: string; permission: number }[];
 }) => {
   await mongoSessionRun(async (session) => {
-    await updateResourceCollaborators({
+    await resourcePermissionService.updateResourceCollaborators({
       resource,
       resourceModel,
       resourceType,
@@ -1685,7 +1682,7 @@ describe.sequential('syncDatasetToCollections', () => {
         newEffectiveClbs: newOuterClbs,
         session
       });
-      await updateResourceCollaborators({
+      await resourcePermissionService.updateResourceCollaborators({
         resource: { _id: String(outerFolder._id), type: outerFolder.type, teamId },
         resourceModel: MongoDataset,
         resourceType: PerResourceTypeEnum.dataset,

@@ -8,7 +8,7 @@ import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/consta
 import { serviceEnv } from '../../../env';
 import type { ClientSession } from '../../../common/mongo';
 import { mongoSessionRun } from '../../../common/mongo/sessionRun';
-import { updateTeamCollaborator } from '../resourcePermissionService';
+import { resourcePermissionService } from '../resourcePermissionService';
 import { MongoMemberGroupModel } from './memberGroupSchema';
 
 const defaultTeamBasicRole =
@@ -43,7 +43,7 @@ export async function createTeamDefaultGroup({
     );
 
     if (serviceEnv.DEFAULT_TEAM_BASIC_PERMISSIONS_ENABLED) {
-      await updateTeamCollaborator({
+      await resourcePermissionService.updateTeamCollaborator({
         teamId,
         collaborator: { groupId: String(group._id) },
         permission: defaultTeamBasicRole,

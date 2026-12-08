@@ -7,7 +7,7 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
-import { findResourceKeysByCollaboratorsPermission } from '../../../../support/permission/resourcePermissionService';
+import { resourcePermissionService } from '../../../../support/permission/resourcePermissionService';
 import { normalizeParentId } from '@fastgpt/global/common/parentFolder/depth';
 import { parseParentIdInMongo } from '@fastgpt/global/common/parentFolder/utils';
 import { getVisibleChildren } from '@fastgpt/global/common/parentFolder/visibleChildren';
@@ -72,7 +72,7 @@ export const getReadableAgentSkillIds = async ({
     getOrgIdSetWithParentByTmbId({ teamId, tmbId })
   ]);
 
-  return findResourceKeysByCollaboratorsPermission({
+  return resourcePermissionService.findResourceKeysByCollaboratorsPermission({
     resourceType: PerResourceTypeEnum.agentSkill,
     teamId,
     tmbId,
@@ -166,7 +166,7 @@ export const listReadableAgentSkills = async (params: ListReadableAgentSkillsPar
   const readableResourceIds =
     teamPer.isOwner || source === 'store'
       ? []
-      : await findResourceKeysByCollaboratorsPermission({
+      : await resourcePermissionService.findResourceKeysByCollaboratorsPermission({
           resourceType: PerResourceTypeEnum.agentSkill,
           teamId,
           tmbId,

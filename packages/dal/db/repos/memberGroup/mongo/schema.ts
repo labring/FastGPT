@@ -1,7 +1,8 @@
 import { Schema } from 'mongoose';
 import { defineMongoCollection } from '../../../mongo/collection';
+import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 
-export const MemberGroupCollectionName = 'team_member_groups';
+export const MemberGroupCollectionName = DAL_MONGO_COLLECTION_NAMES.teamMemberGroups;
 
 export type MemberGroupLookupMongoDoc = {
   _id: unknown;

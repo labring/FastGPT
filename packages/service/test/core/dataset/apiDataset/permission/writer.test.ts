@@ -45,7 +45,9 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   };
 });
 vi.mock('@fastgpt/service/support/permission/resourcePermissionService', () => ({
-  syncResourceTreePermissions
+  resourcePermissionService: {
+    syncResourceTreePermissions
+  }
 }));
 
 const { applyCollectionPermissionStates, isSameCollaboratorSet } =

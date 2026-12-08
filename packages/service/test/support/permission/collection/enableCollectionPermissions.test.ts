@@ -23,7 +23,7 @@ import {
   createResourceDefaultCollaborators,
   getResourceOwnedClbs
 } from '@fastgpt/service/support/permission/controller';
-import { updateResourceCollaborators } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { getFakeUsers } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { describe, expect, it } from 'vitest';
@@ -105,7 +105,7 @@ const setDatasetCollaborators = async ({
   collaborators: { tmbId: string; permission: number }[];
 }) => {
   await mongoSessionRun(async (session) => {
-    await updateResourceCollaborators({
+    await resourcePermissionService.updateResourceCollaborators({
       resource: { _id: datasetId, type: DatasetTypeEnum.dataset, teamId: String(user.teamId) },
       resourceModel: MongoDataset,
       resourceType: PerResourceTypeEnum.dataset,
@@ -293,7 +293,7 @@ describe.sequential('enableDatasetCollectionPermissions', () => {
     });
     const independentFolderId = String(independentFolder._id);
     await mongoSessionRun(async (session) => {
-      await updateResourceCollaborators({
+      await resourcePermissionService.updateResourceCollaborators({
         resource: {
           _id: independentFolderId,
           type: independentFolder.type,

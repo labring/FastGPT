@@ -1,15 +1,18 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
+import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import type { DbReadOptions, DbSession, DbWriteOptions } from '../../types';
 
 /** 资源权限类型枚举 Schema（单一事实源派生自 `PerResourceTypeEnum`）。 */
 export const ResourcePermissionTypeSchema = z.enum(PerResourceTypeEnum);
 export type ResourcePermissionResourceType = z.infer<typeof ResourcePermissionTypeSchema>;
 
-/** 写边界角色位掩码校验（非负 32 位无符号整数，覆盖 `NullRoleVal = 0` 至 `OwnerRoleVal = 0xffffffff`）。 */
-export const ResourcePermissionValueWriteSchema = z.number().int().nonnegative().max(OwnerRoleVal);
+/**
+ * 写边界角色值校验（保留既有非负安全整数写入契约，与 `UpdateTeamCollaboratorOneBodySchema`
+ * 及 `CollaboratorItemSchema` 对齐，兼容旧契约入参及存量超 32 位 ACL 回写）。
+ */
+export const ResourcePermissionValueWriteSchema = z.number().int().nonnegative();
 
 /** 写边界单一协作者身份校验（强制且仅包含 `tmbId` / `groupId` / `orgId` 之一）。 */
 export const ResourcePermissionCollaboratorIdWriteSchema = z.union([

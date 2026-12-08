@@ -10,7 +10,7 @@ import { type ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { getOrgIdSetWithParentByTmbId } from './org/controllers';
 import { getCollaboratorId, sumPer } from '@fastgpt/global/support/permission/utils';
 import { type SyncChildrenPermissionResourceType } from './inheritPermission';
-import { createResourcePermissions } from './resourcePermissionService';
+import { resourcePermissionService } from './resourcePermissionService';
 import type {
   CollaboratorItemDetailType,
   CollaboratorItemType
@@ -279,5 +279,10 @@ export const createResourceDefaultCollaborators = async ({
   session: ClientSession;
   tmbId: string;
 }) => {
-  await createResourcePermissions({ resource, resourceType, session, tmbId });
+  await resourcePermissionService.createResourcePermissions({
+    resource,
+    resourceType,
+    session,
+    tmbId
+  });
 };

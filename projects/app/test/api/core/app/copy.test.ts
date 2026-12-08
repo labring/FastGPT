@@ -34,7 +34,7 @@ import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { serviceEnv } from '@fastgpt/service/env';
 import { getResourceOwnedClbs } from '@fastgpt/service/support/permission/controller';
-import { updateResourceCollaborators } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import {
   countResourcePermissionDocs,
   insertResourcePermissionDoc
@@ -232,7 +232,7 @@ describe('Copy', () => {
         session
       });
 
-      await updateResourceCollaborators({
+      await resourcePermissionService.updateResourceCollaborators({
         resource: folder,
         resourceModel: MongoApp,
         resourceType: PerResourceTypeEnum.app,

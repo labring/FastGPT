@@ -31,7 +31,7 @@ import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGrou
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
-import { findResourceKeysByCollaboratorsPermission } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { addSourceMember } from '@fastgpt/service/support/user/utils';
 import { getVisibleChildren } from '@fastgpt/global/common/parentFolder/visibleChildren';
@@ -88,16 +88,17 @@ async function handler(
     ]);
     const groupIds = groups.map((item) => String(item._id));
     const orgIds = Array.from(orgSet).map(String);
-    const readableResourceIds = await findResourceKeysByCollaboratorsPermission({
-      resourceType: PerResourceTypeEnum.dataset,
-      teamId,
-      tmbId,
-      groupIds,
-      orgIds,
-      permission: ReadPermissionVal,
-      matchLogic: 'or',
-      personalPermissionPriority: true
-    });
+    const readableResourceIds =
+      await resourcePermissionService.findResourceKeysByCollaboratorsPermission({
+        resourceType: PerResourceTypeEnum.dataset,
+        teamId,
+        tmbId,
+        groupIds,
+        orgIds,
+        permission: ReadPermissionVal,
+        matchLogic: 'or',
+        personalPermissionPriority: true
+      });
     return { readableResourceIds, groupIds, orgIds };
   })();
 

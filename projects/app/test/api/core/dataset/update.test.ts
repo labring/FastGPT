@@ -32,7 +32,7 @@ import {
   createResourceDefaultCollaborators,
   getResourceOwnedClbs
 } from '@fastgpt/service/support/permission/controller';
-import { updateResourceCollaborators } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getFakeUsers, getRootUser, getUser } from '@test/datas/users';
@@ -120,7 +120,7 @@ const setDatasetCollaborators = async ({
   collaborators: { tmbId: string; permission: number }[];
 }) => {
   await mongoSessionRun(async (session) => {
-    await updateResourceCollaborators({
+    await resourcePermissionService.updateResourceCollaborators({
       resource: { _id: datasetId, type, teamId },
       resourceModel: MongoDataset,
       resourceType: PerResourceTypeEnum.dataset,

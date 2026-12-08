@@ -6,9 +6,9 @@ import {
 } from '@fastgpt/global/support/user/team/constant';
 import { OrgCollectionName } from '@fastgpt/global/support/user/team/org/constant';
 import { defineMongoCollection } from '../../../mongo/collection';
+import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 
 export const ResourcePermissionCollectionName = 'resource_permissions';
-const MemberGroupCollectionName = 'team_member_groups';
 
 export type ResourcePermissionMongoDoc = {
   _id: unknown;
@@ -35,7 +35,7 @@ const ResourcePermissionMongoSchema = new Schema<ResourcePermissionMongoDoc>(
     },
     groupId: {
       type: Schema.Types.ObjectId,
-      ref: MemberGroupCollectionName
+      ref: DAL_MONGO_COLLECTION_NAMES.teamMemberGroups
     },
     orgId: {
       type: Schema.Types.ObjectId,

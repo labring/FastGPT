@@ -30,12 +30,8 @@ import {
 } from '@fastgpt/service/support/permission/inheritPermission';
 import {
   ResourcePermissionService,
-  createResourcePermissions,
-  moveResourcePermissions,
-  resumeResourcePermissionInheritance,
+  resourcePermissionService,
   runWithResourcePermissionTx,
-  syncResourceTreePermissions,
-  updateResourceCollaborators,
   type ResourceTreePermissionAdapter,
   type WritableResourceTreePermissionAdapter
 } from '@fastgpt/service/support/permission/resourcePermissionService';
@@ -112,7 +108,7 @@ describe.sequential('resource permission inheritance', () => {
     const find = vi.fn();
     const findOne = vi.fn(() => ({ lean: () => ({ session: vi.fn().mockResolvedValue(null) }) }));
     await expect(
-      syncResourceTreePermissions({
+      resourcePermissionService.syncResourceTreePermissions({
         resource: { _id: 'missing-root', teamId: 'team-id', type: 'folder' },
         resourceModel: { find, findOne } as any,
         resourceType: PerResourceTypeEnum.collection,
@@ -175,7 +171,7 @@ describe.sequential('resource permission inheritance', () => {
     ];
 
     await mongoSessionRun(async (session) => {
-      await updateResourceCollaborators({
+      await resourcePermissionService.updateResourceCollaborators({
         resource: folder,
         resourceModel: MongoApp,
         resourceType: PerResourceTypeEnum.app,
@@ -350,7 +346,7 @@ describe.sequential('resource permission inheritance', () => {
     ];
 
     await mongoSessionRun(async (session) => {
-      await updateResourceCollaborators({
+      await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
         resourceModel: MongoApp,
         resourceType: PerResourceTypeEnum.app,
@@ -371,7 +367,7 @@ describe.sequential('resource permission inheritance', () => {
         name: 'created-inherited-child',
         type: AppTypeEnum.simple
       });
-      await createResourcePermissions({
+      await resourcePermissionService.createResourcePermissions({
         resource: {
           _id: String(inheritedChild._id),
           type: inheritedChild.type,
@@ -391,7 +387,7 @@ describe.sequential('resource permission inheritance', () => {
         type: AppTypeEnum.simple,
         inheritPermission: false
       });
-      await createResourcePermissions({
+      await resourcePermissionService.createResourcePermissions({
         resource: {
           _id: String(isolatedChild._id),
           type: isolatedChild.type,
@@ -474,7 +470,7 @@ describe.sequential('resource permission inheritance', () => {
         resourceType: PerResourceTypeEnum.app,
         session
       });
-      await updateResourceCollaborators({
+      await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
         resourceModel: MongoApp,
         resourceType: PerResourceTypeEnum.app,
@@ -536,7 +532,7 @@ describe.sequential('resource permission inheritance', () => {
     const parentBefore = [owner, reader, extra];
 
     await mongoSessionRun(async (session) => {
-      await updateResourceCollaborators({
+      await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
         resourceModel: MongoApp,
         resourceType: PerResourceTypeEnum.app,
@@ -571,7 +567,7 @@ describe.sequential('resource permission inheritance', () => {
           })
       });
 
-      await updateResourceCollaborators({
+      await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
         resourceModel: MongoApp,
         resourceType: PerResourceTypeEnum.app,
@@ -617,7 +613,7 @@ describe.sequential('resource permission inheritance', () => {
         resourceType: PerResourceTypeEnum.app,
         session
       });
-      await updateResourceCollaborators({
+      await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
         resourceModel: MongoApp,
         resourceType: PerResourceTypeEnum.app,
@@ -681,7 +677,7 @@ describe.sequential('resource permission inheritance', () => {
           })
       });
 
-      const moved = await moveResourcePermissions({
+      const moved = await resourcePermissionService.moveResourcePermissions({
         resource: {
           _id: String(child._id),
           type: child.type,
@@ -704,7 +700,7 @@ describe.sequential('resource permission inheritance', () => {
         { parentId: newParent._id, inheritPermission: false },
         { session }
       );
-      await resumeResourcePermissionInheritance({
+      await resourcePermissionService.resumeResourcePermissionInheritance({
         resource: {
           _id: String(child._id),
           type: child.type,
@@ -757,7 +753,7 @@ describe.sequential('resource permission inheritance', () => {
     ];
 
     await mongoSessionRun(async (session) => {
-      await updateResourceCollaborators({
+      await resourcePermissionService.updateResourceCollaborators({
         resource: parent,
         resourceModel: MongoApp,
         resourceType: PerResourceTypeEnum.app,
@@ -792,7 +788,7 @@ describe.sequential('resource permission inheritance', () => {
           })
       });
 
-      const moved = await moveResourcePermissions({
+      const moved = await resourcePermissionService.moveResourcePermissions({
         resource: {
           _id: String(child._id),
           type: child.type,
@@ -928,7 +924,7 @@ describe.sequential('resource permission inheritance', () => {
           resourceId: String(parent._id),
           tx
         });
-        await updateResourceCollaborators({
+        await resourcePermissionService.updateResourceCollaborators({
           resource: {
             _id: String(parent._id),
             teamId,
@@ -969,7 +965,7 @@ describe.sequential('resource permission inheritance', () => {
           resourceId: String(childFolder._id),
           tx
         });
-        await updateResourceCollaborators({
+        await resourcePermissionService.updateResourceCollaborators({
           resource: {
             _id: String(childFolder._id),
             teamId,
@@ -1049,7 +1045,7 @@ describe.sequential('resource permission inheritance', () => {
           collaborators: targetParentCollaborators,
           tx
         });
-        await moveResourcePermissions({
+        await resourcePermissionService.moveResourcePermissions({
           resource: {
             _id: String(childFolder._id),
             teamId,
@@ -1143,7 +1139,7 @@ describe.sequential('resource permission inheritance', () => {
       writableAdapter: WritableResourceTreePermissionAdapter
     ) => {
       // @ts-expect-error syncResourceTreePermissions requires session or tx
-      void syncResourceTreePermissions({
+      void resourcePermissionService.syncResourceTreePermissions({
         resource,
         resourceTreeAdapter: readOnlyAdapter,
         resourceType: PerResourceTypeEnum.app,
@@ -1151,7 +1147,7 @@ describe.sequential('resource permission inheritance', () => {
         newParentCollaborators: []
       });
       // @ts-expect-error updateResourceCollaborators requires session or tx
-      void updateResourceCollaborators({
+      void resourcePermissionService.updateResourceCollaborators({
         resource,
         resourceTreeAdapter: writableAdapter,
         resourceType: PerResourceTypeEnum.app,
@@ -1159,7 +1155,7 @@ describe.sequential('resource permission inheritance', () => {
         newCollaborators: []
       });
       // @ts-expect-error moveResourcePermissions requires session or tx
-      void moveResourcePermissions({
+      void resourcePermissionService.moveResourcePermissions({
         resource,
         resourceTreeAdapter: readOnlyAdapter,
         resourceType: PerResourceTypeEnum.app,
@@ -1195,29 +1191,37 @@ describe.sequential('resource permission inheritance', () => {
         async (tx: DbSession) => {
           // 同时传 resourceTreeAdapter 与 resourceModel、两者皆空或写入口缺 setInheritPermission 时立即拒绝
           await expect(
-            Reflect.apply(syncResourceTreePermissions, undefined, [
-              {
-                resource,
-                resourceTreeAdapter: readOnlyAdapter,
-                resourceModel: MongoApp,
-                resourceType: PerResourceTypeEnum.app,
-                oldParentCollaborators: [],
-                newParentCollaborators: [],
-                tx
-              }
-            ])
+            Reflect.apply(
+              resourcePermissionService.syncResourceTreePermissions,
+              resourcePermissionService,
+              [
+                {
+                  resource,
+                  resourceTreeAdapter: readOnlyAdapter,
+                  resourceModel: MongoApp,
+                  resourceType: PerResourceTypeEnum.app,
+                  oldParentCollaborators: [],
+                  newParentCollaborators: [],
+                  tx
+                }
+              ]
+            )
           ).rejects.toThrow('not both');
 
           await expect(
-            Reflect.apply(syncResourceTreePermissions, undefined, [
-              {
-                resource,
-                resourceType: PerResourceTypeEnum.app,
-                oldParentCollaborators: [],
-                newParentCollaborators: [],
-                tx
-              }
-            ])
+            Reflect.apply(
+              resourcePermissionService.syncResourceTreePermissions,
+              resourcePermissionService,
+              [
+                {
+                  resource,
+                  resourceType: PerResourceTypeEnum.app,
+                  oldParentCollaborators: [],
+                  newParentCollaborators: [],
+                  tx
+                }
+              ]
+            )
           ).rejects.toThrow('requires resourceTreeAdapter or resourceModel');
 
           await expect(
@@ -1235,26 +1239,34 @@ describe.sequential('resource permission inheritance', () => {
           ).rejects.toThrow('not both');
 
           await expect(
-            Reflect.apply(updateResourceCollaborators, undefined, [
-              {
-                resource,
-                resourceTreeAdapter: readOnlyAdapter,
-                resourceType: PerResourceTypeEnum.app,
-                oldCollaborators: [],
-                newCollaborators: [],
-                tx
-              }
-            ])
+            Reflect.apply(
+              resourcePermissionService.updateResourceCollaborators,
+              resourcePermissionService,
+              [
+                {
+                  resource,
+                  resourceTreeAdapter: readOnlyAdapter,
+                  resourceType: PerResourceTypeEnum.app,
+                  oldCollaborators: [],
+                  newCollaborators: [],
+                  tx
+                }
+              ]
+            )
           ).rejects.toThrow('setInheritPermission');
 
           await expect(
-            Reflect.apply(resumeResourcePermissionInheritance, undefined, [
-              {
-                resource,
-                resourceTreeAdapter: readOnlyAdapter,
-                resourceType: PerResourceTypeEnum.app
-              }
-            ])
+            Reflect.apply(
+              resourcePermissionService.resumeResourcePermissionInheritance,
+              resourcePermissionService,
+              [
+                {
+                  resource,
+                  resourceTreeAdapter: readOnlyAdapter,
+                  resourceType: PerResourceTypeEnum.app
+                }
+              ]
+            )
           ).rejects.toThrow('setInheritPermission');
 
           await expect(
@@ -1277,43 +1289,55 @@ describe.sequential('resource permission inheritance', () => {
             {
               name: 'syncResourceTreePermissions',
               invoke: (sessionOpts) =>
-                Reflect.apply(syncResourceTreePermissions, undefined, [
-                  {
-                    resource,
-                    resourceTreeAdapter: readOnlyAdapter,
-                    resourceType: PerResourceTypeEnum.app,
-                    oldParentCollaborators: [],
-                    newParentCollaborators: [],
-                    ...sessionOpts
-                  }
-                ])
+                Reflect.apply(
+                  resourcePermissionService.syncResourceTreePermissions,
+                  resourcePermissionService,
+                  [
+                    {
+                      resource,
+                      resourceTreeAdapter: readOnlyAdapter,
+                      resourceType: PerResourceTypeEnum.app,
+                      oldParentCollaborators: [],
+                      newParentCollaborators: [],
+                      ...sessionOpts
+                    }
+                  ]
+                )
             },
             {
               name: 'updateResourceCollaborators',
               invoke: (sessionOpts) =>
-                Reflect.apply(updateResourceCollaborators, undefined, [
-                  {
-                    resource,
-                    resourceTreeAdapter: writableAdapter,
-                    resourceType: PerResourceTypeEnum.app,
-                    oldCollaborators: [],
-                    newCollaborators: [],
-                    ...sessionOpts
-                  }
-                ])
+                Reflect.apply(
+                  resourcePermissionService.updateResourceCollaborators,
+                  resourcePermissionService,
+                  [
+                    {
+                      resource,
+                      resourceTreeAdapter: writableAdapter,
+                      resourceType: PerResourceTypeEnum.app,
+                      oldCollaborators: [],
+                      newCollaborators: [],
+                      ...sessionOpts
+                    }
+                  ]
+                )
             },
             {
               name: 'moveResourcePermissions',
               invoke: (sessionOpts) =>
-                Reflect.apply(moveResourcePermissions, undefined, [
-                  {
-                    resource,
-                    resourceTreeAdapter: readOnlyAdapter,
-                    resourceType: PerResourceTypeEnum.app,
-                    newParentCollaborators: [],
-                    ...sessionOpts
-                  }
-                ])
+                Reflect.apply(
+                  resourcePermissionService.moveResourcePermissions,
+                  resourcePermissionService,
+                  [
+                    {
+                      resource,
+                      resourceTreeAdapter: readOnlyAdapter,
+                      resourceType: PerResourceTypeEnum.app,
+                      newParentCollaborators: [],
+                      ...sessionOpts
+                    }
+                  ]
+                )
             },
             {
               name: 'syncChildrenPermission',
@@ -1395,7 +1419,7 @@ describe.sequential('resource permission inheritance', () => {
           resourceId: String(parent._id),
           tx
         });
-        await updateResourceCollaborators({
+        await resourcePermissionService.updateResourceCollaborators({
           resource: {
             _id: String(parent._id),
             teamId,
@@ -1454,7 +1478,7 @@ describe.sequential('resource permission inheritance', () => {
             resourceId: String(child._id),
             tx
           });
-          await updateResourceCollaborators({
+          await resourcePermissionService.updateResourceCollaborators({
             resource: {
               _id: String(child._id),
               teamId,

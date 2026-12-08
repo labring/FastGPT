@@ -7,9 +7,8 @@ import type { CollaboratorItemType } from '@fastgpt/global/support/permission/co
 import type { ClientSession } from '../../common/mongo';
 import {
   requirePermissionSession,
-  resumeResourcePermissionInheritance,
+  resourcePermissionService,
   runWithResourcePermissionTx,
-  syncResourceTreePermissions,
   type RequiredPermissionSession,
   type ResourceTreePermissionSource,
   type WritableResourceTreePermissionSource
@@ -65,7 +64,7 @@ export async function syncChildrenPermission(
     }));
   const newCollaborators = newParentCollaborators ?? collaborators ?? oldCollaborators;
 
-  return syncResourceTreePermissions({
+  return resourcePermissionService.syncResourceTreePermissions({
     ...props,
     oldParentCollaborators: oldCollaborators,
     newParentCollaborators: newCollaborators
@@ -136,5 +135,5 @@ export async function resumeInheritPermission(
     tx?: DbSession;
   } & WritableResourceTreePermissionSource
 ) {
-  return resumeResourcePermissionInheritance(props);
+  return resourcePermissionService.resumeResourcePermissionInheritance(props);
 }

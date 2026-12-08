@@ -17,7 +17,7 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getResourceOwnedClbs } from '@fastgpt/service/support/permission/controller';
 import {
   ResourcePermissionService,
-  updateResourceCollaborators
+  resourcePermissionService
 } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { getFakeGroups, getFakeOrgs, getFakeUsers } from '@test/datas/users';
 import {
@@ -279,7 +279,7 @@ describe.sequential('resource permission inheritance benchmark (real mongo)', ()
 
       // setup（不记时）：先把 children 物化为 [owner, m0 Read, m1 Write]
       await mongoSessionRun(async (session) => {
-        await updateResourceCollaborators({
+        await resourcePermissionService.updateResourceCollaborators({
           resource: { _id: folderId, teamId, type: AppTypeEnum.folder },
           resourceModel: MongoApp,
           resourceType: PER,
@@ -400,7 +400,7 @@ describe.sequential('resource permission inheritance benchmark (real mongo)', ()
 
     // setup（不记时）：先物化 children
     await mongoSessionRun(async (session) => {
-      await updateResourceCollaborators({
+      await resourcePermissionService.updateResourceCollaborators({
         resource: { _id: folderId, teamId, type: AppTypeEnum.folder },
         resourceModel: MongoApp,
         resourceType: PER,
@@ -454,7 +454,7 @@ describe.sequential('resource permission inheritance benchmark (real mongo)', ()
       ];
 
       await mongoSessionRun(async (session) => {
-        await updateResourceCollaborators({
+        await resourcePermissionService.updateResourceCollaborators({
           resource: { _id: folderId, teamId, type: AppTypeEnum.folder },
           resourceModel: MongoApp,
           resourceType: PER,

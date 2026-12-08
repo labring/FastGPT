@@ -22,7 +22,7 @@ import {
 import { getFolderParentPathItems } from '@fastgpt/service/common/parentFolder/ancestorIds';
 import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
-import { findResourceKeysByCollaboratorsPermission } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 
 async function handler(req: ApiRequestProps): Promise<GetDatasetPathsResponse> {
   const { sourceId: datasetId, type } = parseApiInput({
@@ -90,16 +90,17 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetPathsResponse> {
     ]);
     const groupIds = groups.map(({ _id }) => String(_id));
     const orgIds = Array.from(orgSet).map(String);
-    const readableResourceIds = await findResourceKeysByCollaboratorsPermission({
-      resourceType: PerResourceTypeEnum.dataset,
-      teamId,
-      tmbId,
-      groupIds,
-      orgIds,
-      permission: ReadPermissionVal,
-      matchLogic: 'or',
-      personalPermissionPriority: true
-    });
+    const readableResourceIds =
+      await resourcePermissionService.findResourceKeysByCollaboratorsPermission({
+        resourceType: PerResourceTypeEnum.dataset,
+        teamId,
+        tmbId,
+        groupIds,
+        orgIds,
+        permission: ReadPermissionVal,
+        matchLogic: 'or',
+        personalPermissionPriority: true
+      });
     hasFolderReadPermission = readableResourceIds.some((id) => String(id) === datasetId);
     if (
       !hasFolderReadPermission &&

@@ -31,11 +31,7 @@ import {
 } from '../../permission/memberGroup/mongo/groupTransfer';
 import { clearMemberModelsCache } from '../../permission/model/cache';
 import { findMemberOrgIdsWithParents } from '../../permission/org/mongo/orgTransfer';
-import {
-  deleteCollaboratorPermissions,
-  grantCollaboratorOnResources,
-  transferTmbPermissions
-} from '../../permission/resourcePermissionService';
+import { resourcePermissionService } from '../../permission/resourcePermissionService';
 import { findActiveTeamMemberForTransfer } from './mongo/memberQuery';
 
 /** 成员离职指定转移人时需要按资源合并的非集合权限类型；刻意排除 team 级权限以避免团队管理/创建权限越权提升。 */
@@ -182,7 +178,7 @@ export async function transferTeamMemberResources({
       toTmbId: targetTmbId,
       lockDatasetMeta: lockAndGetDatasetMeta,
       onEnabledBatch: async (enabledCollectionIds) => {
-        await grantCollaboratorOnResources({
+        await resourcePermissionService.grantCollaboratorOnResources({
           teamId: normalizedTeamId,
           resourceTypes: [PerResourceTypeEnum.collection],
           resourceIds: enabledCollectionIds,
@@ -239,7 +235,7 @@ export async function transferTeamMemberResources({
         ];
 
     if (!isTargetTeamOwner) {
-      await transferTmbPermissions({
+      await resourcePermissionService.transferTmbPermissions({
         teamId: normalizedTeamId,
         oldTmbId: sourceTmbId,
         newTmbId: targetTmbId,
@@ -289,7 +285,7 @@ export async function transferTeamMemberResources({
       }
 
       if (mergeableBatchIds.length > 0) {
-        await transferTmbPermissions({
+        await resourcePermissionService.transferTmbPermissions({
           teamId: normalizedTeamId,
           oldTmbId: sourceTmbId,
           newTmbId: targetTmbId,
@@ -300,7 +296,7 @@ export async function transferTeamMemberResources({
         });
       }
       if (deleteOnlyBatchIds.length > 0) {
-        await deleteCollaboratorPermissions({
+        await resourcePermissionService.deleteCollaboratorPermissions({
           teamId: normalizedTeamId,
           collaborator: { tmbId: sourceTmbId },
           resourceType: PerResourceTypeEnum.collection,
@@ -319,7 +315,7 @@ export async function transferTeamMemberResources({
       [PerResourceTypeEnum.agentSkill, ownedSkillIds]
     ] as const) {
       if (resourceIds.length === 0) continue;
-      await grantCollaboratorOnResources({
+      await resourcePermissionService.grantCollaboratorOnResources({
         teamId: normalizedTeamId,
         resourceTypes: [resourceType],
         resourceIds,
@@ -331,7 +327,7 @@ export async function transferTeamMemberResources({
 
     // 清理离职成员残余的非集合 ACL（含团队级权限与转给团队 owner 时的他人资源协作者权限）；
     // 集合 ACL 已在上方游标批次内就地清理（且完整保留外部托管集合授权）。
-    await deleteCollaboratorPermissions({
+    await resourcePermissionService.deleteCollaboratorPermissions({
       teamId: normalizedTeamId,
       collaborator: { tmbId: sourceTmbId },
       excludeResourceType: PerResourceTypeEnum.collection,

@@ -7,7 +7,7 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import {
-  syncResourceTreePermissions,
+  resourcePermissionService,
   type ResourceTreePermissionAdapter
 } from '../../../../support/permission/resourcePermissionService';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
@@ -151,7 +151,9 @@ export const applyCollectionPermissionStates = async ({
     findCollectionDatasetId,
     findDirectChildren
   };
-  const syncTreePermissions = deps?.syncTreePermissions ?? syncResourceTreePermissions;
+  const syncTreePermissions =
+    deps?.syncTreePermissions ??
+    ((params) => resourcePermissionService.syncResourceTreePermissions(params));
 
   const changedStates = states.filter((state) => state.changed);
   if (changedStates.length === 0) return { updated: 0 };

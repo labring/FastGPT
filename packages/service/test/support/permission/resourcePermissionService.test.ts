@@ -22,12 +22,8 @@ import {
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import {
-  deleteCollaboratorPermissions,
-  findResourceKeysByCollaboratorsPermission,
-  grantCollaboratorOnResources,
-  migrateOrgPermissions,
   ResourcePermissionService,
-  transferTmbPermissions
+  resourcePermissionService
 } from '@fastgpt/service/support/permission/resourcePermissionService';
 import {
   clearResourcePermissionCollection,
@@ -228,7 +224,7 @@ describe('ResourcePermissionService.findResourceKeysByCollaboratorsPermission (M
     };
 
     await expect(
-      findResourceKeysByCollaboratorsPermission({
+      resourcePermissionService.findResourceKeysByCollaboratorsPermission({
         ...commonOptions,
         permission: ReadPermissionVal | WritePermissionVal,
         matchLogic: 'or'
@@ -242,7 +238,7 @@ describe('ResourcePermissionService.findResourceKeysByCollaboratorsPermission (M
     );
 
     await expect(
-      findResourceKeysByCollaboratorsPermission({
+      resourcePermissionService.findResourceKeysByCollaboratorsPermission({
         ...commonOptions,
         permission: ReadPermissionVal | WritePermissionVal,
         matchLogic: 'and'
@@ -296,14 +292,14 @@ describe('ResourcePermissionService.findResourceKeysByCollaboratorsPermission (M
     };
 
     await expect(
-      findResourceKeysByCollaboratorsPermission({
+      resourcePermissionService.findResourceKeysByCollaboratorsPermission({
         ...baseOptions,
         personalPermissionPriority: true
       })
     ).resolves.toEqual([]);
 
     await expect(
-      findResourceKeysByCollaboratorsPermission({
+      resourcePermissionService.findResourceKeysByCollaboratorsPermission({
         ...baseOptions,
         personalPermissionPriority: false
       })
@@ -315,14 +311,14 @@ describe('ResourcePermissionService.findResourceKeysByCollaboratorsPermission (M
     } as const;
 
     await expect(
-      findResourceKeysByCollaboratorsPermission({
+      resourcePermissionService.findResourceKeysByCollaboratorsPermission({
         ...readOptions,
         personalPermissionPriority: true
       })
     ).resolves.toEqual([String(resourceWithPersonalRead)]);
 
     await expect(
-      findResourceKeysByCollaboratorsPermission({
+      resourcePermissionService.findResourceKeysByCollaboratorsPermission({
         ...readOptions,
         personalPermissionPriority: false
       })
@@ -358,7 +354,7 @@ describe('ResourcePermissionService.findResourceKeysByCollaboratorsPermission (M
       }
     ]);
 
-    const modelIds = await findResourceKeysByCollaboratorsPermission({
+    const modelIds = await resourcePermissionService.findResourceKeysByCollaboratorsPermission({
       teamId: String(teamId),
       resourceType: PerResourceTypeEnum.model,
       tmbId: String(tmbId),
@@ -371,7 +367,7 @@ describe('ResourcePermissionService.findResourceKeysByCollaboratorsPermission (M
     expect(modelIds.toSorted()).toEqual(['model-with-manage', 'model-with-read']);
 
     await expect(
-      findResourceKeysByCollaboratorsPermission({
+      resourcePermissionService.findResourceKeysByCollaboratorsPermission({
         teamId: String(teamId),
         resourceType: PerResourceTypeEnum.app,
         tmbId: String(tmbId),
@@ -456,7 +452,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
       }
     ]);
 
-    await transferTmbPermissions({
+    await resourcePermissionService.transferTmbPermissions({
       teamId: String(teamId),
       oldTmbId: String(oldTmbId),
       newTmbId: String(newTmbId),
@@ -485,7 +481,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
     );
 
     // 同一成员转移为无操作
-    await transferTmbPermissions({
+    await resourcePermissionService.transferTmbPermissions({
       teamId: String(teamId),
       oldTmbId: String(newTmbId),
       newTmbId: String(newTmbId),
@@ -551,7 +547,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
       }
     ]);
 
-    await transferTmbPermissions({
+    await resourcePermissionService.transferTmbPermissions({
       teamId: String(teamId),
       oldTmbId: String(oldTmbId).toUpperCase(),
       newTmbId: String(newTmbId).toUpperCase(),
@@ -607,7 +603,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
       }
     ]);
 
-    await migrateOrgPermissions({
+    await resourcePermissionService.migrateOrgPermissions({
       teamId: String(teamId),
       orgIdMap: new Map([
         [String(oldOrgId), String(newOrgId)],
@@ -647,7 +643,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
         async (tx) => {
           const dualCalls = [
             (opts: { session?: typeof otherSession; tx?: typeof tx }) =>
-              grantCollaboratorOnResources({
+              resourcePermissionService.grantCollaboratorOnResources({
                 teamId: localTeamId,
                 resourceTypes: [PerResourceTypeEnum.collection],
                 resourceIds: [],
@@ -656,7 +652,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
                 ...opts
               }),
             (opts: { session?: typeof otherSession; tx?: typeof tx }) =>
-              deleteCollaboratorPermissions({
+              resourcePermissionService.deleteCollaboratorPermissions({
                 teamId: localTeamId,
                 collaborator: { tmbId: oldTmbId },
                 resourceType: PerResourceTypeEnum.collection,
@@ -664,7 +660,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
                 ...opts
               }),
             (opts: { session?: typeof otherSession; tx?: typeof tx }) =>
-              transferTmbPermissions({
+              resourcePermissionService.transferTmbPermissions({
                 teamId: localTeamId,
                 oldTmbId,
                 newTmbId: oldTmbId,
@@ -696,7 +692,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
           const matchedSession = bridgeDbSessionToClientSession(tx, 'main');
           expect(matchedSession).toBeDefined();
 
-          await grantCollaboratorOnResources({
+          await resourcePermissionService.grantCollaboratorOnResources({
             teamId: localTeamId,
             resourceTypes: [PerResourceTypeEnum.collection],
             resourceIds: [resourceId],
@@ -715,7 +711,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
           });
           expect(page.items.map((item) => item.resourceId)).toEqual([resourceId]);
 
-          await transferTmbPermissions({
+          await resourcePermissionService.transferTmbPermissions({
             teamId: localTeamId,
             oldTmbId,
             newTmbId,
@@ -724,7 +720,7 @@ describe('ResourcePermissionService transfer, org migration, and dual-session gu
             tx
           });
 
-          await deleteCollaboratorPermissions({
+          await resourcePermissionService.deleteCollaboratorPermissions({
             teamId: localTeamId,
             collaborator: { tmbId: newTmbId },
             resourceType: PerResourceTypeEnum.collection,

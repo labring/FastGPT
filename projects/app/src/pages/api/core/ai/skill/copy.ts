@@ -22,7 +22,7 @@ import {
   copySkillPackage,
   removeSkillPackageTTL
 } from '@fastgpt/service/core/ai/skill/package/storage';
-import { createResourcePermissions } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { addAuditLog, getI18nSkillType } from '@fastgpt/service/support/user/audit/util';
 import { buildSkillAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -151,7 +151,7 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
     });
     await removeSkillPackageTTL(storageInfo.key, session);
 
-    await createResourcePermissions({
+    await resourcePermissionService.createResourcePermissions({
       resource: {
         _id: newId,
         type: skill.type,

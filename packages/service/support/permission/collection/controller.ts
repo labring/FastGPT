@@ -18,10 +18,8 @@ import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common
 import type { SyncChildrenPermissionResourceType } from '../inheritPermission';
 import type { DatasetCollectionSchemaType } from '@fastgpt/global/core/dataset/type';
 import {
-  moveResourcePermissions,
-  resumeResourcePermissionInheritance,
-  runWithResourcePermissionTx,
-  syncResourceTreePermissions
+  resourcePermissionService,
+  runWithResourcePermissionTx
 } from '../resourcePermissionService';
 import {
   calculateInheritedResourceCollaborators,
@@ -197,7 +195,7 @@ export async function moveCollectionPermission({
     session
   });
 
-  await moveResourcePermissions({
+  await resourcePermissionService.moveResourcePermissions({
     resource: collection,
     newParentId: targetParentId,
     resourceModel: MongoDatasetCollection,
@@ -242,7 +240,7 @@ export async function resumeCollectionInheritPermission({
       session: activeSession
     });
 
-    return resumeResourcePermissionInheritance({
+    return resourcePermissionService.resumeResourcePermissionInheritance({
       resource: collection,
       resourceModel: MongoDatasetCollection,
       resourceType: PerResourceTypeEnum.collection,
@@ -440,7 +438,7 @@ export const syncRootCollections = async ({
 
   // folder 递归：子树复用 syncResourceTreePermissions，其内部对旧快照再做一次 affected 过滤
   for (const { childId, oldSnapshot, newSnapshot } of folderChildren) {
-    await syncResourceTreePermissions({
+    await resourcePermissionService.syncResourceTreePermissions({
       resource: {
         _id: childId,
         type: DatasetCollectionTypeEnum.folder,
@@ -802,7 +800,7 @@ export async function syncMovedCollectionPermissionDescendants({
   session: ClientSession;
 }): Promise<void> {
   for (const folder of folders) {
-    await syncResourceTreePermissions({
+    await resourcePermissionService.syncResourceTreePermissions({
       resource: {
         _id: folder.collectionId,
         type: DatasetCollectionTypeEnum.folder,
