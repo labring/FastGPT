@@ -16,6 +16,7 @@ import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import type { CreateLLMResponseProps } from '../../../../request';
 import { createLLMResponse } from '../../../../request';
+import type { LLMAttachedMediaMap } from '../../../../request/types';
 import { compressRequestMessages, compressToolResponse } from '../../../../compress';
 import { filterEmptyAssistantMessages } from './message';
 import { countGptMessagesTokens } from '../../../../../../../common/string/tiktoken';
@@ -92,6 +93,7 @@ type RunAgentCallProps<TChildrenResponse = unknown> = {
     call: ChatCompletionMessageToolCall;
     messages: ChatCompletionMessageParam[];
     assistantMessage?: ChatCompletionMessageParam;
+    attachedMediaUrls?: LLMAttachedMediaMap;
   }) => Promise<AgentLoopToolExecutionResult<TChildrenResponse | AgentAskInteractive>>;
   // 返回 false 的工具会按 toolCalls 顺序串行执行，用于 plan/ask_user 这类有状态内部工具。
   canBatchTool?: (call: ChatCompletionMessageToolCall) => boolean;
@@ -654,6 +656,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         usage,
         responseEmptyTip,
         assistantMessage: llmAssistantMessage,
+        attachedMediaUrls,
         finish_reason: finishReason,
         error
       } = llmRace.value;
@@ -808,7 +811,8 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
               onRunTool({
                 call: tool,
                 messages: cloneRequestMessages,
-                assistantMessage: llmAssistantMessage
+                assistantMessage: llmAssistantMessage,
+                ...(attachedMediaUrls ? { attachedMediaUrls } : {})
               }),
             { skipResponseCompressOnFallback: true }
           );

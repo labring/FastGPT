@@ -1,6 +1,5 @@
 import type { SelectedDatasetType } from '@fastgpt/global/core/workflow/type/io';
 import type { DeployedSkillInfo } from '../../../../../../ai/sandbox/application/runtime/skill/types';
-import { READ_FILES_TOOL_NAME } from '../../../../../../ai/llm/agentLoop/interface';
 import { SANDBOX_READ_FILE_TOOL_NAME } from '@fastgpt/global/core/ai/sandbox/tools';
 import type { AgentLoopCoreInputFile } from './files';
 
@@ -21,30 +20,32 @@ const escapeXml = (value: string) =>
     .replace(/'/g, '&apos;');
 
 /**
- * 生成当前输入文件的模型可见提示。
- * 文件分类已在统一推测入口完成，此处只序列化类型与文件元信息，不再推断扩展名。
+ * 生成当前输入文件的模型可见元信息。
+ *
+ * 仅序列化与当轮模型能力无关的稳定文件元信息（name/type/url/sandboxPath），
+ * 不写入动态规则或附带状态断言，避免跨轮切换模型能力时倒溯改写历史前缀或与出站消息矛盾；
+ * 通用文件与媒体处理规则统一沉淀在静态系统提示词和 read_files 工具描述中。
  */
 export const buildAgentLoopCoreInputFilesPrompt = (files: AgentLoopCoreInputFile[] = []) => {
   if (files.length === 0) return '';
 
+  const serializedFiles = files
+    .map((file) => {
+      const lines = [
+        '<file>',
+        `<name>${escapeXml(file.name)}</name>`,
+        `<type>${escapeXml(file.type)}</type>`,
+        `<url>${escapeXml(file.url)}</url>`,
+        ...(file.sandboxPath ? [`<sandboxPath>${escapeXml(file.sandboxPath)}</sandboxPath>`] : []),
+        '</file>'
+      ];
+      return lines.join('\n');
+    })
+    .join('\n');
+
   return `## 对话文件
 
-用户本次对话上传的文件，按 type 使用：
-1. document：当前解析器支持的文档，可通过 ${READ_FILES_TOOL_NAME} 读取内容。
-2. image、audio、video：图片、音频、视频。若内容已随当前消息附带，请直接查看或收听并回答，无需调用 ${READ_FILES_TOOL_NAME}；若未附带内容或需进一步处理，再交由支持对应能力的其他工具处理。
-3. unknown：当前文档解析器不支持或无法识别的格式，不要使用 ${READ_FILES_TOOL_NAME} 读取；应选择适合该格式的其他工具处理。
-4. 可把 url 作为模型或工具参数；有 sandboxPath 时，也可通过沙箱工具处理文件。
-
-${files
-  .map(
-    (file) => `<file>
-<name>${escapeXml(file.name)}</name>
-<type>${escapeXml(file.type)}</type>
-<url>${escapeXml(file.url)}</url>
-${file.sandboxPath ? `<sandboxPath>${escapeXml(file.sandboxPath)}</sandboxPath>` : ''}
-</file>`
-  )
-  .join('\n')}`;
+${serializedFiles}`;
 };
 
 /**

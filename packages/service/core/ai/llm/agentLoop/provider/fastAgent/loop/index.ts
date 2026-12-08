@@ -359,7 +359,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
         metadata
       });
     },
-    onRunTool: async ({ call, messages }) => {
+    onRunTool: async ({ call, messages, attachedMediaUrls }) => {
       const toolResult = await (async (): Promise<
         AgentLoopToolExecutionResult<TChildrenResponse | AgentAskInteractive>
       > => {
@@ -461,7 +461,8 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
 
           const fileResult = await runtime.executeReadFileTool({
             call,
-            messages
+            messages,
+            ...(attachedMediaUrls ? { attachedMediaUrls } : {})
           });
 
           return createToolResponse(fileResult.response, {

@@ -1,3 +1,4 @@
+import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { createWorkflowAgentToolProvider as createWorkflowAgentToolProviderWithoutContext } from '@fastgpt/service/core/workflow/dispatch/ai/agent/toolProvider';
 import {
@@ -347,14 +348,64 @@ describe('createWorkflowAgentToolProvider', () => {
     const provider = createWorkflowAgentToolProvider({
       context: createContext({
         usageId: 'usage_1',
-        requestOrigin: 'https://fastgpt.example.com'
+        requestOrigin: 'https://fastgpt.example.com',
+        params: {
+          model: 'gpt-4',
+          aiChatVision: true,
+          aiChatAudio: true,
+          aiChatVideo: false
+        },
+        modelData: {
+          modelId: '68ad85a7463006c963799a42',
+          model: 'gpt-4',
+          name: 'gpt-4',
+          config: {
+            maxContext: 128000,
+            maxResponse: 8192,
+            quoteMaxToken: 30000,
+            vision: true,
+            audio: true,
+            video: true
+          }
+        }
       })
     });
 
     expect(provider.readFileExecutor).toBeDefined();
 
+    const attachedMediaUrls = new Map([
+      ['https://files.example.com/photo.png', ChatFileTypeEnum.image],
+      ['https://files.example.com/voice.mp3', ChatFileTypeEnum.audio]
+    ] as const);
+
     const result = await provider.readFileExecutor!({
-      messages: [],
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'image_url', image_url: { url: 'https://files.example.com/photo.png' } },
+            {
+              type: 'file_url',
+              name: 'voice.mp3',
+              url: 'https://files.example.com/voice.mp3',
+              fileType: ChatFileTypeEnum.audio
+            },
+            {
+              type: 'file_url',
+              name: 'clip.mp4',
+              url: 'https://files.example.com/clip.mp4',
+              fileType: ChatFileTypeEnum.video
+            },
+            {
+              type: 'file_url',
+              name: 'doc.pdf',
+              url: 'https://files.example.com/doc.pdf',
+              fileType: ChatFileTypeEnum.document
+            }
+          ]
+        }
+      ],
+      attachedMediaUrls,
       call: {
         id: 'call_read',
         type: 'function',
@@ -374,7 +425,8 @@ describe('createWorkflowAgentToolProvider', () => {
         ],
         teamId: 'team_1',
         tmbId: 'tmb_1',
-        usageId: 'usage_1'
+        usageId: 'usage_1',
+        attachedMediaUrls
       })
     );
     expect(result.metadata).toEqual(
