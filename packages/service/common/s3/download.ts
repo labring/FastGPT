@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { getAbortError, throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { verifyS3DownloadAccess, type S3ProxyDownloadPayload } from './accessLink';
 import { resolveS3DownloadAliasFromUrl } from './accessLink/url';
 import { DEFAULT_CONTENT_TYPE, ensureTextContentTypeCharset } from './utils/mime';
@@ -57,9 +58,7 @@ export const openS3DownloadStream = async ({
   abortSignal?: AbortSignal;
   onStreamError?: (error: unknown) => void;
 }): Promise<S3DownloadStream> => {
-  if (abortSignal?.aborted) {
-    throw abortSignal.reason ?? new Error('S3 download aborted');
-  }
+  throwIfAborted(abortSignal);
 
   const { objectKey, bucketName } = payload;
   const bucket = global.s3BucketMap?.[bucketName];
@@ -75,8 +74,6 @@ export const openS3DownloadStream = async ({
   const preHandoffErrorPromise = new Promise<never>((_, reject) => {
     rejectOnPreHandoffError = reject;
   });
-  // 防止另一分支已结算后再触发时变成未处理拒绝。
-  preHandoffErrorPromise.catch(() => {});
 
   const handlePreHandoffError = (error: unknown) => {
     hasPreHandoffError = true;
@@ -99,21 +96,17 @@ export const openS3DownloadStream = async ({
     .catch((error) => {
       throw isFileNotFoundError(error) ? CommonErrEnum.fileNotFound : error;
     });
-  streamPromise.catch(() => {});
 
   const metadataPromise = bucket.getFileMetadata(objectKey).catch((error) => {
     throw isFileNotFoundError(error) ? CommonErrEnum.fileNotFound : error;
   });
-  metadataPromise.catch(() => {});
 
   try {
     const [downloadStream, metadata] = await Promise.race([
       Promise.all([streamPromise, metadataPromise]),
       preHandoffErrorPromise
     ]);
-    if (abortSignal?.aborted) {
-      throw abortSignal.reason ?? new Error('S3 download aborted');
-    }
+    throwIfAborted(abortSignal);
     if (hasPreHandoffError) {
       throw preHandoffError;
     }
@@ -157,20 +150,16 @@ export const openS3DownloadAliasByUrl = async ({
   const signedAlias = resolveS3DownloadAliasFromUrl(url);
   if (!signedAlias) return undefined;
 
-  if (abortSignal?.aborted) {
-    throw abortSignal.reason ?? new Error('S3 download aborted');
-  }
+  throwIfAborted(abortSignal);
 
   const opening = verifyS3DownloadAccess(signedAlias).then((payload) => {
-    if (abortSignal?.aborted) {
-      throw abortSignal.reason ?? new Error('S3 download aborted');
-    }
+    throwIfAborted(abortSignal);
     return openS3DownloadStream({ payload, abortSignal });
   });
   if (!abortSignal) return opening;
 
   return new Promise<S3DownloadStream>((resolve, reject) => {
-    const onAbort = () => reject(abortSignal.reason ?? new Error('S3 download aborted'));
+    const onAbort = () => reject(getAbortError(abortSignal));
     if (abortSignal.aborted) onAbort();
     else abortSignal.addEventListener('abort', onAbort, { once: true });
 
@@ -185,7 +174,7 @@ export const openS3DownloadAliasByUrl = async ({
       },
       (error) => {
         abortSignal.removeEventListener('abort', onAbort);
-        reject(abortSignal.aborted ? (abortSignal.reason ?? error) : error);
+        reject(abortSignal.aborted ? getAbortError(abortSignal) : error);
       }
     );
   });
