@@ -362,6 +362,33 @@ describe('parseLLMStreamResponse', () => {
       expect(answer).toBe('');
       expect(reasoning).toBe('思考 a<');
     });
+
+    it.each([
+      { label: 'partial </think>', content: '<think>a<', reasoning: '<', answer: '', stream: '' },
+      { label: 'partial <think>', content: 'OK', reasoning: '', answer: 'OK', stream: 'OK' },
+      { label: 'dataset cite', content: 'see more [1', reasoning: '', answer: '', stream: '[1' }
+    ])(
+      'settles a buffered $label once when the consumer closes the stream',
+      ({ content, reasoning, answer, stream }) => {
+        const { parsePart, getResponseData } = parseLLMStreamResponse();
+        const options = { parseThinkTag: true, retainDatasetCite: false };
+        parsePart({ part: { choices: [{ delta: { content } }] }, ...options });
+
+        const rest = parsePart({ part: {}, ...options, isStreamClosed: true });
+        expect(rest).toMatchObject({
+          reasoningContent: reasoning,
+          content: answer,
+          responseContent: stream,
+          finishReason: null
+        });
+        expect(parsePart({ part: {}, ...options, isStreamClosed: true })).toMatchObject({
+          reasoningContent: '',
+          content: '',
+          responseContent: ''
+        });
+        expect(getResponseData().finish_reason).toBeNull();
+      }
+    );
   });
 
   describe('Parse dataset cite content test', async () => {

@@ -117,11 +117,15 @@ export const parseLLMStreamResponse = () => {
   /* 
     parseThinkTag - 只控制是否主动解析 <think></think>，如果接口已经解析了，则不再解析。
     retainDatasetCite - 
+    isStreamClosed - 消费端已读完或关闭流（无 finish_reason 的 EOF、用户取消、异常）。
+      与收到 finish_reason 一样视为流结束：头标签、尾标签和引用缓冲不再暂存，全部结算返回。
+      消费端在任意结束路径以空 part 调用一次即可，没有暂存内容时返回空结果。
   */
   const parsePart = ({
     part,
     parseThinkTag = true,
-    retainDatasetCite = true
+    retainDatasetCite = true,
+    isStreamClosed = false
   }: {
     part: {
       error?: unknown;
@@ -136,6 +140,7 @@ export const parseLLMStreamResponse = () => {
     };
     parseThinkTag?: boolean;
     retainDatasetCite?: boolean;
+    isStreamClosed?: boolean;
   }): {
     error?: any;
     reasoningContent: string;
@@ -151,7 +156,7 @@ export const parseLLMStreamResponse = () => {
 
       const content = part.choices?.[0]?.delta?.content || '';
       const reasoningContent = part.choices?.[0]?.delta?.reasoning_content || '';
-      const isStreamEnd = !!buffer_finishReason;
+      const isStreamEnd = isStreamClosed || !!buffer_finishReason;
 
       // Parse think
       const { reasoningContent: parsedThinkReasoningContent, content: parsedThinkContent } =

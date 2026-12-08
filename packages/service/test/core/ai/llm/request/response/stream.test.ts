@@ -1094,6 +1094,94 @@ describe('createStreamResponse', () => {
       }
     );
 
+    describe('settles parser buffers on every stream end', () => {
+      const withReasoning = (body: StreamParams['body']): StreamParams['body'] => ({
+        ...body,
+        model: { ...body.model, config: { ...body.model.config, reasoning: true } }
+      });
+      const endings = [
+        { ending: 'finish_reason', finishReason: 'stop' },
+        { ending: 'EOF without finish_reason', finishReason: null },
+        { ending: 'isAborted stop', finishReason: 'close' },
+        { ending: 'AbortSignal while waiting for the next chunk', finishReason: 'close' }
+      ] as const;
+      const run = async (
+        body: StreamParams['body'],
+        first: Chunk,
+        ending: (typeof endings)[number]['ending']
+      ) => {
+        const callbacks = createCallbacks();
+        const abortController = new AbortController();
+        let stopping = false;
+        async function* generate(): AsyncGenerator<LLMStreamChunk, void, unknown> {
+          yield first;
+          if (ending === 'finish_reason') yield chunk({}, 'stop');
+          if (ending === 'isAborted stop') {
+            stopping = true;
+            yield chunk({ content: 'must not be read' }, 'stop');
+          }
+          if (ending === 'AbortSignal while waiting for the next chunk') {
+            abortController.abort(new Error('Chat stopped'));
+            throw new Error('request aborted');
+          }
+        }
+        const result = await createStreamResponse({
+          body: withReasoning(body),
+          response: generate(),
+          isAborted: () => stopping,
+          signal: abortController.signal,
+          ...callbacks
+        });
+        return { result, callbacks };
+      };
+
+      it.each(modes.flatMap((mode) => endings.map((end) => ({ ...mode, ...end }))))(
+        'should deliver a trailing "<" of reasoning in $mode on $ending',
+        async ({ body, ending, finishReason }) => {
+          const { result, callbacks } = await run(body, chunk({ content: '<think>a<' }), ending);
+
+          expect(result).toMatchObject({
+            reasoningText: 'a<',
+            answerText: '',
+            finish_reason: finishReason,
+            error: undefined
+          });
+          expect(textOf(callbacks.onReasoning)).toBe('a<');
+          expect(callbacks.onStreaming).not.toHaveBeenCalled();
+        }
+      );
+
+      it.each(modes.flatMap((mode) => endings.map((end) => ({ ...mode, ...end }))))(
+        'should deliver an answer shorter than <think> in $mode on $ending',
+        async ({ body, prefix, ending, finishReason }) => {
+          const { result, callbacks } = await run(body, chunk({ content: `${prefix}OK` }), ending);
+
+          expect(result).toMatchObject({
+            reasoningText: '',
+            answerText: 'OK',
+            finish_reason: finishReason,
+            error: undefined
+          });
+          expect(textOf(callbacks.onStreaming)).toBe('OK');
+        }
+      );
+
+      it('should keep the settled tail in the result without more callbacks after an error', async () => {
+        const callbacks = createCallbacks();
+        const error = new Error('upstream disconnected');
+        const { response } = createStream([chunk({ content: '<think>a<' })], { error });
+        const result = await createStreamResponse({
+          body: withReasoning(createBody()),
+          response,
+          ...callbacks
+        });
+
+        expect(result.error).toBe(error);
+        expect(result.reasoningText).toBe('a<');
+        expect(textOf(callbacks.onReasoning)).toBe('a');
+      });
+    });
+
     it('preserves reasoning and partial text when AbortSignal aborts mid-stream', async () => {
       const callbacks = createCallbacks();
       const abortController = new AbortController();
