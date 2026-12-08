@@ -3,7 +3,7 @@ import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import type { PlaygroundVisibilityConfigType } from '@fastgpt/global/support/outLink/type';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { getRootUser } from '@test/datas/users';
+import { getRootUser, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, it, expect, beforeAll, afterEach, afterAll } from 'vitest';
 import * as configApi from '@/pages/api/support/outLink/playground/config';
@@ -182,5 +182,56 @@ describe('Playground Visibility Config API', () => {
 
     expect(res.code).toBe(500);
     expect(res.error).toBeDefined();
+  });
+
+  it('reads existing playground config of another team app when requested by root', async () => {
+    const crossTeamRoot = await getRootUser();
+    const otherOwner = await getUser('playground-config-cross-team-owner');
+    const otherApp = await MongoApp.create({
+      name: 'Foreign Team App for Playground Config',
+      type: 'simple',
+      tmbId: otherOwner.tmbId,
+      teamId: otherOwner.teamId
+    });
+
+    try {
+      await injectRepo(OutLinkRepoToken).create({
+        data: {
+          shareId: `playground-${otherApp._id}`,
+          teamId: String(otherOwner.teamId),
+          tmbId: String(otherOwner.tmbId),
+          appId: String(otherApp._id),
+          name: 'Playground Chat',
+          type: PublishChannelEnum.playground,
+          showRunningStatus: false,
+          showSkillReferences: true,
+          showCite: false,
+          showFullText: true,
+          canDownloadSource: false,
+          showWholeResponse: false
+        }
+      });
+
+      const res = await Call<PlaygroundVisibilityConfigType>(configApi.default, {
+        auth: crossTeamRoot,
+        query: { appId: String(otherApp._id) }
+      });
+
+      expect(res.code).toBe(200);
+      expect(res.data).toEqual({
+        showRunningStatus: false,
+        showSkillReferences: true,
+        showCite: false,
+        showFullText: true,
+        canDownloadSource: false,
+        showWholeResponse: false
+      });
+    } finally {
+      await injectRepo(OutLinkRepoToken).deleteByTeamAndApps({
+        teamId: String(otherOwner.teamId),
+        appIds: [String(otherApp._id)]
+      });
+      await MongoApp.deleteOne({ _id: otherApp._id });
+    }
   });
 });

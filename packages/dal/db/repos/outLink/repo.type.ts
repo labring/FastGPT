@@ -13,11 +13,11 @@ export const OUT_LINK_DEFAULT_MAX_USAGE_POINTS = -1;
 /** 企微智能机器人长连接 `botId` 跨团队全局唯一约束标识（DB 无关）。 */
 export const OUT_LINK_WECOM_BOT_ID_UNIQUE_CONSTRAINT = 'outlinks_wecom_bot_id';
 
-/** 发布渠道访问限制读契约（宽容兼容历史缺失与 `null` 子字段）。 */
+/** 发布渠道访问限制读契约（保留历史缺失与 `null` 的 `undefined` 缺省语义，避免覆盖运行时跳过限流逻辑）。 */
 export const OutLinkLimitReadSchema = z.object({
   expiredTime: optionalNullToUndefined(PersistedDateSchema),
-  QPM: nullishToDefault(z.number(), OUT_LINK_DEFAULT_QPM),
-  maxUsagePoints: nullishToDefault(z.number(), OUT_LINK_DEFAULT_MAX_USAGE_POINTS),
+  QPM: optionalNullToUndefined(z.number()),
+  maxUsagePoints: optionalNullToUndefined(z.number()),
   hookUrl: optionalNullToUndefined(z.string())
 });
 export type OutLinkLimitDTO = z.infer<typeof OutLinkLimitReadSchema>;
@@ -25,7 +25,8 @@ export type OutLinkLimitDTO = z.infer<typeof OutLinkLimitReadSchema>;
 /**
  * 发布渠道（OutLink）领域读模型契约：
  * - 兼容历史记录缺失或为 `null` 的展示开关、`usagePoints`、`lastTime`、`limit` 与废弃字段；
- * - 保留 `isShowBrand` 与 `allowAnonymous` 的 `undefined` 缺省语义，供品牌与历史免登录兼容规则精确判定；
+ * - 保留展示开关、`limit.QPM`、`limit.maxUsagePoints`、`isShowBrand` 与 `allowAnonymous` 的 `undefined` 缺省语义，
+ *   让运行时鉴权（如 `showRunningStatus ?? true`、空 `QPM` 跳过限流）、Playground（`?? true`）与列表展示（`OutLinkListResponseSchema`）按各自契约处理默认值；
  * - `app` 保留开放字段供各渠道专用 Schema 在业务边界逐字段解析，避免历史异构/残缺凭据阻断整页列表或后台管理。
  */
 export const OutLinkReadSchema = z.object({
@@ -38,12 +39,12 @@ export const OutLinkReadSchema = z.object({
   name: nullishToDefault(z.string(), ''),
   usagePoints: nullishToDefault(z.number(), 0),
   lastTime: optionalNullToUndefined(PersistedDateSchema),
-  showRunningStatus: nullishToDefault(z.boolean(), false),
-  showSkillReferences: nullishToDefault(z.boolean(), false),
-  showCite: nullishToDefault(z.boolean(), false),
-  showFullText: nullishToDefault(z.boolean(), false),
-  canDownloadSource: nullishToDefault(z.boolean(), false),
-  showWholeResponse: nullishToDefault(z.boolean(), true),
+  showRunningStatus: optionalNullToUndefined(z.boolean()),
+  showSkillReferences: optionalNullToUndefined(z.boolean()),
+  showCite: optionalNullToUndefined(z.boolean()),
+  showFullText: optionalNullToUndefined(z.boolean()),
+  canDownloadSource: optionalNullToUndefined(z.boolean()),
+  showWholeResponse: optionalNullToUndefined(z.boolean()),
   isShowBrand: optionalNullToUndefined(z.boolean()),
   allowAnonymous: optionalNullToUndefined(z.boolean()),
   limit: optionalNullToUndefined(OutLinkLimitReadSchema),
@@ -75,18 +76,14 @@ export const OutLinkPublicShareMetaReadSchema = OutLinkReadSchema.pick({
 });
 export type OutLinkPublicShareMetaDTO = z.infer<typeof OutLinkPublicShareMetaReadSchema>;
 
-/**
- * Playground 展示配置窄读契约：
- * 保留未持久化布尔字段为 `undefined`，避免被通用 `OutLinkReadSchema` 的 `false` 默认值覆盖
- * Playground 自身的 `?? true` 展示语义。
- */
-export const OutLinkPlaygroundConfigReadSchema = z.object({
-  showRunningStatus: optionalNullToUndefined(z.boolean()),
-  showSkillReferences: optionalNullToUndefined(z.boolean()),
-  showCite: optionalNullToUndefined(z.boolean()),
-  showFullText: optionalNullToUndefined(z.boolean()),
-  canDownloadSource: optionalNullToUndefined(z.boolean()),
-  showWholeResponse: optionalNullToUndefined(z.boolean())
+/** Playground 展示配置窄读契约（从 `OutLinkReadSchema` 投影派生，保留未持久化布尔字段为 `undefined`）。 */
+export const OutLinkPlaygroundConfigReadSchema = OutLinkReadSchema.pick({
+  showRunningStatus: true,
+  showSkillReferences: true,
+  showCite: true,
+  showFullText: true,
+  canDownloadSource: true,
+  showWholeResponse: true
 });
 export type OutLinkPlaygroundConfigDTO = z.infer<typeof OutLinkPlaygroundConfigReadSchema>;
 
@@ -196,7 +193,8 @@ export const CreateOutLinkWriteSchema = z.object({
   isShowBrand: z.boolean().optional(),
   allowAnonymous: z.boolean().optional(),
   limit: OutLinkLimitWriteSchema.optional(),
-  app: z.record(z.string(), z.unknown()).optional(),
+  // 公开 API 与历史 Mixed 字段允许显式传入 null（表示无第三方配置），省略与 null 分开处理。
+  app: z.record(z.string(), z.unknown()).nullable().optional(),
   immediateResponse: z.string().optional(),
   defaultResponse: z.string().optional()
 });
@@ -214,7 +212,8 @@ export const UpdateOutLinkWriteSchema = z
     isShowBrand: z.boolean().optional(),
     allowAnonymous: z.boolean().optional(),
     limit: OutLinkLimitWriteSchema.optional(),
-    app: z.record(z.string(), z.unknown()).optional()
+    // 区分省略字段（保留既有配置）与显式 null（清空第三方配置）。
+    app: z.record(z.string(), z.unknown()).nullable().optional()
   })
   .refine(
     (data) =>

@@ -9,6 +9,7 @@ import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 
 const mocks = vi.hoisted(() => ({
+  authApp: vi.fn(),
   createOutLink: vi.fn<OutLinkRepository['create']>(),
   outLinkRepoOverrides: {} as Partial<OutLinkRepository>
 }));
@@ -29,11 +30,7 @@ vi.mock('@fastgpt/service/support/wallet/sub/service', () => ({
   getTeamCanHideShareBrand: vi.fn()
 }));
 vi.mock('@fastgpt/service/support/permission/app/auth', () => ({
-  authApp: vi.fn(async () => ({
-    teamId: '507f1f77bcf86cd799439011',
-    tmbId: '507f1f77bcf86cd799439012',
-    app: { name: 'app', type: 'workflow' }
-  }))
+  authApp: mocks.authApp
 }));
 vi.mock('@fastgpt/service/support/user/audit/util', () => ({
   addAuditLog: vi.fn(),
@@ -58,6 +55,16 @@ beforeEach(() => {
   vi.clearAllMocks();
   resetDalRepoOverrides(mocks.outLinkRepoOverrides);
   mocks.outLinkRepoOverrides.create = mocks.createOutLink;
+  mocks.authApp.mockResolvedValue({
+    teamId: TEAM_ID,
+    tmbId: '507f1f77bcf86cd799439012',
+    app: {
+      name: 'app',
+      type: 'workflow',
+      teamId: TEAM_ID,
+      tmbId: '507f1f77bcf86cd799439012'
+    }
+  });
   mocks.createOutLink.mockResolvedValue({
     _id: '507f1f77bcf86cd799439099',
     shareId: 'share-id',
@@ -158,5 +165,38 @@ describe('create outlink branding', () => {
     });
     expect(getTeamCanHideShareBrand).not.toHaveBeenCalled();
     expect(mocks.createOutLink.mock.calls[0]?.[0].data).not.toHaveProperty('isShowBrand');
+  });
+
+  it('forwards explicit app: null and scopes cross-team root creation to app owning team', async () => {
+    const foreignTeamId = '507f1f77bcf86cd799439021';
+    const foreignTmbId = '507f1f77bcf86cd799439022';
+    serviceEnv.SHOW_OUTLINK_BRAND = true;
+    mocks.authApp.mockResolvedValueOnce({
+      teamId: TEAM_ID,
+      tmbId: '507f1f77bcf86cd799439012',
+      app: {
+        name: 'foreign app',
+        type: 'workflow',
+        teamId: foreignTeamId,
+        tmbId: foreignTmbId
+      }
+    });
+
+    await invokeCreate({
+      appId: APP_ID,
+      name: 'share null app',
+      type: PublishChannelEnum.share,
+      app: null
+    });
+
+    expect(getTeamCanHideShareBrand).toHaveBeenCalledWith(foreignTeamId);
+    expect(mocks.createOutLink).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        teamId: foreignTeamId,
+        tmbId: foreignTmbId,
+        appId: APP_ID,
+        app: null
+      })
+    });
   });
 });

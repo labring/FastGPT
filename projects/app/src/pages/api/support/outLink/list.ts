@@ -27,7 +27,7 @@ export async function handler(req: ApiRequestProps): Promise<OutLinkListResponse
     req,
     querySchema: OutLinkListQuerySchema
   }).query;
-  const { teamId } = await authApp({
+  const { app } = await authApp({
     req,
     authToken: true,
     appId,
@@ -35,7 +35,7 @@ export async function handler(req: ApiRequestProps): Promise<OutLinkListResponse
   });
 
   const result = await injectRepo(OutLinkRepoToken).listByTeamAppAndType({
-    teamId,
+    teamId: String(app.teamId),
     appId,
     type
   });

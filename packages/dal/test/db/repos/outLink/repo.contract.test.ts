@@ -497,6 +497,50 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
           isShowBrand: true
         });
 
+        // 显式 app: null 兼容：创建与局部更新区分省略字段（保留既有 app）与显式 null（清空 app）
+        const shareWithNullApp = await repo.create({
+          data: {
+            shareId: 'share-null-app-1',
+            teamId: teamId1,
+            tmbId: tmbId1,
+            appId: appId1,
+            type: PublishChannelEnum.share,
+            name: 'Share Null App',
+            app: null
+          }
+        });
+        expect(shareWithNullApp.app).toBeUndefined();
+        const rawNullAppCreated = await model.collection.findOne({
+          _id: new Types.ObjectId(shareWithNullApp._id)
+        });
+        expect(rawNullAppCreated?.app).toBeNull();
+
+        await repo.updateById({
+          id: minimalLink._id,
+          teamId: teamId1,
+          data: { name: 'Feishu Renamed Without Touching App' }
+        });
+        expect((await repo.findByIdInTeam({ id: minimalLink._id, teamId: teamId1 }))?.app).toEqual({
+          appId: 'cli_123',
+          appSecret: 'sec_456'
+        });
+
+        expect(
+          await repo.updateById({
+            id: minimalLink._id,
+            teamId: teamId1,
+            data: { app: null }
+          })
+        ).toEqual({ shareId: 'feishu-main-1' });
+        expect(
+          (await repo.findByIdInTeam({ id: minimalLink._id, teamId: teamId1 }))?.app
+        ).toBeUndefined();
+        const rawClearedApp = await model.collection.findOne({
+          _id: new Types.ObjectId(minimalLink._id)
+        });
+        expect(rawClearedApp?.app).toBeNull();
+        expect(await repo.deleteById({ id: shareWithNullApp._id, teamId: teamId1 })).toBe(1);
+
         // 显式传 limit 时按新 limit 语义替换并补默认 QPM / maxUsagePoints
         await repo.updateById({
           id: shareLink._id,
@@ -756,12 +800,14 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         expect(rebound.shareId).toBe('ws-bot-rebound');
       });
 
-      it('normalizes legacy BSON numeric/null rows, preserves playground undefined flags, and fails fast on authoritative reads', async () => {
+      it('normalizes legacy BSON numeric/null rows while preserving runtime absence semantics, and fails fast on authoritative reads', async () => {
         const { Decimal128, Int32, Long } = mongo.BSON;
         const teamId = createEntityId();
         const tmbId = createEntityId();
         const appId = createEntityId();
         const legacyId = createEntityId();
+        const legacyNullLimitId = createEntityId();
+        const explicitFalseId = createEntityId();
         const playgroundLegacyId = createEntityId();
         const unknownTypeId = createEntityId();
         const corruptRefId = createEntityId();
@@ -769,7 +815,7 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         const healthyListId = createEntityId();
         const corruptListId = createEntityId();
 
-        // 1. 历史 Decimal128 / Int32 / Long + null 字段兼容
+        // 1. 历史 Decimal128 / Int32 / Long + null 字段兼容：保留展示开关与 limit.QPM / maxUsagePoints 的 undefined 缺省语义
         await ctx.insertRawRow({
           table: OutLinkCollectionName,
           row: {
@@ -813,12 +859,12 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
           name: '',
           usagePoints: 15.25,
           lastTime: undefined,
-          showRunningStatus: false,
-          showSkillReferences: false,
-          showCite: false,
-          showFullText: false,
-          canDownloadSource: false,
-          showWholeResponse: true,
+          showRunningStatus: undefined,
+          showSkillReferences: undefined,
+          showCite: undefined,
+          showFullText: undefined,
+          canDownloadSource: undefined,
+          showWholeResponse: undefined,
           isShowBrand: undefined,
           allowAnonymous: undefined,
           limit: {
@@ -833,6 +879,65 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
           responseDetail: true,
           showNodeStatus: false,
           showRawSource: true
+        });
+
+        // 存量缺失展示开关与 limit.QPM: null / maxUsagePoints: null 必须保留 undefined，同时精确区分显式 false / 0
+        await ctx.insertRawRow({
+          table: OutLinkCollectionName,
+          row: {
+            _id: new Types.ObjectId(legacyNullLimitId),
+            shareId: 'legacy-null-limit-share',
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            appId: new Types.ObjectId(appId),
+            type: PublishChannelEnum.share,
+            name: 'Legacy Null Limit',
+            limit: {
+              QPM: null,
+              maxUsagePoints: null
+            }
+          }
+        });
+        await ctx.insertRawRow({
+          table: OutLinkCollectionName,
+          row: {
+            _id: new Types.ObjectId(explicitFalseId),
+            shareId: 'explicit-false-share',
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            appId: new Types.ObjectId(appId),
+            type: PublishChannelEnum.share,
+            name: 'Explicit False',
+            showRunningStatus: false,
+            limit: {
+              QPM: 0,
+              maxUsagePoints: 0
+            }
+          }
+        });
+
+        const legacyNullLimitDto = await repo.findByShareIdAndType({
+          shareId: 'legacy-null-limit-share',
+          type: PublishChannelEnum.share
+        });
+        expect(legacyNullLimitDto?.showRunningStatus).toBeUndefined();
+        expect(legacyNullLimitDto?.limit).toEqual({
+          QPM: undefined,
+          maxUsagePoints: undefined,
+          expiredTime: undefined,
+          hookUrl: undefined
+        });
+
+        const explicitFalseDto = await repo.findByShareIdAndType({
+          shareId: 'explicit-false-share',
+          type: PublishChannelEnum.share
+        });
+        expect(explicitFalseDto?.showRunningStatus).toBe(false);
+        expect(explicitFalseDto?.limit).toEqual({
+          QPM: 0,
+          maxUsagePoints: 0,
+          expiredTime: undefined,
+          hookUrl: undefined
         });
 
         // Decimal128 与 incrementUsagePointsByShareId 对称累加

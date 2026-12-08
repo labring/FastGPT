@@ -1,3 +1,4 @@
+import type z from 'zod';
 import type {
   GetPlaygroundVisibilityConfigParamsType,
   PlaygroundUpdateResponseType,
@@ -9,7 +10,7 @@ import type {
   PlaygroundVisibilityConfigType
 } from '@fastgpt/global/support/outLink/type';
 import type {
-  OutLinkCreateBodyType,
+  OutLinkCreateBodySchema,
   OutLinkCreateResponseType,
   OutLinkCountQueryType,
   OutLinkCountResponseType,
@@ -18,15 +19,21 @@ import type {
   OutLinkListQueryType,
   OutLinkListResponseType,
   WechatOutLinkListItemType,
-  OutLinkUpdateBodyType,
+  OutLinkUpdateBodySchema,
   OutLinkUpdateResponseType
 } from '@fastgpt/global/openapi/support/outLink/api';
 import type { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { GET, POST, DELETE, PUT } from '@/web/common/api/request';
 
+type OutLinkCreateRequestBodyType = z.input<typeof OutLinkCreateBodySchema>;
+type OutLinkUpdateRequestBodyType = z.input<typeof OutLinkUpdateBodySchema>;
+
 type LegacyOutLinkCreateBodyType =
-  | Omit<Extract<OutLinkCreateBodyType, { type: PublishChannelEnum.share }>, 'allowAnonymous'>
-  | Exclude<OutLinkCreateBodyType, { type: PublishChannelEnum.share }>;
+  | Omit<
+      Extract<OutLinkCreateRequestBodyType, { type: PublishChannelEnum.share }>,
+      'allowAnonymous'
+    >
+  | Exclude<OutLinkCreateRequestBodyType, { type: PublishChannelEnum.share }>;
 
 export function createShareChat(data: LegacyOutLinkCreateBodyType) {
   return POST<OutLinkCreateResponseType>({
@@ -38,7 +45,7 @@ export function createShareChat(data: LegacyOutLinkCreateBodyType) {
   });
 }
 
-export const putShareChat = (data: OutLinkUpdateBodyType) =>
+export const putShareChat = (data: OutLinkUpdateRequestBodyType) =>
   PUT<OutLinkUpdateResponseType>({ url: `/support/outLink/update`, data });
 
 // get shareChat
@@ -49,7 +56,9 @@ export function getShareChatList(data: OutLinkListQueryType): Promise<OutLinkLis
 export function getShareChatList<T extends OutlinkAppType>(
   data: OutLinkListQueryType
 ): Promise<CoreOutLinkSchemaType<T>[]>;
-export function getShareChatList(data: OutLinkListQueryType) {
+export function getShareChatList(
+  data: OutLinkListQueryType
+): Promise<OutLinkListResponseType | CoreOutLinkSchemaType<OutlinkAppType>[]> {
   return GET<OutLinkListResponseType>({ url: `/support/outLink/list`, params: data });
 }
 
@@ -62,7 +71,7 @@ export function delShareChatById(id: OutLinkDeleteQueryType['id']) {
 }
 
 // update a shareChat
-export function updateShareChat(data: OutLinkUpdateBodyType) {
+export function updateShareChat(data: OutLinkUpdateRequestBodyType) {
   return PUT<OutLinkUpdateResponseType>({ url: `/support/outLink/update`, data });
 }
 

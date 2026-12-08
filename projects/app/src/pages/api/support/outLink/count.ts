@@ -32,7 +32,7 @@ async function handler(
     req,
     querySchema: OutLinkCountQuerySchema
   }).query;
-  const { teamId } = await authApp({
+  const { app } = await authApp({
     req,
     authToken: true,
     appId,
@@ -40,7 +40,7 @@ async function handler(
   });
 
   const groupedCounts = await injectRepo(OutLinkRepoToken).countByTeamAppAndTypes({
-    teamId,
+    teamId: String(app.teamId),
     appId,
     types: countTypes
   });

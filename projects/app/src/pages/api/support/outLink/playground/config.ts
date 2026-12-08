@@ -22,7 +22,7 @@ async function handler(
     querySchema: GetPlaygroundVisibilityConfigParamsSchema
   }).query;
 
-  const { teamId } = await authApp({
+  const { app } = await authApp({
     req,
     authToken: true,
     appId,
@@ -30,7 +30,7 @@ async function handler(
   });
 
   const existingConfig = await injectRepo(OutLinkRepoToken).findPlaygroundConfig({
-    teamId,
+    teamId: String(app.teamId),
     appId
   });
 

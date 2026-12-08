@@ -77,7 +77,8 @@ describe('list outlink anonymous access', () => {
     mocks.outLinkRepoOverrides.listByTeamAppAndType = mocks.listByTeamAppAndType;
     mocks.outLinkRepoOverrides.updateById = mocks.updateById;
     mocks.authApp.mockResolvedValue({
-      teamId: id
+      teamId: id,
+      app: { teamId: id }
     });
   });
 
@@ -172,5 +173,44 @@ describe('list outlink anonymous access', () => {
 
     expect(result[0]).not.toHaveProperty('allowAnonymous');
     expect(result[0]).not.toHaveProperty('isShowBrand');
+  });
+
+  it('queries channels under app owning team when root manages another team app and applies list display defaults', async () => {
+    const foreignTeamId = '68ad85a7463006c963799a99';
+    mocks.authApp.mockResolvedValueOnce({
+      teamId: id,
+      app: { teamId: foreignTeamId }
+    });
+    mocks.listByTeamAppAndType.mockResolvedValueOnce([
+      {
+        _id: id,
+        shareId: 'legacy-share',
+        teamId: foreignTeamId,
+        tmbId: id,
+        appId: id,
+        name: 'legacy',
+        type: PublishChannelEnum.share,
+        usagePoints: 0,
+        limit: {}
+      }
+    ]);
+
+    const result = await invokeList({ appId: id, type: PublishChannelEnum.share });
+
+    expect(mocks.listByTeamAppAndType).toHaveBeenCalledWith({
+      teamId: foreignTeamId,
+      appId: id,
+      type: PublishChannelEnum.share
+    });
+    expect(result[0]).toMatchObject({
+      showRunningStatus: false,
+      showCite: false,
+      showWholeResponse: true,
+      allowAnonymous: true,
+      limit: {
+        QPM: 1000,
+        maxUsagePoints: -1
+      }
+    });
   });
 });

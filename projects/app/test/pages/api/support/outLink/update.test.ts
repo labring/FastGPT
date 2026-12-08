@@ -194,4 +194,25 @@ describe('update outlink anonymous access', () => {
     const update = mocks.updateById.mock.calls[0]?.[0].data;
     expect(update).not.toHaveProperty('allowAnonymous');
   });
+
+  it('passes explicit app: null to clear non-wechat config while keeping omitted app untouched and ignoring wechat app: null', async () => {
+    mockCrudResult(PublishChannelEnum.share);
+    await request({ _id: id, app: null });
+    expect(mocks.updateById).toHaveBeenCalledWith({
+      id,
+      teamId,
+      data: { app: null }
+    });
+
+    mocks.updateById.mockClear();
+    mockCrudResult(PublishChannelEnum.feishu);
+    await request({ _id: id, name: 'keep-app' });
+    expect(mocks.updateById.mock.calls[0]?.[0].data).not.toHaveProperty('app');
+
+    mocks.updateById.mockClear();
+    mockCrudResult(PublishChannelEnum.wechat);
+    const shareId = await request({ _id: id, app: null });
+    expect(shareId).toBe('share-id');
+    expect(mocks.updateById).not.toHaveBeenCalled();
+  });
 });

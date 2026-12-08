@@ -3,7 +3,7 @@ import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import type { OutLinkCountResponseType } from '@fastgpt/global/openapi/support/outLink/api';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { getRootUser } from '@test/datas/users';
+import { getRootUser, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it } from 'vitest';
 import * as countApi from '@/pages/api/support/outLink/count';
@@ -105,5 +105,61 @@ describe('OutLink Count API', () => {
 
     expect(res.code).toBe(500);
     expect(res.error).toBeDefined();
+  });
+
+  it('counts channels belonging to another team app when queried by root', async () => {
+    const otherOwner = await getUser('outlink-count-cross-team-owner');
+    const foreignApp = await MongoApp.create({
+      name: 'Foreign App for OutLink Count',
+      type: 'simple',
+      tmbId: otherOwner.tmbId,
+      teamId: otherOwner.teamId
+    });
+
+    try {
+      await Promise.all([
+        injectRepo(OutLinkRepoToken).create({
+          data: {
+            shareId: `foreign-share-${Math.random()}`,
+            teamId: String(otherOwner.teamId),
+            tmbId: String(otherOwner.tmbId),
+            appId: String(foreignApp._id),
+            name: 'Foreign Share',
+            type: PublishChannelEnum.share
+          }
+        }),
+        injectRepo(OutLinkRepoToken).create({
+          data: {
+            shareId: `foreign-feishu-${Math.random()}`,
+            teamId: String(otherOwner.teamId),
+            tmbId: String(otherOwner.tmbId),
+            appId: String(foreignApp._id),
+            name: 'Foreign Feishu',
+            type: PublishChannelEnum.feishu
+          }
+        })
+      ]);
+
+      const res = await Call<OutLinkCountResponseType>(countApi.default, {
+        auth: rootUser,
+        query: { appId: String(foreignApp._id) }
+      });
+
+      expect(res.code).toBe(200);
+      expect(res.data).toEqual({
+        share: 1,
+        feishu: 1,
+        dingtalk: 0,
+        wecom: 0,
+        wechat: 0,
+        official_account: 0
+      });
+    } finally {
+      await injectRepo(OutLinkRepoToken).deleteByTeamAndApps({
+        teamId: String(otherOwner.teamId),
+        appIds: [String(foreignApp._id)]
+      });
+      await MongoApp.deleteOne({ _id: foreignApp._id });
+    }
   });
 });
