@@ -124,6 +124,25 @@ export const isPermissionSyncDataset = (
   apiDatasetServer?: ApiDatasetServerType
 ): apiDatasetServer is ApiDatasetServerType => apiDatasetServer?.permissionSync === true;
 
+/** ISO 8601 日期或日期时间（日期可带本地/偏移时区）。 */
+const ISO_DATE_PATTERN =
+  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
+
+/**
+ * 严格解析远端时间：只接受合法 Date、ISO 8601 字符串或整数毫秒时间戳，其余（null/布尔/非法串/小数）一律视为缺失。
+ * 宽松的 `new Date(true)` / `new Date('abc')` 会把假值或 Invalid Date 带进下游，进而被当成「已确认」时间。
+ * provider 响应解析与请求 Schema 共用，保证浏览、导入、同步的时间语义一致。
+ */
+export const toValidApiFileDate = (value: unknown): Date | undefined => {
+  const date = (() => {
+    if (value instanceof Date) return value;
+    if (typeof value === 'number' && Number.isSafeInteger(value)) return new Date(value);
+    if (typeof value === 'string' && ISO_DATE_PATTERN.test(value)) return new Date(value);
+    return undefined;
+  })();
+  return date && Number.isFinite(date.getTime()) ? date : undefined;
+};
+
 export const filterApiDatasetServerPublicData = (apiDatasetServer?: ApiDatasetServerType) => {
   if (!apiDatasetServer) return undefined;
 

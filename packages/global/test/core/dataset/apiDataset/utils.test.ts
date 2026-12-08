@@ -3,7 +3,8 @@ import {
   filterApiDatasetServerPublicData,
   toApiDatasetSuccess,
   toApiDatasetError,
-  classifyApiDatasetError
+  classifyApiDatasetError,
+  toValidApiFileDate
 } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
 
@@ -283,5 +284,34 @@ describe('classifyApiDatasetError', () => {
     expect(classifyApiDatasetError({ success: false, code, message: 'failed' })).toMatchObject({
       code
     });
+  });
+});
+
+describe('toValidApiFileDate', () => {
+  it.each([
+    [new Date('2024-11-26T03:05:24.759Z'), '2024-11-26T03:05:24.759Z'],
+    [1700000000000, '2023-11-14T22:13:20.000Z'],
+    ['2024-11-26T03:05:24.759Z', '2024-11-26T03:05:24.759Z'],
+    ['2024-11-26T03:05:24+08:00', '2024-11-25T19:05:24.000Z'],
+    ['2024-11-26', '2024-11-26T00:00:00.000Z']
+  ])('接受可信时间 %#', (value, expected) => {
+    expect(toValidApiFileDate(value)?.toISOString()).toBe(expected);
+  });
+
+  it.each([
+    null,
+    undefined,
+    '',
+    true,
+    false,
+    {},
+    [],
+    'not-a-date',
+    '2024-13-45',
+    1.5,
+    NaN,
+    Infinity
+  ])('非法或缺失时间 %j 返回 undefined', (value) => {
+    expect(toValidApiFileDate(value)).toBeUndefined();
   });
 });

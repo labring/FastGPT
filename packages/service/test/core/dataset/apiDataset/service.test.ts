@@ -99,6 +99,7 @@ vi.mock('@fastgpt/service/core/dataset/training/runtime', () => ({
 
 import { createApiDatasetCollection } from '@fastgpt/service/core/dataset/apiDataset/service';
 import { getApiDatasetRequest } from '@fastgpt/service/core/dataset/apiDataset';
+import { API_FILE_UPDATE_TIME_METADATA_KEY } from '@fastgpt/service/core/dataset/apiDataset/utils';
 
 /** 本地 collection 使用真实 ObjectId；别名只用于表达测试中的树关系。 */
 const localIds = new Map<string, string>();
@@ -279,6 +280,37 @@ describe('createApiDatasetCollection', () => {
     // 无 server 父级 → null → 落库时归一为缺字段；'KB_SELECTED' 不参与落位
     expect(createdFileParams()[0].parentId).toBeUndefined();
     expect(createdFileParams()[0].apiFileParentId).toBeUndefined();
+  });
+
+  it('自定义 API 导入的正文时间取服务端根列表，客户端时间不落库', async () => {
+    const serverTime = new Date('2026-01-02T03:04:05.000Z');
+    const clientTime = new Date('2020-01-01T00:00:00.000Z');
+    mockListFiles.mockImplementation(async ({ parentId }: any) =>
+      parentId === undefined ? [{ ...apiFile('f1', 'file'), updateTime: serverTime }] : []
+    );
+
+    await call({
+      apiFiles: [{ ...apiFile('f1', 'file'), updateTime: clientTime }],
+      dataset: createDataset({ apiServer: { baseUrl: 'https://api.example.com' } })
+    });
+
+    // 客户端时间决定下一轮是否跳过正文，必须以服务端根列表为准
+    expect(createdBatchFiles()[0].metadata).toEqual({
+      relatedImgId: 'f1',
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: serverTime.getTime()
+    });
+  });
+
+  it('根列表取时间失败时剥离客户端时间，退回正文 MD5', async () => {
+    mockListFiles.mockRejectedValue(new Error('root list failed'));
+
+    await call({
+      apiFiles: [{ ...apiFile('f1', 'file'), updateTime: new Date('2026-01-02T03:04:05.000Z') }],
+      dataset: createDataset({ apiServer: { baseUrl: 'https://api.example.com' } })
+    });
+
+    // 时间查询失败不阻断导入；没有可信时间就不写元数据，下一轮走正文校验
+    expect(createdBatchFiles()[0].metadata).toEqual({ relatedImgId: 'f1' });
   });
 
   it('渐进导入收敛：后导入祖先时校正已有子树', async () => {

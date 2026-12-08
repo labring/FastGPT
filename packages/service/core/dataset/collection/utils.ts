@@ -1,6 +1,6 @@
 import { isProVersion } from '../../../common/system/constants';
 import { MongoDatasetCollection } from './schema';
-import { readChunkImagePrefixIdForRebuild } from './entity';
+import { readChunkImagePrefixIdForRebuild, updateApiFileCollectionSyncMetadata } from './entity';
 import type { ClientSession } from '../../../common/mongo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbTransactionConflictError, isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
@@ -31,6 +31,13 @@ import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { collectionCanSync } from '@fastgpt/global/core/dataset/collection/utils';
 import { getCollectionCollaborators } from '../../../support/permission/collection/collaborator';
 import { carryOverCollectionPermission } from '../../../support/permission/collection/controller';
+import {
+  API_FILE_UPDATE_TIME_METADATA_KEY,
+  canSkipApiFileContentSync,
+  canSyncApiFileByUpdateTime,
+  resolveApiFileUpdateTimeMetadata
+} from '../apiDataset/utils';
+import { getApiDatasetRequest } from '../apiDataset/index';
 
 /**
  * get all collection by top collectionId
@@ -354,12 +361,58 @@ export const collectionTagsToTagLabel = async ({
     .filter((item): item is CollectionTagLabelType => item !== null);
 };
 
-export const syncCollection = async (collection: CollectionWithDatasetType) => {
+/**
+ * 重新拉取正文并与本地 hash 比对；变化则重建 collection，否则只做改名/时间回填。
+ * 自定义 API 文件库先用远端 updateTime 预筛，命中时完全不拉正文；
+ * 未命中或时间不可信时才读正文（强制绕过缓存），由 MD5 决定是否重建。
+ */
+export const syncCollection = async (
+  collection: CollectionWithDatasetType,
+  options: {
+    /** 每日同步从远端列表带入的修改时间；缺省时手动路径可补查一次详情 */
+    apiFileUpdateTime?: Date;
+    /** 每日同步逐文件关闭详情请求；手动单集合同步默认允许 best-effort 补查 */
+    useRemoteDetail?: boolean;
+  } = {}
+) => {
   const dataset = collection.dataset;
 
   if (!collectionCanSync(collection.type)) {
     return Promise.reject(DatasetErrEnum.notSupportSync);
   }
+
+  // 预筛只适用于自定义 API 文件库；详情查询是尽力而为，失败退回正文 MD5
+  const apiFileUpdateTime = await (async () => {
+    if (
+      collection.type !== DatasetCollectionTypeEnum.apiFile ||
+      !canSyncApiFileByUpdateTime(dataset.apiDatasetServer)
+    )
+      return undefined;
+    if (options.apiFileUpdateTime) return options.apiFileUpdateTime;
+    if (options.useRemoteDetail === false || !collection.apiFileId) return undefined;
+    try {
+      const request = await getApiDatasetRequest(dataset.apiDatasetServer);
+      const detail = await request.getFileDetail({ apiFileId: collection.apiFileId });
+      return detail.success ? detail.data.updateTime : undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+
+  if (
+    canSkipApiFileContentSync({
+      collection,
+      apiDatasetServer: dataset.apiDatasetServer,
+      remoteUpdateTime: apiFileUpdateTime
+    })
+  ) {
+    return DatasetCollectionSyncResultEnum.sameRaw;
+  }
+
+  const apiFileUpdateTimeMs = resolveApiFileUpdateTimeMetadata(
+    dataset.apiDatasetServer,
+    apiFileUpdateTime
+  );
 
   // Get new text
   const sourceReadType = await (async () => {
@@ -387,7 +440,9 @@ export const syncCollection = async (collection: CollectionWithDatasetType) => {
     teamId: collection.teamId,
     tmbId: collection.tmbId,
     datasetId: collection.datasetId,
-    ...sourceReadType
+    ...sourceReadType,
+    // 同步必须拿最新正文：预览链接可能不变但内容已换，命中旧缓存会把新版本误判为未变化
+    allowRawTextCache: false
   });
 
   if (!rawText) {
@@ -429,6 +484,15 @@ export const syncCollection = async (collection: CollectionWithDatasetType) => {
           chunkImagePrefixId,
           name: title || collection.name,
           updateTime: new Date(),
+          // 正文已确认对应这个远端时间，新集合下一轮可直接跳过
+          ...(apiFileUpdateTimeMs !== undefined
+            ? {
+                metadata: {
+                  ...collection.metadata,
+                  [API_FILE_UPDATE_TIME_METADATA_KEY]: apiFileUpdateTimeMs
+                }
+              }
+            : {}),
           tags: await collectionTagsToTagLabel({
             datasetId: collection.datasetId,
             tags: collection.tags
@@ -453,8 +517,21 @@ export const syncCollection = async (collection: CollectionWithDatasetType) => {
     }
 
     return DatasetCollectionSyncResultEnum.success;
-  } else if (title && collection.name !== title) {
-    await MongoDatasetCollection.updateOne({ _id: collection._id }, { $set: { name: title } });
+  }
+
+  // 只有正文已成功索引（有 hashRawText）才推进时间，否则下一轮仍会重新拉取正文
+  const confirmedApiFileUpdateTimeMs = collection.hashRawText ? apiFileUpdateTimeMs : undefined;
+  const renameTo = title && collection.name !== title ? title : undefined;
+  if (renameTo !== undefined || confirmedApiFileUpdateTimeMs !== undefined) {
+    await updateApiFileCollectionSyncMetadata({
+      collectionId: String(collection._id),
+      teamId: String(collection.teamId),
+      datasetId: String(collection.datasetId),
+      name: renameTo,
+      updateTimeMs: confirmedApiFileUpdateTimeMs
+    });
+  }
+  if (renameTo !== undefined) {
     return DatasetCollectionSyncResultEnum.success;
   }
   return DatasetCollectionSyncResultEnum.sameRaw;

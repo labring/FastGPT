@@ -111,10 +111,33 @@ describe('listFiles', () => {
     ['not-array', 'Invalid file list format'],
     [[{ id: '', name: 'Doc', type: 'file' }], 'Invalid file data format'],
     [[{ id: '1', name: '', type: 'file' }], 'Invalid file data format'],
-    [[{ id: '1', name: 'Doc' }], 'Invalid file data format']
+    [[{ id: '1', name: 'Doc' }], 'Invalid file data format'],
+    [[{ id: '1', name: 'Doc', type: 'file' }, 'not-an-object'], 'Invalid file data format'],
+    [[{ id: '1', name: 'Doc', type: 'file' }, null], 'Invalid file data format'],
+    [[{ id: '1', name: 'Doc', type: 'file', parentId: 1 }], 'Invalid file data format'],
+    [[{ id: '1', name: 'Doc', type: 'file', hasChild: 'yes' }], 'Invalid file data format']
   ])('拒绝无效列表 %#', async (data, message) => {
     mocks.request.mockResolvedValueOnce(ok(data));
     await expect(provider().listFiles({})).rejects.toBe(message);
+  });
+  it('归一化时间：合法值转 Date，非法值视为未提供', async () => {
+    mocks.request.mockResolvedValueOnce(
+      ok([
+        {
+          id: '1',
+          name: 'Valid',
+          type: 'file',
+          updateTime: '2024-11-26T03:05:24.759Z',
+          createTime: 1700000000000
+        },
+        { id: '2', name: 'Invalid', type: 'file', updateTime: 'not-a-date', createTime: null }
+      ])
+    );
+    const [valid, invalid] = await provider().listFiles({});
+    expect(valid.updateTime).toEqual(new Date('2024-11-26T03:05:24.759Z'));
+    expect(valid.createTime).toEqual(new Date(1700000000000));
+    expect(invalid).not.toHaveProperty('updateTime');
+    expect(invalid).not.toHaveProperty('createTime');
   });
   it.each([
     [{ data: undefined }, { message: '服务器异常' }],
@@ -147,8 +170,8 @@ describe('getFileDetail', () => {
           parentId: null,
           type,
           hasChild,
-          updateTime: 'updated',
-          createTime: 'created'
+          updateTime: '2024-11-26T03:05:24.759Z',
+          createTime: 1700000000000
         })
       );
       expect(await provider().getFileDetail({ apiFileId: 'file' })).toEqual({
@@ -160,8 +183,8 @@ describe('getFileDetail', () => {
           parentId: '',
           type,
           hasChild: expected,
-          updateTime: 'updated',
-          createTime: 'created'
+          updateTime: new Date('2024-11-26T03:05:24.759Z'),
+          createTime: new Date(1700000000000)
         }
       });
     }
@@ -174,6 +197,24 @@ describe('getFileDetail', () => {
       success: true,
       data: { parentId: 'parent' }
     });
+  });
+  it.each([null, '', true, 'not-a-date'])('非法详情时间 %j 视为未提供', async (value) => {
+    mocks.request.mockResolvedValueOnce(
+      ok({
+        id: 'file',
+        name: 'Doc',
+        parentId: null,
+        type: 'file',
+        updateTime: value,
+        createTime: value
+      })
+    );
+    const result = await provider().getFileDetail({ apiFileId: 'file' });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data).not.toHaveProperty('updateTime');
+      expect(result.data).not.toHaveProperty('createTime');
+    }
   });
   it.each([null, undefined])('空详情 %j resolve NOT_FOUND', async (data) => {
     mocks.request.mockResolvedValueOnce(ok(data));
@@ -245,6 +286,14 @@ describe('getFileContent', () => {
       sangforFileParseConfig: undefined
     });
     expect(mocks.request).toHaveBeenCalledTimes(1);
+  });
+  it('allowRawTextCache=false 跳过解析缓存，直接下载最新内容', async () => {
+    mocks.request.mockResolvedValueOnce(ok({ previewUrl: 'https://example.com/doc.pdf' }));
+    await expect(
+      provider().getFileContent({ ...contentInput, allowRawTextCache: false })
+    ).resolves.toMatchObject({ rawText: 'parsed' });
+    expect(mocks.getBuffer).not.toHaveBeenCalled();
+    expect(mocks.read).toHaveBeenCalledTimes(1);
   });
   it.each([
     { title: 'Response', filename: 'cached.pdf', expected: 'Response' },

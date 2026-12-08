@@ -130,7 +130,8 @@ export const readDatasetSourceRawText = async ({
   sangforFileParseConfig,
   getFormatText,
   usageId,
-  datasetId
+  datasetId,
+  allowRawTextCache
 }: {
   teamId: string;
   tmbId: string;
@@ -146,6 +147,8 @@ export const readDatasetSourceRawText = async ({
   apiDatasetServer?: ApiDatasetServerType; // api dataset
   usageId?: string;
   datasetId: string; // For S3 image upload
+  /** API 文件正文是否允许命中解析缓存；同步/首轮解析必须传 false */
+  allowRawTextCache?: boolean;
 }): Promise<{
   title?: string;
   rawText: string;
@@ -213,7 +216,8 @@ export const readDatasetSourceRawText = async ({
       customPdfParse,
       sangforFileParseConfig,
       datasetId,
-      usageId
+      usageId,
+      allowRawTextCache
     });
     return {
       title,
@@ -234,7 +238,8 @@ export const readApiServerFileContent = async ({
   customPdfParse,
   sangforFileParseConfig,
   datasetId,
-  usageId
+  usageId,
+  allowRawTextCache
 }: {
   apiDatasetServer?: ApiDatasetServerType;
   apiFileId: string;
@@ -244,6 +249,7 @@ export const readApiServerFileContent = async ({
   sangforFileParseConfig?: IultmzhFileParseConfigType;
   datasetId: string;
   usageId?: string;
+  allowRawTextCache?: boolean;
 }): Promise<{
   title?: string;
   rawText: string;
@@ -255,7 +261,8 @@ export const readApiServerFileContent = async ({
     customPdfParse,
     sangforFileParseConfig,
     datasetId,
-    usageId
+    usageId,
+    allowRawTextCache
   });
 };
 

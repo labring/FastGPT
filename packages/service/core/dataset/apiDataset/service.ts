@@ -31,10 +31,13 @@ import {
   type ApiFileTreeSeed
 } from './tree';
 import {
+  API_FILE_UPDATE_TIME_METADATA_KEY,
   buildApiFileParentUpdates,
+  canSyncApiFileByUpdateTime,
   LEGACY_SYSTEM_ROOT_API_FILE_ID,
   resolveApiDatasetProvider,
   resolveApiFileRecordParent,
+  resolveApiFileUpdateTimeMetadata,
   planLegacyApiFileFolders,
   usesDingtalkDataset,
   type LegacyApiFileFolderMigration
@@ -439,14 +442,30 @@ export const createApiDatasetCollection = async ({
     const explicitSelectedIds = new Set(verifiedApiFiles.map((item) => item.id));
     const autoAncestorSeeds = new Map<string, ApiFileTreeSeed>();
     const explicitTreeSeeds: ApiFileTreeSeed[] = [];
+    const usesUpdateTimePrefilter = canSyncApiFileByUpdateTime(dataset.apiDatasetServer);
+
+    // 根级选中节点的时间以服务端根列表为准：客户端时间可伪造，而它是跳过正文校验的依据。
+    // 根列表失败时剥离客户端时间，退回正文 MD5。
+    const rootItemsByServer = new Map<string, APIFileItemType>();
+    if (usesUpdateTimePrefilter) {
+      try {
+        for (const rootItem of await cachedListFiles(startId)) {
+          rootItemsByServer.set(rootItem.id, rootItem);
+        }
+      } catch {
+        // 根列表只用于补时间，失败不阻断局部导入
+      }
+    }
 
     for (const item of verifiedApiFiles) {
       const rawPath = ancestorPaths?.[item.id];
       const path =
         rawPath?.filter((id) => Boolean(id) && id !== LEGACY_SYSTEM_ROOT_API_FILE_ID) ?? [];
       if (path.length === 0) {
+        const serverItem = rootItemsByServer.get(item.id);
+        const { updateTime, createTime, ...clientItem } = item;
         explicitTreeSeeds.push({
-          ...item,
+          ...(usesUpdateTimePrefilter ? (serverItem ?? clientItem) : item),
           serverParentId: null,
           syncChildren: true,
           expandChildren: true,
@@ -778,6 +797,17 @@ export const createApiDatasetCollection = async ({
   }
 
   if (writable.length > 0) {
+    // 导入即落库远端时间：首轮解析成功后有 hashRawText，下一轮同步可直接跳过正文
+    const apiFileMetadataOf = (record: ApiFileRecord) => {
+      const updateTimeMs = resolveApiFileUpdateTimeMetadata(
+        dataset.apiDatasetServer,
+        record.updateTime
+      );
+      return {
+        relatedImgId: record.apiFileId,
+        ...(updateTimeMs !== undefined ? { [API_FILE_UPDATE_TIME_METADATA_KEY]: updateTimeMs } : {})
+      };
+    };
     let createdCollectionIds: string[] = [];
     try {
       const result = await mongoSessionRun(
@@ -792,7 +822,7 @@ export const createApiDatasetCollection = async ({
               parentId: parentId ? String(parentId) : undefined,
               inheritPermission: inheritPermissionOf(record),
               permissionSourceCollectionId: legacyPlan.permissionSources.get(record.apiFileId),
-              metadata: { relatedImgId: record.apiFileId }
+              metadata: apiFileMetadataOf(record)
             })),
             createCollectionParams: {
               ...body,
