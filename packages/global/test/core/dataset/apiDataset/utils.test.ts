@@ -3,7 +3,8 @@ import {
   filterApiDatasetServerPublicData,
   toApiDatasetSuccess,
   toApiDatasetError,
-  classifyApiDatasetError
+  classifyApiDatasetError,
+  normalizeApiFileUpdateTime
 } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
 
@@ -284,4 +285,22 @@ describe('classifyApiDatasetError', () => {
       code
     });
   });
+});
+
+describe('normalizeApiFileUpdateTime', () => {
+  it.each([
+    ['2024-11-26T03:05:24.759Z', '2024-11-26T03:05:24.759Z'],
+    ['updated', 'updated'],
+    [1700000000000, '1700000000000'],
+    [0, '0']
+  ])('保留原始字符串或数字的字符串形式 %#', (value, expected) => {
+    expect(normalizeApiFileUpdateTime(value)).toBe(expected);
+  });
+
+  it.each([undefined, null, '', true, false, {}, [], new Date(), NaN, Infinity])(
+    '不可作为判等键的值 %j 返回 undefined',
+    (value) => {
+      expect(normalizeApiFileUpdateTime(value)).toBeUndefined();
+    }
+  );
 });

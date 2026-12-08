@@ -906,6 +906,9 @@ export type LegacyApiFileFolderMigrationRepoItem = {
   inheritPermission?: boolean;
 };
 
+/** API 文件同步收敛时已确认的远端时间标记（时间与来源指纹必须成对写入）。 */
+export type ApiFileUpdateTimeStateRepo = { updateTime: string; sourceKey: string };
+
 /** 列表查询父级范围（数据库无关）。 */
 export type DatasetCollectionListParentScope =
   | { kind: 'root' }
@@ -1292,6 +1295,20 @@ export type DatasetCollectionRepository = {
       migrations: readonly LegacyApiFileFolderMigrationRepoItem[];
     } & DbWriteOptions
   ) => Promise<{ matchedCount: number }>;
+  /**
+   * 同步收敛单条 API 集合：名称 + 排序键与已确认远端时间标记同批写入（或成对移除旧标记）。
+   * 条件固定 `_id + teamId + datasetId`；没有任何可写值时直接返回，不发空更新。
+   */
+  updateApiFileSyncStateById: (
+    params: {
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+      apiFileUpdateTime?: ApiFileUpdateTimeStateRepo;
+      clearApiFileUpdateTime?: boolean;
+    } & ({ name?: undefined; nameSortKey?: undefined } | { name: string; nameSortKey: string }) &
+      DbWriteOptions
+  ) => Promise<void>;
   reEnableSyncFolders: (
     params: { teamId: string; datasetId: string; folderIds: readonly string[] } & DbWriteOptions
   ) => Promise<void>;

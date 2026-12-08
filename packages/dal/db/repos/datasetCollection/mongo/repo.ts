@@ -72,6 +72,7 @@ import {
   DatasetCollectionTrainingStatusReadSchema,
   DatasetCollectionTrainingAdmissionReadSchema,
   DatasetCollectionTreeNodeReadSchema,
+  type ApiFileUpdateTimeStateRepo,
   type BulkRenameDatasetCollectionRepoItem,
   type BulkUpdateDatasetCollectionParentItem,
   type CreateDatasetCollectionWriteInput,
@@ -1817,6 +1818,51 @@ export class MongoDatasetCollectionRepository
     }
 
     await this.model.updateOne({ _id: idOid }, { $set: setFields }, txOpts);
+  }
+
+  async updateApiFileSyncStateById(params: {
+    teamId: string;
+    datasetId: string;
+    collectionId: string;
+    apiFileUpdateTime?: ApiFileUpdateTimeStateRepo;
+    clearApiFileUpdateTime?: boolean;
+  } & ({ name?: undefined; nameSortKey?: undefined } | { name: string; nameSortKey: string }) &
+    DbWriteOptions): Promise<void> {
+    const txOpts = this.txOpts(params.tx);
+    const teamOid = this.tryOid(params.teamId);
+    const datasetOid = this.tryOid(params.datasetId);
+    const collectionOid = this.tryOid(params.collectionId);
+    if (teamOid === null || datasetOid === null || collectionOid === null) {
+      return;
+    }
+
+    const setFields: Record<string, unknown> = {};
+    const unsetFields: Record<string, string> = {};
+    if (params.name !== undefined) {
+      setFields.name = params.name;
+      setFields.nameSortKey = params.nameSortKey;
+    }
+    if (params.clearApiFileUpdateTime) {
+      // 成对移除旧标记：时间与来源缺一即不可信，不能留下半对键
+      unsetFields['metadata.apiFileUpdateTime'] = '';
+      unsetFields['metadata.apiFileUpdateTimeSource'] = '';
+    } else if (params.apiFileUpdateTime !== undefined) {
+      // 派生标记与 `metadata.apiFileSourceId` 同型：键名在仓储内固化，时间与来源必须成对写入。
+      setFields['metadata.apiFileUpdateTime'] = params.apiFileUpdateTime.updateTime;
+      setFields['metadata.apiFileUpdateTimeSource'] = params.apiFileUpdateTime.sourceKey;
+    }
+    if (Object.keys(setFields).length === 0 && Object.keys(unsetFields).length === 0) {
+      return;
+    }
+
+    await this.model.updateOne(
+      { _id: collectionOid, teamId: teamOid, datasetId: datasetOid },
+      {
+        ...(Object.keys(setFields).length > 0 ? { $set: setFields } : {}),
+        ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {})
+      },
+      txOpts
+    );
   }
 
   async bulkRename({
