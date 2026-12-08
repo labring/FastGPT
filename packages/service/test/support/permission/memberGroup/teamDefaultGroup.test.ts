@@ -9,18 +9,19 @@ import {
 
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { getTmbPermission } from '@fastgpt/service/support/permission/controller';
 import {
   getGroupsByTmbId,
   getTeamDefaultGroup
 } from '@fastgpt/service/support/permission/memberGroup/controllers';
+import { memberGroupService } from '@fastgpt/service/support/permission/memberGroup/service';
 import { createTeamDefaultGroup } from '@fastgpt/service/support/permission/memberGroup/teamDefaultGroup';
 import { resourcePermissionRepo } from '@fastgpt/service/support/permission/repository/resourcePermissionRepo';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
@@ -136,7 +137,7 @@ describe('createTeamDefaultGroup', () => {
 
     await expect(
       Promise.all([
-        injectRepo(MemberGroupRepoToken).findByTeamAndName({ teamId, name: DefaultGroupName }),
+        injectRepo(MemberGroupRepoToken).findIdByTeamAndName({ teamId, name: DefaultGroupName }),
         MongoResourcePermission.findOne({ teamId, resourceType: 'team' }).lean()
       ])
     ).resolves.toEqual([null, null]);
@@ -151,7 +152,7 @@ describe('createTeamDefaultGroup', () => {
 
     await expect(createTeamDefaultGroup({ teamId })).rejects.toThrow('permission write failed');
     await expect(
-      injectRepo(MemberGroupRepoToken).findByTeamAndName({ teamId, name: DefaultGroupName })
+      injectRepo(MemberGroupRepoToken).findIdByTeamAndName({ teamId, name: DefaultGroupName })
     ).resolves.toBeNull();
   });
 
@@ -240,5 +241,110 @@ describe('createTeamDefaultGroup', () => {
       tmbId: member._id
     });
     expect(role).toBe(defaultBasicRole);
+  });
+
+  it('preserves inherited permissions, membership IDs, and ownership transfer for legacy default and normal groups with corrupted updateTime', async () => {
+    const teamObjectId = new Types.ObjectId();
+    const teamId = teamObjectId.toHexString();
+    const corruptedDefaultGroupId = new Types.ObjectId();
+    const corruptedNormalGroupId = new Types.ObjectId();
+
+    const [member, receiver] = await MongoTeamMember.create([
+      {
+        teamId: teamObjectId,
+        userId: new Types.ObjectId(),
+        name: 'Corrupted Group Member',
+        role: 'member',
+        status: 'active'
+      },
+      {
+        teamId: teamObjectId,
+        userId: new Types.ObjectId(),
+        name: 'Transfer Receiver',
+        role: 'member',
+        status: 'active'
+      }
+    ]);
+
+    // 写入与仓储契约测试一致的历史损坏非空 updateTime 样本，同时覆盖默认组与普通组
+    await connectionMongo.connection.collection('team_member_groups').insertMany([
+      {
+        _id: corruptedDefaultGroupId,
+        teamId: teamObjectId,
+        name: DefaultGroupName,
+        avatar: '/imgs/default.png',
+        updateTime: 'not-a-date'
+      },
+      {
+        _id: corruptedNormalGroupId,
+        teamId: teamObjectId,
+        name: 'Corrupted UpdateTime Group',
+        avatar: '/imgs/old.png',
+        updateTime: 'not-a-date'
+      }
+    ]);
+    await injectRepo(GroupMemberRepoToken).create({
+      data: {
+        groupId: corruptedNormalGroupId.toHexString(),
+        tmbId: String(member._id),
+        role: GroupMemberRole.owner
+      }
+    });
+    await MongoResourcePermission.create([
+      {
+        teamId: teamObjectId,
+        groupId: corruptedDefaultGroupId,
+        resourceType: PerResourceTypeEnum.team,
+        permission: TeamAppCreateRoleVal
+      },
+      {
+        teamId: teamObjectId,
+        groupId: corruptedNormalGroupId,
+        resourceType: PerResourceTypeEnum.team,
+        permission: TeamDatasetCreateRoleVal
+      }
+    ]);
+
+    // 1. 鉴权回表保留损坏 updateTime 的默认组与普通组，继承权限不丢失
+    const groups = await getGroupsByTmbId({
+      teamId,
+      tmbId: String(member._id)
+    });
+    expect(groups.map((item) => item._id).sort()).toEqual(
+      [corruptedDefaultGroupId.toHexString(), corruptedNormalGroupId.toHexString()].sort()
+    );
+    const inheritedPermission = await getTmbPermission({
+      resourceType: PerResourceTypeEnum.team,
+      teamId,
+      tmbId: String(member._id)
+    });
+    expect(inheritedPermission).toBe(TeamAppCreateRoleVal | TeamDatasetCreateRoleVal);
+
+    // 2. 纯只读权威 ID 查询（离职交接前置）同时保留默认组与普通组
+    const authoritativeIds = await memberGroupService.findMemberGroupIds({
+      teamId,
+      tmbId: String(member._id)
+    });
+    expect(authoritativeIds.sort()).toEqual(
+      [corruptedDefaultGroupId.toHexString(), corruptedNormalGroupId.toHexString()].sort()
+    );
+
+    // 3. 离职交接同样保留损坏 updateTime 的普通组所有权转移
+    const transferred = await runInTransaction(
+      (tx) =>
+        memberGroupService.transferOwnedMemberGroups({
+          teamId,
+          fromTmbId: String(member._id),
+          toTmbId: String(receiver._id),
+          tx
+        }),
+      { repos: [MemberGroupRepoToken, GroupMemberRepoToken] }
+    );
+    expect(transferred).toEqual([{ kind: 'group', name: 'Corrupted UpdateTime Group' }]);
+    const receiverMembership = await injectRepo(GroupMemberRepoToken).findByGroupAndTmb({
+      groupId: corruptedNormalGroupId.toHexString(),
+      tmbId: String(receiver._id)
+    });
+    expect(receiverMembership?.role).toBe(GroupMemberRole.owner);
   });
 });

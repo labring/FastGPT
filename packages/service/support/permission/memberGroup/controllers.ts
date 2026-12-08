@@ -1,6 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
-import type { MemberGroupDTO } from '@fastgpt/dal/db/repos/memberGroup/repo.type';
+import type { MemberGroupSummaryDTO } from '@fastgpt/dal/db/repos/memberGroup/repo.type';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import type { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
@@ -27,13 +27,13 @@ export const getTeamDefaultGroup = async ({
 }: {
   teamId: string;
   session?: ClientSession;
-}): Promise<MemberGroupDTO> =>
+}): Promise<MemberGroupSummaryDTO> =>
   memberGroupService.getTeamDefaultGroup({
     teamId: coerceLegacyEntityId(teamId),
     tx: bridgeClientSessionToDbSession(session, 'main')
   });
 
-/** 按成员读取其所属成员组及团队默认组（兼容存量 `ClientSession` 与运行时 `ObjectId` 调用方）。 */
+/** 按成员读取其所属成员组身份摘要及团队默认组（兼容存量 `ClientSession` 与运行时 `ObjectId` 调用方）。 */
 export const getGroupsByTmbId = async ({
   tmbId,
   teamId,
@@ -44,7 +44,7 @@ export const getGroupsByTmbId = async ({
   teamId: string;
   role?: `${GroupMemberRole}`[];
   session?: ClientSession;
-}): Promise<MemberGroupDTO[]> =>
+}): Promise<MemberGroupSummaryDTO[]> =>
   memberGroupService.getGroupsByTmbId({
     tmbId: coerceLegacyEntityId(tmbId),
     teamId: coerceLegacyEntityId(teamId),

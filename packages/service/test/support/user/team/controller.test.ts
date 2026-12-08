@@ -76,11 +76,14 @@ describe('createDefaultTeam', () => {
       })
     );
     const teamId = String(member?.teamId);
-    const [team, group, rootOrg] = await Promise.all([
+    const [team, defaultGroupId, rootOrg] = await Promise.all([
       MongoTeam.findById(teamId).lean(),
-      injectRepo(MemberGroupRepoToken).findByTeamAndName({ teamId, name: DefaultGroupName }),
+      injectRepo(MemberGroupRepoToken).findIdByTeamAndName({ teamId, name: DefaultGroupName }),
       MongoOrgModel.findOne({ teamId, path: '' }).lean()
     ]);
+    const group = defaultGroupId
+      ? await injectRepo(MemberGroupRepoToken).findById({ id: defaultGroupId, teamId })
+      : null;
     const permission = await MongoResourcePermission.findOne({
       teamId,
       groupId: group?._id,
@@ -146,14 +149,14 @@ describe('createUserLoginTeam', () => {
       );
       const ownerTmb = await MongoTeamMember.findById(ownerTmbId).orFail().lean();
       const teamId = String(ownerTmb.teamId);
-      const group = await injectRepo(MemberGroupRepoToken).findByTeamAndName({
+      const groupId = await injectRepo(MemberGroupRepoToken).findIdByTeamAndName({
         teamId,
         name: DefaultGroupName
       });
-      expect(group).not.toBeNull();
+      expect(groupId).not.toBeNull();
       const acl = await MongoResourcePermission.findOne({
         teamId,
-        groupId: group!._id,
+        groupId: groupId!,
         resourceType: 'team',
         resourceId: null
       }).lean();

@@ -4,8 +4,8 @@ import type {
   GroupMemberRepository
 } from '@fastgpt/dal/db/repos/groupMember/repo.type';
 import type {
-  MemberGroupDTO,
-  MemberGroupRepository
+  MemberGroupRepository,
+  MemberGroupSummaryDTO
 } from '@fastgpt/dal/db/repos/memberGroup/repo.type';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -18,10 +18,14 @@ const createStubMemberGroupRepo = (
   overrides: Partial<MemberGroupRepository> = {}
 ): MemberGroupRepository => ({
   findById: vi.fn(),
-  findByTeamAndName: vi.fn(),
+  findSummaryById: vi.fn(),
+  findIdByTeamAndName: vi.fn(),
   ensureDefaultGroup: vi.fn(),
   findTeamMemberGroupIds: vi.fn(),
+  listIdsByTeam: vi.fn(),
+  listSummariesByIds: vi.fn(),
   listByIds: vi.fn(),
+  listSummariesByTeam: vi.fn(),
   listByTeam: vi.fn(),
   findPageByTeam: vi.fn(),
   create: vi.fn(),
@@ -48,10 +52,9 @@ const createStubGroupMemberRepo = (
 });
 
 const makeGroup = (
-  overrides: Partial<MemberGroupDTO> & { teamId: string; name: string }
-): MemberGroupDTO => ({
+  overrides: Partial<MemberGroupSummaryDTO> & { teamId: string; name: string }
+): MemberGroupSummaryDTO => ({
   _id: createEntityId(),
-  updateTime: new Date('2026-01-01T00:00:00.000Z'),
   ...overrides
 });
 
@@ -91,18 +94,18 @@ describe('MemberGroupService (L0 unit)', () => {
         makeMembership({ groupId: defaultGroup._id, tmbId, role: GroupMemberRole.member }),
         makeMembership({ groupId: danglingGroupId, tmbId, role: GroupMemberRole.member })
       ]);
-    const listByIds = vi.fn().mockResolvedValue([customGroup, defaultGroup]);
+    const listSummariesByIds = vi.fn().mockResolvedValue([customGroup, defaultGroup]);
     const ensureDefaultGroup = vi.fn().mockResolvedValue(defaultGroup);
 
     const service = new MemberGroupService({
-      memberGroupRepo: createStubMemberGroupRepo({ listByIds, ensureDefaultGroup }),
+      memberGroupRepo: createStubMemberGroupRepo({ listSummariesByIds, ensureDefaultGroup }),
       groupMemberRepo: createStubGroupMemberRepo({ listByTmb })
     });
 
     // 无 role 筛选：批量回表带 teamId、合并默认组并去重、自动忽略失效 groupId
     const allGroups = await service.getGroupsByTmbId({ tmbId, teamId });
     expect(allGroups).toEqual([customGroup, defaultGroup]);
-    expect(listByIds).toHaveBeenCalledWith({
+    expect(listSummariesByIds).toHaveBeenCalledWith({
       teamId,
       groupIds: [customGroup._id, defaultGroup._id, danglingGroupId],
       tx: undefined
@@ -114,7 +117,7 @@ describe('MemberGroupService (L0 unit)', () => {
     listByTmb.mockResolvedValueOnce([
       makeMembership({ groupId: customGroup._id, tmbId, role: GroupMemberRole.owner })
     ]);
-    listByIds.mockResolvedValueOnce([customGroup]);
+    listSummariesByIds.mockResolvedValueOnce([customGroup]);
     const ownerGroups = await service.getGroupsByTmbId({
       tmbId,
       teamId,
@@ -168,19 +171,17 @@ describe('MemberGroupService (L0 unit)', () => {
     const reassignOwnerForGroups = vi.fn().mockResolvedValue(1);
     const service = new MemberGroupService({
       memberGroupRepo: createStubMemberGroupRepo({
-        listByIds: vi.fn().mockResolvedValue([groupA])
+        listSummariesByIds: vi.fn().mockResolvedValue([groupA])
       }),
       groupMemberRepo: createStubGroupMemberRepo({
-        listByTmb: vi
-          .fn()
-          .mockResolvedValue([
-            makeMembership({ groupId: groupA._id, tmbId: fromTmbId, role: GroupMemberRole.owner }),
-            makeMembership({
-              groupId: foreignGroupId,
-              tmbId: fromTmbId,
-              role: GroupMemberRole.owner
-            })
-          ]),
+        listByTmb: vi.fn().mockResolvedValue([
+          makeMembership({ groupId: groupA._id, tmbId: fromTmbId, role: GroupMemberRole.owner }),
+          makeMembership({
+            groupId: foreignGroupId,
+            tmbId: fromTmbId,
+            role: GroupMemberRole.owner
+          })
+        ]),
         reassignOwnerForGroups
       })
     });
@@ -213,7 +214,7 @@ describe('MemberGroupService (L0 unit)', () => {
     const service = new MemberGroupService({
       memberGroupRepo: createStubMemberGroupRepo({
         findTeamMemberGroupIds: vi.fn().mockResolvedValue(new Set([groupA])),
-        findByTeamAndName: vi.fn().mockResolvedValue(defaultGroup),
+        findIdByTeamAndName: vi.fn().mockResolvedValue(defaultGroup._id),
         ensureDefaultGroup
       }),
       groupMemberRepo: createStubGroupMemberRepo({

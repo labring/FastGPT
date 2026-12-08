@@ -273,7 +273,7 @@ describe('loginByPassword API', () => {
       MongoTeamMember.countDocuments({ userId: loginUser._id, status: 'active' })
     ).resolves.toBe(1);
     await expect(
-      injectRepo(MemberGroupRepoToken).findByTeamAndName({
+      injectRepo(MemberGroupRepoToken).findIdByTeamAndName({
         teamId: res.data.user.team.teamId,
         name: DefaultGroupName
       })

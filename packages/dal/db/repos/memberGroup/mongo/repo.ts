@@ -17,11 +17,13 @@ import {
   CreateMemberGroupWriteSchema,
   MemberGroupIdReadSchema,
   MemberGroupReadSchema,
+  MemberGroupSummaryReadSchema,
   MemberGroupUpdateBeforeReadSchema,
   UpdateMemberGroupWriteSchema,
   type CreateMemberGroupWriteInput,
   type MemberGroupDTO,
   type MemberGroupRepository,
+  type MemberGroupSummaryDTO,
   type MemberGroupUpdateBeforeDTO,
   type UpdateMemberGroupWriteInput
 } from '../repo.type';
@@ -37,6 +39,12 @@ const MEMBER_GROUP_PROJECTION = {
 
 const MEMBER_GROUP_ID_PROJECTION = {
   _id: 1
+} as const;
+
+const MEMBER_GROUP_SUMMARY_PROJECTION = {
+  _id: 1,
+  teamId: 1,
+  name: 1
 } as const;
 
 const MEMBER_GROUP_UPDATE_BEFORE_PROJECTION = {
@@ -90,12 +98,45 @@ export class MongoMemberGroupRepository
     return this.parseNullable(doc);
   }
 
-  async findByTeamAndName({
+  async findSummaryById({
+    id,
+    teamId,
+    tx,
+    useReadReplica
+  }: { id: string; teamId?: string } & DbReadOptions): Promise<MemberGroupSummaryDTO | null> {
+    const readOpts = this.readOpts({
+      tx,
+      useReadReplica,
+      forcePrimary: useReadReplica === false
+    });
+    const groupOid = this.tryOid(id);
+    if (groupOid === null) {
+      return null;
+    }
+    const teamOid = teamId !== undefined ? this.tryOid(teamId) : undefined;
+    if (teamOid === null) {
+      return null;
+    }
+
+    const doc = await this.model
+      .findOne(
+        {
+          _id: groupOid,
+          ...(teamOid !== undefined ? { teamId: teamOid } : {})
+        },
+        MEMBER_GROUP_SUMMARY_PROJECTION,
+        readOpts
+      )
+      .lean();
+    return this.parseNullable(doc, MemberGroupSummaryReadSchema);
+  }
+
+  async findIdByTeamAndName({
     teamId,
     name,
     tx,
     useReadReplica
-  }: { teamId: string; name: string } & DbReadOptions): Promise<MemberGroupDTO | null> {
+  }: { teamId: string; name: string } & DbReadOptions): Promise<string | null> {
     const readOpts = this.readOpts({
       tx,
       useReadReplica,
@@ -107,15 +148,15 @@ export class MongoMemberGroupRepository
     }
 
     const doc = await this.model
-      .findOne({ teamId: teamOid, name }, MEMBER_GROUP_PROJECTION, readOpts)
+      .findOne({ teamId: teamOid, name }, MEMBER_GROUP_ID_PROJECTION, readOpts)
       .lean();
-    return this.parseNullable(doc);
+    return this.parseNullable(doc, MemberGroupIdReadSchema)?._id ?? null;
   }
 
   async ensureDefaultGroup({
     teamId,
     tx
-  }: { teamId: string } & DbWriteOptions): Promise<MemberGroupDTO> {
+  }: { teamId: string } & DbWriteOptions): Promise<MemberGroupSummaryDTO> {
     const txOpts = this.txOpts(tx);
     const primaryReadOpts =
       txOpts.session !== undefined ? txOpts : { readPreference: 'primary' as const };
@@ -126,12 +167,13 @@ export class MongoMemberGroupRepository
       name: DefaultGroupName
     };
 
-    // 1. 快路径纯读：绝大多数请求命中既有默认组，避免每次鉴权/列表热路径触发写入或刷新 updateTime。
+    // 1. 快路径纯读：绝大多数请求命中既有默认组，避免每次鉴权/列表热路径触发写入或刷新 updateTime；
+    //    仅投影身份摘要字段（_id/teamId/name），防止存量默认组损坏 updateTime 阻断鉴权。
     const existing = await this.model
-      .findOne(filter, MEMBER_GROUP_PROJECTION, primaryReadOpts)
+      .findOne(filter, MEMBER_GROUP_SUMMARY_PROJECTION, primaryReadOpts)
       .lean();
     if (existing !== null) {
-      return this.parseRow(existing);
+      return this.parseRow(existing, MemberGroupSummaryReadSchema);
     }
 
     // 2. 冷路径幂等初始化：用 $setOnInsert + timestamps: false 实现 INSERT IGNORE 语义，
@@ -177,10 +219,10 @@ export class MongoMemberGroupRepository
       }
 
       const authoritative = await this.model
-        .findOne(filter, MEMBER_GROUP_PROJECTION, primaryReadOpts)
+        .findOne(filter, MEMBER_GROUP_SUMMARY_PROJECTION, primaryReadOpts)
         .lean();
       if (authoritative !== null) {
-        return this.parseRow(authoritative);
+        return this.parseRow(authoritative, MemberGroupSummaryReadSchema);
       }
     }
 
@@ -217,6 +259,55 @@ export class MongoMemberGroupRepository
     return new Set(rows.map((item) => item._id));
   }
 
+  async listIdsByTeam({
+    teamId,
+    tx,
+    useReadReplica
+  }: { teamId: string } & DbReadOptions): Promise<string[]> {
+    const readOpts = this.readOpts({
+      tx,
+      useReadReplica,
+      forcePrimary: useReadReplica === false
+    });
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
+      return [];
+    }
+
+    const docs = await this.model
+      .find({ teamId: teamOid }, MEMBER_GROUP_ID_PROJECTION, readOpts)
+      .lean();
+    return this.parseList(docs, MemberGroupIdReadSchema).map((item) => item._id);
+  }
+
+  async listSummariesByIds({
+    teamId,
+    groupIds,
+    tx,
+    useReadReplica
+  }: { teamId: string; groupIds: readonly string[] } & DbReadOptions): Promise<
+    MemberGroupSummaryDTO[]
+  > {
+    const readOpts = this.readOpts({
+      tx,
+      useReadReplica,
+      forcePrimary: useReadReplica === false
+    });
+    const teamOid = this.tryOid(teamId);
+    const validObjectIds = this.validUniqueOids(groupIds);
+    if (teamOid === null || validObjectIds.length === 0) {
+      return [];
+    }
+
+    return this.findManyByInChunks({
+      values: validObjectIds,
+      buildFilter: (idFilter) => ({ _id: idFilter, teamId: teamOid }),
+      projection: MEMBER_GROUP_SUMMARY_PROJECTION,
+      readSchema: MemberGroupSummaryReadSchema,
+      readOpts
+    });
+  }
+
   async listByIds({
     teamId,
     groupIds,
@@ -240,6 +331,27 @@ export class MongoMemberGroupRepository
       projection: MEMBER_GROUP_PROJECTION,
       readOpts
     });
+  }
+
+  async listSummariesByTeam({
+    teamId,
+    tx,
+    useReadReplica
+  }: { teamId: string } & DbReadOptions): Promise<MemberGroupSummaryDTO[]> {
+    const readOpts = this.readOpts({
+      tx,
+      useReadReplica,
+      forcePrimary: useReadReplica === false
+    });
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
+      return [];
+    }
+
+    const docs = await this.model
+      .find({ teamId: teamOid }, MEMBER_GROUP_SUMMARY_PROJECTION, readOpts)
+      .lean();
+    return this.parseList(docs, MemberGroupSummaryReadSchema);
   }
 
   async listByTeam({
@@ -370,29 +482,36 @@ export class MongoMemberGroupRepository
       name: { $ne: DefaultGroupName }
     };
 
-    const setFields: Record<string, unknown> = {};
-    if (parsed.name !== undefined) {
-      setFields.name = parsed.name;
-    }
-    if (parsed.avatar !== undefined) {
-      setFields.avatar = parsed.avatar;
-    }
-
-    // 仅传空局部更新（例如仅更新成员列表）时不做空写，避免无意义刷新 updateTime 或覆写存量字段。
-    if (Object.keys(setFields).length === 0) {
-      const existing = await this.model
-        .findOne(filter, MEMBER_GROUP_UPDATE_BEFORE_PROJECTION, txOpts)
-        .lean();
-      return this.parseNullable(existing, MemberGroupUpdateBeforeReadSchema);
-    }
-
+    // 即使仅替换成员列表（name/avatar 均未传入）也必须在事务内对所属群组执行真实写入，
+    // 借父聚合根写锁串行化空成员组并发全量替换；同时保证 updateTime 至少单调递增 1ms，
+    // 避免同一毫秒内等值写入被 MongoDB 视为 no-op 而跳过写锁，并用 $literal 防止 '$' 路径注入。
     const previous = await this.withUniqueConflict(() =>
       this.model
         .findOneAndUpdate(
           filter,
-          { $set: setFields },
+          [
+            {
+              $set: {
+                ...(parsed.name !== undefined ? { name: { $literal: parsed.name } } : {}),
+                ...(parsed.avatar !== undefined ? { avatar: { $literal: parsed.avatar } } : {}),
+                updateTime: {
+                  $cond: {
+                    if: {
+                      $and: [
+                        { $eq: [{ $type: '$updateTime' }, 'date'] },
+                        { $gte: ['$updateTime', '$$NOW'] }
+                      ]
+                    },
+                    then: { $add: ['$updateTime', 1] },
+                    else: '$$NOW'
+                  }
+                }
+              }
+            }
+          ],
           {
             ...txOpts,
+            timestamps: false,
             returnDocument: 'before',
             projection: MEMBER_GROUP_UPDATE_BEFORE_PROJECTION
           }

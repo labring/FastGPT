@@ -102,13 +102,13 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       // 删除权限
       await resourcePermissionRepo.deleteByTeam(teamId);
 
-      // 删除群组
+      // 删除群组：仅按 _id 窄投影提取全部权威群组 ID，避免历史坏字段跳过群组导致成员关系残留
       const normalizedTeamId = String(teamId);
       const memberGroupRepo = injectRepo(MemberGroupRepoToken);
-      const groups = await memberGroupRepo.listByTeam({ teamId: normalizedTeamId });
-      if (groups.length > 0) {
+      const groupIds = await memberGroupRepo.listIdsByTeam({ teamId: normalizedTeamId });
+      if (groupIds.length > 0) {
         await injectRepo(GroupMemberRepoToken).deleteByGroupIds({
-          groupIds: groups.map((item) => item._id)
+          groupIds
         });
       }
       await memberGroupRepo.deleteByTeam({ teamId: normalizedTeamId });

@@ -4,8 +4,8 @@ import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import type { GroupMemberRepository } from '@fastgpt/dal/db/repos/groupMember/repo.type';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import type {
-  MemberGroupDTO,
-  MemberGroupRepository
+  MemberGroupRepository,
+  MemberGroupSummaryDTO
 } from '@fastgpt/dal/db/repos/memberGroup/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
@@ -30,20 +30,21 @@ export class MemberGroupService {
     this.groupMemberRepo = deps.groupMemberRepo ?? injectRepo(GroupMemberRepoToken);
   }
 
-  /** 获取团队默认全员组；若尚未初始化则在仓储层幂等创建并按业务键回读权威记录。 */
+  /** 获取团队默认全员组身份摘要；若尚未初始化则在仓储层幂等创建并按业务键回读权威记录。 */
   async getTeamDefaultGroup({
     teamId,
     tx
   }: {
     teamId: string;
     tx?: DbSession;
-  }): Promise<MemberGroupDTO> {
+  }): Promise<MemberGroupSummaryDTO> {
     return this.memberGroupRepo.ensureDefaultGroup({ teamId, tx });
   }
 
   /**
-   * 按成员读取其所属成员组（不按角色筛选时一并包含团队默认组）；
-   * 通过先查 `team_group_members` 再带 `teamId` 批量回表 `team_member_groups`，彻底消除 `.populate('group')`。
+   * 按成员读取其所属成员组身份摘要（不按角色筛选时一并包含团队默认组）；
+   * 通过先查 `team_group_members` 再带 `teamId` 窄投影回表 `team_member_groups`，
+   * 彻底消除 `.populate('group')` 并避免存量损坏 `updateTime`/`avatar` 导致鉴权丢失继承权限。
    */
   async getGroupsByTmbId({
     tmbId,
@@ -55,7 +56,7 @@ export class MemberGroupService {
     teamId: string;
     role?: readonly `${GroupMemberRole}`[];
     tx?: DbSession;
-  }): Promise<MemberGroupDTO[]> {
+  }): Promise<MemberGroupSummaryDTO[]> {
     const [memberGroups, defaultGroups] = await runTransactionalReadPair({
       tx,
       runFirst: async () => {
@@ -70,7 +71,7 @@ export class MemberGroupService {
         if (memberships.length === 0) {
           return [];
         }
-        return this.memberGroupRepo.listByIds({
+        return this.memberGroupRepo.listSummariesByIds({
           teamId,
           groupIds: memberships.map((item) => item.groupId),
           tx
@@ -81,7 +82,7 @@ export class MemberGroupService {
     });
 
     const seen = new Set<string>();
-    const result: MemberGroupDTO[] = [];
+    const result: MemberGroupSummaryDTO[] = [];
     for (const group of [...memberGroups, ...defaultGroups]) {
       if (!seen.has(group._id)) {
         seen.add(group._id);
@@ -112,7 +113,7 @@ export class MemberGroupService {
       return [];
     }
 
-    const groups = await this.memberGroupRepo.listByIds({
+    const groups = await this.memberGroupRepo.listSummariesByIds({
       teamId,
       groupIds: ownedMemberships.map((item) => item.groupId),
       tx
@@ -133,7 +134,7 @@ export class MemberGroupService {
 
   /**
    * 读取成员在当前团队内的有效成员组 ID（含已存在的团队默认组），用于交接合并权限前核对继承授权。
-   * 保持纯只读，不因默认组尚未初始化而在交接事务内写入默认组。
+   * 保持纯只读且仅投影 `_id`，不因默认组尚未初始化而写入，也不因存量坏字段丢失默认组或普通组 ID。
    */
   async findMemberGroupIds({
     teamId,
@@ -144,7 +145,7 @@ export class MemberGroupService {
     tmbId: string;
     tx?: DbSession;
   }): Promise<string[]> {
-    const [memberGroupIds, defaultGroup] = await runTransactionalReadPair({
+    const [memberGroupIds, defaultGroupId] = await runTransactionalReadPair({
       tx,
       runFirst: async () => {
         const memberships = await this.groupMemberRepo.listByTmb({ tmbId, tx });
@@ -158,15 +159,15 @@ export class MemberGroupService {
         });
       },
       runSecond: () =>
-        this.memberGroupRepo.findByTeamAndName({
+        this.memberGroupRepo.findIdByTeamAndName({
           teamId,
           name: DefaultGroupName,
           tx
         })
     });
 
-    if (defaultGroup !== null) {
-      memberGroupIds.add(defaultGroup._id);
+    if (defaultGroupId !== null) {
+      memberGroupIds.add(defaultGroupId);
     }
     return Array.from(memberGroupIds);
   }
