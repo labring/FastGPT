@@ -569,4 +569,89 @@ describe('floating chat window resizing', () => {
     btn.click();
     expect(img.src.startsWith('data:image/svg+xml;base64,')).toBe(true);
   });
+
+  it('preserves valid custom image data URLs (parameterless svg and avif)', () => {
+    const svgIcon = 'data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E';
+    const avifIcon = 'data:image/avif;base64,AAAAIGZ0eXBhdmlmAAAAAG1pZjFhdmlm';
+    dom.window.document.body.innerHTML = `<script id="chatbot-iframe" data-bot-src="https://chat.example.com/" data-open-icon="${svgIcon}" data-close-icon="${avifIcon}"></script>`;
+    new Function(`${source}\nembedChatbot();`)();
+
+    const btn = dom.window.document.getElementById('fastgpt-chatbot-button')!;
+    const img = btn.querySelector('img')!;
+    expect(img.src).toBe(svgIcon);
+
+    btn.click();
+    expect(img.src).toBe(avifIcon);
+  });
+
+  it('resolves relative bot and icon URLs against document.baseURI', async () => {
+    const baseDom = new JSDOM(
+      '<!doctype html><head><base href="/app/"></head><body><script id="chatbot-iframe" data-bot-src="chat" data-open-icon="icons/open.png"></script></body>',
+      { url: 'https://host.example.com/help/' }
+    );
+    vi.stubGlobal('window', baseDom.window);
+    vi.stubGlobal('document', baseDom.window.document);
+    vi.stubGlobal('MutationObserver', baseDom.window.MutationObserver);
+
+    new Function(`${source}\nembedChatbot();`)();
+
+    const frame = baseDom.window.document.getElementById(
+      'fastgpt-chatbot-window'
+    ) as HTMLIFrameElement;
+    const img = baseDom.window.document.querySelector(
+      '#fastgpt-chatbot-button img'
+    ) as HTMLImageElement;
+    expect(frame.src).toBe('https://host.example.com/app/chat');
+    expect(img.src).toBe('https://host.example.com/app/icons/open.png');
+
+    baseDom.window.document.getElementById('chatbot-iframe')!.setAttribute('data-bot-src', 'next');
+    await Promise.resolve();
+    expect(frame.src).toBe('https://host.example.com/app/next');
+
+    baseDom.window.close();
+  });
+
+  it('mounts cleanly as a classic script without colliding with host lexical declarations', () => {
+    const classicDom = new JSDOM(
+      `<!doctype html><body>
+        <div id="chatbot-iframe" data-bot-src="javascript:alert(1)"></div>
+        <script>
+          const sanitizeHttpUrl = 'host';
+          const sanitizeIconUrl = 'host';
+          const currentScriptEl = 'host';
+        </script>
+      </body>`,
+      { url: 'https://host.example.com/', runScripts: 'dangerously' }
+    );
+    Object.defineProperties(classicDom.window, {
+      IntersectionObserver: {
+        configurable: true,
+        value: class {
+          observe() {}
+          disconnect() {}
+        }
+      },
+      ResizeObserver: {
+        configurable: true,
+        value: class {
+          observe() {}
+          disconnect() {}
+        }
+      }
+    });
+
+    const script = classicDom.window.document.createElement('script');
+    script.id = 'chatbot-iframe';
+    script.setAttribute('data-bot-src', 'https://chat.example.com/safe');
+    script.textContent = source;
+    classicDom.window.document.body.appendChild(script);
+    classicDom.window.dispatchEvent(new classicDom.window.Event('load'));
+
+    const frame = classicDom.window.document.getElementById(
+      'fastgpt-chatbot-window'
+    ) as HTMLIFrameElement | null;
+    expect(frame?.src).toBe('https://chat.example.com/safe');
+
+    classicDom.window.close();
+  });
 });

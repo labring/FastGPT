@@ -1,31 +1,30 @@
-const currentScriptEl = document.currentScript;
+function embedChatbot(scriptOverride) {
+  const sanitizeHttpUrl = (rawUrl) => {
+    if (!rawUrl) return '';
+    try {
+      const parsed = new URL(rawUrl, document.baseURI || window.location.href);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : '';
+    } catch {
+      return '';
+    }
+  };
 
-const sanitizeHttpUrl = (rawUrl) => {
-  if (!rawUrl) return '';
-  try {
-    const parsed = new URL(rawUrl, window.location.href);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : '';
-  } catch {
-    return '';
-  }
-};
+  const sanitizeIconUrl = (rawUrl, fallback) => {
+    if (!rawUrl) return fallback;
+    const trimmed = rawUrl.trim();
+    if (
+      /^data:image\/[a-z0-9.+-]+(?:;[a-z0-9.+-]+=[a-z0-9.+-]+)*(?:;base64)?,/i.test(trimmed)
+    ) {
+      return trimmed;
+    }
+    return sanitizeHttpUrl(trimmed) || fallback;
+  };
 
-const sanitizeIconUrl = (rawUrl, fallback) => {
-  if (!rawUrl) return fallback;
-  if (
-    /^data:image\/(?:png|jpeg|jpg|gif|webp|svg\+xml|x-icon|vnd\.microsoft\.icon);/i.test(rawUrl)
-  ) {
-    return rawUrl;
-  }
-  return sanitizeHttpUrl(rawUrl) || fallback;
-};
-
-function embedChatbot() {
   const chatBtnId = 'fastgpt-chatbot-button';
   const chatWindowId = 'fastgpt-chatbot-window';
   const script =
-    currentScriptEl?.id === 'chatbot-iframe'
-      ? currentScriptEl
+    scriptOverride?.id === 'chatbot-iframe'
+      ? scriptOverride
       : document.getElementById('chatbot-iframe');
   const botSrc = sanitizeHttpUrl(script?.getAttribute('data-bot-src'));
   const defaultOpen = script?.getAttribute('data-default-open') === 'true';
@@ -72,7 +71,7 @@ function embedChatbot() {
   let iframeIntersectsViewport = false;
   const sendHostVisibility = () => {
     if (!iframe.isConnected) return;
-    const childOrigin = new URL(iframe.src, window.location.href).origin;
+    const childOrigin = new URL(iframe.src, document.baseURI || window.location.href).origin;
     const style = window.getComputedStyle(iframe);
     iframe.contentWindow?.postMessage(
       {
@@ -94,7 +93,7 @@ function embedChatbot() {
   visibilityObserver.observe(iframe);
   iframe.addEventListener('load', sendHostVisibility);
   window.addEventListener('message', (event) => {
-    const childOrigin = new URL(iframe.src, window.location.href).origin;
+    const childOrigin = new URL(iframe.src, document.baseURI || window.location.href).origin;
     if (
       event.source !== iframe.contentWindow ||
       event.origin !== childOrigin ||
@@ -388,4 +387,9 @@ function embedChatbot() {
     new ResizeObserver(updateResizeHandlePosition).observe(iframe);
   }
 }
-window.addEventListener('load', embedChatbot);
+(function () {
+  var currentScript = document.currentScript;
+  window.addEventListener('load', function () {
+    embedChatbot(currentScript);
+  });
+})();
