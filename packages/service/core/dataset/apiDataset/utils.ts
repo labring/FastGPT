@@ -109,6 +109,28 @@ const readStoredApiFileUpdateTime = (metadata?: Record<string, unknown>) => {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 };
 
+/**
+ * 远端正文来源指纹：只有自定义 API 参与预筛；其他 provider（含未配置）返回空串，
+ * 使 api ↔ 非 api 的切换也视作来源变化。authorization 不参与：token 轮换不应触发全库重读。
+ */
+export const getApiFileUpdateTimeSourceKey = (apiDatasetServer?: ApiDatasetServerType) => {
+  const provider = resolveApiDatasetProvider(apiDatasetServer);
+  if (provider?.type !== 'api') return '';
+  return `${provider.server.baseUrl}|${provider.basePath ?? ''}`;
+};
+
+/** 重建集合用的 metadata：剔除旧确认时间；本轮有有效远端时间才写入新值，其余键原样保留。 */
+export const buildApiFileSyncMetadata = (
+  metadata: Record<string, unknown> | undefined,
+  updateTimeMs: number | undefined
+) => {
+  const rest = { ...(metadata ?? {}) };
+  delete rest[API_FILE_UPDATE_TIME_METADATA_KEY];
+  return updateTimeMs === undefined
+    ? rest
+    : { ...rest, [API_FILE_UPDATE_TIME_METADATA_KEY]: updateTimeMs };
+};
+
 /** 读取需要回填到 collection.metadata 的远端时间；仅在启用预筛且远端时间合法时返回。 */
 export const resolveApiFileUpdateTimeMetadata = (
   apiDatasetServer: ApiDatasetServerType | undefined,

@@ -22,6 +22,7 @@ import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permissi
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { API_FILE_UPDATE_TIME_METADATA_KEY } from '@fastgpt/service/core/dataset/apiDataset/utils';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import {
@@ -1316,6 +1317,134 @@ describe('dataset permission sync switch', () => {
 
     expect(res.code).toBe(200);
     expect(enqueueDatasetPermissionSync).not.toHaveBeenCalled();
+  });
+});
+
+describe('dataset api file updateTime source invalidation', () => {
+  const createApiFileCollection = ({
+    teamId,
+    tmbId,
+    datasetId,
+    type = DatasetCollectionTypeEnum.apiFile,
+    metadata
+  }: {
+    teamId: string;
+    tmbId: string;
+    datasetId: string;
+    type?: DatasetCollectionTypeEnum;
+    metadata: Record<string, unknown>;
+  }) =>
+    MongoDatasetCollection.create({
+      teamId,
+      tmbId,
+      datasetId,
+      name: 'doc',
+      type,
+      metadata
+    });
+
+  it('changes the API address: clears the confirmed time of this dataset only', async () => {
+    const { owner } = await getFakeUsers(1);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+    const dataset = await MongoDataset.create({
+      teamId,
+      tmbId,
+      name: 'source-change',
+      type: DatasetTypeEnum.dataset,
+      apiDatasetServer: { apiServer: { baseUrl: 'https://old.example.com' } }
+    });
+    const otherDataset = await MongoDataset.create({
+      teamId,
+      tmbId,
+      name: 'other-source',
+      type: DatasetTypeEnum.dataset,
+      apiDatasetServer: { apiServer: { baseUrl: 'https://old.example.com' } }
+    });
+    const collection = await createApiFileCollection({
+      teamId,
+      tmbId,
+      datasetId: String(dataset._id),
+      metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000, other: 'keep' }
+    });
+    // 非 apiFile 集合与其它库的时间只对各自来源成立，不应被本次变更波及
+    const fileCollection = await createApiFileCollection({
+      teamId,
+      tmbId,
+      datasetId: String(dataset._id),
+      type: DatasetCollectionTypeEnum.file,
+      metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000 }
+    });
+    const otherCollection = await createApiFileCollection({
+      teamId,
+      tmbId,
+      datasetId: String(otherDataset._id),
+      metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000 }
+    });
+
+    const res = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
+      auth: owner,
+      body: {
+        id: String(dataset._id),
+        apiDatasetServer: { apiServer: { baseUrl: 'https://new.example.com' } }
+      }
+    });
+    expect(res.code).toBe(200);
+
+    const updated = await MongoDatasetCollection.findById(collection._id).lean();
+    expect(updated?.metadata?.[API_FILE_UPDATE_TIME_METADATA_KEY]).toBeUndefined();
+    expect(updated?.metadata?.other).toBe('keep');
+    expect(
+      (await MongoDatasetCollection.findById(fileCollection._id).lean())?.metadata?.[
+        API_FILE_UPDATE_TIME_METADATA_KEY
+      ]
+    ).toBe(1700000000000);
+    expect(
+      (await MongoDatasetCollection.findById(otherCollection._id).lean())?.metadata?.[
+        API_FILE_UPDATE_TIME_METADATA_KEY
+      ]
+    ).toBe(1700000000000);
+  });
+
+  it('keeps confirmed times when only the name or permissionSync changes', async () => {
+    const { owner } = await getFakeUsers(1);
+    const teamId = String(owner.teamId);
+    const tmbId = String(owner.tmbId);
+    const dataset = await MongoDataset.create({
+      teamId,
+      tmbId,
+      name: 'same-source',
+      type: DatasetTypeEnum.dataset,
+      apiDatasetServer: { apiServer: { baseUrl: 'https://example.com' } }
+    });
+    const collection = await createApiFileCollection({
+      teamId,
+      tmbId,
+      datasetId: String(dataset._id),
+      metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: 1700000000000 }
+    });
+
+    const renamed = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
+      auth: owner,
+      body: { id: String(dataset._id), name: 'renamed' }
+    });
+    expect(renamed.code).toBe(200);
+    expect(
+      (await MongoDatasetCollection.findById(collection._id).lean())?.metadata?.[
+        API_FILE_UPDATE_TIME_METADATA_KEY
+      ]
+    ).toBe(1700000000000);
+
+    const enabled = await Call<UpdateDatasetBody, Record<string, never>, string>(updateHandler, {
+      auth: owner,
+      body: { id: String(dataset._id), apiDatasetServer: { permissionSync: true } }
+    });
+    expect(enabled.code).toBe(200);
+    expect(
+      (await MongoDatasetCollection.findById(collection._id).lean())?.metadata?.[
+        API_FILE_UPDATE_TIME_METADATA_KEY
+      ]
+    ).toBe(1700000000000);
   });
 });
 

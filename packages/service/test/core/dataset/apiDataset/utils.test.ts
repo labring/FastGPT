@@ -6,6 +6,7 @@ import {
   canSkipApiFileContentSync,
   canSyncApiFileByUpdateTime,
   createApiFileSourceResolver,
+  getApiFileUpdateTimeSourceKey,
   LEGACY_SYSTEM_ROOT_API_FILE_ID,
   planLegacyApiFileFolders,
   getApiFileSyncRootIds,
@@ -496,6 +497,29 @@ describe('updateTime prefilter', () => {
     expect(
       resolveApiFileUpdateTimeMetadata({ yuqueServer: { userId: 'u' } }, remoteTime)
     ).toBeUndefined();
+  });
+
+  it('来源指纹只由地址与目录起点决定', () => {
+    expect(getApiFileUpdateTimeSourceKey(apiServer)).toBe('https://api.example.com|');
+    expect(
+      getApiFileUpdateTimeSourceKey({
+        apiServer: { baseUrl: 'https://api.example.com', basePath: 'docs' }
+      })
+    ).toBe('https://api.example.com|docs');
+    // 地址/目录变化必须产生不同指纹；token 轮换不参与
+    expect(
+      getApiFileUpdateTimeSourceKey({
+        apiServer: { baseUrl: 'https://api.other.com', basePath: 'docs' }
+      })
+    ).toBe('https://api.other.com|docs');
+    expect(
+      getApiFileUpdateTimeSourceKey({
+        apiServer: { baseUrl: 'https://api.example.com', authorization: 'new-token' }
+      })
+    ).toBe('https://api.example.com|');
+    // 非自定义 provider 与未配置统一为空串，使 api ↔ 非 api 切换也视作来源变化
+    expect(getApiFileUpdateTimeSourceKey({ yuqueServer: { userId: 'u' } })).toBe('');
+    expect(getApiFileUpdateTimeSourceKey(undefined)).toBe('');
   });
 
   const syncable = (overrides: Partial<ApiFileLocalCollection> = {}) =>

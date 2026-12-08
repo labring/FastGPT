@@ -3,6 +3,7 @@ import { Types } from '@fastgpt/service/common/mongo';
 
 const {
   mockListFiles,
+  mockGetFileDetail,
   mockCreateApiFileCollectionsBatch,
   mockBulkInsertFolderCollections,
   mockBulkMoveCollectionsParent,
@@ -17,6 +18,7 @@ const {
   mockLoggerError
 } = vi.hoisted(() => ({
   mockListFiles: vi.fn(),
+  mockGetFileDetail: vi.fn(),
   mockCreateApiFileCollectionsBatch: vi.fn(),
   mockBulkInsertFolderCollections: vi.fn(),
   mockBulkMoveCollectionsParent: vi.fn(),
@@ -73,7 +75,8 @@ vi.mock('@fastgpt/service/core/dataset/collection/schema', () => ({
 
 vi.mock('@fastgpt/service/core/dataset/apiDataset', () => ({
   getApiDatasetRequest: vi.fn(async () => ({
-    listFiles: mockListFiles
+    listFiles: mockListFiles,
+    getFileDetail: mockGetFileDetail
   }))
 }));
 
@@ -163,6 +166,8 @@ const correctionUpdates = () =>
 beforeEach(() => {
   vi.clearAllMocks();
   mockListFiles.mockResolvedValue([]);
+  // 默认详情不可用：只有显式设置的用例才补时间，其余退回正文 MD5
+  mockGetFileDetail.mockResolvedValue({ success: false });
   mockCollectionFind.mockReturnValue({ lean: vi.fn().mockResolvedValue([]) });
   mockBulkInsertFolderCollections.mockImplementation(async ({ docs }: any) => ({
     successApiFileIds: docs.map((d: any) => d.apiFileId),
@@ -299,6 +304,44 @@ describe('createApiDatasetCollection', () => {
       relatedImgId: 'f1',
       [API_FILE_UPDATE_TIME_METADATA_KEY]: serverTime.getTime()
     });
+    // 根列表已命中，不再补查详情
+    expect(mockGetFileDetail).not.toHaveBeenCalled();
+  });
+
+  it('根列表未命中时补查详情，单文件（嵌套）导入落库详情时间', async () => {
+    const detailTime = new Date('2026-02-03T04:05:06.000Z');
+    const clientTime = new Date('2020-01-01T00:00:00.000Z');
+    mockListFiles.mockResolvedValue([]);
+    mockGetFileDetail.mockResolvedValue({
+      success: true,
+      data: { ...apiFile('nested', 'file'), updateTime: detailTime }
+    });
+
+    await call({
+      apiFiles: [{ ...apiFile('nested', 'file'), updateTime: clientTime }],
+      dataset: createDataset({ apiServer: { baseUrl: 'https://api.example.com' } })
+    });
+
+    expect(mockGetFileDetail).toHaveBeenCalledWith({ apiFileId: 'nested' });
+    expect(createdBatchFiles()[0].metadata).toEqual({
+      relatedImgId: 'nested',
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: detailTime.getTime()
+    });
+  });
+
+  it.each([
+    ['详情请求失败', () => mockGetFileDetail.mockRejectedValue(new Error('detail failed'))],
+    ['详情成功但没有可用时间', () => mockGetFileDetail.mockResolvedValue({ success: true, data: {} })]
+  ])('根列表未命中且%s时剥离客户端时间', async (_, setup) => {
+    mockListFiles.mockResolvedValue([]);
+    setup();
+
+    await call({
+      apiFiles: [{ ...apiFile('nested', 'file'), updateTime: new Date('2026-02-03T04:05:06.000Z') }],
+      dataset: createDataset({ apiServer: { baseUrl: 'https://api.example.com' } })
+    });
+
+    expect(createdBatchFiles()[0].metadata).toEqual({ relatedImgId: 'nested' });
   });
 
   it('根列表取时间失败时剥离客户端时间，退回正文 MD5', async () => {

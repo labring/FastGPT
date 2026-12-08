@@ -456,6 +456,20 @@ export const createApiDatasetCollection = async ({
         // 根列表只用于补时间，失败不阻断局部导入
       }
     }
+    // V1 单文件导入的嵌套文件不在根列表里，服务端补查一次详情取时间；按 id 缓存，
+    // 失败视作无时间（仍不使用客户端时间），退回正文 MD5。
+    const detailUpdateTimeCache = new Map<string, Promise<Date | undefined>>();
+    const getTrustedDetailUpdateTime = (apiFileId: string) => {
+      let pending = detailUpdateTimeCache.get(apiFileId);
+      if (!pending) {
+        pending = request
+          .getFileDetail({ apiFileId })
+          .then((detail) => (detail.success ? detail.data.updateTime : undefined))
+          .catch(() => undefined);
+        detailUpdateTimeCache.set(apiFileId, pending);
+      }
+      return pending;
+    };
 
     for (const item of verifiedApiFiles) {
       const rawPath = ancestorPaths?.[item.id];
@@ -464,8 +478,15 @@ export const createApiDatasetCollection = async ({
       if (path.length === 0) {
         const serverItem = rootItemsByServer.get(item.id);
         const { updateTime, createTime, ...clientItem } = item;
+        const detailUpdateTime =
+          usesUpdateTimePrefilter && !serverItem
+            ? await getTrustedDetailUpdateTime(item.id)
+            : undefined;
         explicitTreeSeeds.push({
-          ...(usesUpdateTimePrefilter ? (serverItem ?? clientItem) : item),
+          ...(usesUpdateTimePrefilter
+            ? (serverItem ??
+              (detailUpdateTime ? { ...clientItem, updateTime: detailUpdateTime } : clientItem))
+            : item),
           serverParentId: null,
           syncChildren: true,
           expandChildren: true,

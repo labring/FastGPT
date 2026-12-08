@@ -2,7 +2,7 @@ import { NextAPI } from '@/service/middleware/entry';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
-import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { type DatasetSchemaType } from '@fastgpt/global/core/dataset/type';
 import {
   UpdateDatasetBodySchema,
@@ -16,6 +16,8 @@ import {
 } from '@fastgpt/service/common/mongo/sessionRun';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { delDatasetRelevantData } from '@fastgpt/service/core/dataset/controller';
+import { clearApiFileUpdateTimeMetadata } from '@fastgpt/service/core/dataset/collection/entity';
+import { getApiFileUpdateTimeSourceKey } from '@fastgpt/service/core/dataset/apiDataset/utils';
 import {
   removeDatasetSyncJobScheduler,
   upsertDatasetSyncJobScheduler
@@ -262,6 +264,19 @@ async function handler(req: ApiRequestProps<UpdateDatasetBody>) {
       if (!parsed.success) {
         throw new ApiRequestInputParseError(parsed.error, { inputSource: 'body' });
       }
+    }
+
+    // 远端地址/目录起点变化后，旧确认时间只对旧来源的正文成立：同事务清空，首轮同步重新比对。
+    // 仅改名称/模型/开关时来源指纹相同，不清空，避免无谓的全库重读。
+    if (
+      getApiFileUpdateTimeSourceKey(lockedDataset.apiDatasetServer) !==
+      getApiFileUpdateTimeSourceKey(lockedApiDatasetServer)
+    ) {
+      await clearApiFileUpdateTimeMetadata({
+        teamId: datasetTeamId,
+        datasetId: String(id),
+        tx: bridgeClientSessionToDbSession(session)
+      });
     }
     const needsEnableCollectionPermission =
       lockedApiDatasetServer?.permissionSync === true &&

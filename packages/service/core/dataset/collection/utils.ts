@@ -32,7 +32,7 @@ import { collectionCanSync } from '@fastgpt/global/core/dataset/collection/utils
 import { getCollectionCollaborators } from '../../../support/permission/collection/collaborator';
 import { carryOverCollectionPermission } from '../../../support/permission/collection/controller';
 import {
-  API_FILE_UPDATE_TIME_METADATA_KEY,
+  buildApiFileSyncMetadata,
   canSkipApiFileContentSync,
   canSyncApiFileByUpdateTime,
   resolveApiFileUpdateTimeMetadata
@@ -382,22 +382,27 @@ export const syncCollection = async (
   }
 
   // 预筛只适用于自定义 API 文件库；详情查询是尽力而为，失败退回正文 MD5
-  const apiFileUpdateTime = await (async () => {
+  const apiFileDetail = await (async (): Promise<
+    { updateTime?: Date; name?: string } | undefined
+  > => {
     if (
       collection.type !== DatasetCollectionTypeEnum.apiFile ||
       !canSyncApiFileByUpdateTime(dataset.apiDatasetServer)
     )
       return undefined;
-    if (options.apiFileUpdateTime) return options.apiFileUpdateTime;
+    if (options.apiFileUpdateTime) return { updateTime: options.apiFileUpdateTime };
     if (options.useRemoteDetail === false || !collection.apiFileId) return undefined;
     try {
       const request = await getApiDatasetRequest(dataset.apiDatasetServer);
       const detail = await request.getFileDetail({ apiFileId: collection.apiFileId });
-      return detail.success ? detail.data.updateTime : undefined;
+      return detail.success
+        ? { updateTime: detail.data.updateTime, name: detail.data.name }
+        : undefined;
     } catch {
       return undefined;
     }
   })();
+  const apiFileUpdateTime = apiFileDetail?.updateTime;
 
   if (
     canSkipApiFileContentSync({
@@ -406,6 +411,20 @@ export const syncCollection = async (
       remoteUpdateTime: apiFileUpdateTime
     })
   ) {
+    // 详情已拿到远端名称：命中跳过时也要完成改名，仍然不读正文
+    const renameTo =
+      apiFileDetail?.name && collection.name !== apiFileDetail.name
+        ? apiFileDetail.name
+        : undefined;
+    if (renameTo !== undefined) {
+      await updateApiFileCollectionSyncMetadata({
+        collectionId: String(collection._id),
+        teamId: String(collection.teamId),
+        datasetId: String(collection.datasetId),
+        name: renameTo
+      });
+      return DatasetCollectionSyncResultEnum.success;
+    }
     return DatasetCollectionSyncResultEnum.sameRaw;
   }
 
@@ -484,14 +503,10 @@ export const syncCollection = async (
           chunkImagePrefixId,
           name: title || collection.name,
           updateTime: new Date(),
-          // 正文已确认对应这个远端时间，新集合下一轮可直接跳过
-          ...(apiFileUpdateTimeMs !== undefined
-            ? {
-                metadata: {
-                  ...collection.metadata,
-                  [API_FILE_UPDATE_TIME_METADATA_KEY]: apiFileUpdateTimeMs
-                }
-              }
+          // 重建必须整体重建时间标记：本轮没有有效远端时间就删除旧键，
+          // 否则新正文会沿用旧时间，后续同时间的远端版本会被误跳过
+          ...(collection.type === DatasetCollectionTypeEnum.apiFile
+            ? { metadata: buildApiFileSyncMetadata(collection.metadata, apiFileUpdateTimeMs) }
             : {}),
           tags: await collectionTagsToTagLabel({
             datasetId: collection.datasetId,
