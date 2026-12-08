@@ -175,11 +175,9 @@ jobs:
           - domain: 'https://fastgpt.io'
             suffix: 'io'
             deployment: 'fastgpt-docs'
-            kube_config: 'KUBE_CONFIG_IO'
           - domain: 'https://fastgpt.cn'
             suffix: 'cn'
             deployment: 'fastgpt-docs'
-            kube_config: 'KUBE_CONFIG_CN'
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -187,11 +185,23 @@ jobs:
           persist-credentials: false
 
       # Add kubeconfig setup step to handle encoding issues
-      - name: Setup kubeconfig
+      - name: Setup kubeconfig (io)
+        if: matrix.domain_config.suffix == 'io'
+        env:
+          KUBE_CONFIG: ${{ secrets.KUBE_CONFIG_IO }}
         run: |
-          mkdir -p $HOME/.kube
-          echo "${{ secrets[matrix.domain_config.kube_config] }}" > $HOME/.kube/config
-          chmod 600 $HOME/.kube/config
+          mkdir -p "$HOME/.kube"
+          printf '%s\n' "$KUBE_CONFIG" > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+
+      - name: Setup kubeconfig (cn)
+        if: matrix.domain_config.suffix == 'cn'
+        env:
+          KUBE_CONFIG: ${{ secrets.KUBE_CONFIG_CN }}
+        run: |
+          mkdir -p "$HOME/.kube"
+          printf '%s\n' "$KUBE_CONFIG" > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
 
       - name: Update deployment image
         env:
