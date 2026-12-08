@@ -1,5 +1,104 @@
-import { pushChatItemUsage } from '@fastgpt/service/support/wallet/usage/controller';
-import { describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
+import type { UsageItemRepository } from '@fastgpt/dal/db/repos/usageItem/repo.type';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import {
+  buildUsageItemIncrementInput,
+  createEvaluationUsage,
+  pushChatItemUsage
+} from '@fastgpt/service/support/wallet/usage/controller';
+import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const usageItemRepoOverrides = vi.hoisted<Partial<UsageItemRepository>>(() => ({}));
+
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'UsageItemRepository',
+    overrides: usageItemRepoOverrides
+  });
+});
+
+afterEach(() => {
+  resetDalRepoOverrides(usageItemRepoOverrides);
+});
+
+const TEAM_ID = '507f1f77bcf86cd799439011';
+const USAGE_ID = '507f1f77bcf86cd799439012';
+const MODEL_ID = '507f1f77bcf86cd799439013';
+
+describe('buildUsageItemIncrementInput', () => {
+  it('enables upsertName and modelId for training items with a modelId', () => {
+    const input = buildUsageItemIncrementInput({
+      teamId: TEAM_ID,
+      usageId: USAGE_ID,
+      itemType: UsageItemTypeEnum.training_qa,
+      modelId: MODEL_ID,
+      totalPoints: 12.5,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      charsLength: 0,
+      duration: 0,
+      pages: 0,
+      count: 0
+    });
+
+    expect(input).toEqual({
+      teamId: TEAM_ID,
+      usageId: USAGE_ID,
+      itemType: UsageItemTypeEnum.training_qa,
+      modelId: MODEL_ID,
+      upsertName: 'account_usage:qa',
+      amountDelta: 12.5,
+      inputTokensDelta: 0,
+      outputTokensDelta: 0
+    });
+  });
+
+  it('omits upsertName and modelId for legacy training calls without modelId or evaluation itemType', () => {
+    const legacyTraining = buildUsageItemIncrementInput({
+      teamId: TEAM_ID,
+      usageId: USAGE_ID,
+      itemType: UsageItemTypeEnum.training_vector,
+      totalPoints: 3,
+      cacheReadTokens: 20,
+      cacheCreationTokens: 10,
+      charsLength: 100
+    });
+    expect(legacyTraining).toEqual({
+      teamId: TEAM_ID,
+      usageId: USAGE_ID,
+      itemType: UsageItemTypeEnum.training_vector,
+      amountDelta: 3,
+      cacheReadTokensDelta: 20,
+      cacheCreationTokensDelta: 10,
+      charsLengthDelta: 100
+    });
+
+    const evalItem = buildUsageItemIncrementInput({
+      teamId: TEAM_ID,
+      usageId: USAGE_ID,
+      itemType: UsageItemTypeEnum.evaluation_answerAccuracy,
+      modelId: MODEL_ID,
+      totalPoints: 2
+    });
+    expect(evalItem).toEqual({
+      teamId: TEAM_ID,
+      usageId: USAGE_ID,
+      itemType: UsageItemTypeEnum.evaluation_answerAccuracy,
+      amountDelta: 2
+    });
+  });
+});
 
 describe('pushChatItemUsage', () => {
   it('preserves PDF page counts when workflow usage is persisted', () => {
@@ -74,5 +173,76 @@ describe('pushChatItemUsage', () => {
         }
       ]
     });
+  });
+});
+
+describe('createEvaluationUsage', () => {
+  it('creates evaluation bill and both usage items inside one Mongo transaction', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const modelId = createEntityId().toUpperCase();
+
+    const { usageId } = await createEvaluationUsage({
+      teamId,
+      tmbId,
+      appName: 'Eval App',
+      modelId
+    });
+
+    const bill = await MongoUsage.findById(usageId).lean();
+    expect(bill).toMatchObject({
+      appName: 'Eval App',
+      source: UsageSourceEnum.evaluation,
+      totalPoints: 0
+    });
+    expect(String(bill?.teamId)).toBe(teamId);
+    expect(String(bill?.tmbId)).toBe(tmbId);
+
+    const items = await injectRepo(UsageItemRepoToken).listByUsageIds({
+      teamId,
+      usageIds: [usageId]
+    });
+    expect(items).toHaveLength(2);
+    expect(items).toEqual([
+      expect.objectContaining({
+        teamId,
+        usageId,
+        itemType: UsageItemTypeEnum.evaluation_generateAnswer,
+        name: 'account_usage:generate_answer',
+        amount: 0,
+        count: 0
+      }),
+      expect.objectContaining({
+        teamId,
+        usageId,
+        itemType: UsageItemTypeEnum.evaluation_answerAccuracy,
+        name: 'account_usage:answer_accuracy',
+        amount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        modelId: modelId.toLowerCase()
+      })
+    ]);
+  });
+
+  it('rolls back parent MongoUsage bill when UsageItemRepository.createMany fails', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const modelId = createEntityId();
+
+    usageItemRepoOverrides.createMany = vi
+      .fn<UsageItemRepository['createMany']>()
+      .mockRejectedValueOnce(new Error('Injected evaluation item write failure'));
+
+    await expect(
+      createEvaluationUsage({
+        teamId,
+        tmbId,
+        appName: 'Rollback Eval App',
+        modelId
+      })
+    ).rejects.toThrow('Injected evaluation item write failure');
+
+    expect(await MongoUsage.countDocuments({ teamId })).toBe(0);
   });
 });

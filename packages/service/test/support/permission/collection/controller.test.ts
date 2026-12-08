@@ -6,7 +6,8 @@ import {
   ReadRoleVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { Types, type Model } from '@fastgpt/service/common/mongo';
+import type { UsageItemRepository } from '@fastgpt/dal/db/repos/usageItem/repo.type';
+import { connectionMongo, Types, type Model } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
@@ -19,7 +20,7 @@ import {
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
-import { MongoUsageItem } from '@fastgpt/service/support/wallet/usage/usageItemSchema';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import * as modelCatalog from '@fastgpt/service/core/ai/model/catalog/service';
 import * as datasetPermissionState from '@fastgpt/service/support/permission/collection/datasetSwitch';
@@ -46,7 +47,25 @@ import {
 } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { getFakeUsers } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const usageItemRepoOverrides = vi.hoisted<Partial<UsageItemRepository>>(() => ({}));
+
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'UsageItemRepository',
+    overrides: usageItemRepoOverrides
+  });
+});
+
+afterEach(() => {
+  resetDalRepoOverrides(usageItemRepoOverrides);
+});
 
 const toPermissionMap = (collaborators: { tmbId?: string; permission: number }[]) =>
   new Map(collaborators.map((collaborator) => [collaborator.tmbId, collaborator.permission]));
@@ -535,7 +554,9 @@ describe.sequential('createCollections / createCollectionPermission', () => {
         )
     });
     const error = new Error('queue unavailable');
-    const queueWrite = vi.spyOn(MongoUsageItem, 'insertMany').mockRejectedValueOnce(error);
+    usageItemRepoOverrides.createMany = vi
+      .fn<UsageItemRepository['createMany']>()
+      .mockRejectedValueOnce(error);
     const { mongoSessionRun: runRealTransaction } = await vi.importActual<
       typeof import('@fastgpt/service/common/mongo/sessionRun')
     >('@fastgpt/service/common/mongo/sessionRun');
@@ -566,10 +587,14 @@ describe.sequential('createCollections / createCollectionPermission', () => {
         })
       ).toBe(0);
       expect(await MongoUsage.countDocuments({ teamId })).toBe(0);
-      expect(await MongoUsageItem.countDocuments({ teamId })).toBe(0);
+      expect(
+        await connectionMongo.connection.db
+          ?.collection('usage_items')
+          .countDocuments({ teamId: new Types.ObjectId(teamId) })
+      ).toBe(0);
     } finally {
       modelHandle.mockRestore();
-      queueWrite.mockRestore();
+      resetDalRepoOverrides(usageItemRepoOverrides);
     }
   });
 });

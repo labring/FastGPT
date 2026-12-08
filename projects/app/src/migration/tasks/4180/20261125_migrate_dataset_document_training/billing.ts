@@ -10,10 +10,7 @@ import {
   buildTrainingUsageItems,
   type TrainingUsageModelRef
 } from '@fastgpt/service/support/wallet/usage/controller';
-import {
-  UsageCollectionName,
-  UsageItemCollectionName
-} from '@fastgpt/service/support/wallet/usage/constants';
+import { UsageCollectionName } from '@fastgpt/service/support/wallet/usage/constants';
 import { trainingMigrationError as errorMessage } from './errors';
 import { getMigrationDb } from './snapshot';
 import { MigrationRecordError, type Scope } from './records';
@@ -41,6 +38,8 @@ type Bill = {
   time: Date;
 };
 
+const USAGE_ITEM_COLLECTION_NAME = 'usage_items';
+
 /** 续跑账单和明细与文档训练状态同事务发布。 */
 export const createMigrationBill = async (bill: Bill, session: ClientSession) => {
   const db = getMigrationDb();
@@ -66,7 +65,7 @@ export const createMigrationBill = async (bill: Bill, session: ClientSession) =>
     },
     { session }
   );
-  await db.collection(UsageItemCollectionName).insertMany(items, { session });
+  await db.collection(USAGE_ITEM_COLLECTION_NAME).insertMany(items, { session });
 };
 
 const deterministicId = (input: string) =>
