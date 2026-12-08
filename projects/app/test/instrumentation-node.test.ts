@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   loadModels: vi.fn(),
   reloadModels: vi.fn(),
   getInitConfig: vi.fn(),
+  initSystemUser: vi.fn(),
+  runCoreOceanBaseDdlMigrations: vi.fn(),
   actualGetInitConfig: undefined as undefined | ((options?: any) => Promise<void>)
 }));
 
@@ -47,7 +49,12 @@ vi.mock('@fastgpt/service/common/vectorDB/controller', async (importOriginal) =>
   ...(await importOriginal<typeof import('@fastgpt/service/common/vectorDB/controller')>()),
   initVectorStore: vi.fn()
 }));
-vi.mock('@fastgpt/service/support/user/systemUser', () => ({ initSystemUser: vi.fn() }));
+vi.mock('@fastgpt/service/support/user/systemUser', () => ({
+  initSystemUser: mocks.initSystemUser
+}));
+vi.mock('@fastgpt/service/common/db/oceanbaseMigrations', () => ({
+  runCoreOceanBaseDdlMigrations: mocks.runCoreOceanBaseDdlMigrations
+}));
 vi.mock('@fastgpt/service/core/ai/model/catalog/service', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/ai/model/catalog/service')>()),
   loadSystemModels: mocks.loadModels,
@@ -109,7 +116,7 @@ vi.mock('@fastgpt/service/common/metrics', () => ({
 
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
-import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
+import * as dalRuntime from '@fastgpt/service/common/db/dalRuntime';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
@@ -133,6 +140,8 @@ afterEach(async () => {
   await runner?.tick();
   global.systemMigrationRunner = undefined;
   mocks.getInitConfig.mockReset();
+  mocks.initSystemUser.mockReset();
+  mocks.runCoreOceanBaseDdlMigrations.mockReset();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -413,6 +422,7 @@ describe('registerNodeInstrumentation', () => {
       expect(connectMongoSpy).toHaveBeenCalledTimes(1);
       expect(mocks.getInitConfig).toHaveBeenCalledTimes(2);
       expect(mocks.exit).not.toHaveBeenCalled();
+      expect(mocks.runCoreOceanBaseDdlMigrations).not.toHaveBeenCalled();
       expect(getSystemInstanceConfig().subservice.agentSandbox).toMatchObject({
         enabled: true,
         opensandbox: { baseUrl: 'https://sandbox.example.test' },
@@ -444,7 +454,97 @@ describe('registerNodeInstrumentation', () => {
     } finally {
       vi.unstubAllEnvs();
       await closeDbRuntime();
-      configureDalRuntime({ dialect: 'mongo' });
+      dalRuntime.configureDalRuntime({ dialect: 'mongo' });
+    }
+  });
+
+  it('runs blocking OceanBase DDL migrations after configureDalRuntime and before getInitConfig / initSystemUser / SystemMigrationRunner', async () => {
+    vi.clearAllMocks();
+    mocks.postHealth.mockResolvedValue({ auth: true, data: 'success' });
+    setTestLicenseActive(true);
+    mocks.getInitConfig.mockResolvedValue(undefined);
+    mocks.initSystemUser.mockResolvedValue(undefined);
+    mocks.runCoreOceanBaseDdlMigrations.mockResolvedValue({
+      scope: 'core',
+      logMode: 'shared',
+      datasources: [
+        {
+          datasource: 'main',
+          applied: ['20261208_0001_app_registrations'],
+          reapplied: [],
+          skippedApplied: [],
+          skippedUnknownFutureIds: []
+        }
+      ]
+    });
+    vi.spyOn(redisCacheAdapter, 'evalScript').mockResolvedValue(1);
+    await getMigrationStateCollection().insertMany([
+      {
+        _id: '20261116_migrate_system_configs',
+        status: SystemMigrationStatusEnum.succeeded
+      },
+      {
+        _id: '20261022_initialize_dataset_vector_indexes',
+        status: SystemMigrationStatusEnum.succeeded
+      },
+      {
+        _id: '20261104_backfill_chat_publish_source',
+        status: SystemMigrationStatusEnum.succeeded
+      },
+      {
+        _id: '20261120_migrate_model_pricing',
+        status: SystemMigrationStatusEnum.succeeded
+      }
+    ]);
+
+    vi.stubEnv('OCEANBASE_DB_URI', 'mysql://root@127.0.0.1:2881/fastgpt');
+    vi.stubEnv('MONGODB_URI', process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt');
+    const actualConfigure = dalRuntime.configureDalRuntime;
+    vi.spyOn(dalRuntime, 'configureDalRuntime').mockImplementationOnce((opts) =>
+      actualConfigure({ ...opts, dialect: 'oceanbase' })
+    );
+
+    await closeDbRuntime();
+    try {
+      await registerNodeInstrumentation();
+      expect(mocks.exit).not.toHaveBeenCalled();
+      expect(mocks.runCoreOceanBaseDdlMigrations).toHaveBeenCalledTimes(1);
+      expect(mocks.runCoreOceanBaseDdlMigrations.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.getInitConfig.mock.invocationCallOrder[0]
+      );
+      expect(mocks.runCoreOceanBaseDdlMigrations.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.initSystemUser.mock.invocationCallOrder[0]
+      );
+    } finally {
+      global.systemMigrationRunner?.stop();
+      vi.unstubAllEnvs();
+      await closeDbRuntime();
+      actualConfigure({ dialect: 'mongo' });
+    }
+  });
+
+  it('exits before getInitConfig and initSystemUser when blocking OceanBase DDL migration fails', async () => {
+    vi.clearAllMocks();
+    mocks.runCoreOceanBaseDdlMigrations.mockRejectedValueOnce(new Error('checksum mismatch'));
+
+    vi.stubEnv('OCEANBASE_DB_URI', 'mysql://root@127.0.0.1:2881/fastgpt');
+    vi.stubEnv('MONGODB_URI', process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/fastgpt');
+    const actualConfigure = dalRuntime.configureDalRuntime;
+    vi.spyOn(dalRuntime, 'configureDalRuntime').mockImplementationOnce((opts) =>
+      actualConfigure({ ...opts, dialect: 'oceanbase' })
+    );
+
+    await closeDbRuntime();
+    try {
+      await expect(registerNodeInstrumentation()).rejects.toThrow('App exited before readiness');
+      expect(mocks.runCoreOceanBaseDdlMigrations).toHaveBeenCalledTimes(1);
+      expect(mocks.exit).toHaveBeenCalledWith(1);
+      expect(mocks.getInitConfig).not.toHaveBeenCalled();
+      expect(mocks.initSystemUser).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      await closeDbRuntime();
+      actualConfigure({ dialect: 'mongo' });
     }
   });
 });
