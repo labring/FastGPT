@@ -46,11 +46,17 @@ type FileListItem = {
   parentId: string | null;
   name: string;
   type: 'file' | 'folder';
-  updateTime: Date;
-  createTime: Date;
+  updateTime?: Date; // 可选，远端修改时间；缺失或非法时同步退回逐文件正文比对
+  createTime?: Date; // 可选
   hasChild?: boolean; // 可选，是否有子节点，默认 folder 类型为 true
 }
 ```
+
+<Alert icon=" " context="success">
+- 一次请求必须返回该目录下**完整的直属子节点数组**，同步会以「远端缺失」判断删除，不要截断或遗漏。
+- `updateTime` 需稳定且可比较，**文件正文变化时必须更新**。FastGPT 用它跳过未变化的文件；时间未变但正文实际已变的，不会被发现。
+- 列表项与详情中的时间支持 ISO 8601 字符串或毫秒时间戳；`null`、布尔值、非法字符串等视为未提供。
+</Alert>
 
 
 ### 1. 获取文件树
@@ -62,6 +68,7 @@ type FileListItem = {
 <Alert icon=" " context="success">
 - parentId - 父级 id，可选。如果不传或传 null，则使用配置的 basePath 作为根目录
 - searchKey - 检索词，可选
+- 返回的 `data` 是该目录的完整子节点数组；同步时缺失的节点会被删除
 </Alert>
 
 ```bash
@@ -225,7 +232,7 @@ curl --location --request GET '{{baseURL}}/v1/file/detail?id=xx' \
 - name - 文件名称
 - parentId - 父级 id，null 表示根目录
 - type - 文件类型，file 或 folder
-- updateTime - 更新时间
+- updateTime - 更新时间；手动同步单个文件时用于判断是否需要重新拉取正文
 - createTime - 创建时间
 </Alert>
 

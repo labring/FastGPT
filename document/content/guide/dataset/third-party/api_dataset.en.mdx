@@ -46,11 +46,19 @@ type FileListItem = {
   parentId: string | null;
   name: string;
   type: 'file' | 'folder';
-  updateTime: Date;
-  createTime: Date;
+  updateTime?: Date; // Optional remote modification time; when missing or invalid, sync falls back to per-file content comparison
+  createTime?: Date; // Optional
   hasChild?: boolean; // Optional, whether it has child nodes, defaults to true for folder type
 };
 ```
+
+<Alert icon=" " context="success">
+
+- Each request must return the **complete array of direct children** for the given directory. Sync treats missing entries as deletions, so do not truncate or omit items.
+- `updateTime` must be stable and comparable, and **must change when the file content changes**. FastGPT uses it to skip unchanged files; changes that do not update the time will not be detected.
+- Times in list items and file details accept ISO 8601 strings or millisecond timestamps. `null`, booleans, invalid strings, and similar values are treated as not provided.
+
+</Alert>
 
 ### 1. Get File Tree
 
@@ -61,6 +69,7 @@ type FileListItem = {
 
 - `parentId`: Optional parent ID. When omitted or `null`, the configured `basePath` is used as the root directory.
 - `searchKey`: Optional search keyword.
+- `data` must be the complete array of child nodes for this directory; nodes missing from it are deleted during sync.
 
 </Alert>
 
@@ -211,7 +220,7 @@ curl --location --request GET '{{baseURL}}/v1/file/detail?id=xx' \
 - `name`: File name.
 - `parentId`: Parent ID; `null` indicates the root directory.
 - `type`: `file` or `folder`.
-- `updateTime`: Last update time.
+- `updateTime`: Last update time; used to decide whether a single file must be re-fetched during manual sync.
 - `createTime`: Creation time.
 
 </Alert>
