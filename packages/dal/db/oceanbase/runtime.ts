@@ -16,7 +16,7 @@ import {
   type QueryResult,
   type RootOperationNode
 } from 'kysely';
-import { createPool, type Pool, type PoolConnection } from 'mysql2';
+import { createPool, type Pool, type PoolConnection, type QueryError } from 'mysql2';
 import {
   DbConfigurationError,
   DbTransactionOutcomeUnknownError,
@@ -516,19 +516,62 @@ const createManagedOceanBasePool = ({
   poolOptions,
   defaultSessionTimeoutsSql,
   queryTimeoutMs,
+  trxTimeoutMs,
   assertOpen
 }: {
   poolOptions: OceanBaseMysqlPoolOptions;
   defaultSessionTimeoutsSql: string;
   queryTimeoutMs: number;
+  trxTimeoutMs: number;
   assertOpen: () => void;
 }): ManagedOceanBasePool => {
   assertOpen();
   const rawPool: Pool = createPool(poolOptions);
   const resetOnRelease = isPoolResetOnReleaseEnabled(rawPool);
+  const resetTimeoutMs = Math.min(
+    queryTimeoutMs,
+    trxTimeoutMs,
+    DEFAULT_OCEANBASE_CLEANUP_TIMEOUT_CAP_MS
+  );
   const initializedConnections = new WeakSet<PoolConnection>();
   const resetTrackedConnections = new WeakSet<PoolConnection>();
+  const abortInFlightResets = new Set<() => void>();
   let endPromise: Promise<void> | undefined;
+
+  const createMysqlResetError = ({
+    message,
+    code,
+    cause
+  }: {
+    message: string;
+    code: string;
+    cause?: unknown;
+  }): QueryError =>
+    Object.assign(new Error(message, cause !== undefined ? { cause } : undefined), {
+      code,
+      fatal: true
+    });
+
+  const isRawConnectionClosedOrDestroyed = (connection: PoolConnection): boolean => {
+    if ('_closing' in connection && Reflect.get(connection, '_closing') === true) {
+      return true;
+    }
+    if ('_pool' in connection && Reflect.get(connection, '_pool') === null) {
+      return true;
+    }
+    if ('stream' in connection) {
+      const stream = Reflect.get(connection, 'stream');
+      if (
+        typeof stream === 'object' &&
+        stream !== null &&
+        'destroyed' in stream &&
+        Reflect.get(stream, 'destroyed') === true
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   const trackConnectionReset = (connection: PoolConnection): boolean => {
     const hasResetMethod = typeof connection.reset === 'function';
@@ -537,12 +580,104 @@ const createManagedOceanBasePool = ({
     }
     resetTrackedConnections.add(connection);
     // 跟随 mysql2 连接 reset 生命周期（覆盖 resetOnRelease=true 经空闲池或等待队列复用，以及显式调用 reset()）：
-    // COM_RESET_CONNECTION 会清空服务端 ob_query_timeout / ob_trx_timeout，必须同步失效本地初始化缓存。
+    // 1. COM_RESET_CONNECTION 会清空服务端 ob_query_timeout / ob_trx_timeout，必须同步失效本地初始化缓存；
+    // 2. 为 reset 施加有限等待，超时/失败时先经 mysql2 失败路径回收池槽位并接续排队请求，再硬关底层 socket，
+    //    并通过单次收敛标记拦截迟到驱动回调，防止已弃用的旧连接被重新归还到空闲池。
+    const hasOwnReset = Object.prototype.hasOwnProperty.call(connection, 'reset');
     const originalReset = connection.reset;
-    connection.reset = (callback) => {
+    const wrappedReset: PoolConnection['reset'] = (callback) => {
       initializedConnections.delete(connection);
-      return originalReset.call(connection, callback);
+
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      const finish = (err: QueryError | null, forceDestroy: boolean): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        abortInFlightResets.delete(abortOnPoolClose);
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        const finalErr =
+          err === null && isRawConnectionClosedOrDestroyed(connection)
+            ? createMysqlResetError({
+                message: 'OceanBase pooled connection closed before reset completed',
+                code: 'PROTOCOL_CONNECTION_LOST'
+              })
+            : err;
+        try {
+          callback?.(finalErr);
+        } finally {
+          if (forceDestroy || finalErr !== null) {
+            // 先让 mysql2 releaseConnection 的错误分支移出连接并唤醒单个排队请求，再补调 stream.destroy() 硬关 socket；
+            // 此时 connection._pool 已被 mysql2 清空，不会二次移槽或重复唤醒等待队列。
+            destroyRawConnectionSafely(connection);
+          }
+        }
+      };
+
+      const abortOnPoolClose = (): void => {
+        finish(
+          createMysqlResetError({
+            message: 'OceanBase pool closed while resetting pooled connection',
+            code: 'PROTOCOL_CONNECTION_LOST'
+          }),
+          true
+        );
+      };
+      abortInFlightResets.add(abortOnPoolClose);
+
+      timer = setTimeout(() => {
+        finish(
+          createMysqlResetError({
+            message: `Timed out resetting OceanBase pooled connection after ${resetTimeoutMs}ms`,
+            code: 'PROTOCOL_SEQUENCE_TIMEOUT'
+          }),
+          true
+        );
+      }, resetTimeoutMs);
+      timer.unref?.();
+
+      let invokedViaProto = false;
+      try {
+        if (!hasOwnReset) {
+          const proto: unknown = Object.getPrototypeOf(connection);
+          if (typeof proto === 'object' && proto !== null && 'reset' in proto) {
+            const protoReset: unknown = Reflect.get(proto, 'reset');
+            if (typeof protoReset === 'function' && protoReset !== wrappedReset) {
+              invokedViaProto = true;
+              Reflect.apply(protoReset, connection, [
+                (err: QueryError | null | undefined) => {
+                  finish(err ?? null, false);
+                }
+              ]);
+            }
+          }
+        }
+        if (!invokedViaProto) {
+          originalReset.call(connection, (err) => {
+            finish(err ?? null, false);
+          });
+        }
+      } catch (syncError) {
+        finish(
+          createMysqlResetError({
+            message:
+              syncError instanceof Error
+                ? syncError.message
+                : 'Failed to initiate OceanBase pooled connection reset',
+            code: 'PROTOCOL_CONNECTION_LOST',
+            cause: syncError
+          }),
+          true
+        );
+      }
     };
+
+    connection.reset = wrappedReset;
     return true;
   };
 
@@ -598,6 +733,10 @@ const createManagedOceanBasePool = ({
   const endAsync = (): Promise<void> => {
     if (endPromise !== undefined) {
       return endPromise;
+    }
+    // 关闭连接池前先中止全部在途 reset，避免 mysql2 pool.end() 把 COM_QUIT 排在无应答 COM_RESET_CONNECTION 之后永久挂起。
+    for (const abortReset of [...abortInFlightResets]) {
+      abortReset();
     }
     endPromise = new Promise<void>((resolve, reject) => {
       rawPool.end((err) => {
@@ -901,6 +1040,7 @@ const createOceanBasePoolHandle = ({
         poolOptions: mysqlPoolOptions,
         defaultSessionTimeoutsSql,
         queryTimeoutMs,
+        trxTimeoutMs,
         assertOpen
       });
     }

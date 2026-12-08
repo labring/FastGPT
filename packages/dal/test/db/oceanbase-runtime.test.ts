@@ -669,6 +669,64 @@ const withDelayedLiveMysql2Callback = async <T>({
   }
 };
 
+type LiveResetInterceptMode = 'pass' | 'hang' | { delayMs: number; onLateCallback?: () => void };
+
+/**
+ * 在真实 SeekDB 连接的 `mysql2` 底层 `Connection.prototype.reset` 处注入延迟或暂扣驱动回调，
+ * 并在 `finally` 中完整恢复原型方法与清理定时器，用于实库验证 `resetOnRelease` 超时与迟到回调拦截。
+ */
+const withInterceptedLiveMysql2Reset = async <T>({
+  decideMode,
+  run
+}: {
+  decideMode: () => LiveResetInterceptMode;
+  run: () => Promise<T>;
+}): Promise<T> => {
+  const connectionCtor: unknown = Reflect.get(mysql2, 'Connection');
+  if (typeof connectionCtor !== 'function') {
+    throw new Error('mysql2 Connection constructor is unavailable');
+  }
+  const proto: unknown = Reflect.get(connectionCtor, 'prototype');
+  if (typeof proto !== 'object' || proto === null) {
+    throw new Error('mysql2 Connection.prototype is unavailable');
+  }
+  const originalReset: unknown = Reflect.get(proto, 'reset');
+  if (typeof originalReset !== 'function') {
+    throw new Error('mysql2 Connection.prototype.reset is unavailable');
+  }
+
+  const timers: Array<ReturnType<typeof setTimeout>> = [];
+  const patchedReset = function (this: unknown, cb?: unknown): unknown {
+    const mode = decideMode();
+    if (mode === 'pass' || typeof cb !== 'function') {
+      return Reflect.apply(originalReset, this, [cb]);
+    }
+    if (mode === 'hang') {
+      return Reflect.apply(originalReset, this, [() => undefined]);
+    }
+    return Reflect.apply(originalReset, this, [
+      (...cbArgs: unknown[]) => {
+        const timer = setTimeout(() => {
+          mode.onLateCallback?.();
+          Reflect.apply(cb, undefined, cbArgs);
+        }, mode.delayMs);
+        timer.unref?.();
+        timers.push(timer);
+      }
+    ]);
+  };
+
+  Reflect.set(proto, 'reset', patchedReset);
+  try {
+    return await run();
+  } finally {
+    Reflect.set(proto, 'reset', originalReset);
+    for (const timer of timers) {
+      clearTimeout(timer);
+    }
+  }
+};
+
 const liveOceanBaseUri = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
 const requireLiveOceanBase = process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1';
 const describeLiveOceanBase = describe.skipIf(
@@ -1093,6 +1151,248 @@ describeLiveOceanBase(
         }
       } finally {
         await closeDbRuntime();
+        await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
+        await adminPool.end().catch(() => undefined);
+      }
+    }, 25_000);
+
+    it('reclaims single-connection pool slot on unresponsive or delayed resetOnRelease and blocks late callbacks on real SeekDB', async () => {
+      const dbName = buildWorkerIsolatedDatabaseName('fg_wp22_rst_hang');
+      const adminPool = createPool({ uri: liveOceanBaseUri, connectionLimit: 2 }).promise();
+      await adminPool.query(
+        `CREATE DATABASE IF NOT EXISTS \`${dbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
+      );
+      const setupUrl = withDatabaseNameInUrl(liveOceanBaseUri, dbName);
+      const setupPool = createPool({ uri: setupUrl, connectionLimit: 1 }).promise();
+
+      try {
+        for (const ddl of coreOceanBaseDdls) {
+          await setupPool.query(ddl);
+        }
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        // 使用默认超时的 setupPool 预热 SeekDB 新表执行计划，避免冷编译抖动耗尽 200ms 测试预算
+        const warmupAppId = createEntityId();
+        await setupPool.query(
+          'INSERT INTO app_registrations (_id, team_id, tmb_id, app_id, created_at) VALUES (?, ?, ?, ?, ?)',
+          [createEntityId(), teamId, tmbId, warmupAppId, new Date('2026-06-01T00:00:00.000Z')]
+        );
+        await setupPool.query(
+          'SELECT _id FROM app_registrations WHERE team_id = ? AND app_id = ? LIMIT 1',
+          [teamId, warmupAppId]
+        );
+        await setupPool.end();
+
+        const mainWriteUrl = withDatabaseNameInUrl(liveOceanBaseUri, dbName, {
+          resetOnRelease: 'true'
+        });
+
+        // 1. 延迟 reset 驱动回调 700ms（池查询与事务超时 200ms）：
+        //    第一笔事务提交后，第二笔应在 ~200ms 丢弃旧连接并取到全新 CONNECTION_ID()；
+        //    等 700ms 迟到回调真正到达后，第三笔仍复用健康新连接（绝不复用到被丢弃旧连接）。
+        const deps1 = createOceanBaseRuntimeDeps({
+          mainWriteUrl,
+          maxConnections: 1,
+          queryTimeoutMs: 200,
+          trxTimeoutMs: 200
+        });
+        configureDbRuntime({
+          dialect: 'oceanbase',
+          mainWriteUrl,
+          ...deps1
+        });
+        const repo1 = injectRepo(AppRegistrationRepoToken);
+
+        const readConnectionSnapshot = async (
+          nativeTx: ReturnType<typeof deps1.oceanBaseExecutorResolver>
+        ) => {
+          const res = await sql<{
+            cid: string | number;
+            qt: string | number;
+            tt: string | number;
+          }>`
+            SELECT CONNECTION_ID() AS cid, @@session.ob_query_timeout AS qt, @@session.ob_trx_timeout AS tt
+          `.execute(nativeTx);
+          return res.rows[0]!;
+        };
+
+        // 预热单连接池的首条连接，同时覆盖“连接已建好后再拦截 Connection.prototype.reset”的动态原型解析路径
+        await sql`SELECT 1`.execute(
+          deps1.oceanBaseExecutorResolver({ datasource: 'main', useReadReplica: false })
+        );
+
+        let resolveLateCallback!: () => void;
+        const lateCallbackFired = new Promise<void>((resolve) => {
+          resolveLateCallback = resolve;
+        });
+        let delayedOnce = false;
+        const delayedAppId = createEntityId();
+
+        await withInterceptedLiveMysql2Reset({
+          decideMode: () => {
+            if (!delayedOnce) {
+              delayedOnce = true;
+              return {
+                delayMs: 700,
+                onLateCallback: () => resolveLateCallback()
+              };
+            }
+            return 'pass';
+          },
+          run: async () => {
+            const firstTx = await runInTransaction(
+              async (tx) => {
+                const nativeTx = unwrapNativeDbSession<
+                  ReturnType<typeof deps1.oceanBaseExecutorResolver>
+                >(tx, { dialect: 'oceanbase', datasource: 'main' })!;
+                const snap = await readConnectionSnapshot(nativeTx);
+                const created = await repo1.create({
+                  data: { teamId, tmbId, appId: delayedAppId },
+                  tx
+                });
+                return { cid: String(snap.cid), created };
+              },
+              { timeoutMs: 200 }
+            );
+
+            const tSecond = Date.now();
+            const secondTx = await runInTransaction(
+              async (tx) => {
+                const nativeTx = unwrapNativeDbSession<
+                  ReturnType<typeof deps1.oceanBaseExecutorResolver>
+                >(tx, { dialect: 'oceanbase', datasource: 'main' })!;
+                const snap = await readConnectionSnapshot(nativeTx);
+                const persisted = await repo1.findByTeamAndApp({
+                  teamId,
+                  appId: delayedAppId,
+                  tx
+                });
+                return {
+                  cid: String(snap.cid),
+                  qt: Number(snap.qt),
+                  tt: Number(snap.tt),
+                  persistedId: persisted?._id
+                };
+              },
+              { timeoutMs: 200 }
+            );
+            expect(delayedOnce).toBe(true);
+            expect(Date.now() - tSecond).toBeLessThan(550);
+            expect(secondTx.cid).not.toBe(firstTx.cid);
+            expect(secondTx.qt).toBe(200_000);
+            expect(secondTx.tt).toBe(200_000);
+            expect(secondTx.persistedId).toBe(firstTx.created._id);
+
+            await lateCallbackFired;
+
+            const thirdTx = await runInTransaction(
+              async (tx) => {
+                const nativeTx = unwrapNativeDbSession<
+                  ReturnType<typeof deps1.oceanBaseExecutorResolver>
+                >(tx, { dialect: 'oceanbase', datasource: 'main' })!;
+                const snap = await readConnectionSnapshot(nativeTx);
+                return {
+                  cid: String(snap.cid),
+                  qt: Number(snap.qt),
+                  tt: Number(snap.tt)
+                };
+              },
+              { timeoutMs: 200 }
+            );
+            expect(thirdTx.cid).toBe(secondTx.cid);
+            expect(thirdTx.cid).not.toBe(firstTx.cid);
+            expect(thirdTx.qt).toBe(200_000);
+            expect(thirdTx.tt).toBe(200_000);
+          }
+        });
+
+        // 2. reset 彻底无应答（回调永久暂扣）：
+        //    第一笔提交成功后第二笔应在有限等待内取到新连接，且在途 reset 期间 closeDbRuntime 立即完成不挂起。
+        await closeDbRuntime();
+        const deps2 = createOceanBaseRuntimeDeps({
+          mainWriteUrl,
+          maxConnections: 1,
+          queryTimeoutMs: 200,
+          trxTimeoutMs: 200
+        });
+        configureDbRuntime({
+          dialect: 'oceanbase',
+          mainWriteUrl,
+          ...deps2
+        });
+        const repo2 = injectRepo(AppRegistrationRepoToken);
+
+        let hangMode: LiveResetInterceptMode = 'hang';
+        const hungAppId = createEntityId();
+
+        await withInterceptedLiveMysql2Reset({
+          decideMode: () => {
+            const current = hangMode;
+            hangMode = 'pass';
+            return current;
+          },
+          run: async () => {
+            const firstTx = await runInTransaction(
+              async (tx) => {
+                const nativeTx = unwrapNativeDbSession<
+                  ReturnType<typeof deps2.oceanBaseExecutorResolver>
+                >(tx, { dialect: 'oceanbase', datasource: 'main' })!;
+                const snap = await readConnectionSnapshot(nativeTx);
+                const created = await repo2.create({
+                  data: { teamId, tmbId, appId: hungAppId },
+                  tx
+                });
+                return { cid: String(snap.cid), created };
+              },
+              { timeoutMs: 200 }
+            );
+
+            const tSecond = Date.now();
+            const secondTx = await runInTransaction(
+              async (tx) => {
+                const nativeTx = unwrapNativeDbSession<
+                  ReturnType<typeof deps2.oceanBaseExecutorResolver>
+                >(tx, { dialect: 'oceanbase', datasource: 'main' })!;
+                const snap = await readConnectionSnapshot(nativeTx);
+                const persisted = await repo2.findByTeamAndApp({
+                  teamId,
+                  appId: hungAppId,
+                  tx
+                });
+                return {
+                  cid: String(snap.cid),
+                  qt: Number(snap.qt),
+                  tt: Number(snap.tt),
+                  persistedId: persisted?._id
+                };
+              },
+              { timeoutMs: 200 }
+            );
+            expect(Date.now() - tSecond).toBeLessThan(550);
+            expect(secondTx.cid).not.toBe(firstTx.cid);
+            expect(secondTx.qt).toBe(200_000);
+            expect(secondTx.tt).toBe(200_000);
+            expect(secondTx.persistedId).toBe(firstTx.created._id);
+
+            // 让下一次 release 的 reset 无应答，并验证 closeDbRuntime 主动中止在途 reset 而非挂死
+            hangMode = 'hang';
+            await runInTransaction(
+              async (tx) => {
+                const nativeTx = unwrapNativeDbSession<
+                  ReturnType<typeof deps2.oceanBaseExecutorResolver>
+                >(tx, { dialect: 'oceanbase', datasource: 'main' })!;
+                await sql`SELECT 1`.execute(nativeTx);
+              },
+              { timeoutMs: 200 }
+            );
+            const tClose = Date.now();
+            await closeDbRuntime();
+            expect(Date.now() - tClose).toBeLessThan(150);
+          }
+        });
+      } finally {
+        await closeDbRuntime();
+        await setupPool.end().catch(() => undefined);
         await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
         await adminPool.end().catch(() => undefined);
       }

@@ -11,9 +11,11 @@ import { runInTransaction, unwrapNativeDbSession } from '@fastgpt/dal/db/transac
 
 type FakeConn = {
   id: number;
+  _pool: object | null;
   queries: string[];
   released: number;
   resetCount: number;
+  resetting: boolean;
   destroyed: number;
   streamDestroyed: number;
   stream: {
@@ -32,39 +34,78 @@ type QueryHandler = (
   cb: (err: unknown, result?: unknown) => void
 ) => void;
 
+type ResetHandler = (conn: FakeConn, cb?: (err: unknown) => void) => void;
+
 const mysql2Mocks = vi.hoisted(() => {
   let nextConnId = 1;
   let handler: QueryHandler = (_sql, _conn, cb) => cb(null, []);
+  let resetHandler: ResetHandler | undefined;
   let resetOnRelease = false;
   const createdConnections: FakeConn[] = [];
+  const activeConnections: FakeConn[] = [];
   const freeConnections: FakeConn[] = [];
   let poolEnded = 0;
 
-  const reset = (nextHandler: QueryHandler, options?: { resetOnRelease?: boolean }) => {
+  const removeConnection = (list: FakeConn[], target: FakeConn): void => {
+    const idx = list.indexOf(target);
+    if (idx !== -1) {
+      list.splice(idx, 1);
+    }
+  };
+
+  const reset = (
+    nextHandler: QueryHandler,
+    options?: { resetOnRelease?: boolean; resetHandler?: ResetHandler }
+  ) => {
     nextConnId = 1;
     handler = nextHandler;
+    resetHandler = options?.resetHandler;
     resetOnRelease = options?.resetOnRelease ?? false;
     createdConnections.length = 0;
+    activeConnections.length = 0;
     freeConnections.length = 0;
     poolEnded = 0;
   };
 
-  const createPool = vi.fn(() => {
+  const createPool = vi.fn((options?: { connectionLimit?: number }) => {
+    const connectionLimit = options?.connectionLimit ?? 10;
+    const connectionQueue: Array<(err: unknown, conn?: FakeConn) => void> = [];
+    let closed = false;
+
+    const wakeNextWaiter = (): void => {
+      const next = connectionQueue.shift();
+      if (next !== undefined) {
+        queueMicrotask(() => {
+          pool.getConnection(next);
+        });
+      }
+    };
+
     const pool = {
       config: {
         resetOnRelease
       },
       getConnection(cb: (err: unknown, conn?: FakeConn) => void) {
+        if (closed) {
+          cb(new Error('Pool is closed.'));
+          return;
+        }
         const reused = freeConnections.pop();
         if (reused !== undefined) {
           cb(null, reused);
           return;
         }
+        if (connectionLimit > 0 && activeConnections.length >= connectionLimit) {
+          connectionQueue.push(cb);
+          return;
+        }
         const conn: FakeConn = {
           id: nextConnId++,
+          _pool: pool,
           queries: [],
           released: 0,
           resetCount: 0,
+          resetting: false,
           destroyed: 0,
           streamDestroyed: 0,
           stream: {
@@ -80,31 +121,70 @@ const mysql2Mocks = vi.hoisted(() => {
           },
           reset(resetCb) {
             conn.resetCount += 1;
-            resetCb?.(null);
+            conn.resetting = true;
+            const invokeCb = (err: unknown): void => {
+              conn.resetting = false;
+              resetCb?.(err);
+            };
+            if (resetHandler !== undefined) {
+              resetHandler(conn, invokeCb);
+              return;
+            }
+            invokeCb(null);
           },
           release() {
             conn.released += 1;
             if (pool.config.resetOnRelease) {
               conn.reset((resetErr) => {
                 if (resetErr) {
+                  conn._pool = null;
+                  removeConnection(activeConnections, conn);
                   conn.destroy();
+                  wakeNextWaiter();
                   return;
                 }
-                freeConnections.push(conn);
+                const next = connectionQueue.shift();
+                if (next !== undefined) {
+                  queueMicrotask(() => next(null, conn));
+                } else {
+                  freeConnections.push(conn);
+                }
               });
               return;
             }
-            freeConnections.push(conn);
+            const next = connectionQueue.shift();
+            if (next !== undefined) {
+              queueMicrotask(() => next(null, conn));
+            } else {
+              freeConnections.push(conn);
+            }
           },
           destroy() {
             conn.destroyed += 1;
+            if (conn._pool !== null) {
+              conn._pool = null;
+              removeConnection(activeConnections, conn);
+              removeConnection(freeConnections, conn);
+              wakeNextWaiter();
+            }
           }
         };
         createdConnections.push(conn);
+        activeConnections.push(conn);
         cb(null, conn);
       },
       end(cb: (err: unknown) => void) {
+        closed = true;
         poolEnded += 1;
+        while (connectionQueue.length > 0) {
+          const waiter = connectionQueue.shift();
+          waiter?.(new Error('Pool is closed.'));
+        }
+        // 模拟真实 mysql2 BasePool.end()：若仍有正在执行无应答 reset 的连接留在 _allConnections，
+        // COM_QUIT 会排在 COM_RESET_CONNECTION 之后导致 pool.end() 挂起。
+        if (activeConnections.some((conn) => conn.resetting)) {
+          return;
+        }
         cb(null);
       }
     };
@@ -115,6 +195,7 @@ const mysql2Mocks = vi.hoisted(() => {
     createPool,
     reset,
     createdConnections,
+    activeConnections,
     freeConnections,
     getPoolEnded: () => poolEnded
   };
@@ -695,6 +776,111 @@ describe('@fastgpt/dal/db/oceanbase fault-injection edge cases', () => {
     expect(normalConn.resetCount).toBe(0);
     expect(normalConn.queries.filter((q) => q.startsWith('SET SESSION'))).toHaveLength(1);
     await normalDeps.closeHandler();
+  });
+
+  it('bounds resetOnRelease waits, evicts unresponsive connections for queued transactions, blocks late callbacks, and aborts in-flight resets on pool close', async () => {
+    // 1. 第一笔事务成功后 reset 无应答（暂扣驱动回调）：按有限等待超时丢弃旧连接并唤醒排队事务获取新连接，
+    //    随后迟到驱动回调被忽略，不得把已丢弃旧连接归还回空闲池。
+    let withheldResetCb: ((err: unknown) => void) | undefined;
+    mysql2Mocks.reset((_sqlText, _conn, cb) => cb(null, []), {
+      resetOnRelease: true,
+      resetHandler: (conn, cb) => {
+        if (conn.id === 1) {
+          withheldResetCb = cb;
+          return;
+        }
+        cb?.(null);
+      }
+    });
+    const deps1 = createOceanBaseRuntimeDeps({
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt?resetOnRelease=true',
+      maxConnections: 1,
+      queryTimeoutMs: 60,
+      trxTimeoutMs: 60
+    });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt?resetOnRelease=true',
+      ...deps1
+    });
+
+    await expect(runInTransaction(async () => 'tx-1', { timeoutMs: 60 })).resolves.toBe('tx-1');
+    expect(withheldResetCb).toBeDefined();
+
+    const tStart = Date.now();
+    await expect(runInTransaction(async () => 'tx-2', { timeoutMs: 60 })).resolves.toBe('tx-2');
+    expect(Date.now() - tStart).toBeLessThan(250);
+
+    expect(mysql2Mocks.createdConnections).toHaveLength(2);
+    const firstConn = mysql2Mocks.createdConnections[0]!;
+    const secondConn = mysql2Mocks.createdConnections[1]!;
+    expect(firstConn.destroyed).toBeGreaterThanOrEqual(1);
+    expect(firstConn.streamDestroyed).toBe(1);
+    expect(secondConn.queries.filter((q) => q.startsWith('SET SESSION'))).toHaveLength(1);
+    expect(mysql2Mocks.freeConnections).toEqual([secondConn]);
+
+    // 迟到回调到达后不得将旧连接重新塞入 freeConnections
+    withheldResetCb?.(null);
+    expect(mysql2Mocks.freeConnections).toEqual([secondConn]);
+
+    // 第三笔事务复用健康的新连接 #2，并重新注入会话超时
+    await expect(runInTransaction(async () => 'tx-3', { timeoutMs: 60 })).resolves.toBe('tx-3');
+    expect(mysql2Mocks.createdConnections).toHaveLength(2);
+    expect(secondConn.queries.filter((q) => q.startsWith('SET SESSION'))).toHaveLength(2);
+
+    // 2. reset 同步抛错：经失败路径回收槽位并硬关 socket，第二笔事务拿到新连接
+    await closeDbRuntime();
+    mysql2Mocks.reset((_sqlText, _conn, cb) => cb(null, []), {
+      resetOnRelease: true,
+      resetHandler: (conn, cb) => {
+        if (conn.id === 1) {
+          throw new Error('sync-reset-boom');
+        }
+        cb?.(null);
+      }
+    });
+    const deps2 = createOceanBaseRuntimeDeps({
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt?resetOnRelease=true',
+      maxConnections: 1,
+      queryTimeoutMs: 200,
+      trxTimeoutMs: 200
+    });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt?resetOnRelease=true',
+      ...deps2
+    });
+    await expect(runInTransaction(async () => 'tx-sync-1')).resolves.toBe('tx-sync-1');
+    await expect(runInTransaction(async () => 'tx-sync-2')).resolves.toBe('tx-sync-2');
+    expect(mysql2Mocks.createdConnections).toHaveLength(2);
+    expect(mysql2Mocks.createdConnections[0]?.streamDestroyed).toBe(1);
+
+    // 3. 在途 reset 无应答期间立即关闭连接池：主动中止在途 reset，closeDbRuntime 立即完成不挂死
+    await closeDbRuntime();
+    mysql2Mocks.reset((_sqlText, _conn, cb) => cb(null, []), {
+      resetOnRelease: true,
+      resetHandler: () => {
+        // 永不回调
+      }
+    });
+    const deps3 = createOceanBaseRuntimeDeps({
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt?resetOnRelease=true',
+      maxConnections: 1,
+      queryTimeoutMs: 5_000,
+      trxTimeoutMs: 5_000
+    });
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt?resetOnRelease=true',
+      ...deps3
+    });
+    await expect(runInTransaction(async () => 'tx-close')).resolves.toBe('tx-close');
+    const tClose = Date.now();
+    await closeDbRuntime();
+    expect(Date.now() - tClose).toBeLessThan(200);
+    expect(mysql2Mocks.createdConnections[0]?.streamDestroyed).toBe(1);
+    expect(mysql2Mocks.activeConnections).toHaveLength(0);
+    expect(mysql2Mocks.getPoolEnded()).toBe(1);
   });
 
   it('destroys connection when restoring default session timeouts fails after overridden transaction commits', async () => {
