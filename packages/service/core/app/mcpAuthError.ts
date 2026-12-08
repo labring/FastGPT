@@ -204,8 +204,13 @@ const MCP_TRANSPORT_ERROR_CLASSES = [
  */
 export const getMcpTransportHttpStatus = (
   error: unknown,
-  visited = new Set<unknown>(),
-  inTransportChain = false
+  {
+    visited = new Set<unknown>(),
+    inTransportChain = false
+  }: {
+    visited?: Set<unknown>;
+    inTransportChain?: boolean;
+  } = {}
 ): number | undefined => {
   if (typeof error !== 'object' || error === null || visited.has(error)) return undefined;
   visited.add(error);
@@ -216,7 +221,10 @@ export const getMcpTransportHttpStatus = (
       if (typeof code === 'number') return code;
       // 已知 transport 错误但无数字 code：继续沿 cause 链查找，避免丢状态。
       if (!('cause' in error)) return undefined;
-      return getMcpTransportHttpStatus((error as { cause?: unknown }).cause, visited, true);
+      return getMcpTransportHttpStatus((error as { cause?: unknown }).cause, {
+        visited,
+        inTransportChain: true
+      });
     }
   }
 
@@ -233,7 +241,7 @@ export const getMcpTransportHttpStatus = (
   if (nested !== undefined) return nested;
 
   if ('cause' in error) {
-    return getMcpTransportHttpStatus(error.cause, visited, inTransportChain);
+    return getMcpTransportHttpStatus(error.cause, { visited, inTransportChain });
   }
   return undefined;
 };

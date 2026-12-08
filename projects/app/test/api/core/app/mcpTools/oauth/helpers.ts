@@ -1,8 +1,14 @@
+import { beforeAll } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { encryptSecretValue } from '@fastgpt/service/common/secret/utils';
+
+beforeAll(() => {
+  getTestInstanceConfig().site.publicUrl = 'https://fastgpt.example.com';
+});
 
 export type ToolsetFixtureOptions = {
   url?: string;
@@ -193,10 +199,7 @@ export const callRoute = async (
     }
   };
 
-  const returned = await handler(
-    { method, query, body, headers, cookies: {} },
-    res
-  );
+  const returned = await handler({ method, query, body, headers, cookies: {} }, res);
 
   return {
     status: statusCode,
@@ -206,6 +209,7 @@ export const callRoute = async (
   };
 };
 
+// eslint-disable-next-line fastgpt/exported-max-params -- test helper mirrors Response constructor arguments
 export const jsonResponse = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
     status,

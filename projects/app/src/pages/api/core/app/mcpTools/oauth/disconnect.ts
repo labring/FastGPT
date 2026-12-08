@@ -67,7 +67,7 @@ async function handler(req: ApiRequestProps<McpOAuthDisconnectBodyType>, res: Ne
 
   if (!token) {
     return sendMcpOAuthJson({
-      res: res as never,
+      res,
       status: 200,
       body: McpOAuthDisconnectResponseSchema.parse({
         schemaVersion: 1,
@@ -93,7 +93,7 @@ async function handler(req: ApiRequestProps<McpOAuthDisconnectBodyType>, res: Ne
     const latestOAuth = getNodeMcpToolSet(latestNode)?.oauth;
     if (!latestOAuth?.token) {
       return sendMcpOAuthJson({
-        res: res as never,
+        res,
         status: 200,
         body: McpOAuthDisconnectResponseSchema.parse({
           schemaVersion: 1,
@@ -144,7 +144,7 @@ async function handler(req: ApiRequestProps<McpOAuthDisconnectBodyType>, res: Ne
   }
 
   return sendMcpOAuthJson({
-    res: res as never,
+    res,
     status: 200,
     body: McpOAuthDisconnectResponseSchema.parse({
       schemaVersion: 1,

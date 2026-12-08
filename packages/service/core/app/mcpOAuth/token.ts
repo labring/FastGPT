@@ -1,12 +1,12 @@
 import z from 'zod';
 import {
   isMcpOAuthScopeSubset,
-  isValidMcpOAuthScope
+  isValidMcpOAuthScope,
+  McpOAuthErrorCodeEnum
 } from '@fastgpt/global/core/app/tool/mcpTool/oauth';
 import type { McpOAuthTokenType } from '@fastgpt/global/core/app/tool/mcpTool/oauthConfig';
 import { encryptSecretValue, decryptSecretValue } from '../../../common/secret/utils';
 import { McpOAuthApiError } from './errors';
-import { McpOAuthErrorCodeEnum } from '@fastgpt/global/core/app/tool/mcpTool/oauth';
 import { requestMcpOAuthHttp } from './httpRuntime';
 
 /**
@@ -177,7 +177,8 @@ const postTokenEndpoint = async ({
   }
 
   try {
-    return JSON.parse(response.body) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(response.body);
+    return TokenResponseSchema.parse(parsed);
   } catch {
     throw new McpOAuthApiError(
       flavor === 'refresh'

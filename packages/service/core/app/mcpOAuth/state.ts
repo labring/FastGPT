@@ -60,6 +60,7 @@ export const buildMcpOAuthState = ({
   nodeId,
   teamId,
   tmbId,
+  credentialSeq,
   redirectUri,
   codeVerifier,
   issuer,
@@ -80,6 +81,7 @@ export const buildMcpOAuthState = ({
     nodeId,
     teamId,
     tmbId,
+    credentialSeq,
     redirectUri,
     codeVerifier,
     issuer,
@@ -314,25 +316,29 @@ export const consumeMcpOAuthState = async ({
 export const serializeMcpOAuthBindCookie = ({
   appId,
   value,
-  feDomain
+  feDomain,
+  basePath = ''
 }: {
   appId: string;
   value: string;
   feDomain: string;
+  basePath?: string;
 }) => {
   const secure = feDomain.startsWith('https://') ? '; Secure' : '';
-  return `${getMcpOAuthBindCookieName(appId)}=${value}; Path=${MCP_OAUTH_BIND_COOKIE_PATH}; Max-Age=${MCP_OAUTH_BIND_COOKIE_MAX_AGE_SECONDS}; HttpOnly; SameSite=Lax${secure}`;
+  return `${getMcpOAuthBindCookieName(appId)}=${value}; Path=${basePath}${MCP_OAUTH_BIND_COOKIE_PATH}; Max-Age=${MCP_OAUTH_BIND_COOKIE_MAX_AGE_SECONDS}; HttpOnly; SameSite=Lax${secure}`;
 };
 
 export const clearMcpOAuthBindCookie = ({
   appId,
-  feDomain
+  feDomain,
+  basePath = ''
 }: {
   appId: string;
   feDomain: string;
+  basePath?: string;
 }) => {
   const secure = feDomain.startsWith('https://') ? '; Secure' : '';
-  return `${getMcpOAuthBindCookieName(appId)}=; Path=${MCP_OAUTH_BIND_COOKIE_PATH}; Max-Age=0; HttpOnly; SameSite=Lax${secure}`;
+  return `${getMcpOAuthBindCookieName(appId)}=; Path=${basePath}${MCP_OAUTH_BIND_COOKIE_PATH}; Max-Age=0; HttpOnly; SameSite=Lax${secure}`;
 };
 
 export const readCookie = (cookieHeader: string | undefined, name: string): string | undefined => {
@@ -406,11 +412,15 @@ export const buildMcpOAuthCallbackRedirect = ({
   return url.toString();
 };
 
-export const isMcpOAuthCallbackRedirectAllowed = (
-  url: string,
-  feDomain: string,
+export const isMcpOAuthCallbackRedirectAllowed = ({
+  url,
+  feDomain,
   basePath = ''
-): boolean => {
+}: {
+  url: string;
+  feDomain: string;
+  basePath?: string;
+}): boolean => {
   try {
     const target = new URL(url);
     const expected = new URL(buildMcpOAuthCallbackPath(basePath), feDomain);

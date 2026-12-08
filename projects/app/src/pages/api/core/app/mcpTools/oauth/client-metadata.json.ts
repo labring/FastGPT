@@ -34,7 +34,7 @@ async function handler(req: ApiRequestProps<any>, res: NextApiResponse) {
   }
 
   await assertMcpOAuthRateLimit('client-metadata-ip', {
-    ip: getMcpOAuthClientIp(req as never)
+    ip: getMcpOAuthClientIp(req)
   });
 
   const document = buildMcpOAuthCimdDocument({

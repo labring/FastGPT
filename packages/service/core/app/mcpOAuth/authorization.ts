@@ -148,6 +148,8 @@ export const startMcpOAuthAuthorization = async ({
   });
 
   const downgraded = clientMode === 'auto' && forceDcrSelection && selection.source === 'dcr';
+  const clientChanged = JSON.stringify(oauth?.client ?? null) !== JSON.stringify(selection.client);
+  const nextCredentialSeq = expectedSeq + (clientChanged ? 1 : 0);
 
   const written = await updateMcpOAuthNodeFields({
     appId,
@@ -162,23 +164,26 @@ export const startMcpOAuthAuthorization = async ({
       scope,
       server: discovery.server,
       ...(downgraded ? { autoDcrFallback: true } : {})
-    }
+    },
+    ...(clientChanged
+      ? {
+          unset: [
+            'token',
+            'refreshLease',
+            'revokeLease',
+            'lastError',
+            'authorizedAt',
+            'authorizedBy'
+          ],
+          incrementSeq: true
+        }
+      : {})
   });
 
   if (!written.matched) {
-    const latestVersion = await getMcpToolSetVersionDoc(appId);
-    const latestNode = resolveMcpOAuthNode(latestVersion, effectiveNodeId);
-    const latestToolSet = assertMcpOAuthNodeReady(latestNode);
-    const latestOAuth = latestToolSet.oauth;
-    if (
-      latestOAuth?.client?.clientId !== selection.client.clientId ||
-      latestOAuth?.issuer !== discovery.issuer ||
-      latestOAuth?.resource !== discovery.resource
-    ) {
-      throw new McpOAuthApiError(McpOAuthErrorCodeEnum.conflict, {
-        message: 'OAuth credential changed while starting authorization'
-      });
-    }
+    throw new McpOAuthApiError(McpOAuthErrorCodeEnum.conflict, {
+      message: 'OAuth credential changed while starting authorization'
+    });
   }
 
   // 必须在 expirePendingMcpOAuthStates 之前标记，否则该台账会被当成已消费。
@@ -192,6 +197,7 @@ export const startMcpOAuthAuthorization = async ({
     nodeId: effectiveNodeId,
     teamId,
     tmbId,
+    credentialSeq: nextCredentialSeq,
     redirectUri,
     codeVerifier: pkce.codeVerifier,
     issuer: discovery.issuer,

@@ -60,10 +60,16 @@ export const McpOAuthStatusEnum = {
 /** `McpOAuthStatusEnum` 的取值联合，schema 与类型均从同一来源派生。 */
 export type McpOAuthStatus = (typeof McpOAuthStatusEnum)[keyof typeof McpOAuthStatusEnum];
 
-export const MCP_OAUTH_STATUSES = Object.values(McpOAuthStatusEnum) as unknown as readonly [
-  McpOAuthStatus,
-  ...McpOAuthStatus[]
-];
+export const MCP_OAUTH_STATUSES = [
+  McpOAuthStatusEnum.headers,
+  McpOAuthStatusEnum.configError,
+  McpOAuthStatusEnum.clientMissing,
+  McpOAuthStatusEnum.pendingAuthorization,
+  McpOAuthStatusEnum.authorized,
+  McpOAuthStatusEnum.refreshDue,
+  McpOAuthStatusEnum.refreshing,
+  McpOAuthStatusEnum.reauthRequired
+] as const;
 
 export const McpOAuthStatusSchema = z.enum(MCP_OAUTH_STATUSES);
 
@@ -126,10 +132,54 @@ export const McpOAuthErrorCodeEnum = {
 
 export type McpOAuthErrorCode = (typeof McpOAuthErrorCodeEnum)[keyof typeof McpOAuthErrorCodeEnum];
 
-export const MCP_OAUTH_ERROR_CODES = Object.values(McpOAuthErrorCodeEnum) as unknown as readonly [
-  McpOAuthErrorCode,
-  ...McpOAuthErrorCode[]
-];
+export const MCP_OAUTH_ERROR_CODES = [
+  McpOAuthErrorCodeEnum.disabled,
+  McpOAuthErrorCodeEnum.notToolset,
+  McpOAuthErrorCodeEnum.appMissing,
+  McpOAuthErrorCodeEnum.nodeNotFound,
+  McpOAuthErrorCodeEnum.nodeAmbiguous,
+  McpOAuthErrorCodeEnum.nodeTooLarge,
+  McpOAuthErrorCodeEnum.notOAuthMode,
+  McpOAuthErrorCodeEnum.urlMismatch,
+  McpOAuthErrorCodeEnum.stateMissing,
+  McpOAuthErrorCodeEnum.stateInvalid,
+  McpOAuthErrorCodeEnum.stateExpired,
+  McpOAuthErrorCodeEnum.stateReplayed,
+  McpOAuthErrorCodeEnum.stateCookieMissing,
+  McpOAuthErrorCodeEnum.stateBindingMismatch,
+  McpOAuthErrorCodeEnum.stateContextChanged,
+  McpOAuthErrorCodeEnum.stateStorageFailed,
+  McpOAuthErrorCodeEnum.discoveryFailed,
+  McpOAuthErrorCodeEnum.prmResourceMismatch,
+  McpOAuthErrorCodeEnum.issuerMismatch,
+  McpOAuthErrorCodeEnum.issuerChanged,
+  McpOAuthErrorCodeEnum.endpointInsecure,
+  McpOAuthErrorCodeEnum.privateUrl,
+  McpOAuthErrorCodeEnum.proxyForbidden,
+  McpOAuthErrorCodeEnum.responseTooLarge,
+  McpOAuthErrorCodeEnum.unsupportedFlow,
+  McpOAuthErrorCodeEnum.cimdUnsupported,
+  McpOAuthErrorCodeEnum.cimdUnavailable,
+  McpOAuthErrorCodeEnum.registrationUnsupported,
+  McpOAuthErrorCodeEnum.registrationFailed,
+  McpOAuthErrorCodeEnum.registrationRejected,
+  McpOAuthErrorCodeEnum.clientMissing,
+  McpOAuthErrorCodeEnum.clientRequired,
+  McpOAuthErrorCodeEnum.clientRejected,
+  McpOAuthErrorCodeEnum.pkceUnsupported,
+  McpOAuthErrorCodeEnum.scopeInvalid,
+  McpOAuthErrorCodeEnum.scopeWidened,
+  McpOAuthErrorCodeEnum.accessDenied,
+  McpOAuthErrorCodeEnum.exchangeFailed,
+  McpOAuthErrorCodeEnum.tokenPersistFailed,
+  McpOAuthErrorCodeEnum.reauthRequired,
+  McpOAuthErrorCodeEnum.insufficientScope,
+  McpOAuthErrorCodeEnum.refreshTransient,
+  McpOAuthErrorCodeEnum.clientResetFailed,
+  McpOAuthErrorCodeEnum.conflict,
+  McpOAuthErrorCodeEnum.rateLimited,
+  McpOAuthErrorCodeEnum.internalError
+] as const;
 
 export const McpOAuthErrorCodeSchema = z.enum(MCP_OAUTH_ERROR_CODES);
 

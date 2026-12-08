@@ -32,25 +32,28 @@ export const deleteApp = async ({
   const deleteAppsList = await findAppAndAllChildren({ teamId, appId });
   const deleteIds = deleteAppsList.map((item) => item._id);
 
-  // OAuth 撤销是 best-effort：失败不阻塞删除，但必须在事务前尝试。
-  await Promise.all(
-    deleteAppsList
-      .filter((item) => item.type === AppTypeEnum.mcpToolSet)
-      .map((item) => revokeMcpOAuthForApp(String(item._id)).catch(() => undefined))
-  );
-
   await mongoSessionRun(async (session) => {
     await MongoApp.updateMany({ _id: deleteIds, teamId }, { deleteTime: new Date() }, { session });
     await deleteAppsImmediate({ teamId, appIds: deleteIds, session });
     await addAppDeleteJob({ teamId, appId });
   });
 
+  // Commit local deletion first so a transaction rollback never leaves a usable app
+  // whose remote OAuth credentials were already revoked.
+  for (const item of deleteAppsList) {
+    if (item.type !== AppTypeEnum.mcpToolSet) continue;
+    await revokeMcpOAuthForApp(String(item._id)).catch(() => undefined);
+  }
+
   addAuditLog({
     tmbId,
     teamId,
     event: AuditEventEnum.DELETE_APP,
     resources: [
-      buildAppAuditResource({ _id: appId, name: app.name, avatar: app.avatar, type: app.type }, { deleted: true })
+      buildAppAuditResource(
+        { _id: appId, name: app.name, avatar: app.avatar, type: app.type },
+        { deleted: true }
+      )
     ],
     params: {
       appName: app.name,

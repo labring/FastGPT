@@ -48,7 +48,14 @@ vi.mock('@/pageComponents/app/detail/WorkflowComponents/Flow/nodes/render/ValueT
 vi.mock('@chakra-ui/react', async () => {
   const { createElement } = await import('react');
   const Element = ({ children }: any) => createElement('div', null, children);
-  return { Box: Element, Flex: Element, Button: Element, Center: Element, HStack: Element };
+  return {
+    Box: Element,
+    Flex: Element,
+    Button: Element,
+    Center: Element,
+    HStack: Element,
+    useToast: () => vi.fn()
+  };
 });
 vi.mock('@/components/core/app/formRender/LabelAndForm', async () => {
   const { createElement } = await import('react');

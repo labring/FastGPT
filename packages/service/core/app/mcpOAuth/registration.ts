@@ -1,5 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { isValidMcpOAuthScope } from '@fastgpt/global/core/app/tool/mcpTool/oauth';
+import z from 'zod';
+import {
+  isValidMcpOAuthScope,
+  McpOAuthErrorCodeEnum
+} from '@fastgpt/global/core/app/tool/mcpTool/oauth';
 import type {
   McpOAuthClientType,
   McpOAuthServerMetadataType
@@ -14,7 +18,6 @@ import type {
 } from '@fastgpt/global/openapi/core/app/mcpTools/oauth';
 import { encryptSecretValue, decryptSecretValue } from '../../../common/secret/utils';
 import { McpOAuthApiError } from './errors';
-import { McpOAuthErrorCodeEnum } from '@fastgpt/global/core/app/tool/mcpTool/oauth';
 import { assertMcpOAuthUrlSafe, requestMcpOAuthHttp } from './httpRuntime';
 
 /**
@@ -200,6 +203,16 @@ type DcrResponse = {
   registration_access_token?: unknown;
 };
 
+const DcrResponseSchema = z
+  .object({
+    client_id: z.unknown().optional(),
+    client_secret: z.unknown().optional(),
+    token_endpoint_auth_method: z.unknown().optional(),
+    registration_client_uri: z.unknown().optional(),
+    registration_access_token: z.unknown().optional()
+  })
+  .passthrough();
+
 const registerMcpOAuthClientDcr = async ({
   server,
   redirectUri,
@@ -254,7 +267,8 @@ const registerMcpOAuthClientDcr = async ({
 
   let json: DcrResponse;
   try {
-    json = JSON.parse(response.body) as DcrResponse;
+    const parsed: unknown = JSON.parse(response.body);
+    json = DcrResponseSchema.parse(parsed);
   } catch {
     throw new McpOAuthApiError(McpOAuthErrorCodeEnum.registrationFailed, {
       message: 'Registration response is not JSON'

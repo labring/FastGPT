@@ -96,9 +96,18 @@ export const McpOAuthStateSchema = new Schema<McpOAuthStateRecordType>(
   }
 );
 
-defineIndex(McpOAuthStateSchema, { key: { purgeAt: 1 }, options: { expireAfterSeconds: 0 } });
-defineIndex(McpOAuthStateSchema, { key: { appId: 1, createdAt: -1 } });
-defineIndex(McpOAuthStateSchema, { key: { appId: 1, nodeId: 1, expiresAt: 1 } });
+defineIndex(McpOAuthStateSchema, {
+  key: { purgeAt: 1 },
+  options: { name: 'fg_mcp_oauth_state_purge', expireAfterSeconds: 0 }
+});
+defineIndex(McpOAuthStateSchema, {
+  key: { appId: 1, createdAt: -1 },
+  options: { name: 'fg_mcp_oauth_state_app_created' }
+});
+defineIndex(McpOAuthStateSchema, {
+  key: { appId: 1, nodeId: 1, expiresAt: 1 },
+  options: { name: 'fg_mcp_oauth_state_app_node_expiry' }
+});
 
 export const MongoMcpOAuthState = getMongoModel<McpOAuthStateRecordType>(
   McpOAuthStateCollectionName,

@@ -19,6 +19,7 @@ import {
   type CreateAppResponseType
 } from '@fastgpt/global/openapi/core/app/common/api';
 import { assertMCPUrlNotInternal } from '@fastgpt/service/core/app/mcp';
+import { assertMcpOAuthEnabled } from '@fastgpt/service/core/app/mcpOAuth/apiSupport';
 import { encodeMcpToolSetNodesForStorage } from '@fastgpt/service/core/app/jsonSchemaStorage';
 
 async function handler(
@@ -44,6 +45,7 @@ async function handler(
     ? await authApp({ req, appId: parentId, per: WritePermissionVal, authToken: true })
     : await authUserPer({ req, authToken: true, per: TeamAppCreatePermissionVal });
 
+  if (authMode === 'oauth') assertMcpOAuthEnabled();
   await assertMCPUrlNotInternal(url);
 
   const formatedHeaderAuth = authMode === 'headers' ? storeSecretValue(headerSecret) : undefined;

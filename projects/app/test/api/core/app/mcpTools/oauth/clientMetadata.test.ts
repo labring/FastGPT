@@ -1,13 +1,17 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { callRoute } from './helpers';
+
+beforeAll(() => {
+  getTestInstanceConfig().site.publicUrl = 'https://fastgpt.example.com';
+});
 
 vi.mock('@/service/middleware/entry', () => ({
   NextAPI: (handler: unknown) => handler
 }));
 
 vi.mock('@fastgpt/service/core/app/mcpOAuth', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@fastgpt/service/core/app/mcpOAuth')>();
+  const actual = await importOriginal<typeof import('@fastgpt/service/core/app/mcpOAuth')>();
   return { ...actual, assertMcpOAuthEnabled: () => {} };
 });
 

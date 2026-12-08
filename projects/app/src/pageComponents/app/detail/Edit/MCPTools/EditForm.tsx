@@ -23,6 +23,7 @@ import type { McpToolSetOAuthConfigType } from '@fastgpt/global/core/app/tool/mc
 import type { McpOAuthStatusResponseType } from '@fastgpt/global/openapi/core/app/mcpTools/oauth';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import McpOAuthConfig from './oauth/McpOAuthConfig';
+import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { getMcpOAuthErrorCode, getMcpOAuthErrorCopy } from './oauth/utils';
 
 const EditForm = ({
@@ -78,7 +79,8 @@ const EditForm = ({
 }) => {
   const { t } = useTranslation();
   const { toast } = useToast();
-  const canManage = useContextSelector(AppContext, (v) => v.appDetail.permission.hasWritePer);
+  const canManage = useContextSelector(AppContext, (v) => v.appDetail.permission.hasManagePer);
+  const oauthEnabled = useSystemStore((store) => store.feConfigs?.mcpOAuthEnabled === true);
 
   const [toolDetail, setToolDetail] = useState<McpToolConfigType | null>(null);
 
@@ -173,24 +175,26 @@ const EditForm = ({
           </Text>
         )}
 
-        <McpOAuthConfig
-          appId={appId}
-          nodeId={nodeId}
-          authMode={authMode}
-          setAuthMode={setAuthMode}
-          clientMode={clientMode}
-          setClientMode={setClientMode}
-          scope={scope}
-          setScope={setScope}
-          oauthConfig={oauthConfig}
-          status={status}
-          statusLoading={statusLoading}
-          refreshStatus={refreshStatus}
-          callbackErrorCode={callbackErrorCode}
-          clearCallbackError={clearCallbackError}
-          canManage={canManage}
-          onBeforeStart={onBeforeStart}
-        />
+        {oauthEnabled && (
+          <McpOAuthConfig
+            appId={appId}
+            nodeId={nodeId}
+            authMode={authMode}
+            setAuthMode={setAuthMode}
+            clientMode={clientMode}
+            setClientMode={setClientMode}
+            scope={scope}
+            setScope={setScope}
+            oauthConfig={oauthConfig}
+            status={status}
+            statusLoading={statusLoading}
+            refreshStatus={refreshStatus}
+            callbackErrorCode={callbackErrorCode}
+            clearCallbackError={clearCallbackError}
+            canManage={canManage}
+            onBeforeStart={onBeforeStart}
+          />
+        )}
 
         <Flex alignItems={'center'} mt={6}>
           <MyIcon name={'common/list'} w={'20px'} color={'primary.600'} />

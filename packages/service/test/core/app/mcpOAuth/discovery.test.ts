@@ -4,7 +4,7 @@ import {
   resetMcpOAuthFetchImpl,
   setMcpOAuthFetchImpl
 } from '@fastgpt/service/core/app/mcpOAuth';
-import { McpOAuthApiError } from '@fastgpt/service/core/app/mcpOAuth/errors';
+import type { McpOAuthApiError } from '@fastgpt/service/core/app/mcpOAuth/errors';
 import { McpOAuthErrorCodeEnum } from '@fastgpt/global/core/app/tool/mcpTool/oauth';
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>

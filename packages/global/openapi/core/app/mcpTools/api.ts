@@ -21,7 +21,7 @@ export const McpServerUrlSchema = z
   });
 
 // Create mcp tool
-export const CreateMcpToolsBodySchema = CreateAppBodyBaseSchema.omit({
+export const McpToolsCreateFieldsSchema = CreateAppBodyBaseSchema.omit({
   type: true,
   nodes: true,
   edges: true,
@@ -64,11 +64,15 @@ export const CreateMcpToolsBodySchema = CreateAppBodyBaseSchema.omit({
       authMode: 'oauth',
       toolList: []
     }
-  })
-  .refine((data) => data.authMode === 'oauth' || data.toolList.length > 0, {
+  });
+
+export const CreateMcpToolsBodySchema = McpToolsCreateFieldsSchema.refine(
+  (data) => data.authMode === 'oauth' || data.toolList.length > 0,
+  {
     message: 'authMode=headers 时 toolList 不能为空',
     path: ['toolList']
-  });
+  }
+);
 export type CreateMcpToolsBodyType = z.infer<typeof CreateMcpToolsBodySchema>;
 
 // Update mcp tool

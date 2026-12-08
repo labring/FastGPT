@@ -46,12 +46,21 @@ describe('mcp_oauth_states schema', () => {
     const purgeIndex = indexes.find(
       (index) => JSON.stringify(index.key) === JSON.stringify({ purgeAt: 1 })
     );
-    expect(purgeIndex?.options).toMatchObject({ expireAfterSeconds: 0 });
+    expect(purgeIndex?.options).toMatchObject({
+      name: 'fg_mcp_oauth_state_purge',
+      expireAfterSeconds: 0
+    });
 
     expect(indexes.map((index) => JSON.stringify(index.key))).toEqual(
       expect.arrayContaining([
         JSON.stringify({ appId: 1, createdAt: -1 }),
         JSON.stringify({ appId: 1, nodeId: 1, expiresAt: 1 })
+      ])
+    );
+    expect(indexes.map((index) => index.options?.name)).toEqual(
+      expect.arrayContaining([
+        'fg_mcp_oauth_state_app_created',
+        'fg_mcp_oauth_state_app_node_expiry'
       ])
     );
   });

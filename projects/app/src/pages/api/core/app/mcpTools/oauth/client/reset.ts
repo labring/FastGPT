@@ -71,7 +71,7 @@ async function handler(req: ApiRequestProps<McpOAuthClientResetBodyType>, res: N
 
   const empty = () =>
     sendMcpOAuthJson({
-      res: res as never,
+      res,
       status: 200,
       body: McpOAuthClientResetResponseSchema.parse({
         schemaVersion: 1,
@@ -94,6 +94,9 @@ async function handler(req: ApiRequestProps<McpOAuthClientResetBodyType>, res: N
       'clientSource',
       'token',
       'server',
+      'issuer',
+      'resource',
+      'scope',
       'lastError',
       'refreshLease',
       'revokeLease',
@@ -139,7 +142,7 @@ async function handler(req: ApiRequestProps<McpOAuthClientResetBodyType>, res: N
   }
 
   return sendMcpOAuthJson({
-    res: res as never,
+    res,
     status: 200,
     body: McpOAuthClientResetResponseSchema.parse({
       schemaVersion: 1,

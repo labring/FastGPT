@@ -1,5 +1,5 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { SSEClientTransport, SseError } from '@modelcontextprotocol/sdk/client/sse.js';
 import {
   StreamableHTTPClientTransport,
   StreamableHTTPError
@@ -1124,7 +1124,12 @@ export class MCPClient {
         )
       );
     } catch (error) {
-      const normalizedError = normalizeMcpClientError(error);
+      const authError = toMcpAuthRequiredError(error, this.lastAuthChallenge);
+      if (authError) {
+        this.connectionPromise = null;
+        void this.closeSafeFetch();
+      }
+      const normalizedError = authError ?? normalizeMcpClientError(error);
       if (!signal?.aborted) {
         logger.warn('MCP client tool call failed', {
           urlHost: getMcpLogHost(this.url),

@@ -127,7 +127,7 @@ describe('POST /api/core/app/mcpTools/oauth/start', () => {
     mockedAuthApp.mockResolvedValue({
       app: fixture.app,
       tmbId: fixture.tmbId
-    } as never);
+    } as Awaited<ReturnType<typeof authApp>>);
     return fixture;
   };
 
@@ -178,7 +178,7 @@ describe('POST /api/core/app/mcpTools/oauth/start', () => {
 
     const res = await callRoute(startApi.default, {
       method: 'POST',
-      body: { appId: fixture.appId, nodeId: fixture.nodeId, clientMode: 'dcr' as never }
+      body: { appId: fixture.appId, nodeId: fixture.nodeId, clientMode: 'dcr' }
     });
 
     expect(res.status).toBe(200);

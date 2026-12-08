@@ -30,7 +30,6 @@ const logger = getLogger(LogCategories.MODULE.APP.MCP_TOOLS);
 
 export type McpOAuthRouteConfig = {
   enabled: boolean;
-  runtimeEnabled: boolean;
   feDomain: string;
   basePath: string;
   allowInsecureHttp: boolean;
@@ -72,7 +71,6 @@ export const getMcpOAuthRouteConfig = (): McpOAuthRouteConfig => {
   const { origin, pathname } = new URL(publicUrl);
   return {
     enabled: serviceEnv.MCP_OAUTH_ENABLED,
-    runtimeEnabled: serviceEnv.MCP_OAUTH_RUNTIME_ENABLED,
     feDomain: origin,
     basePath: normalizeMcpOAuthBasePath(serviceEnv.NEXT_PUBLIC_BASE_URL || pathname),
     allowInsecureHttp: isMcpOAuthInsecureHttpAllowed()
@@ -183,12 +181,8 @@ export const createMcpOAuthApiHandler =
       return await handler(req, res);
     } catch (error) {
       if (res.writableEnded || res.headersSent) return;
-      const apiError =
-        error instanceof McpOAuthApiError
-          ? error
-          : new McpOAuthApiError(McpOAuthErrorCodeEnum.internalError, { cause: error });
-
-      return sendMcpOAuthErrorEnvelope({ req, res, error: apiError });
+      if (!(error instanceof McpOAuthApiError)) throw error;
+      return sendMcpOAuthErrorEnvelope({ req, res, error });
     }
   };
 

@@ -32,7 +32,6 @@ export type McpOAuthHttpResponse = {
 };
 
 let overrideFetch: McpOAuthFetchImpl | null = null;
-let safeFetch: ReturnType<typeof createMcpSafeFetch> | null = null;
 
 /** 仅供测试注入；生产部署不得调用。 */
 export const setMcpOAuthFetchImpl = (fetchImpl: McpOAuthFetchImpl | null) => {
@@ -42,18 +41,12 @@ export const setMcpOAuthFetchImpl = (fetchImpl: McpOAuthFetchImpl | null) => {
     throw new Error('setMcpOAuthFetchImpl is only available in tests');
   }
   overrideFetch = fetchImpl;
-  safeFetch = null;
 };
 
 export const resetMcpOAuthFetchImpl = () => setMcpOAuthFetchImpl(null);
 
 /** 开发开关：仅显式设置 `MCP_OAUTH_ALLOW_INSECURE_HTTP=true` 时允许 http。 */
 export const isMcpOAuthInsecureHttpAllowed = () => serviceEnv.MCP_OAUTH_ALLOW_INSECURE_HTTP;
-
-const getSafeFetch = () => {
-  safeFetch ??= createMcpSafeFetch({ maxRedirects: 0 });
-  return safeFetch;
-};
 
 /**
  * 校验出站 URL：协议、userinfo/fragment、长度、代理、内网地址。
@@ -112,6 +105,7 @@ const readLimitedBody = async (response: Response): Promise<string> => {
   if (contentLength) {
     const length = Number(contentLength);
     if (Number.isFinite(length) && length > MCP_OAUTH_MAX_RESPONSE_BYTES) {
+      await response.body?.cancel().catch(() => undefined);
       throw new McpOAuthApiError(McpOAuthErrorCodeEnum.responseTooLarge, {
         message: 'OAuth response exceeds 64KB'
       });
@@ -162,9 +156,10 @@ export const requestMcpOAuthHttp = async ({
   const safeUrl = await assertMcpOAuthUrlSafe(url, { allowInsecureHttp });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const safeFetch = overrideFetch ? undefined : createMcpSafeFetch({ maxRedirects: 0 });
 
   try {
-    const fetchImpl: McpOAuthFetchImpl = (overrideFetch ?? getSafeFetch()) as McpOAuthFetchImpl;
+    const fetchImpl = overrideFetch ?? safeFetch!;
     const response = await fetchImpl(safeUrl, {
       method,
       redirect: 'manual',
@@ -186,5 +181,6 @@ export const requestMcpOAuthHttp = async ({
     });
   } finally {
     clearTimeout(timer);
+    await safeFetch?.close();
   }
 };

@@ -387,9 +387,12 @@ describe('MCP OAuth i18n 四语言完整性', () => {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../..');
   const locales = ['en', 'zh-CN', 'zh-Hant', 'ko-KR'] as const;
   const readLocale = (lang: string) =>
-    JSON.parse(
-      fs.readFileSync(path.resolve(repoRoot, 'packages/web/i18n', lang, 'common.json'), 'utf8')
-    ) as Record<string, string>;
+    (() => {
+      const parsed: unknown = JSON.parse(
+        fs.readFileSync(path.resolve(repoRoot, 'packages/web/i18n', lang, 'common.json'), 'utf8')
+      );
+      return parsed as Record<string, string>;
+    })();
 
   it('8 个状态与状态 hint 在四语言中都存在且非空', () => {
     for (const lang of locales) {

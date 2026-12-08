@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type {
-  McpOAuthLastErrorType,
-  McpOAuthTokenType
-} from '@fastgpt/global/core/app/tool/mcpTool/oauthConfig';
+import { serviceEnv } from '../../../env';
+import type { McpOAuthLastErrorType } from '@fastgpt/global/core/app/tool/mcpTool/oauthConfig';
 import { getSecretValue, decryptSecretValue } from '../../../common/secret/utils';
 import { MongoAppVersion } from '../version/schema';
 import { McpOAuthApiError } from './errors';
@@ -392,6 +390,9 @@ export const ensureMcpOAuthAccessToken = async ({
   allowRefresh?: boolean;
   now?: number;
 }): Promise<string> => {
+  if (!serviceEnv.MCP_OAUTH_RUNTIME_ENABLED) {
+    throw new McpOAuthApiError(McpOAuthErrorCodeEnum.disabled);
+  }
   const key = `${getMcpOAuthRuntimeKey({ appId, nodeId })}:${forceRefresh ? 'force' : 'lazy'}`;
 
   return withRefreshSingleFlight(key, async () => {

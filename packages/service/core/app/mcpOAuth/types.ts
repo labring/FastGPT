@@ -16,6 +16,8 @@ export const McpOAuthStatePayloadSchema = z.object({
   nodeId: z.string().min(1).max(64),
   teamId: z.string().regex(/^[a-f0-9]{24}$/i),
   tmbId: z.string().regex(/^[a-f0-9]{24}$/i),
+  /** Credential version captured when authorization started. */
+  credentialSeq: z.number().int().nonnegative(),
   redirectUri: z.string().max(2048),
   codeVerifier: z.string().regex(/^[A-Za-z0-9\-._~]{43,128}$/),
   issuer: z.string().max(2048),

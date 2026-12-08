@@ -48,7 +48,9 @@ describe('POST /api/core/app/mcpTools/oauth/client/reset', () => {
   const setup = async (options: Parameters<typeof createToolsetFixture>[0] = {}) => {
     const fixture = await createToolsetFixture(options);
     appIds.push(new Types.ObjectId(fixture.appId));
-    mockedAuthApp.mockResolvedValue({ app: fixture.app, tmbId: fixture.tmbId } as never);
+    mockedAuthApp.mockResolvedValue({ app: fixture.app, tmbId: fixture.tmbId } as Awaited<
+      ReturnType<typeof authApp>
+    >);
     return fixture;
   };
 

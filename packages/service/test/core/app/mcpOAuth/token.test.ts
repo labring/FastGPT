@@ -10,7 +10,7 @@ import {
   revokeMcpOAuthToken,
   setMcpOAuthFetchImpl
 } from '@fastgpt/service/core/app/mcpOAuth';
-import { McpOAuthApiError } from '@fastgpt/service/core/app/mcpOAuth/errors';
+import type { McpOAuthApiError } from '@fastgpt/service/core/app/mcpOAuth/errors';
 import { encryptSecretValue } from '@fastgpt/service/common/secret/utils';
 import { McpOAuthErrorCodeEnum } from '@fastgpt/global/core/app/tool/mcpTool/oauth';
 import type { McpOAuthTokenType } from '@fastgpt/global/core/app/tool/mcpTool/oauthConfig';

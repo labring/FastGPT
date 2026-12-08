@@ -129,6 +129,7 @@ const CreateAppsPage = () => {
   const mcpUrl = watch('mcpUrl');
   const mcpAuthMode = watch('mcpAuthMode') ?? (oauthEnabled ? 'oauth' : 'headers');
   const mcpHeaderSecret = watch('mcpHeaderSecret');
+  const mcpToolList = watch('mcpToolList');
   const mcpClientMode = watch('mcpClientMode') || 'auto';
 
   const { Component: AvatarUploader, handleFileSelectorOpen: handleAvatarSelectorOpen } =

@@ -68,12 +68,13 @@ async function handler(req: ApiRequestProps<McpOAuthStartBodyType>, res: NextApi
     serializeMcpOAuthBindCookie({
       appId,
       value: started.bindCookieValue,
-      feDomain: config.feDomain
+      feDomain: config.feDomain,
+      basePath: config.basePath
     })
   );
 
   return sendMcpOAuthJson({
-    res: res as never,
+    res,
     status: 200,
     body: McpOAuthStartResponseSchema.parse({
       schemaVersion: 1,

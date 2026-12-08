@@ -94,9 +94,9 @@ type ToolSetNodeType = {
 };
 
 export const getToolSetNodes = (version: Pick<AppVersionSchemaType, 'nodes'>): ToolSetNodeType[] =>
-  ((version.nodes ?? []) as unknown as ToolSetNodeType[]).filter(
+  (version.nodes ?? []).filter(
     (node) => node?.flowNodeType === FlowNodeTypeEnum.toolSet
-  );
+  ) as ToolSetNodeType[];
 
 /** 唯一 toolSet 节点；0 个 → node_not_found；≥2 个 → node_ambiguous。 */
 export const resolveMcpOAuthNode = (

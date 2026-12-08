@@ -5,7 +5,7 @@ import {
   resetMcpOAuthFetchImpl,
   setMcpOAuthFetchImpl
 } from '@fastgpt/service/core/app/mcpOAuth/httpRuntime';
-import { McpOAuthApiError } from '@fastgpt/service/core/app/mcpOAuth/errors';
+import type { McpOAuthApiError } from '@fastgpt/service/core/app/mcpOAuth/errors';
 import { McpOAuthErrorCodeEnum } from '@fastgpt/global/core/app/tool/mcpTool/oauth';
 
 const asOAuthError = async (promise: Promise<unknown>) => {

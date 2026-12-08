@@ -57,7 +57,7 @@ describe('mcpTools create api', () => {
       toolList: []
     };
 
-    const res = await Call<CreateMcpToolsBodyType, Record<string, never>, string>(
+    const res = await Call<Record<string, unknown>, Record<string, never>, string>(
       createApi.default,
       {
         auth: user,
@@ -135,7 +135,7 @@ describe('mcpTools create api', () => {
           url: 'https://mcp.example.com/mcp',
           authMode: 'oauth',
           // 旧客户端可能仍提交 cimd/dcr；服务端读侧归一为 auto，不做数据迁移。
-          clientMode: 'dcr' as never,
+          clientMode: 'dcr' as CreateMcpToolsBodyType['clientMode'],
           toolList: []
         }
       }

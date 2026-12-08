@@ -20,6 +20,7 @@ import {
   type UpdateMcpToolsResponseType
 } from '@fastgpt/global/openapi/core/app/mcpTools/api';
 import { assertMCPUrlNotInternal } from '@fastgpt/service/core/app/mcp';
+import { assertMcpOAuthEnabled } from '@fastgpt/service/core/app/mcpOAuth/apiSupport';
 import { encodeMcpToolSetNodesForStorage } from '@fastgpt/service/core/app/jsonSchemaStorage';
 import {
   getMcpToolSetVersionDoc,
@@ -55,6 +56,7 @@ async function handler(
     const currentToolSet = getNodeMcpToolSet(currentNode);
     const previousAuthMode = currentToolSet?.authMode ?? 'headers';
     const effectiveAuthMode = authMode ?? previousAuthMode;
+    if (effectiveAuthMode === 'oauth') assertMcpOAuthEnabled();
     // 请求省略 authMode 时只能在这里拿到真实模式：存量 headers 节点仍须满足
     // 「headers 模式 toolList 非空」的不变量，否则保存后节点与运行期都无工具可用。
     if (effectiveAuthMode !== 'oauth' && toolList.length === 0) {

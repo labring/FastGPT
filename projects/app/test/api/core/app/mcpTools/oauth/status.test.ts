@@ -3,7 +3,11 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { MongoMcpOAuthState } from '@fastgpt/service/core/app/mcpOAuth/schema';
-import { buildMcpOAuthState, sha256Hex, writeMcpOAuthState } from '@fastgpt/service/core/app/mcpOAuth';
+import {
+  buildMcpOAuthState,
+  sha256Hex,
+  writeMcpOAuthState
+} from '@fastgpt/service/core/app/mcpOAuth';
 import { buildOAuthConfig, callRoute, createToolsetFixture } from './helpers';
 
 vi.mock('@/service/middleware/entry', () => ({
@@ -11,8 +15,7 @@ vi.mock('@/service/middleware/entry', () => ({
 }));
 
 vi.mock('@fastgpt/service/core/app/mcpOAuth', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@fastgpt/service/core/app/mcpOAuth')>();
+  const actual = await importOriginal<typeof import('@fastgpt/service/core/app/mcpOAuth')>();
   return { ...actual, assertMcpOAuthEnabled: () => {} };
 });
 
@@ -39,7 +42,9 @@ describe('GET /api/core/app/mcpTools/oauth/status', () => {
   const setup = async (options: Parameters<typeof createToolsetFixture>[0] = {}) => {
     const fixture = await createToolsetFixture(options);
     appIds.push(new Types.ObjectId(fixture.appId));
-    mockedAuthApp.mockResolvedValue({ app: fixture.app, tmbId: fixture.tmbId } as never);
+    mockedAuthApp.mockResolvedValue({ app: fixture.app, tmbId: fixture.tmbId } as Awaited<
+      ReturnType<typeof authApp>
+    >);
     return fixture;
   };
 
@@ -79,6 +84,7 @@ describe('GET /api/core/app/mcpTools/oauth/status', () => {
       nodeId: fixture.nodeId,
       teamId: fixture.teamId,
       tmbId: fixture.tmbId,
+      credentialSeq: 0,
       redirectUri: 'https://fastgpt.example.com/api/core/app/mcpTools/oauth/callback',
       codeVerifier: 'v'.repeat(64),
       issuer: 'https://example.org/',

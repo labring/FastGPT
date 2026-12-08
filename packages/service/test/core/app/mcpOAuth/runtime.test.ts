@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
 import {
   ensureMcpOAuthAccessToken,
@@ -7,7 +7,7 @@ import {
   setMcpOAuthFetchImpl,
   withMcpOAuthRetry
 } from '@fastgpt/service/core/app/mcpOAuth';
-import { McpOAuthApiError } from '@fastgpt/service/core/app/mcpOAuth/errors';
+import type { McpOAuthApiError } from '@fastgpt/service/core/app/mcpOAuth/errors';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { encryptSecretValue } from '@fastgpt/service/common/secret/utils';

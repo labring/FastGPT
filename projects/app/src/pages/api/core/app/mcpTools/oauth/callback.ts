@@ -80,7 +80,7 @@ async function handler(req: ApiRequestProps<any>, res: NextApiResponse) {
 
   const config = getMcpOAuthRouteConfig();
   await assertMcpOAuthRateLimit('callback-ip', {
-    ip: getMcpOAuthClientIp(req as never)
+    ip: getMcpOAuthClientIp(req)
   });
 
   const query = (req.query ?? {}) as Partial<McpOAuthCallbackQueryType>;
@@ -159,6 +159,11 @@ async function handler(req: ApiRequestProps<any>, res: NextApiResponse) {
     }
 
     const oauth = toolSet.oauth;
+    if ((oauth?.credentialSeq ?? 0) !== payload.credentialSeq) {
+      throw new McpOAuthApiError(McpOAuthErrorCodeEnum.stateContextChanged, {
+        message: 'OAuth credentials changed during authorization'
+      });
+    }
     if (!oauth?.client?.clientId || sha256Hex(oauth.client.clientId) !== payload.clientIdHash) {
       throw new McpOAuthApiError(McpOAuthErrorCodeEnum.stateContextChanged, {
         message: 'OAuth client changed'
@@ -194,7 +199,8 @@ async function handler(req: ApiRequestProps<any>, res: NextApiResponse) {
           serializeMcpOAuthBindCookie({
             appId: payload.appId,
             value: restarted.bindCookieValue,
-            feDomain: config.feDomain
+            feDomain: config.feDomain,
+            basePath: config.basePath
           })
         );
         res.setHeader('Cache-Control', 'no-store');
@@ -301,11 +307,18 @@ function finishRedirect({
 
   res.setHeader(
     'Set-Cookie',
-    clearMcpOAuthBindCookie({ appId: payload.appId, feDomain: config.feDomain })
+    clearMcpOAuthBindCookie({
+      appId: payload.appId,
+      feDomain: config.feDomain,
+      basePath: config.basePath
+    })
   );
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Location', location);
   return res.status(302).end();
 }
 
-export default NextAPI(createMcpOAuthApiHandler(handler), { csrf: false });
+export default NextAPI(createMcpOAuthApiHandler(handler), {
+  csrf: false,
+  redactQueryParams: ['code', 'state', 'error', 'error_description', 'error_uri']
+});

@@ -6,8 +6,7 @@ import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   McpOAuthStatusQuerySchema,
-  McpOAuthStatusResponseSchema,
-  type McpOAuthStatusQueryType
+  McpOAuthStatusResponseSchema
 } from '@fastgpt/global/openapi/core/app/mcpTools/oauth';
 import {
   McpOAuthApiError,
@@ -72,7 +71,7 @@ async function handler(req: ApiRequestProps<any>, res: NextApiResponse) {
   });
 
   return sendMcpOAuthJson({
-    res: res as never,
+    res,
     status: 200,
     body: McpOAuthStatusResponseSchema.parse(status)
   });

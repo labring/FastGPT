@@ -14,6 +14,7 @@ import { useTranslation } from 'next-i18next';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { getMCPTools, postUpdateMCPTools } from '@/web/core/app/api/mcpTools';
 import { useMcpOAuthStatus } from './oauth/useMcpOAuthStatus';
+import { useSystemStore } from '@/web/common/system/useSystemStore';
 import {
   getMcpOAuthErrorCode,
   getMcpOAuthErrorCopy,
@@ -25,6 +26,7 @@ const MCPTools = () => {
   const { t } = useTranslation();
   const { toast } = useToast();
   const router = useRouter();
+  const oauthEnabled = useSystemStore((store) => store.feConfigs?.mcpOAuthEnabled === true);
   const appId = useContextSelector(AppContext, (v) => v.appId);
   const appDetail = useContextSelector(AppContext, (v) => v.appDetail);
 
@@ -64,7 +66,7 @@ const MCPTools = () => {
   } = useMcpOAuthStatus({
     appId,
     nodeId,
-    enabled: authMode === 'oauth'
+    enabled: oauthEnabled && authMode === 'oauth'
   });
 
   const saveCurrent = useCallback(
@@ -133,7 +135,7 @@ const MCPTools = () => {
       }
     })();
     // 回调只处理一次；saveCurrent/refreshStatus 随状态变化不应重新触发。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- callback query is intentionally consumed once
   }, [router.isReady, router.query.oauth, router.query.code, appId, nodeId]);
 
   const clearCallbackError = useCallback(() => setCallbackErrorCode(null), []);

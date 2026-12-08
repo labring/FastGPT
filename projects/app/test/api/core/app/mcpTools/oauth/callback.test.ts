@@ -19,8 +19,7 @@ vi.mock('@/service/middleware/entry', () => ({
 }));
 
 vi.mock('@fastgpt/service/core/app/mcpOAuth', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@fastgpt/service/core/app/mcpOAuth')>();
+  const actual = await importOriginal<typeof import('@fastgpt/service/core/app/mcpOAuth')>();
   return { ...actual, assertMcpOAuthEnabled: () => {} };
 });
 
@@ -142,17 +141,17 @@ describe('GET /api/core/app/mcpTools/oauth/callback', () => {
     appIds.push(new Types.ObjectId(fixture.appId));
     mockedAuthAppByTmbId.mockResolvedValue({
       app: { ...fixture.app, type: 'toolSet', teamId: new Types.ObjectId(fixture.teamId) }
-    } as never);
+    } as Awaited<ReturnType<typeof authAppByTmbId>>);
 
     const oauthClient = oauth.client as { clientId?: unknown } | undefined;
-    const clientId =
-      typeof oauthClient?.clientId === 'string' ? oauthClient.clientId : 'client-1';
+    const clientId = typeof oauthClient?.clientId === 'string' ? oauthClient.clientId : 'client-1';
 
     const built = buildMcpOAuthState({
       appId: fixture.appId,
       nodeId: fixture.nodeId,
       teamId: fixture.teamId,
       tmbId: fixture.tmbId,
+      credentialSeq: 0,
       redirectUri: 'https://fastgpt.example.com/api/core/app/mcpTools/oauth/callback',
       codeVerifier: 'v'.repeat(64),
       issuer: 'https://example.org/',

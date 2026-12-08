@@ -17,7 +17,7 @@ import {
   sha256Hex,
   writeMcpOAuthState
 } from '@fastgpt/service/core/app/mcpOAuth';
-import { McpOAuthApiError } from '@fastgpt/service/core/app/mcpOAuth/errors';
+import type { McpOAuthApiError } from '@fastgpt/service/core/app/mcpOAuth/errors';
 import { MongoMcpOAuthState } from '@fastgpt/service/core/app/mcpOAuth/schema';
 import {
   MCP_OAUTH_STATE_MAX_LENGTH,
@@ -28,7 +28,8 @@ const ids = () => ({
   appId: new Types.ObjectId().toString(),
   nodeId: 'node-1',
   teamId: new Types.ObjectId().toString(),
-  tmbId: new Types.ObjectId().toString()
+  tmbId: new Types.ObjectId().toString(),
+  credentialSeq: 0
 });
 
 const build = (overrides: Record<string, unknown> = {}) => {
@@ -216,7 +217,7 @@ describe('mcpOAuth state', () => {
     }
   });
 
-  it('serializes and clears the binding cookie with the fixed path', () => {
+  it('serializes and clears the binding cookie under the configured base path', () => {
     const cookie = serializeMcpOAuthBindCookie({
       appId: 'abc',
       value: 'binding',
@@ -226,8 +227,20 @@ describe('mcpOAuth state', () => {
       'mcp_oauth_bind_abc=binding; Path=/api/core/app/mcpTools/oauth; Max-Age=600; HttpOnly; SameSite=Lax; Secure'
     );
     expect(
-      clearMcpOAuthBindCookie({ appId: 'abc', feDomain: 'http://localhost:3000' })
+      clearMcpOAuthBindCookie({
+        appId: 'abc',
+        feDomain: 'http://localhost:3000',
+        basePath: '/fastgpt'
+      })
     ).not.toContain('Secure');
+    expect(
+      serializeMcpOAuthBindCookie({
+        appId: 'abc',
+        value: 'binding',
+        feDomain: 'https://fastgpt.example.com',
+        basePath: '/fastgpt'
+      })
+    ).toContain('Path=/fastgpt/api/core/app/mcpTools/oauth');
     expect(readCookie(cookie, getMcpOAuthBindCookieName('abc'))).toBe('binding');
   });
 
@@ -239,20 +252,22 @@ describe('mcpOAuth state', () => {
       success: false,
       code: McpOAuthErrorCodeEnum.accessDenied
     });
-    expect(isMcpOAuthCallbackRedirectAllowed(url, 'https://fastgpt.example.com')).toBe(true);
+    expect(
+      isMcpOAuthCallbackRedirectAllowed({ url, feDomain: 'https://fastgpt.example.com' })
+    ).toBe(true);
     expect(url).toContain(`appId=${appId}`);
     expect(url).toContain('oauth=error');
     expect(
-      isMcpOAuthCallbackRedirectAllowed(
-        'https://fastgpt.example.com/evil?appId=x',
-        'https://fastgpt.example.com'
-      )
+      isMcpOAuthCallbackRedirectAllowed({
+        url: 'https://fastgpt.example.com/evil?appId=x',
+        feDomain: 'https://fastgpt.example.com'
+      })
     ).toBe(false);
     expect(
-      isMcpOAuthCallbackRedirectAllowed(
-        'https://fastgpt.example.com/app/detail?appId=x&next=https://evil.example.com',
-        'https://fastgpt.example.com'
-      )
+      isMcpOAuthCallbackRedirectAllowed({
+        url: 'https://fastgpt.example.com/app/detail?appId=x&next=https://evil.example.com',
+        feDomain: 'https://fastgpt.example.com'
+      })
     ).toBe(false);
   });
 
@@ -265,7 +280,9 @@ describe('mcpOAuth state', () => {
     });
     expect(url.startsWith('https://fastgpt.example.com/app/detail?')).toBe(true);
     expect(new URL(url).pathname).toBe('/app/detail');
-    expect(isMcpOAuthCallbackRedirectAllowed(url, 'https://fastgpt.example.com')).toBe(true);
+    expect(
+      isMcpOAuthCallbackRedirectAllowed({ url, feDomain: 'https://fastgpt.example.com' })
+    ).toBe(true);
   });
 
   it('keeps the Next basePath in the callback redirect and whitelist (with prefix)', () => {
@@ -280,39 +297,47 @@ describe('mcpOAuth state', () => {
     });
     expect(url.startsWith(`https://fastgpt.example.com${basePath}/app/detail?`)).toBe(true);
     expect(new URL(url).pathname).toBe(`${basePath}/app/detail`);
-    expect(isMcpOAuthCallbackRedirectAllowed(url, 'https://fastgpt.example.com', basePath)).toBe(
-      true
-    );
+    expect(
+      isMcpOAuthCallbackRedirectAllowed({
+        url,
+        feDomain: 'https://fastgpt.example.com',
+        basePath
+      })
+    ).toBe(true);
     // 少了前缀的旧地址必须被拒绝（正是 K1 观察到的 404 地址）。
     expect(
-      isMcpOAuthCallbackRedirectAllowed(url, 'https://fastgpt.example.com')
+      isMcpOAuthCallbackRedirectAllowed({ url, feDomain: 'https://fastgpt.example.com' })
     ).toBe(false);
     // 前缀不同同样拒绝。
     expect(
-      isMcpOAuthCallbackRedirectAllowed(url, 'https://fastgpt.example.com', '/other/base')
+      isMcpOAuthCallbackRedirectAllowed({
+        url,
+        feDomain: 'https://fastgpt.example.com',
+        basePath: '/other/base'
+      })
     ).toBe(false);
     // 尾部斜杠归一化：`/base/` 与 `/base` 等价。
     expect(
-      isMcpOAuthCallbackRedirectAllowed(
+      isMcpOAuthCallbackRedirectAllowed({
         url,
-        'https://fastgpt.example.com',
-        '/sandbox/nebula-6417/p/3000/'
-      )
+        feDomain: 'https://fastgpt.example.com',
+        basePath: '/sandbox/nebula-6417/p/3000/'
+      })
     ).toBe(true);
     // 参数白名单仍只允许 appId / oauth / code。
     expect(
-      isMcpOAuthCallbackRedirectAllowed(
-        `https://fastgpt.example.com${basePath}/app/detail?appId=x&next=https://evil.example.com`,
-        'https://fastgpt.example.com',
+      isMcpOAuthCallbackRedirectAllowed({
+        url: `https://fastgpt.example.com${basePath}/app/detail?appId=x&next=https://evil.example.com`,
+        feDomain: 'https://fastgpt.example.com',
         basePath
-      )
+      })
     ).toBe(false);
     expect(
-      isMcpOAuthCallbackRedirectAllowed(
-        `https://fastgpt.example.com${basePath}/evil?appId=x`,
-        'https://fastgpt.example.com',
+      isMcpOAuthCallbackRedirectAllowed({
+        url: `https://fastgpt.example.com${basePath}/evil?appId=x`,
+        feDomain: 'https://fastgpt.example.com',
         basePath
-      )
+      })
     ).toBe(false);
   });
 
@@ -326,7 +351,9 @@ describe('mcpOAuth state', () => {
       appId: 'x',
       success: true
     });
-    expect(url).toBe('https://fastgpt.example.com/sandbox/nebula-6417/app/detail?appId=x&oauth=success');
+    expect(url).toBe(
+      'https://fastgpt.example.com/sandbox/nebula-6417/app/detail?appId=x&oauth=success'
+    );
     // 非法绝对 URL 降级为无前缀，不抛错。
     expect(normalizeMcpOAuthBasePath('https://')).toBe('');
     expect(normalizeMcpOAuthBasePath('http://[')).toBe('');

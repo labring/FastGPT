@@ -1,8 +1,10 @@
 import z from 'zod';
 import type { McpOAuthServerMetadataType } from '@fastgpt/global/core/app/tool/mcpTool/oauthConfig';
-import { isValidMcpOAuthScope } from '@fastgpt/global/core/app/tool/mcpTool/oauth';
+import {
+  isValidMcpOAuthScope,
+  McpOAuthErrorCodeEnum
+} from '@fastgpt/global/core/app/tool/mcpTool/oauth';
 import { McpOAuthApiError } from './errors';
-import { McpOAuthErrorCodeEnum } from '@fastgpt/global/core/app/tool/mcpTool/oauth';
 import type { McpOAuthDiscoveryResult } from './types';
 import {
   isMcpOAuthInsecureHttpAllowed,
