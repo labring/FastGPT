@@ -85,6 +85,10 @@ const mysql2Mocks = vi.hoisted(() => {
       config: {
         resetOnRelease
       },
+      _allConnections: activeConnections,
+      get _closed() {
+        return closed;
+      },
       getConnection(cb: (err: unknown, conn?: FakeConn) => void) {
         if (closed) {
           cb(new Error('Pool is closed.'));
@@ -881,6 +885,103 @@ describe('@fastgpt/dal/db/oceanbase fault-injection edge cases', () => {
     expect(mysql2Mocks.createdConnections[0]?.streamDestroyed).toBe(1);
     expect(mysql2Mocks.activeConnections).toHaveLength(0);
     expect(mysql2Mocks.getPoolEnded()).toBe(1);
+
+    // 4. 物理连接已先由驱动移出池（断线/destroy 清空 _pool 并唤醒 A）后，
+    //    在 A 持池期间触发 reset 超时或迟到 reset 回调（null / Error）均不得再次推进等待队列，保持 A、B、C 顺序。
+    for (const trigger of ['timeout', 'lateNull', 'lateError'] as const) {
+      await closeDbRuntime();
+      let withheldCb: ((err: unknown) => void) | undefined;
+      mysql2Mocks.reset((_sqlText, _conn, cb) => cb(null, []), {
+        resetOnRelease: true,
+        resetHandler: (conn, cb) => {
+          if (conn.id === 1) {
+            withheldCb = cb;
+            return;
+          }
+          cb?.(null);
+        }
+      });
+      const deps4 = createOceanBaseRuntimeDeps({
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt?resetOnRelease=true',
+        maxConnections: 1,
+        queryTimeoutMs: trigger === 'timeout' ? 50 : 1_000,
+        trxTimeoutMs: trigger === 'timeout' ? 50 : 1_000
+      });
+      configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt?resetOnRelease=true',
+        ...deps4
+      });
+
+      await expect(runInTransaction(async () => 'seed', { timeoutMs: 1_000 })).resolves.toBe(
+        'seed'
+      );
+      expect(withheldCb).toBeDefined();
+      const evictedConn = mysql2Mocks.createdConnections[0]!;
+
+      let resolveAStarted!: () => void;
+      const aStarted = new Promise<void>((resolve) => {
+        resolveAStarted = resolve;
+      });
+      let releaseA!: () => void;
+      const aGate = new Promise<void>((resolve) => {
+        releaseA = resolve;
+      });
+
+      const order: string[] = [];
+      const txA = runInTransaction(
+        async () => {
+          order.push('A');
+          resolveAStarted();
+          await aGate;
+          return 'A';
+        },
+        { timeoutMs: 1_000 }
+      );
+      const txB = runInTransaction(
+        async () => {
+          order.push('B');
+          return 'B';
+        },
+        { timeoutMs: 1_000 }
+      );
+      const txC = runInTransaction(
+        async () => {
+          order.push('C');
+          return 'C';
+        },
+        { timeoutMs: 1_000 }
+      );
+
+      // 等一拍确保 A、B、C 均已排入 connectionQueue
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      // 驱动先移出旧连接并唤醒首位等待者 A
+      evictedConn.destroy();
+      await aStarted;
+
+      if (trigger === 'timeout') {
+        await new Promise((resolve) => setTimeout(resolve, 90));
+      } else if (trigger === 'lateNull') {
+        withheldCb?.(null);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      } else {
+        withheldCb?.(
+          Object.assign(new Error('late reset error'), { code: 'PROTOCOL_CONNECTION_LOST' })
+        );
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      releaseA();
+
+      await expect(Promise.all([txA, txB, txC]), `trigger=${trigger}`).resolves.toEqual([
+        'A',
+        'B',
+        'C'
+      ]);
+      expect(order, `trigger=${trigger}`).toEqual(['A', 'B', 'C']);
+      expect(evictedConn.streamDestroyed, `trigger=${trigger}`).toBe(1);
+      expect(mysql2Mocks.freeConnections, `trigger=${trigger}`).not.toContain(evictedConn);
+      expect(mysql2Mocks.activeConnections, `trigger=${trigger}`).not.toContain(evictedConn);
+    }
   });
 
   it('destroys connection when restoring default session timeouts fails after overridden transaction commits', async () => {

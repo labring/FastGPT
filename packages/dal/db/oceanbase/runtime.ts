@@ -552,11 +552,39 @@ const createManagedOceanBasePool = ({
       fatal: true
     });
 
+  const isConnectionOwnedByPool = (connection: PoolConnection): boolean => {
+    if ('_closed' in rawPool && Reflect.get(rawPool, '_closed') === true) {
+      return false;
+    }
+    if ('_pool' in connection && Reflect.get(connection, '_pool') !== rawPool) {
+      return false;
+    }
+    if ('_allConnections' in rawPool) {
+      const allConnections: unknown = Reflect.get(rawPool, '_allConnections');
+      if (Array.isArray(allConnections)) {
+        return allConnections.includes(connection);
+      }
+      if (
+        typeof allConnections === 'object' &&
+        allConnections !== null &&
+        'length' in allConnections &&
+        typeof allConnections.length === 'number' &&
+        'get' in allConnections &&
+        typeof allConnections.get === 'function'
+      ) {
+        for (let i = 0; i < allConnections.length; i += 1) {
+          if (Reflect.apply(allConnections.get, allConnections, [i]) === connection) {
+            return true;
+          }
+        }
+        return false;
+      }
+    }
+    return true;
+  };
+
   const isRawConnectionClosedOrDestroyed = (connection: PoolConnection): boolean => {
     if ('_closing' in connection && Reflect.get(connection, '_closing') === true) {
-      return true;
-    }
-    if ('_pool' in connection && Reflect.get(connection, '_pool') === null) {
       return true;
     }
     if ('stream' in connection) {
@@ -579,14 +607,20 @@ const createManagedOceanBasePool = ({
       return hasResetMethod;
     }
     resetTrackedConnections.add(connection);
-    // 跟随 mysql2 连接 reset 生命周期（覆盖 resetOnRelease=true 经空闲池或等待队列复用，以及显式调用 reset()）：
+    // 跟随 mysql2 连接 reset 生命周期（覆盖 resetOnRelease=true 经空闲池或等待队列复用）：
     // 1. COM_RESET_CONNECTION 会清空服务端 ob_query_timeout / ob_trx_timeout，必须同步失效本地初始化缓存；
-    // 2. 为 reset 施加有限等待，超时/失败时先经 mysql2 失败路径回收池槽位并接续排队请求，再硬关底层 socket，
-    //    并通过单次收敛标记拦截迟到驱动回调，防止已弃用的旧连接被重新归还到空闲池。
-    const hasOwnReset = Object.prototype.hasOwnProperty.call(connection, 'reset');
+    // 2. 为 reset 施加有限等待，并以物理连接的退池归属作为退池与队列推进的唯一决策点：
+    //    - 仅当连接仍归属于当前连接池时，才交由 releaseConnection 回调完成单次移槽与队列推进（失败/超时后补关 socket）；
+    //    - 若驱动已因断线（end/error）或显式 destroy 先将该连接移出连接池并唤醒首位等待者，此处仅结束本地 reset 追踪并清理 socket，
+    //      绝不再调用 releaseConnection 回调，防止二次推进 _connectionQueue 造成排队换序或将废连接回池。
     const originalReset = connection.reset;
     const wrappedReset: PoolConnection['reset'] = (callback) => {
       initializedConnections.delete(connection);
+
+      if (!isConnectionOwnedByPool(connection)) {
+        destroyRawConnectionSafely(connection);
+        return;
+      }
 
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -600,6 +634,11 @@ const createManagedOceanBasePool = ({
         if (timer !== undefined) {
           clearTimeout(timer);
           timer = undefined;
+        }
+        if (!isConnectionOwnedByPool(connection)) {
+          // 驱动已先移出连接并推进等待队列：仅收尾本地 reset 状态并确保底层 socket 关闭，绝不二次回调 releaseConnection。
+          destroyRawConnectionSafely(connection);
+          return;
         }
         const finalErr =
           err === null && isRawConnectionClosedOrDestroyed(connection)
@@ -641,27 +680,10 @@ const createManagedOceanBasePool = ({
       }, resetTimeoutMs);
       timer.unref?.();
 
-      let invokedViaProto = false;
       try {
-        if (!hasOwnReset) {
-          const proto: unknown = Object.getPrototypeOf(connection);
-          if (typeof proto === 'object' && proto !== null && 'reset' in proto) {
-            const protoReset: unknown = Reflect.get(proto, 'reset');
-            if (typeof protoReset === 'function' && protoReset !== wrappedReset) {
-              invokedViaProto = true;
-              Reflect.apply(protoReset, connection, [
-                (err: QueryError | null | undefined) => {
-                  finish(err ?? null, false);
-                }
-              ]);
-            }
-          }
-        }
-        if (!invokedViaProto) {
-          originalReset.call(connection, (err) => {
-            finish(err ?? null, false);
-          });
-        }
+        originalReset.call(connection, (err) => {
+          finish(err ?? null, false);
+        });
       } catch (syncError) {
         finish(
           createMysqlResetError({

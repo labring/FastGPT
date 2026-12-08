@@ -590,6 +590,344 @@ describe('@fastgpt/dal/db/oceanbase runtime, read replica & Kysely observability
       })
     );
   });
+
+  it('preserves FIFO wait-queue order and reclaims resources on real mysql2 pool across disconnect + reset timeout, server FIN/RST, late reset callbacks, and normal reset timeout', async () => {
+    let resetHandler: ((event: LoopbackMysqlResetEvent) => void) | undefined;
+    const server = await startLoopbackMysqlServer({
+      onResetCommand: (event) => {
+        if (resetHandler !== undefined) {
+          resetHandler(event);
+          return;
+        }
+        event.writeOk();
+      }
+    });
+
+    type OceanBaseKysely = ReturnType<
+      ReturnType<typeof createOceanBaseRuntimeDeps>['oceanBaseExecutorResolver']
+    >;
+
+    const runQueuedProbe = async ({
+      label,
+      startOrder,
+      onStarted
+    }: {
+      label: 'A' | 'B' | 'C';
+      startOrder: string[];
+      onStarted?: (cid: string) => Promise<void>;
+    }): Promise<string> =>
+      runInTransaction(
+        async (tx) => {
+          startOrder.push(label);
+          const nativeTx = unwrapNativeDbSession<OceanBaseKysely>(tx, {
+            dialect: 'oceanbase',
+            datasource: 'main'
+          })!;
+          const res = await sql<{ cid: string | number }>`SELECT CONNECTION_ID() AS cid`.execute(
+            nativeTx
+          );
+          const cid = String(res.rows[0]?.cid ?? '');
+          if (onStarted !== undefined) {
+            await onStarted(cid);
+          }
+          return cid;
+        },
+        { timeoutMs: 2_000 }
+      );
+
+    try {
+      // 1. 断线（驱动先移出旧连接并唤醒 A）+ A 执行期间 reset 超时：不得二次推进队列，启动顺序必须保持 A、B、C 且旧 socket 彻底回收
+      let withholdOnce = false;
+      let capturedResetHandle: LiveResetHandle | undefined;
+      await withInterceptedLiveMysql2Reset({
+        decideMode: () => {
+          if (withholdOnce) {
+            withholdOnce = false;
+            return {
+              withhold: (handle) => {
+                capturedResetHandle = handle;
+              }
+            };
+          }
+          return 'pass';
+        },
+        run: async () => {
+          const deps = createOceanBaseRuntimeDeps({
+            mainWriteUrl: server.uri,
+            maxConnections: 1,
+            queryTimeoutMs: 120,
+            trxTimeoutMs: 120
+          });
+          configureDbRuntime({
+            dialect: 'oceanbase',
+            mainWriteUrl: server.uri,
+            ...deps
+          });
+
+          // 对照组：正常无断线/超时场景，连续排队 A、B、C 启动顺序严格为 A、B、C
+          const controlOrder: string[] = [];
+          const [ctrlA, ctrlB, ctrlC] = await Promise.all([
+            runQueuedProbe({
+              label: 'A',
+              startOrder: controlOrder,
+              onStarted: async () => {
+                await new Promise((resolve) => setTimeout(resolve, 25));
+              }
+            }),
+            runQueuedProbe({ label: 'B', startOrder: controlOrder }),
+            runQueuedProbe({ label: 'C', startOrder: controlOrder })
+          ]);
+          expect(controlOrder).toEqual(['A', 'B', 'C']);
+          expect(ctrlA).toBe('1');
+          expect(ctrlB).toBe('1');
+          expect(ctrlC).toBe('1');
+
+          // 触发首条连接进入暂扣 reset（在首次借出前已安装拦截，按阶段开启）
+          withholdOnce = true;
+          const seedCid = await runInTransaction(
+            async (tx) => {
+              const nativeTx = unwrapNativeDbSession<
+                ReturnType<typeof deps.oceanBaseExecutorResolver>
+              >(tx, { dialect: 'oceanbase', datasource: 'main' })!;
+              const res = await sql<{
+                cid: string | number;
+              }>`SELECT CONNECTION_ID() AS cid`.execute(nativeTx);
+              return String(res.rows[0]?.cid ?? '');
+            },
+            { timeoutMs: 2_000 }
+          );
+          expect(seedCid).toBe('1');
+          expect(capturedResetHandle).toBeDefined();
+
+          let resolveAStarted!: () => void;
+          const aStarted = new Promise<void>((resolve) => {
+            resolveAStarted = resolve;
+          });
+          let releaseA!: () => void;
+          const aGate = new Promise<void>((resolve) => {
+            releaseA = resolve;
+          });
+
+          const startOrder: string[] = [];
+          const txA = runQueuedProbe({
+            label: 'A',
+            startOrder,
+            onStarted: async () => {
+              resolveAStarted();
+              await aGate;
+            }
+          });
+          const txB = runQueuedProbe({ label: 'B', startOrder });
+          const txC = runQueuedProbe({ label: 'C', startOrder });
+
+          await waitForCondition(() => capturedResetHandle!.getPoolQueueLength() === 3);
+
+          // 关闭旧连接：mysql2 立即清空 _pool、移出 _allConnections 并唤醒首位排队者 A
+          capturedResetHandle!.destroyConnection();
+          expect(capturedResetHandle!.getPool()).toBeNull();
+          expect(capturedResetHandle!.isInPoolAllConnections()).toBe(false);
+          await aStarted;
+
+          // 在 A 持池执行期间等待超过 resetTimeoutMs (120ms)，确保 reset 超时定时器真实触发且不二次推进 [B, C] 队列
+          await new Promise((resolve) => setTimeout(resolve, 180));
+          expect(capturedResetHandle!.isStreamDestroyed()).toBe(true);
+          releaseA();
+
+          const [cidA, cidB, cidC] = await Promise.all([txA, txB, txC]);
+          expect(startOrder).toEqual(['A', 'B', 'C']);
+          expect(cidA).not.toBe(seedCid);
+          expect(cidB).toBe(cidA);
+          expect(cidC).toBe(cidA);
+          expect(capturedResetHandle!.isInPoolAllConnections()).toBe(false);
+          expect(capturedResetHandle!.isInPoolFreeConnections()).toBe(false);
+          expect(capturedResetHandle!.isStreamDestroyed()).toBe(true);
+
+          // 迟到回调到达后既不破坏空闲池也不报错
+          capturedResetHandle!.invokeDriverCallback(null);
+          expect(capturedResetHandle!.isInPoolFreeConnections()).toBe(false);
+        }
+      });
+
+      // 2. 服务端侧断开连接（TCP FIN）+ 迟到 reset 回调（同时覆盖 null 成功回调与 Error 失败回调）：
+      //    驱动已因 FIN 移槽并唤醒 A；A 执行期间到达的迟到回调只结束本地状态，启动顺序保持 A、B、C
+      for (const lateResult of [
+        null,
+        Object.assign(new Error('late reset err'), { code: 'PROTOCOL_CONNECTION_LOST' })
+      ]) {
+        await closeDbRuntime();
+        let withholdNext = false;
+        let capturedHandle: LiveResetHandle | undefined;
+        await withInterceptedLiveMysql2Reset({
+          decideMode: () => {
+            if (withholdNext) {
+              withholdNext = false;
+              return {
+                withhold: (handle) => {
+                  capturedHandle = handle;
+                }
+              };
+            }
+            return 'pass';
+          },
+          run: async () => {
+            const deps = createOceanBaseRuntimeDeps({
+              mainWriteUrl: server.uri,
+              maxConnections: 1,
+              queryTimeoutMs: 1_500,
+              trxTimeoutMs: 1_500
+            });
+            configureDbRuntime({
+              dialect: 'oceanbase',
+              mainWriteUrl: server.uri,
+              ...deps
+            });
+
+            withholdNext = true;
+            const oldCid = await runInTransaction(
+              async (tx) => {
+                const nativeTx = unwrapNativeDbSession<
+                  ReturnType<typeof deps.oceanBaseExecutorResolver>
+                >(tx, { dialect: 'oceanbase', datasource: 'main' })!;
+                const res = await sql<{
+                  cid: string | number;
+                }>`SELECT CONNECTION_ID() AS cid`.execute(nativeTx);
+                return String(res.rows[0]?.cid ?? '');
+              },
+              { timeoutMs: 2_000 }
+            );
+            expect(capturedHandle).toBeDefined();
+
+            let resolveAStarted!: () => void;
+            const aStarted = new Promise<void>((resolve) => {
+              resolveAStarted = resolve;
+            });
+            let releaseA!: () => void;
+            const aGate = new Promise<void>((resolve) => {
+              releaseA = resolve;
+            });
+
+            const startOrder: string[] = [];
+            const txA = runQueuedProbe({
+              label: 'A',
+              startOrder,
+              onStarted: async () => {
+                resolveAStarted();
+                await aGate;
+              }
+            });
+            const txB = runQueuedProbe({ label: 'B', startOrder });
+            const txC = runQueuedProbe({ label: 'C', startOrder });
+
+            await waitForCondition(() => capturedHandle!.getPoolQueueLength() === 3);
+
+            // 服务端主动发 TCP FIN 关闭旧连接，触发真实 mysql2 'end' -> _removeFromPool() 移槽并唤醒 A
+            server.closeConnectionWithFin(Number(oldCid));
+            await waitForCondition(
+              () => capturedHandle!.getPool() === null && !capturedHandle!.isInPoolAllConnections()
+            );
+            await aStarted;
+
+            // 在 A 持池执行期间（且早于 1500ms reset 超时）放行迟到 reset 回调
+            capturedHandle!.invokeDriverCallback(lateResult);
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            releaseA();
+
+            const [cidA, cidB, cidC] = await Promise.all([txA, txB, txC]);
+            expect(startOrder).toEqual(['A', 'B', 'C']);
+            expect(cidA).not.toBe(oldCid);
+            expect(cidB).toBe(cidA);
+            expect(cidC).toBe(cidA);
+            expect(capturedHandle!.isInPoolAllConnections()).toBe(false);
+            expect(capturedHandle!.isInPoolFreeConnections()).toBe(false);
+            expect(capturedHandle!.isStreamDestroyed()).toBe(true);
+          }
+        });
+      }
+
+      // 3. 零原型拦截的纯真实 MySQL 协议路径：
+      //    3a) 服务端在 COM_RESET_CONNECTION 在途期间主动发送 TCP FIN（先触发 end 移槽唤醒 A，再触发 close 回调 reset 错误）
+      //    3b) 服务端在 COM_RESET_CONNECTION 在途期间发送 TCP RST
+      //    3c) 服务端对 COM_RESET_CONNECTION 静默不回包且不断线（正常 reset 超时退池并按 A、B、C 唤醒）
+      for (const wireMode of ['fin', 'rst', 'timeout'] as const) {
+        await closeDbRuntime();
+        let targetResetConnId: number | undefined;
+        let firstResetEvent: LoopbackMysqlResetEvent | undefined;
+        let resolveResetSeen!: () => void;
+        const resetSeen = new Promise<void>((resolve) => {
+          resolveResetSeen = resolve;
+        });
+        resetHandler = (event) => {
+          if (
+            targetResetConnId !== undefined &&
+            event.connId === targetResetConnId &&
+            firstResetEvent === undefined
+          ) {
+            firstResetEvent = event;
+            resolveResetSeen();
+            return;
+          }
+          event.writeOk();
+        };
+
+        const deps = createOceanBaseRuntimeDeps({
+          mainWriteUrl: server.uri,
+          maxConnections: 1,
+          queryTimeoutMs: wireMode === 'timeout' ? 100 : 1_500,
+          trxTimeoutMs: wireMode === 'timeout' ? 100 : 1_500
+        });
+        configureDbRuntime({
+          dialect: 'oceanbase',
+          mainWriteUrl: server.uri,
+          ...deps
+        });
+
+        const oldCid = await runInTransaction(
+          async (tx) => {
+            const nativeTx = unwrapNativeDbSession<
+              ReturnType<typeof deps.oceanBaseExecutorResolver>
+            >(tx, { dialect: 'oceanbase', datasource: 'main' })!;
+            const res = await sql<{ cid: string | number }>`SELECT CONNECTION_ID() AS cid`.execute(
+              nativeTx
+            );
+            const cid = String(res.rows[0]?.cid ?? '');
+            targetResetConnId = Number(cid);
+            return cid;
+          },
+          { timeoutMs: 2_000 }
+        );
+        await resetSeen;
+
+        const startOrder: string[] = [];
+        const txA = runQueuedProbe({
+          label: 'A',
+          startOrder,
+          onStarted: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 60));
+          }
+        });
+        const txB = runQueuedProbe({ label: 'B', startOrder });
+        const txC = runQueuedProbe({ label: 'C', startOrder });
+
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        if (wireMode === 'fin') {
+          firstResetEvent!.closeWithFin();
+        } else if (wireMode === 'rst') {
+          firstResetEvent!.closeWithRst();
+        }
+
+        const [cidA, cidB, cidC] = await Promise.all([txA, txB, txC]);
+        expect(startOrder, `wireMode=${wireMode}`).toEqual(['A', 'B', 'C']);
+        expect(cidA, `wireMode=${wireMode}`).not.toBe(oldCid);
+        expect(cidB, `wireMode=${wireMode}`).toBe(cidA);
+        expect(cidC, `wireMode=${wireMode}`).toBe(cidA);
+        resetHandler = undefined;
+      }
+    } finally {
+      resetHandler = undefined;
+      await closeDbRuntime();
+      await server.close();
+    }
+  }, 20_000);
 });
 
 const withDatabaseNameInUrl = (
@@ -669,11 +1007,75 @@ const withDelayedLiveMysql2Callback = async <T>({
   }
 };
 
-type LiveResetInterceptMode = 'pass' | 'hang' | { delayMs: number; onLateCallback?: () => void };
+type LiveResetHandle = {
+  getPool: () => unknown;
+  isInPoolAllConnections: () => boolean;
+  isInPoolFreeConnections: () => boolean;
+  getPoolQueueLength: () => number;
+  isStreamDestroyed: () => boolean;
+  destroyConnection: () => void;
+  invokeDriverCallback: (err?: unknown) => void;
+};
+
+type LiveResetInterceptMode =
+  | 'pass'
+  | 'hang'
+  | { delayMs: number; onLateCallback?: () => void }
+  | { withhold: (handle: LiveResetHandle) => void };
+
+const isRingQueueContains = (queue: unknown, target: unknown): boolean => {
+  if (Array.isArray(queue)) {
+    return queue.includes(target);
+  }
+  if (
+    typeof queue === 'object' &&
+    queue !== null &&
+    'length' in queue &&
+    typeof queue.length === 'number' &&
+    'get' in queue &&
+    typeof queue.get === 'function'
+  ) {
+    for (let i = 0; i < queue.length; i += 1) {
+      if (Reflect.apply(queue.get, queue, [i]) === target) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+const getQueueLength = (queue: unknown): number => {
+  if (Array.isArray(queue)) {
+    return queue.length;
+  }
+  if (
+    typeof queue === 'object' &&
+    queue !== null &&
+    'length' in queue &&
+    typeof queue.length === 'number'
+  ) {
+    return queue.length;
+  }
+  return 0;
+};
+
+const waitForCondition = async (
+  predicate: () => boolean,
+  timeoutMs = 2_000,
+  intervalMs = 5
+): Promise<void> => {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for condition after ${timeoutMs}ms`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+};
 
 /**
- * 在真实 SeekDB 连接的 `mysql2` 底层 `Connection.prototype.reset` 处注入延迟或暂扣驱动回调，
- * 并在 `finally` 中完整恢复原型方法与清理定时器，用于实库验证 `resetOnRelease` 超时与迟到回调拦截。
+ * 在真实 SeekDB 或 loopback MySQL 连接的 `mysql2` 底层 `Connection.prototype.reset` 处注入延迟或暂扣驱动回调，
+ * 必须在目标连接池首次借出连接前安装，并在 `finally` 中完整恢复原型方法与清理定时器。
  */
 const withInterceptedLiveMysql2Reset = async <T>({
   decideMode,
@@ -695,6 +1097,61 @@ const withInterceptedLiveMysql2Reset = async <T>({
     throw new Error('mysql2 Connection.prototype.reset is unavailable');
   }
 
+  const createResetHandle = (conn: unknown, driverCb: unknown): LiveResetHandle => {
+    const initialPool: unknown =
+      typeof conn === 'object' && conn !== null && '_pool' in conn
+        ? Reflect.get(conn, '_pool')
+        : undefined;
+    let forwarded = false;
+    return {
+      getPool: () =>
+        typeof conn === 'object' && conn !== null && '_pool' in conn
+          ? Reflect.get(conn, '_pool')
+          : undefined,
+      isInPoolAllConnections: () =>
+        typeof initialPool === 'object' &&
+        initialPool !== null &&
+        '_allConnections' in initialPool &&
+        isRingQueueContains(Reflect.get(initialPool, '_allConnections'), conn),
+      isInPoolFreeConnections: () =>
+        typeof initialPool === 'object' &&
+        initialPool !== null &&
+        '_freeConnections' in initialPool &&
+        isRingQueueContains(Reflect.get(initialPool, '_freeConnections'), conn),
+      getPoolQueueLength: () =>
+        typeof initialPool === 'object' && initialPool !== null && '_connectionQueue' in initialPool
+          ? getQueueLength(Reflect.get(initialPool, '_connectionQueue'))
+          : 0,
+      isStreamDestroyed: () => {
+        if (typeof conn !== 'object' || conn === null || !('stream' in conn)) {
+          return false;
+        }
+        const stream: unknown = Reflect.get(conn, 'stream');
+        return (
+          typeof stream === 'object' &&
+          stream !== null &&
+          'destroyed' in stream &&
+          Reflect.get(stream, 'destroyed') === true
+        );
+      },
+      destroyConnection: () => {
+        if (typeof conn === 'object' && conn !== null && 'destroy' in conn) {
+          const destroyFn: unknown = Reflect.get(conn, 'destroy');
+          if (typeof destroyFn === 'function') {
+            Reflect.apply(destroyFn, conn, []);
+          }
+        }
+      },
+      invokeDriverCallback: (err?: unknown) => {
+        if (forwarded || typeof driverCb !== 'function') {
+          return;
+        }
+        forwarded = true;
+        Reflect.apply(driverCb, undefined, [err ?? null]);
+      }
+    };
+  };
+
   const timers: Array<ReturnType<typeof setTimeout>> = [];
   const patchedReset = function (this: unknown, cb?: unknown): unknown {
     const mode = decideMode();
@@ -702,6 +1159,10 @@ const withInterceptedLiveMysql2Reset = async <T>({
       return Reflect.apply(originalReset, this, [cb]);
     }
     if (mode === 'hang') {
+      return Reflect.apply(originalReset, this, [() => undefined]);
+    }
+    if ('withhold' in mode) {
+      mode.withhold(createResetHandle(this, cb));
       return Reflect.apply(originalReset, this, [() => undefined]);
     }
     return Reflect.apply(originalReset, this, [
@@ -725,6 +1186,222 @@ const withInterceptedLiveMysql2Reset = async <T>({
       clearTimeout(timer);
     }
   }
+};
+
+type LoopbackMysqlResetEvent = {
+  connId: number;
+  writeOk: () => void;
+  closeWithFin: () => void;
+  closeWithRst: () => void;
+};
+
+/**
+ * 启动基于真实 `mysql2.createServer` 的本地 loopback MySQL 协议服务端，
+ * 用于在不依赖外部 SeekDB 时端到端验证真实 `mysql2` Pool / PoolConnection / TCP socket / `COM_RESET_CONNECTION` 行为。
+ */
+const startLoopbackMysqlServer = async ({
+  onResetCommand
+}: {
+  onResetCommand?: (event: LoopbackMysqlResetEvent) => void;
+} = {}): Promise<{
+  uri: string;
+  closeConnectionWithFin: (connId: number) => void;
+  close: () => Promise<void>;
+}> => {
+  let nextConnId = 1;
+  const serverConnections = new Map<number, mysql2.Connection>();
+  const COM_RESET_CONNECTION = 0x1f;
+  // LONG_PASSWORD | CONNECT_WITH_DB | PROTOCOL_41 | TRANSACTIONS | SECURE_CONNECTION | PLUGIN_AUTH
+  const SERVER_CAPABILITY_FLAGS = 0x0008a209;
+
+  const getRawSocket = (conn: mysql2.Connection): unknown =>
+    'stream' in conn ? Reflect.get(conn, 'stream') : undefined;
+
+  const closeSocketFin = (conn: mysql2.Connection): void => {
+    const stream = getRawSocket(conn);
+    if (typeof stream === 'object' && stream !== null && 'end' in stream) {
+      const endFn: unknown = Reflect.get(stream, 'end');
+      if (typeof endFn === 'function') {
+        Reflect.apply(endFn, stream, []);
+      }
+    }
+  };
+
+  const closeSocketRst = (conn: mysql2.Connection): void => {
+    const stream = getRawSocket(conn);
+    if (typeof stream === 'object' && stream !== null) {
+      if ('resetAndDestroy' in stream) {
+        const resetAndDestroyFn: unknown = Reflect.get(stream, 'resetAndDestroy');
+        if (typeof resetAndDestroyFn === 'function') {
+          Reflect.apply(resetAndDestroyFn, stream, []);
+          return;
+        }
+      }
+      if ('destroy' in stream) {
+        const destroyFn: unknown = Reflect.get(stream, 'destroy');
+        if (typeof destroyFn === 'function') {
+          Reflect.apply(destroyFn, stream, []);
+        }
+      }
+    }
+  };
+
+  const writeSingleTextColumnRow = (
+    conn: mysql2.Connection,
+    columnName: string,
+    value: string
+  ): void => {
+    const writeColumns: unknown = Reflect.get(conn, 'writeColumns');
+    const writeTextRow: unknown = Reflect.get(conn, 'writeTextRow');
+    const writeEof: unknown = Reflect.get(conn, 'writeEof');
+    if (
+      typeof writeColumns === 'function' &&
+      typeof writeTextRow === 'function' &&
+      typeof writeEof === 'function'
+    ) {
+      Reflect.apply(writeColumns, conn, [
+        [
+          {
+            catalog: 'def',
+            schema: '',
+            table: '',
+            orgTable: '',
+            name: columnName,
+            orgName: columnName,
+            characterSet: 33,
+            columnLength: 20,
+            columnType: 0xfd,
+            flags: 0,
+            decimals: 0
+          }
+        ]
+      ]);
+      Reflect.apply(writeTextRow, conn, [[value]]);
+      Reflect.apply(writeEof, conn, []);
+    }
+  };
+
+  const server = mysql2.createServer((conn) => {
+    const connId = nextConnId++;
+    serverConnections.set(connId, conn);
+
+    conn.on('error', () => {
+      // 忽略测试主动断开连接产生的服务端 socket 错误
+    });
+    const stream = getRawSocket(conn);
+    if (typeof stream === 'object' && stream !== null && 'on' in stream) {
+      const onFn: unknown = Reflect.get(stream, 'on');
+      if (typeof onFn === 'function') {
+        Reflect.apply(onFn, stream, [
+          'close',
+          () => {
+            serverConnections.delete(connId);
+          }
+        ]);
+      }
+    }
+
+    conn.serverHandshake({
+      protocolVersion: 10,
+      serverVersion: '5.7.25-OceanBase_CE-loopback',
+      connectionId: connId,
+      statusFlags: 2,
+      characterSet: 45,
+      capabilityFlags: SERVER_CAPABILITY_FLAGS,
+      authCallback: (_authParams: unknown, cb: (err: unknown, mysqlErr?: unknown) => void) => {
+        cb(null);
+        Reflect.set(conn, 'sequenceId', 0);
+      }
+    });
+
+    const writeOkAndResetSeq = (): void => {
+      conn.writeOk();
+      Reflect.set(conn, 'sequenceId', 0);
+    };
+
+    conn.on('stmt_prepare', () => {
+      writeOkAndResetSeq();
+    });
+
+    conn.on('query', (sqlText: string) => {
+      if (/connection_id\(\)/i.test(sqlText)) {
+        writeSingleTextColumnRow(conn, 'cid', String(connId));
+        Reflect.set(conn, 'sequenceId', 0);
+        return;
+      }
+      if (/^\s*select\s+1\b/i.test(sqlText)) {
+        writeSingleTextColumnRow(conn, 'ok', '1');
+        Reflect.set(conn, 'sequenceId', 0);
+        return;
+      }
+      writeOkAndResetSeq();
+    });
+
+    conn.on('packet', (_packet: unknown, _knownCommand: boolean, commandCode: number) => {
+      if (commandCode === COM_RESET_CONNECTION) {
+        if (onResetCommand !== undefined) {
+          onResetCommand({
+            connId,
+            writeOk: writeOkAndResetSeq,
+            closeWithFin: () => closeSocketFin(conn),
+            closeWithRst: () => closeSocketRst(conn)
+          });
+        } else {
+          writeOkAndResetSeq();
+        }
+      }
+    });
+  });
+
+  const netServer: unknown = Reflect.get(server, '_server');
+  await new Promise<void>((resolve, reject) => {
+    if (typeof netServer === 'object' && netServer !== null && 'listen' in netServer) {
+      const listenFn: unknown = Reflect.get(netServer, 'listen');
+      const onceFn: unknown = Reflect.get(netServer, 'once');
+      if (typeof onceFn === 'function') {
+        Reflect.apply(onceFn, netServer, ['error', reject]);
+      }
+      if (typeof listenFn === 'function') {
+        Reflect.apply(listenFn, netServer, [0, '127.0.0.1', () => resolve()]);
+        return;
+      }
+    }
+    reject(new Error('mysql2 server internal net.Server is unavailable'));
+  });
+
+  const addressFn: unknown =
+    typeof netServer === 'object' && netServer !== null && 'address' in netServer
+      ? Reflect.get(netServer, 'address')
+      : undefined;
+  const address: unknown =
+    typeof addressFn === 'function' ? Reflect.apply(addressFn, netServer, []) : undefined;
+  const rawPort: unknown =
+    typeof address === 'object' && address !== null && 'port' in address
+      ? Reflect.get(address, 'port')
+      : undefined;
+  const port = typeof rawPort === 'number' ? rawPort : 0;
+  if (port <= 0) {
+    throw new Error('Failed to resolve loopback MySQL server port');
+  }
+
+  return {
+    uri: `mysql://root@127.0.0.1:${port}/fastgpt?resetOnRelease=true`,
+    closeConnectionWithFin: (connId: number) => {
+      const target = serverConnections.get(connId);
+      if (target !== undefined) {
+        closeSocketFin(target);
+      }
+    },
+    close: async () => {
+      for (const conn of serverConnections.values()) {
+        closeSocketRst(conn);
+      }
+      serverConnections.clear();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  };
 };
 
 const liveOceanBaseUri = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
@@ -1216,21 +1893,18 @@ describeLiveOceanBase(
           return res.rows[0]!;
         };
 
-        // 预热单连接池的首条连接，同时覆盖“连接已建好后再拦截 Connection.prototype.reset”的动态原型解析路径
-        await sql`SELECT 1`.execute(
-          deps1.oceanBaseExecutorResolver({ datasource: 'main', useReadReplica: false })
-        );
-
         let resolveLateCallback!: () => void;
         const lateCallbackFired = new Promise<void>((resolve) => {
           resolveLateCallback = resolve;
         });
+        let interceptEnabled = false;
         let delayedOnce = false;
         const delayedAppId = createEntityId();
 
+        // 在首次借出连接前安装拦截，预热阶段透传，业务阶段按开关启用延迟注入（生产路径不依赖动态原型查表）
         await withInterceptedLiveMysql2Reset({
           decideMode: () => {
-            if (!delayedOnce) {
+            if (interceptEnabled && !delayedOnce) {
               delayedOnce = true;
               return {
                 delayMs: 700,
@@ -1240,6 +1914,11 @@ describeLiveOceanBase(
             return 'pass';
           },
           run: async () => {
+            await sql`SELECT 1`.execute(
+              deps1.oceanBaseExecutorResolver({ datasource: 'main', useReadReplica: false })
+            );
+            interceptEnabled = true;
+
             const firstTx = await runInTransaction(
               async (tx) => {
                 const nativeTx = unwrapNativeDbSession<
@@ -1393,6 +2072,265 @@ describeLiveOceanBase(
       } finally {
         await closeDbRuntime();
         await setupPool.end().catch(() => undefined);
+        await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
+        await adminPool.end().catch(() => undefined);
+      }
+    }, 25_000);
+
+    it('preserves FIFO wait-queue order and reclaims resources when a disconnected connection hits reset timeout or late callback on real SeekDB', async () => {
+      const dbName = buildWorkerIsolatedDatabaseName('fg_wp22_rst_fifo');
+      const adminPool = createPool({ uri: liveOceanBaseUri, connectionLimit: 2 }).promise();
+      await adminPool.query(
+        `CREATE DATABASE IF NOT EXISTS \`${dbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
+      );
+
+      const mainWriteUrl = withDatabaseNameInUrl(liveOceanBaseUri, dbName, {
+        resetOnRelease: 'true'
+      });
+
+      type OceanBaseKysely = ReturnType<
+        ReturnType<typeof createOceanBaseRuntimeDeps>['oceanBaseExecutorResolver']
+      >;
+
+      const runOrderedTx = async ({
+        label,
+        startOrder,
+        timeoutMs,
+        onStarted
+      }: {
+        label: 'A' | 'B' | 'C';
+        startOrder: string[];
+        timeoutMs: number;
+        onStarted?: (cid: string) => Promise<void>;
+      }) =>
+        runInTransaction(
+          async (tx) => {
+            startOrder.push(label);
+            const nativeTx = unwrapNativeDbSession<OceanBaseKysely>(tx, {
+              dialect: 'oceanbase',
+              datasource: 'main'
+            })!;
+            const res = await sql<{
+              cid: string | number;
+              qt: string | number;
+              tt: string | number;
+            }>`
+              SELECT CONNECTION_ID() AS cid, @@session.ob_query_timeout AS qt, @@session.ob_trx_timeout AS tt
+            `.execute(nativeTx);
+            const snap = res.rows[0]!;
+            const cid = String(snap.cid);
+            if (onStarted !== undefined) {
+              await onStarted(cid);
+            }
+            return {
+              cid,
+              qt: Number(snap.qt),
+              tt: Number(snap.tt)
+            };
+          },
+          { timeoutMs }
+        );
+
+      try {
+        // 1. 断线（关闭旧连接）+ A 执行期间触发 reset 超时（200ms）：对照组与故障组均严格保持 A、B、C 启动顺序且资源完整回收
+        let withholdOnce = false;
+        let capturedHandle: LiveResetHandle | undefined;
+        await withInterceptedLiveMysql2Reset({
+          decideMode: () => {
+            if (withholdOnce) {
+              withholdOnce = false;
+              return {
+                withhold: (handle) => {
+                  capturedHandle = handle;
+                }
+              };
+            }
+            return 'pass';
+          },
+          run: async () => {
+            const deps = createOceanBaseRuntimeDeps({
+              mainWriteUrl,
+              maxConnections: 1,
+              queryTimeoutMs: 200,
+              trxTimeoutMs: 1_500
+            });
+            configureDbRuntime({
+              dialect: 'oceanbase',
+              mainWriteUrl,
+              ...deps
+            });
+
+            // 对照组：正常无断线/超时，排队 A、B、C 启动顺序为 A、B、C
+            const controlOrder: string[] = [];
+            const [ctrlA, ctrlB, ctrlC] = await Promise.all([
+              runOrderedTx({
+                label: 'A',
+                startOrder: controlOrder,
+                timeoutMs: 1_500,
+                onStarted: async () => {
+                  await new Promise((resolve) => setTimeout(resolve, 30));
+                }
+              }),
+              runOrderedTx({ label: 'B', startOrder: controlOrder, timeoutMs: 1_500 }),
+              runOrderedTx({ label: 'C', startOrder: controlOrder, timeoutMs: 1_500 })
+            ]);
+            expect(controlOrder).toEqual(['A', 'B', 'C']);
+            expect(ctrlB.cid).toBe(ctrlA.cid);
+            expect(ctrlC.cid).toBe(ctrlA.cid);
+
+            withholdOnce = true;
+            const seed = await runOrderedTx({
+              label: 'A',
+              startOrder: [],
+              timeoutMs: 1_500
+            });
+            expect(capturedHandle).toBeDefined();
+
+            let resolveAStarted!: () => void;
+            const aStarted = new Promise<void>((resolve) => {
+              resolveAStarted = resolve;
+            });
+            let releaseA!: () => void;
+            const aGate = new Promise<void>((resolve) => {
+              releaseA = resolve;
+            });
+
+            const startOrder: string[] = [];
+            const txA = runOrderedTx({
+              label: 'A',
+              startOrder,
+              timeoutMs: 1_500,
+              onStarted: async () => {
+                resolveAStarted();
+                await aGate;
+              }
+            });
+            const txB = runOrderedTx({ label: 'B', startOrder, timeoutMs: 1_500 });
+            const txC = runOrderedTx({ label: 'C', startOrder, timeoutMs: 1_500 });
+
+            await waitForCondition(() => capturedHandle!.getPoolQueueLength() === 3);
+
+            capturedHandle!.destroyConnection();
+            expect(capturedHandle!.getPool()).toBeNull();
+            expect(capturedHandle!.isInPoolAllConnections()).toBe(false);
+            await aStarted;
+
+            // 在 A 执行期间越过 200ms reset 超时，确保定时器收尾不再推进等待队列且回收底层 socket
+            await new Promise((resolve) => setTimeout(resolve, 280));
+            expect(capturedHandle!.isStreamDestroyed()).toBe(true);
+            releaseA();
+
+            const [resA, resB, resC] = await Promise.all([txA, txB, txC]);
+            expect(startOrder).toEqual(['A', 'B', 'C']);
+            expect(resA.cid).not.toBe(seed.cid);
+            expect(resB.cid).toBe(resA.cid);
+            expect(resC.cid).toBe(resA.cid);
+            expect(resA.qt).toBe(200_000);
+            expect(resA.tt).toBe(1_500_000);
+            expect(resB.qt).toBe(200_000);
+            expect(resC.qt).toBe(200_000);
+            expect(capturedHandle!.isInPoolAllConnections()).toBe(false);
+            expect(capturedHandle!.isInPoolFreeConnections()).toBe(false);
+            expect(capturedHandle!.isStreamDestroyed()).toBe(true);
+
+            capturedHandle!.invokeDriverCallback(null);
+            expect(capturedHandle!.isInPoolFreeConnections()).toBe(false);
+            await closeDbRuntime();
+          }
+        });
+
+        // 2. 数据库侧 KILL 断开旧连接 + A 执行期间到达迟到 reset 回调（同时覆盖 null 与 Error）：
+        //    驱动移槽唤醒 A 后，迟到回调不得再次推进队列或将旧连接放回空闲池
+        for (const lateErr of [
+          null,
+          Object.assign(new Error('late reset failure'), { code: 'PROTOCOL_CONNECTION_LOST' })
+        ]) {
+          await closeDbRuntime();
+          let withholdKill = false;
+          let killHandle: LiveResetHandle | undefined;
+          await withInterceptedLiveMysql2Reset({
+            decideMode: () => {
+              if (withholdKill) {
+                withholdKill = false;
+                return {
+                  withhold: (handle) => {
+                    killHandle = handle;
+                  }
+                };
+              }
+              return 'pass';
+            },
+            run: async () => {
+              const deps = createOceanBaseRuntimeDeps({
+                mainWriteUrl,
+                maxConnections: 1,
+                queryTimeoutMs: 1_500,
+                trxTimeoutMs: 1_500
+              });
+              configureDbRuntime({
+                dialect: 'oceanbase',
+                mainWriteUrl,
+                ...deps
+              });
+
+              withholdKill = true;
+              const seed = await runOrderedTx({
+                label: 'A',
+                startOrder: [],
+                timeoutMs: 1_500
+              });
+              expect(killHandle).toBeDefined();
+
+              let resolveAStarted!: () => void;
+              const aStarted = new Promise<void>((resolve) => {
+                resolveAStarted = resolve;
+              });
+              let releaseA!: () => void;
+              const aGate = new Promise<void>((resolve) => {
+                releaseA = resolve;
+              });
+
+              const startOrder: string[] = [];
+              const txA = runOrderedTx({
+                label: 'A',
+                startOrder,
+                timeoutMs: 1_500,
+                onStarted: async () => {
+                  resolveAStarted();
+                  await aGate;
+                }
+              });
+              const txB = runOrderedTx({ label: 'B', startOrder, timeoutMs: 1_500 });
+              const txC = runOrderedTx({ label: 'C', startOrder, timeoutMs: 1_500 });
+
+              await waitForCondition(() => killHandle!.getPoolQueueLength() === 3);
+
+              const numericSeedCid = Number(seed.cid);
+              expect(Number.isSafeInteger(numericSeedCid) && numericSeedCid > 0).toBe(true);
+              await adminPool.query(`KILL ${numericSeedCid}`);
+              await waitForCondition(
+                () => killHandle!.getPool() === null && !killHandle!.isInPoolAllConnections()
+              );
+              await aStarted;
+
+              killHandle!.invokeDriverCallback(lateErr);
+              await new Promise((resolve) => setTimeout(resolve, 40));
+              releaseA();
+
+              const [resA, resB, resC] = await Promise.all([txA, txB, txC]);
+              expect(startOrder).toEqual(['A', 'B', 'C']);
+              expect(resA.cid).not.toBe(seed.cid);
+              expect(resB.cid).toBe(resA.cid);
+              expect(resC.cid).toBe(resA.cid);
+              expect(killHandle!.isInPoolAllConnections()).toBe(false);
+              expect(killHandle!.isInPoolFreeConnections()).toBe(false);
+              expect(killHandle!.isStreamDestroyed()).toBe(true);
+              await closeDbRuntime();
+            }
+          });
+        }
+      } finally {
+        await closeDbRuntime();
         await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
         await adminPool.end().catch(() => undefined);
       }
