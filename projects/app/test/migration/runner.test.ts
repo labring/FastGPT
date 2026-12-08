@@ -583,18 +583,12 @@ describe('system migration runner', () => {
   it('aborts after losing a shared slot and preserves the Mongo checkpoint for takeover', async () => {
     let executions = 0;
     let stoppedSignal: AbortSignal | undefined;
-    let markCheckpointSaved: (() => void) | undefined;
-    const checkpointSaved = new Promise<void>((resolve) => {
-      markCheckpointSaved = resolve;
-    });
     const migration = {
       ...createMigration('20260903_runner_concurrency_lost', async (context) => {
         executions += 1;
         if (executions === 1) {
           stoppedSignal = context.signal;
           await context.saveCheckpoint({ cursor: 1 });
-          // 等本协程完成 saveCheckpoint 并同步注册 abort 监听后再触发失权，避免与 Mongo 轮询竞态。
-          markCheckpointSaved?.();
           await waitForAbort(context.signal);
           await expect(context.assertActive()).rejects.toThrow(
             'System migration lease is no longer active'
@@ -614,10 +608,14 @@ describe('system migration runner', () => {
     });
     try {
       await runner.start();
-      await checkpointSaved;
-      expect(await findState(migration.id)).toMatchObject({
-        checkpoint: { cursor: 1 }
-      });
+      await vi.waitFor(
+        async () => {
+          expect(await findState(migration.id)).toMatchObject({
+            checkpoint: { cursor: 1 }
+          });
+        },
+        { timeout: 5_000 }
+      );
       concurrencyTokens.clear();
       await runner.tick();
       expect(stoppedSignal?.aborted).toBe(true);
@@ -1282,15 +1280,10 @@ describe('system migration runner', () => {
     'recovers a stopped owner after lease expiry (independent: %s)',
     async (independent) => {
       let executions = 0;
-      let markCheckpointSaved: (() => void) | undefined;
-      const checkpointSaved = new Promise<void>((resolve) => {
-        markCheckpointSaved = resolve;
-      });
       const migration = createMigration('20260903_runner_crash_takeover', async (context) => {
         executions += 1;
         if (executions === 1) {
           await context.saveCheckpoint({ firstBatchCompleted: true });
-          markCheckpointSaved?.();
           await waitForAbort(context.signal);
           return;
         }
@@ -1320,11 +1313,16 @@ describe('system migration runner', () => {
 
       try {
         await firstRunner.start();
-        await checkpointSaved;
-        expect(await findState(migration.id)).toMatchObject({
-          status: SystemMigrationStatusEnum.running,
-          checkpoint: { firstBatchCompleted: true }
-        });
+        await vi.waitFor(
+          async () => {
+            const state = await findState(migration.id);
+            expect(state).toMatchObject({
+              status: SystemMigrationStatusEnum.running,
+              checkpoint: { firstBatchCompleted: true }
+            });
+          },
+          { timeout: 5_000 }
+        );
 
         firstRunner.stop();
         await firstRunner.tick();
