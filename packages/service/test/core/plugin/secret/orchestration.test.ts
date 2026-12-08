@@ -537,4 +537,138 @@ describe('PluginToolSecret orchestration', () => {
       })
     );
   });
+
+  it('still masks ciphertext in getPluginToolSecretDetail when secretSchema fails to load or drops a field', async () => {
+    const secretId = createEntityId();
+    const now = new Date('2026-12-02T10:00:00.000Z');
+    const stored: PluginToolSecretDomainDTO = {
+      _id: secretId,
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3',
+      source: 'system',
+      name: '降级脱敏密钥',
+      secretsVal: encryptSystemToolSecrets({
+        secretsVal: { apiKey: 'sk-top-secret', baseUrl: 'https://api.example.com' },
+        secretKeys: new Set(['apiKey'])
+      })!,
+      createTime: now,
+      updateTime: now
+    };
+    const repo = createMockPluginToolSecretRepo({
+      findById: vi.fn().mockResolvedValue(stored)
+    });
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+
+    // 模拟工具 schema 加载失败（secretKeys 为空）
+    mocks.getSystemToolDetail.mockRejectedValueOnce(new Error('plugin service unavailable'));
+    mocks.getResourceOwnedClbs.mockResolvedValueOnce([]);
+    mocks.getClbsInfo.mockResolvedValueOnce([]);
+
+    const detail = await getPluginToolSecretDetail({
+      teamId,
+      tmbId: ownerA,
+      id: secretId,
+      secretService
+    });
+
+    expect(detail.secretsVal).toEqual({
+      apiKey: SystemToolSecretMaskedValue,
+      baseUrl: 'https://api.example.com'
+    });
+    expect(typeof detail.secretsVal.apiKey).toBe('string');
+  });
+
+  it('rejects non-scalar nested objects in Create/Update OpenAPI schemas at input validation boundary', async () => {
+    const { CreatePluginToolSecretBodySchema, UpdatePluginToolSecretBodySchema } =
+      await import('@fastgpt/global/openapi/core/plugin/team/secret/api');
+
+    const createBad = CreatePluginToolSecretBodySchema.safeParse({
+      toolId: 'systemTool-dalle3',
+      name: 'Invalid Secret',
+      secretsVal: {
+        apiKey: { nested: 'object' }
+      }
+    });
+    expect(createBad.success).toBe(false);
+
+    const updateBad = UpdatePluginToolSecretBodySchema.safeParse({
+      id: createEntityId(),
+      secretsVal: {
+        apiKey: ['not', 'a', 'scalar']
+      }
+    });
+    expect(updateBad.success).toBe(false);
+
+    const updateValidClear = UpdatePluginToolSecretBodySchema.safeParse({
+      id: createEntityId(),
+      secretsVal: {
+        apiKey: 'sk-ok',
+        optionalUrl: null,
+        timeout: 30,
+        useProxy: false
+      }
+    });
+    expect(updateValidClear.success).toBe(true);
+  });
+
+  it('strips undeclared extra keys from secretsVal on create so they are never persisted unencrypted', async () => {
+    const repo = createMockPluginToolSecretRepo({
+      create: vi.fn().mockImplementation(async ({ data }) => ({
+        _id: createEntityId(),
+        teamId: data.teamId,
+        tmbId: data.tmbId,
+        pluginId: 'dalle3',
+        source: data.source,
+        name: data.name,
+        secretsVal: data.secretsVal,
+        createTime: new Date('2026-12-02T10:00:00.000Z'),
+        updateTime: new Date('2026-12-02T10:00:00.000Z')
+      }))
+    });
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+
+    await createPluginToolSecret({
+      teamId,
+      tmbId: ownerA,
+      toolId: 'systemTool-dalle3',
+      name: '过滤未知字段密钥',
+      collaborators: [],
+      secretsVal: {
+        apiKey: 'sk-valid',
+        undeclaredExtra: 'should-be-stripped'
+      },
+      secretService,
+      loadTeamMemberMap
+    });
+
+    const savedSecretsVal = repo.create.mock.calls[0][0].data.secretsVal;
+    expect(savedSecretsVal).not.toHaveProperty('undeclaredExtra');
+    expect(decryptSystemToolSecrets(savedSecretsVal)).toEqual({ apiKey: 'sk-valid' });
+  });
+
+  it('parses valid and malformed collaborator targets via parseCollaboratorTarget', async () => {
+    const { parseCollaboratorTarget } = await import('@fastgpt/global/core/plugin/secret/utils');
+
+    expect(parseCollaboratorTarget({ tmbId: 'tmb-1' })).toEqual({
+      kind: 'tmbId',
+      id: 'tmb-1',
+      key: 'tmb:tmb-1',
+      target: { tmbId: 'tmb-1' }
+    });
+    expect(parseCollaboratorTarget({ groupId: 'grp-1' })).toEqual({
+      kind: 'groupId',
+      id: 'grp-1',
+      key: 'group:grp-1',
+      target: { groupId: 'grp-1' }
+    });
+    expect(parseCollaboratorTarget({ orgId: 'org-1' })).toEqual({
+      kind: 'orgId',
+      id: 'org-1',
+      key: 'org:org-1',
+      target: { orgId: 'org-1' }
+    });
+    expect(parseCollaboratorTarget({})).toBeNull();
+    expect(parseCollaboratorTarget({ tmbId: '' })).toBeNull();
+  });
 });

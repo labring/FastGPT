@@ -1,5 +1,6 @@
 import { SystemToolSecretMaskedValue } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import {
+  getSecretCipherValue,
   getSecretReferenceValue,
   isSecretValueConfigured
 } from '@fastgpt/global/common/secret/utils';
@@ -47,6 +48,14 @@ export const encryptSystemToolSecrets = ({
         ) {
           return [];
         }
+        // 工具版本移除旧密文字段或 schema 缺失时，编辑页可能回传脱敏占位符；保留既有密文，避免覆写为字面量占位符。
+        if (Object.hasOwn(secretsVal, key) && isMaskedValue(value)) {
+          const existingValue = existingSecretsVal?.[key];
+          if (existingValue === undefined || isMaskedValue(existingValue)) {
+            return [];
+          }
+          return [[key, existingValue]];
+        }
         return [[key, value]];
       }
       if (value === '' && Object.hasOwn(secretsVal, key)) return [];
@@ -71,7 +80,13 @@ export const maskSystemToolSecrets = ({
 
   return Object.fromEntries(
     Object.entries(secretsVal).map(([key, value]) => {
-      if (!secretKeys.has(key)) return [key, value];
+      if (!secretKeys.has(key)) {
+        // 即使 schema 加载失败或字段已被新版本移除，也绝不把持久化密文对象回传给客户端。
+        if (getSecretCipherValue(value) !== undefined) {
+          return [key, isSecretValueConfigured(value) ? SystemToolSecretMaskedValue : ''];
+        }
+        return [key, value];
+      }
       const secretValue = normalizeSystemToolSecret(value);
       return [
         key,

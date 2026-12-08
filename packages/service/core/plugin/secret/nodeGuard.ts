@@ -46,7 +46,8 @@ const extractNodeTeamSecretBindings = (
   for (const node of nodes) {
     if (
       node.flowNodeType === FlowNodeTypeEnum.tool ||
-      node.flowNodeType === FlowNodeTypeEnum.toolSet
+      node.flowNodeType === FlowNodeTypeEnum.toolSet ||
+      node.flowNodeType === FlowNodeTypeEnum.pluginModule
     ) {
       const configInput = node.inputs?.find(
         (input) => input.key === NodeInputKeyEnum.systemInputConfig
@@ -149,7 +150,8 @@ const assertAuthorizedTeamSecretBindings = async ({
       throw new UserError('No permission to use the selected tool secret or it does not exist');
     }
     if (
-      (binding.pluginId && secret.pluginId !== binding.pluginId) ||
+      !binding.pluginId ||
+      secret.pluginId !== binding.pluginId ||
       secret.source !== binding.source
     ) {
       throw new UserError('Selected tool secret does not match this tool');
@@ -176,7 +178,7 @@ export const hasTeamSecretBindingInNodes = ({
     (binding) =>
       binding.secretId === secretId &&
       binding.source === normalizedSource &&
-      (!binding.pluginId || binding.pluginId === normalizedPluginId)
+      binding.pluginId === normalizedPluginId
   );
 };
 
@@ -253,7 +255,8 @@ export const stripUnauthorizedTeamSecretsFromNodes = async ({
     const secret = binding.secretId ? authorizedMap.get(binding.secretId) : undefined;
     const isMatched =
       !!secret &&
-      (!binding.pluginId || secret.pluginId === binding.pluginId) &&
+      !!binding.pluginId &&
+      secret.pluginId === binding.pluginId &&
       secret.source === binding.source;
 
     if (!isMatched) {
@@ -334,5 +337,48 @@ export const hasTeamSecretBindingInSelectedTools = ({
       normalizeToolSecretPluginId(tool.pluginId) === pluginId &&
       normalizeToolSecretSource(tool.source) === source
     );
+  });
+};
+
+/**
+ * 对话首页（chatHome）客户端提交节点防越权校验：
+ * - 已持久化在团队 ChatSetting.selectedTools 中的 (pluginId, source, secretId) 绑定随首页配置放行；
+ * - 其余任何团队密钥绑定（含伪造节点、无 pluginId、跨工具绑定等）必须满足当前成员对目标密钥的使用权。
+ */
+export const assertHomeChatNodesTeamSecretAccess = async ({
+  nodes,
+  loadConfiguredTools,
+  teamId,
+  tmbId,
+  secretRepo
+}: {
+  nodes: TeamSecretInspectableNode[];
+  loadConfiguredTools: () => Promise<
+    Array<{ pluginId: string; source?: string; inputs?: Record<string, unknown> }> | undefined
+  >;
+  teamId: string;
+  tmbId: string;
+  secretRepo?: PluginToolSecretRepository;
+}): Promise<void> => {
+  const bindings = extractNodeTeamSecretBindings(nodes);
+  if (bindings.length === 0) return;
+
+  const configuredTools = await loadConfiguredTools();
+  const unconfiguredBindings = bindings.filter(
+    (binding) =>
+      !binding.pluginId ||
+      !hasTeamSecretBindingInSelectedTools({
+        tools: configuredTools,
+        secretId: binding.secretId,
+        pluginId: binding.pluginId,
+        source: binding.source
+      })
+  );
+
+  await assertAuthorizedTeamSecretBindings({
+    bindings: unconfiguredBindings,
+    teamId,
+    tmbId,
+    secretRepo
   });
 };

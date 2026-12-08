@@ -13,10 +13,8 @@ import {
   normalizeLegacyMcpHeaderSecret
 } from '../../../app/mcp';
 import { getSecretValue } from '../../../../common/secret/utils';
-import {
-  resolveSystemToolInputConfig,
-  type SystemToolInputConfigParam
-} from '../../../plugin/secret/service';
+import { resolveSystemToolInputConfig } from '../../../plugin/secret/service';
+import type { SystemToolInputConfigParamType } from '@fastgpt/global/core/plugin/secret/type';
 import type { McpToolDataType } from '@fastgpt/global/core/app/tool/mcpTool/type';
 import { getMCPToolErrorText } from '@fastgpt/global/core/app/tool/mcpTool/utils';
 import type { HttpToolConfigType } from '@fastgpt/global/core/app/tool/httpTool/type';
@@ -63,7 +61,7 @@ export const isPluginAnswerType = (type: string): type is 'answer' | 'fastAnswer
 
 type RunToolProps = ModuleDispatchProps<{
   [NodeInputKeyEnum.toolData]?: McpToolDataType;
-  [NodeInputKeyEnum.systemInputConfig]?: SystemToolInputConfigParam;
+  [NodeInputKeyEnum.systemInputConfig]?: SystemToolInputConfigParamType;
   [key: string]: any;
 }>;
 
@@ -278,7 +276,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
 
       const { inputConfigParams, useSystemKey } = await resolveSystemToolInputConfig({
         systemInputConfig: params.system_input_config,
-        teamId: String(runningUserInfo.teamId),
+        teamId: String(runningAppInfo?.teamId || runningUserInfo.teamId),
         toolId: toolConfig.systemTool.toolId,
         runtimeToolSource,
         toolSecretsVal: tool.secretsVal,

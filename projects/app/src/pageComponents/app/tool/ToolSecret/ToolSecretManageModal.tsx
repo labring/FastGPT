@@ -48,7 +48,7 @@ const ToolSecretManageModal = ({
   const {
     data: secretListData,
     loading: loadingList,
-    runAsync: refreshList
+    run: refreshList
   } = useRequest(
     () =>
       getPluginToolSecretList({

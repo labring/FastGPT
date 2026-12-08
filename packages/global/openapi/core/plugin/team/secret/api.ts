@@ -3,8 +3,9 @@ import { EntityIdStringSchema } from '../../../../../common/string/entityId';
 import {
   PluginToolSecretCollaboratorTargetSchema,
   PluginToolSecretDescriptionSchema,
+  PluginToolSecretMaskedValuesSchema,
   PluginToolSecretNameSchema,
-  PluginToolSecretValuesSchema
+  PluginToolSecretWriteValuesSchema
 } from '../../../../../core/plugin/secret/type';
 import { GetTeamToolDetailSourceSchema } from '../tool/api';
 
@@ -120,6 +121,7 @@ export const SelectedPluginToolSecretStatusSchema = z.object({
     description: '当前成员是否为该绑定密钥的创建者'
   }),
   owner: PluginToolSecretOwnerSchema.optional().meta({
+    example: { tmbId: '68ad85a7463006c963799a01', name: 'Violetjam', avatar: '/icon/logo.svg' },
     description: '该绑定密钥的创建者信息'
   })
 });
@@ -161,12 +163,23 @@ export type ListPluginToolSecretsQueryType = z.infer<typeof ListPluginToolSecret
 
 export const ListPluginToolSecretsResponseSchema = z.object({
   mySecrets: z.array(PluginToolSecretListItemSchema).meta({
+    example: [],
     description: '当前成员自己创建的密钥列表（含私有与已共享）'
   }),
   teamSecrets: z.array(PluginToolSecretListItemSchema).meta({
+    example: [],
     description: '团队内其他成员共享给当前成员的密钥列表'
   }),
   selectedSecretStatus: SelectedPluginToolSecretStatusSchema.optional().meta({
+    example: {
+      id: '68ad85a7463006c963799a10',
+      exists: true,
+      available: true,
+      missingRequiredKeys: [],
+      name: '我的密钥1',
+      isShared: false,
+      isOwner: false
+    },
     description: '当请求携带 selectedSecretId 时，返回该绑定密钥的存在性与版本兼容性状态'
   })
 });
@@ -214,12 +227,10 @@ export const GetPluginToolSecretDetailResponseSchema = z.object({
     description: '是否已共享给其他成员/群组/部门'
   }),
   collaborators: z.array(PluginToolSecretCollaboratorItemSchema).meta({
+    example: [{ tmbId: '68ad85a7463006c963799a01', name: '张三', avatar: '/icon/logo.svg' }],
     description: '已授予使用权的细粒度协作者列表（成员/群组/部门）'
   }),
-  secretsVal: PluginToolSecretValuesSchema.meta({
-    description:
-      '脱敏后的密钥字段映射：密文字段返回 SystemToolSecretMaskedValue，非密文字段明文返回'
-  }),
+  secretsVal: PluginToolSecretMaskedValuesSchema,
   createTime: z.string().meta({
     example: '2026-12-02T10:00:00.000Z',
     description: '创建时间（ISO 字符串）'
@@ -256,10 +267,14 @@ export const CreatePluginToolSecretBodySchema = z.object({
   }),
   name: PluginToolSecretNameSchema,
   description: PluginToolSecretDescriptionSchema.optional(),
-  collaborators: z.array(PluginToolSecretCollaboratorTargetSchema).default([]).meta({
-    description: '初始分享的细粒度协作者目标列表（为空表示私有，仅本人可用）'
-  }),
-  secretsVal: PluginToolSecretValuesSchema
+  collaborators: z
+    .array(PluginToolSecretCollaboratorTargetSchema)
+    .default([])
+    .meta({
+      example: [{ tmbId: '68ad85a7463006c963799a01' }],
+      description: '初始分享的细粒度协作者目标列表（为空表示私有，仅本人可用）'
+    }),
+  secretsVal: PluginToolSecretWriteValuesSchema
 });
 export type CreatePluginToolSecretBodyType = z.infer<typeof CreatePluginToolSecretBodySchema>;
 export type CreatePluginToolSecretBodyInputType = z.input<typeof CreatePluginToolSecretBodySchema>;
@@ -283,10 +298,14 @@ export const UpdatePluginToolSecretBodySchema = z.object({
   }),
   name: PluginToolSecretNameSchema.optional(),
   description: PluginToolSecretDescriptionSchema.optional(),
-  collaborators: z.array(PluginToolSecretCollaboratorTargetSchema).optional().meta({
-    description: '更新后的细粒度协作者列表（传入则全量替换分享范围，传空数组收回所有分享）'
-  }),
-  secretsVal: PluginToolSecretValuesSchema.optional()
+  collaborators: z
+    .array(PluginToolSecretCollaboratorTargetSchema)
+    .optional()
+    .meta({
+      example: [{ groupId: '68ad85a7463006c963799a02' }],
+      description: '更新后的细粒度协作者列表（传入则全量替换分享范围，传空数组收回所有分享）'
+    }),
+  secretsVal: PluginToolSecretWriteValuesSchema.optional()
 });
 export type UpdatePluginToolSecretBodyType = z.infer<typeof UpdatePluginToolSecretBodySchema>;
 

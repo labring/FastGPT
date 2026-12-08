@@ -11,6 +11,7 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import type { SecretValueReferenceResolver } from '@fastgpt/global/common/secret/utils';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { isDebugToolSource } from '@fastgpt/global/core/app/tool/utils';
+import type { SystemToolInputConfigParamType } from '@fastgpt/global/core/plugin/secret/type';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
 import { resolveToolInputValues } from '../../app/tool/secretConfig';
 import { decryptSystemToolSecrets } from '../../app/tool/systemTool/secrets';
@@ -108,12 +109,6 @@ export class PluginToolSecretService {
   }
 }
 
-export type SystemToolInputConfigParam = {
-  type?: SystemToolSecretInputTypeEnum;
-  secretId?: string;
-  value?: Record<string, unknown>;
-};
-
 /**
  * 统一系统工具运行时密钥解析器（收口 runTool 与 Agent sub tool 两处调度）：
  * - manual：走手工临时密钥与工作流变量引用解析，不收取系统密钥费用；
@@ -131,7 +126,7 @@ export const resolveSystemToolInputConfig = async ({
   resolveReference,
   secretService
 }: {
-  systemInputConfig?: SystemToolInputConfigParam;
+  systemInputConfig?: SystemToolInputConfigParamType;
   teamId: string;
   toolId: string;
   runtimeToolSource: string;

@@ -9,7 +9,7 @@ import {
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { ToolSecretRolePerMap } from '@fastgpt/global/support/permission/toolSecret/constant';
-import { ToolSecretPermission } from '@fastgpt/global/support/permission/toolSecret/controller';
+import { ToolSecretPermission } from '@fastgpt/global/support/permission/toolSecret/permission';
 import { getTmbPermissionMap } from '../controller';
 import { getGroupsByTmbId } from '../memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '../org/controllers';

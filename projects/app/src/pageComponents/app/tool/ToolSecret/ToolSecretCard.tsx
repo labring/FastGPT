@@ -64,7 +64,15 @@ const ToolSecretCard = ({
     <HStack spacing={isSelectable ? 2.5 : 2} minW={0} flex={1}>
       {isSelectable && <SecretRadioDot isChecked={isChecked} isDisabled={isDisabled} />}
       <MyTooltip label={item.name} showOnlyWhenOverflow>
-        <Box fontSize={'sm'} fontWeight={'500'} color={'myGray.900'} noOfLines={1} minW={0}>
+        <Box
+          fontSize={'sm'}
+          fontWeight={'500'}
+          color={'myGray.900'}
+          overflow={'hidden'}
+          textOverflow={'ellipsis'}
+          whiteSpace={'nowrap'}
+          minW={0}
+        >
           {item.name}
         </Box>
       </MyTooltip>
@@ -101,7 +109,9 @@ const ToolSecretCard = ({
           fontSize={'xs'}
           color={'myGray.600'}
           maxW={isSelectable ? '110px' : '120px'}
-          noOfLines={1}
+          overflow={'hidden'}
+          textOverflow={'ellipsis'}
+          whiteSpace={'nowrap'}
         >
           {item.owner.name}
         </Box>

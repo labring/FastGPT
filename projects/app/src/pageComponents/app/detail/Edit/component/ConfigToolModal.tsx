@@ -25,6 +25,7 @@ import { nodeInputTypeToInputType } from '@/components/core/app/formRender/utils
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import {
+  parseToolParamsFormValue,
   SecretInputForm,
   type ToolParamsFormType
 } from '@/pageComponents/app/tool/SecretInputModal';
@@ -255,7 +256,7 @@ const getConfigFormValues = (tool: FlowNodeTemplateType) =>
         input.key === NodeInputKeyEnum.systemInputConfig
           ? inputValue !== undefined
             ? getSecretInputFormValue({
-                value: inputValue as ToolParamsFormType,
+                value: parseToolParamsFormValue(inputValue, input.inputList),
                 hasSystemSecret: tool.hasSystemSecret === true
               })
             : undefined
@@ -559,7 +560,7 @@ const SecretInputControl = ({
 }) => {
   const appId = useContextSelector(AppContext, (v) => v?.appId) || undefined;
   const hasSystemSecret = configTool.hasSystemSecret === true;
-  const initialValue = input.value as ToolParamsFormType | undefined;
+  const initialValue = parseToolParamsFormValue(input.value, input.inputList);
   const [isExpanded, setIsExpanded] = useState(() =>
     getSecretInputInitialExpanded({ value: initialValue, hasSystemSecret })
   );
@@ -574,7 +575,7 @@ const SecretInputControl = ({
       name={input.key}
       rules={{
         validate: (value) => {
-          const val = value as ToolParamsFormType | undefined;
+          const val = parseToolParamsFormValue(value, input.inputList);
           if (val?.type === SystemToolSecretInputTypeEnum.team && !teamSecretValidRef.current) {
             return false;
           }
@@ -585,7 +586,7 @@ const SecretInputControl = ({
         }
       }}
       render={({ field: { onChange, value } }) => {
-        const val = value as ToolParamsFormType | undefined;
+        const val = parseToolParamsFormValue(value, input.inputList);
 
         return (
           <SecretInputForm

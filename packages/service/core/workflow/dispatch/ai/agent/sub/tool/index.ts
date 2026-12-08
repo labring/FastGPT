@@ -10,10 +10,8 @@ import {
   parseToolsetToolId
 } from '@fastgpt/global/core/app/tool/utils';
 import { getSecretValue } from '../../../../../../../common/secret/utils';
-import {
-  resolveSystemToolInputConfig,
-  type SystemToolInputConfigParam
-} from '../../../../../../plugin/secret/service';
+import { resolveSystemToolInputConfig } from '../../../../../../plugin/secret/service';
+import type { SystemToolInputConfigParamType } from '@fastgpt/global/core/plugin/secret/type';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { WorkflowDispatchProps } from '../../../../../types/runtime';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
@@ -70,7 +68,7 @@ export type Props = {
     toolConfig: RuntimeNodeItemType['toolConfig'];
   };
   params: {
-    [NodeInputKeyEnum.systemInputConfig]?: SystemToolInputConfigParam;
+    [NodeInputKeyEnum.systemInputConfig]?: SystemToolInputConfigParamType;
     [key: string]: any;
   };
   runningUserInfo: WorkflowDispatchProps['runningUserInfo'];
@@ -191,7 +189,7 @@ export const dispatchTool = async ({
       const inputList = jsonSchema2SecretInput({ jsonSchema: toolDetail?.secretSchema });
       const { inputConfigParams, useSystemKey } = await resolveSystemToolInputConfig({
         systemInputConfig: system_input_config,
-        teamId: String(runningUserInfo.teamId),
+        teamId: String(runningAppInfo?.teamId || runningUserInfo.teamId),
         toolId: toolConfig.systemTool.toolId,
         runtimeToolSource,
         toolSecretsVal: tool.secretsVal,

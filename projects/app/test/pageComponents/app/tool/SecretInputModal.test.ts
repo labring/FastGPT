@@ -7,10 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   filterReferenceListByInputType,
   normalizeInputValue,
+  parseToolParamsFormValue,
   SecretInputForm,
   type SecretReferenceList,
   type ToolParamsFormType
 } from '@/pageComponents/app/tool/SecretInputModal';
+import { getBoundTeamSecretId } from '@/pageComponents/app/tool/ToolSecret/useInvalidTeamSecretsMap';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import {
@@ -162,7 +164,7 @@ vi.mock('@fastgpt/web/hooks/useRequest', async () => {
           opts?.onSuccess?.(res);
         });
       });
-      return { data, loading: false, runAsync: vi.fn() };
+      return { data, loading: false, run: vi.fn(), runAsync: vi.fn() };
     }
   };
 });
@@ -537,6 +539,51 @@ describe('normalizeInputValue', () => {
   it('initializes unsupported or missing values as an editable empty wrapper', () => {
     expect(normalizeInputValue(undefined)).toEqual({ value: '' });
     expect(normalizeInputValue({ business: true })).toEqual({ value: '' });
+  });
+});
+
+describe('parseToolParamsFormValue & getBoundTeamSecretId', () => {
+  it('parses valid system, team, and manual configs while rejecting malformed payloads', () => {
+    expect(parseToolParamsFormValue(undefined)).toBeUndefined();
+    expect(parseToolParamsFormValue('not-an-object')).toBeUndefined();
+    expect(parseToolParamsFormValue({ type: 'unknown' })).toBeUndefined();
+    expect(parseToolParamsFormValue({ type: SystemToolSecretInputTypeEnum.system })).toEqual({
+      type: SystemToolSecretInputTypeEnum.system
+    });
+    expect(
+      parseToolParamsFormValue({
+        type: SystemToolSecretInputTypeEnum.team,
+        secretId: '68ad85a7463006c963799a11'
+      })
+    ).toEqual({
+      type: SystemToolSecretInputTypeEnum.team,
+      secretId: '68ad85a7463006c963799a11'
+    });
+    expect(
+      parseToolParamsFormValue(
+        { type: SystemToolSecretInputTypeEnum.manual, value: { apiKey: { value: 'sk-1' } } },
+        [{ key: 'apiKey', label: 'API Key', inputType: 'secret' }]
+      )
+    ).toEqual({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: { apiKey: { value: 'sk-1' } }
+    });
+  });
+
+  it('extracts team secretId only for valid team bindings', () => {
+    expect(
+      getBoundTeamSecretId({
+        type: SystemToolSecretInputTypeEnum.team,
+        secretId: '68ad85a7463006c963799a11'
+      })
+    ).toBe('68ad85a7463006c963799a11');
+    expect(
+      getBoundTeamSecretId({ type: SystemToolSecretInputTypeEnum.team, secretId: '' })
+    ).toBeUndefined();
+    expect(
+      getBoundTeamSecretId({ type: SystemToolSecretInputTypeEnum.manual, value: {} })
+    ).toBeUndefined();
+    expect(getBoundTeamSecretId(null)).toBeUndefined();
   });
 });
 

@@ -17,6 +17,7 @@ import {
   DEFAULT_USER_AVATAR
 } from '@fastgpt/global/common/system/constants';
 import { SystemToolSecretMaskedValue } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { parseCollaboratorTarget } from '@fastgpt/global/core/plugin/secret/utils';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
 import type {
   PluginToolSecretCollaboratorItemType,
@@ -27,7 +28,7 @@ import type {
   UpdateClbPermissionProps
 } from '@fastgpt/global/support/permission/collaborator';
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
-import { ToolSecretPermission } from '@fastgpt/global/support/permission/toolSecret/controller';
+import { ToolSecretPermission } from '@fastgpt/global/support/permission/toolSecret/permission';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
@@ -36,36 +37,39 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 
+const COLLABORATOR_DEFAULT_AVATAR_MAP = {
+  tmbId: DEFAULT_USER_AVATAR,
+  groupId: DEFAULT_TEAM_AVATAR,
+  orgId: DEFAULT_ORG_AVATAR
+} as const;
+
 const toCollaboratorDetail = (
   item: PluginToolSecretCollaboratorItemType,
   teamId: string
 ): CollaboratorItemDetailType | null => {
-  const permission = new ToolSecretPermission({ role: ReadRoleVal });
-  const base = {
+  const parsed = parseCollaboratorTarget(item);
+  if (!parsed) return null;
+
+  return {
     teamId,
-    permission,
+    permission: new ToolSecretPermission({ role: ReadRoleVal }),
     name: item.name,
-    avatar:
-      item.avatar ||
-      (item.orgId ? DEFAULT_ORG_AVATAR : item.groupId ? DEFAULT_TEAM_AVATAR : DEFAULT_USER_AVATAR)
+    avatar: item.avatar || COLLABORATOR_DEFAULT_AVATAR_MAP[parsed.kind],
+    ...parsed.target
   };
-  if (item.tmbId) return { ...base, tmbId: item.tmbId };
-  if (item.groupId) return { ...base, groupId: item.groupId };
-  if (item.orgId) return { ...base, orgId: item.orgId };
-  return null;
 };
 
 const fromCollaboratorDetail = (
   item: CollaboratorItemDetailType
 ): PluginToolSecretCollaboratorItemType | null => {
-  const base = {
+  const parsed = parseCollaboratorTarget(item);
+  if (!parsed) return null;
+
+  return {
     name: item.name,
-    avatar: item.avatar
+    avatar: item.avatar,
+    ...parsed.target
   };
-  if (item.tmbId) return { ...base, tmbId: item.tmbId };
-  if (item.groupId) return { ...base, groupId: item.groupId };
-  if (item.orgId) return { ...base, orgId: item.orgId };
-  return null;
 };
 
 export type InlineSecretFormProps = {
@@ -182,7 +186,7 @@ const InlineSecretForm = ({
     setInvalidKeys((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
   };
 
-  const { runAsync: handleSubmit, loading: saving } = useRequest(
+  const { run: handleSubmit, loading: saving } = useRequest(
     async () => {
       const trimmedName = name.trim();
       const nextInvalid: Record<string, boolean> = {};
@@ -225,15 +229,7 @@ const InlineSecretForm = ({
       }
 
       const collaboratorTargets = collaborators
-        .map((clb) =>
-          clb.tmbId
-            ? { tmbId: clb.tmbId }
-            : clb.groupId
-              ? { groupId: clb.groupId }
-              : clb.orgId
-                ? { orgId: clb.orgId }
-                : null
-        )
+        .map((clb) => parseCollaboratorTarget(clb)?.target ?? null)
         .filter((item): item is NonNullable<typeof item> => item !== null);
 
       if (isEdit && secretId) {

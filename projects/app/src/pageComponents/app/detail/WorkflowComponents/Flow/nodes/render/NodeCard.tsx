@@ -2,10 +2,14 @@ import UseGuideModal from '@/components/common/Modal/UseGuideModal';
 import SecretInputModal, {
   type SecretReferenceList
 } from '@/pageComponents/app/tool/SecretInputModal';
+import {
+  getBoundTeamSecretId,
+  useInvalidTeamSecretsMap
+} from '@/pageComponents/app/tool/ToolSecret/useInvalidTeamSecretsMap';
 import { getAppPermission } from '@/web/core/app/api';
 import { getClientToolPreviewNode } from '@/web/core/app/api/tool';
 import { getAppVersionList } from '@/web/core/app/api/version';
-import { getPluginToolSecretList, getTeamToolVersions } from '@/web/core/plugin/team/api';
+import { getTeamToolVersions } from '@/web/core/plugin/team/api';
 import {
   useWorkflowIssueFocusAction,
   useWorkflowIssueFocusNodeId,
@@ -24,7 +28,6 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { LOGO_ICON } from '@fastgpt/global/common/system/constants';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
-import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import type { SystemToolVersionType } from '@fastgpt/global/core/app/tool/systemTool/type/base';
 import {
   getToolRawId,
@@ -222,37 +225,32 @@ const NodeCard = (props: Props) => {
   );
 
   const appId = useContextSelector(AppContext, (v) => v?.appId) || undefined;
-  const boundTeamSecretId =
-    inputConfig?.value?.type === SystemToolSecretInputTypeEnum.team &&
-    typeof inputConfig?.value?.secretId === 'string'
-      ? inputConfig.value.secretId.trim()
-      : undefined;
-
-  const { data: teamSecretCheck } = useRequest(
-    async () => {
-      if (!boundTeamSecretId || !node?.pluginId) return null;
-      const res = await getPluginToolSecretList({
-        toolId: node.pluginId,
-        source: node.source,
-        version: node.version,
-        appId,
-        selectedSecretId: boundTeamSecretId
-      });
-      return res.selectedSecretStatus ?? null;
-    },
-    {
-      manual: false,
-      refreshDeps: [boundTeamSecretId, node?.pluginId, node?.source, node?.version, appId],
-      errorToast: ''
-    }
+  const boundTeamSecretId = getBoundTeamSecretId(inputConfig?.value);
+  const nodePluginId = node?.pluginId;
+  const nodeSource = node?.source;
+  const nodeVersion = node?.version;
+  const teamSecretTargets = useMemo(
+    () =>
+      boundTeamSecretId && nodePluginId
+        ? [
+            {
+              key: nodeId,
+              toolId: nodePluginId,
+              source: nodeSource,
+              version: nodeVersion,
+              secretId: boundTeamSecretId
+            }
+          ]
+        : [],
+    [boundTeamSecretId, nodePluginId, nodeSource, nodeVersion, nodeId]
   );
 
   // 若节点绑定的托管密钥已被删除或缺少当前工具版本必填字段，则自动回退到未激活状态。
-  const isTeamSecretInvalid =
-    !!boundTeamSecretId &&
-    !!teamSecretCheck &&
-    teamSecretCheck.id === boundTeamSecretId &&
-    (!teamSecretCheck.exists || !teamSecretCheck.available);
+  const invalidTeamSecretMap = useInvalidTeamSecretsMap({
+    targets: teamSecretTargets,
+    appId
+  });
+  const isTeamSecretInvalid = Boolean(invalidTeamSecretMap[nodeId]);
 
   const handleDoubleClick = useCallback(() => {
     nodeActions?.setFolded(false);

@@ -2,6 +2,7 @@ import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginTool
 import { inputTypeValueTypeMap } from '@fastgpt/global/common/workflow/input';
 import { parseToolsetToolId } from '@fastgpt/global/core/app/tool/utils';
 import type { PluginToolSecretCollaboratorTargetType } from '@fastgpt/global/core/plugin/secret/type';
+import { parseCollaboratorTarget } from '@fastgpt/global/core/plugin/secret/utils';
 import { valueTypeFormat } from '@fastgpt/global/core/workflow/runtime/utils';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
 import type {
@@ -10,8 +11,6 @@ import type {
 } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
 import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
 import { ReadRoleVal } from '@fastgpt/global/support/permission/constant';
-import { isToolSecretOwner } from '../../../support/permission/toolSecret/auth';
-import { decryptSystemToolSecrets } from '../../app/tool/systemTool/secrets';
 
 /** 归一化工具 ID 到父级 pluginId（ToolSet 子工具共享父级密钥）。 */
 export const normalizeToolSecretPluginId = (toolId: string): string =>
@@ -94,27 +93,16 @@ export const dedupeCollaboratorTargets = ({
   const seen = new Set<string>();
   const result: CollaboratorItemType[] = [];
 
-  for (const target of collaborators) {
-    if (target.tmbId && target.tmbId === ownerTmbId) {
+  for (const rawTarget of collaborators) {
+    const parsed = parseCollaboratorTarget(rawTarget);
+    if (!parsed) continue;
+    if (parsed.kind === 'tmbId' && parsed.id === ownerTmbId) {
       continue;
     }
-    const key = target.tmbId
-      ? `tmb:${target.tmbId}`
-      : target.groupId
-        ? `group:${target.groupId}`
-        : target.orgId
-          ? `org:${target.orgId}`
-          : '';
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
+    if (seen.has(parsed.key)) continue;
+    seen.add(parsed.key);
 
-    if (target.tmbId) {
-      result.push({ tmbId: target.tmbId, permission: ReadRoleVal });
-    } else if (target.groupId) {
-      result.push({ groupId: target.groupId, permission: ReadRoleVal });
-    } else if (target.orgId) {
-      result.push({ orgId: target.orgId, permission: ReadRoleVal });
-    }
+    result.push({ ...parsed.target, permission: ReadRoleVal });
   }
 
   return result;
@@ -133,20 +121,21 @@ export const resolveOwnerInfo = (
 /** 将密钥领域实体投影为列表展示 DTO（不含密文，按当前版本评估必填项完整性）。 */
 export const toSecretListItem = ({
   secret,
-  currentTmbId,
+  isOwner,
   isShared,
   ownerMap,
+  decryptedValues,
   inputList
 }: {
   secret: PluginToolSecretDomainDTO;
-  currentTmbId: string;
+  isOwner: boolean;
   isShared: boolean;
   ownerMap: Map<string, PluginToolSecretOwnerType>;
+  decryptedValues?: Record<string, unknown>;
   inputList?: InputConfigType[];
 }): PluginToolSecretListItemType => {
-  const decrypted = decryptSystemToolSecrets(secret.secretsVal);
   const { available, missingRequiredKeys } = evaluateToolSecretValues({
-    decryptedValues: decrypted,
+    decryptedValues,
     inputList
   });
 
@@ -155,7 +144,7 @@ export const toSecretListItem = ({
     name: secret.name,
     ...(secret.description !== undefined ? { description: secret.description } : {}),
     isShared,
-    isOwner: isToolSecretOwner({ secret, teamId: secret.teamId, tmbId: currentTmbId }),
+    isOwner,
     owner: resolveOwnerInfo(secret.tmbId, ownerMap),
     available,
     missingRequiredKeys,

@@ -25,6 +25,7 @@ vi.mock('@fastgpt/service/support/permission/controller', () => ({
 }));
 
 import {
+  assertHomeChatNodesTeamSecretAccess,
   assertNodesTeamSecretAccess,
   assertSelectedToolsTeamSecretAccess,
   hasTeamSecretBindingInNodes,
@@ -215,11 +216,10 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
     // 无权限的私有密钥被清空回退为未激活态
     expect(toolNode.inputs[0].value).toBeUndefined();
     // 有权限的共享密钥被保留
-    expect(
-      (agentNode.inputs[0].value as Array<{ config: Record<string, unknown> }>)[0].config[
-        NodeInputKeyEnum.systemInputConfig
-      ]
-    ).toEqual({
+    const agentSelectedTools = agentNode.inputs[0].value;
+    expect(Array.isArray(agentSelectedTools)).toBe(true);
+    const firstAgentTool = Array.isArray(agentSelectedTools) ? agentSelectedTools[0] : undefined;
+    expect(firstAgentTool?.config?.[NodeInputKeyEnum.systemInputConfig]).toEqual({
       type: SystemToolSecretInputTypeEnum.team,
       secretId: sharedSecretA._id
     });
@@ -368,5 +368,181 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
         secretId: toolSecretId
       })
     ).toBe(false);
+  });
+
+  it('guards legacy pluginModule nodes and rejects team secret bindings with missing pluginId', async () => {
+    const teamId = createEntityId();
+    const ownerA = createEntityId();
+    const memberB = createEntityId();
+    const secretA = makeSecret({
+      _id: createEntityId(),
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3',
+      source: 'system'
+    });
+    const repo = createMockPluginToolSecretRepo({
+      findByIds: vi.fn().mockResolvedValue([secretA])
+    });
+
+    const pluginModuleNode: StoreNodeItemType = {
+      nodeId: 'legacy-plugin-1',
+      name: 'Legacy System Tool',
+      flowNodeType: FlowNodeTypeEnum.pluginModule,
+      pluginId: 'systemTool-dalle3',
+      inputs: [
+        {
+          key: NodeInputKeyEnum.systemInputConfig,
+          label: 'Authorization',
+          renderTypeList: [],
+          value: {
+            type: SystemToolSecretInputTypeEnum.team,
+            secretId: secretA._id
+          }
+        }
+      ],
+      outputs: []
+    };
+
+    // 非授权成员在 pluginModule 节点注入他人私有密钥：必须拦截
+    await expect(
+      assertNodesTeamSecretAccess({
+        nodes: [pluginModuleNode],
+        previousNodes: [],
+        teamId,
+        tmbId: memberB,
+        secretRepo: repo
+      })
+    ).rejects.toThrow(/No permission/i);
+
+    expect(
+      hasTeamSecretBindingInNodes({
+        nodes: [pluginModuleNode],
+        pluginId: 'dalle3',
+        source: 'system',
+        secretId: secretA._id
+      })
+    ).toBe(true);
+
+    // 缺少 pluginId 的伪造绑定：即使本人拥有该密钥，也不得放行/匹配/保留
+    const missingPluginIdNode: StoreNodeItemType = {
+      nodeId: 'missing-plugin-id',
+      name: 'Broken Tool',
+      flowNodeType: FlowNodeTypeEnum.tool,
+      inputs: [
+        {
+          key: NodeInputKeyEnum.systemInputConfig,
+          label: 'Authorization',
+          renderTypeList: [],
+          value: {
+            type: SystemToolSecretInputTypeEnum.team,
+            secretId: secretA._id
+          }
+        }
+      ],
+      outputs: []
+    };
+
+    await expect(
+      assertNodesTeamSecretAccess({
+        nodes: [missingPluginIdNode],
+        previousNodes: [],
+        teamId,
+        tmbId: ownerA,
+        secretRepo: repo
+      })
+    ).rejects.toThrow(/does not match/i);
+
+    expect(
+      hasTeamSecretBindingInNodes({
+        nodes: [missingPluginIdNode],
+        pluginId: 'dalle3',
+        source: 'system',
+        secretId: secretA._id
+      })
+    ).toBe(false);
+
+    const copyNodes = [structuredClone(pluginModuleNode), structuredClone(missingPluginIdNode)];
+    await stripUnauthorizedTeamSecretsFromNodes({
+      nodes: copyNodes,
+      teamId,
+      tmbId: memberB,
+      secretRepo: repo
+    });
+    expect(copyNodes[0].inputs[0].value).toBeUndefined();
+    expect(copyNodes[1].inputs[0].value).toBeUndefined();
+  });
+
+  it('assertHomeChatNodesTeamSecretAccess allows persisted home setting bindings and rejects unauthorized injected bindings', async () => {
+    const teamId = createEntityId();
+    const adminA = createEntityId();
+    const memberB = createEntityId();
+    const configuredSecret = makeSecret({
+      _id: createEntityId(),
+      teamId,
+      tmbId: adminA,
+      pluginId: 'dalle3',
+      source: 'system'
+    });
+    const unconfiguredPrivateSecret = makeSecret({
+      _id: createEntityId(),
+      teamId,
+      tmbId: adminA,
+      pluginId: 'search',
+      source: 'system'
+    });
+    const repo = createMockPluginToolSecretRepo({
+      findByIds: vi.fn().mockResolvedValue([configuredSecret, unconfiguredPrivateSecret])
+    });
+
+    const loadConfiguredTools = vi.fn().mockResolvedValue([
+      {
+        pluginId: 'systemTool-dalle3',
+        source: 'system',
+        inputs: {
+          [NodeInputKeyEnum.systemInputConfig]: {
+            type: SystemToolSecretInputTypeEnum.team,
+            secretId: configuredSecret._id
+          }
+        }
+      }
+    ]);
+
+    // 1. 节点中不含团队托管密钥时，不触发任何数据库加载
+    await expect(
+      assertHomeChatNodesTeamSecretAccess({
+        nodes: [],
+        loadConfiguredTools,
+        teamId,
+        tmbId: memberB,
+        secretRepo: repo
+      })
+    ).resolves.toBeUndefined();
+    expect(loadConfiguredTools).not.toHaveBeenCalled();
+
+    // 2. 团队首页已持久化绑定的管理员私有密钥，普通成员 B 在首页对话中允许运行
+    await expect(
+      assertHomeChatNodesTeamSecretAccess({
+        nodes: [makeToolNode({ toolId: 'systemTool-dalle3', secretId: configuredSecret._id })],
+        loadConfiguredTools,
+        teamId,
+        tmbId: memberB,
+        secretRepo: repo
+      })
+    ).resolves.toBeUndefined();
+    expect(loadConfiguredTools).toHaveBeenCalledTimes(1);
+
+    // 3. 普通成员 B 在请求体中越权注入未配置在首页的管理员私有密钥，直接拦截
+    await expect(
+      assertHomeChatNodesTeamSecretAccess({
+        nodes: [
+          makeToolNode({ toolId: 'systemTool-search', secretId: unconfiguredPrivateSecret._id })
+        ],
+        loadConfiguredTools,
+        teamId,
+        tmbId: memberB,
+        secretRepo: repo
+      })
+    ).rejects.toThrow(/No permission/i);
   });
 });

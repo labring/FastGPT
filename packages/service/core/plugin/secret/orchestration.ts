@@ -2,7 +2,9 @@ import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { isSecretValueConfigured } from '@fastgpt/global/common/secret/utils';
 import { jsonSchema2SecretInput } from '@fastgpt/global/core/app/jsonschema';
+import { SystemToolSecretMaskedValue } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import {
   isDebugToolSource,
   isTeamPluginSource,
@@ -147,6 +149,57 @@ const getOwnerInfoMap = async ({
   return ownerMap;
 };
 
+const projectMaskedScalarValues = (
+  maskedSecretsVal?: Record<string, unknown>
+): GetPluginToolSecretDetailResponseType['secretsVal'] => {
+  if (!maskedSecretsVal) return {};
+
+  const result: GetPluginToolSecretDetailResponseType['secretsVal'] = {};
+  for (const [key, value] of Object.entries(maskedSecretsVal)) {
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+      result[key] = value;
+      continue;
+    }
+    if (value !== undefined && value !== null) {
+      result[key] = isSecretValueConfigured(value) ? SystemToolSecretMaskedValue : '';
+    }
+  }
+  return result;
+};
+
+const encryptAndValidateSecretValues = ({
+  secretsVal,
+  existingSecretsVal,
+  inputList
+}: {
+  secretsVal: Record<string, unknown>;
+  existingSecretsVal?: Record<string, unknown>;
+  inputList?: InputConfigType[];
+}): Record<string, unknown> => {
+  const allowedKeys = inputList ? new Set(inputList.map((item) => item.key)) : undefined;
+  const filteredSecretsVal = allowedKeys
+    ? Object.fromEntries(Object.entries(secretsVal).filter(([key]) => allowedKeys.has(key)))
+    : secretsVal;
+  const secretKeys = getSystemToolSecretKeys(inputList);
+  const encrypted =
+    encryptSystemToolSecrets({
+      secretsVal: filteredSecretsVal,
+      existingSecretsVal,
+      secretKeys
+    }) ?? {};
+
+  const decrypted = decryptSystemToolSecrets(encrypted);
+  const { available, missingRequiredKeys } = evaluateToolSecretValues({
+    decryptedValues: decrypted,
+    inputList
+  });
+  if (!available) {
+    throw new UserError(`Missing required secret fields: ${missingRequiredKeys.join(', ')}`);
+  }
+
+  return encrypted;
+};
+
 /**
  * 查询当前成员在目标工具下可用的密钥列表（我的密钥 + 他人共享的团队密钥），
  * 并可选回显节点当前已绑定 selectedSecretId 的脱敏状态（他人私有密钥仅在合法绑定校验通过时回显）。
@@ -244,9 +297,10 @@ export const listPluginToolSecrets = async ({
   for (const secret of secrets) {
     const item = toSecretListItem({
       secret,
-      currentTmbId: tmbId,
+      isOwner: isToolSecretOwner({ secret, teamId, tmbId }),
       isShared: sharedSet.has(secret._id),
       ownerMap,
+      decryptedValues: decryptSystemToolSecrets(secret.secretsVal),
       inputList
     });
     if (item.isOwner) {
@@ -339,11 +393,12 @@ export const getPluginToolSecretDetail = async ({
   }));
 
   const secretKeys = getSystemToolSecretKeys(inputList);
-  const maskedSecretsVal =
+  const maskedSecretsVal = projectMaskedScalarValues(
     maskSystemToolSecrets({
       secretsVal: secret.secretsVal,
       secretKeys
-    }) ?? {};
+    })
+  );
 
   return {
     id: secret._id,
@@ -395,21 +450,10 @@ export const createPluginToolSecret = async ({
     source: normalizedSource,
     version
   });
-  const secretKeys = getSystemToolSecretKeys(inputList);
-  const encryptedSecretsVal =
-    encryptSystemToolSecrets({
-      secretsVal,
-      secretKeys
-    }) ?? {};
-
-  const decrypted = decryptSystemToolSecrets(encryptedSecretsVal);
-  const { available, missingRequiredKeys } = evaluateToolSecretValues({
-    decryptedValues: decrypted,
+  const encryptedSecretsVal = encryptAndValidateSecretValues({
+    secretsVal,
     inputList
   });
-  if (!available) {
-    throw new UserError(`Missing required secret fields: ${missingRequiredKeys.join(', ')}`);
-  }
 
   const dedupedClbs = dedupeCollaboratorTargets({
     collaborators,
@@ -458,9 +502,10 @@ export const createPluginToolSecret = async ({
   const ownerMap = await getOwnerInfoMap({ teamId, tmbIds: [tmbId], loadTeamMemberMap });
   return toSecretListItem({
     secret: created,
-    currentTmbId: tmbId,
+    isOwner: isToolSecretOwner({ secret: created, teamId, tmbId }),
     isShared: dedupedClbs.length > 0,
     ownerMap,
+    decryptedValues: decryptSystemToolSecrets(created.secretsVal),
     inputList
   });
 };
@@ -503,28 +548,14 @@ export const updatePluginToolSecret = async ({
     ignoreError: secretsVal === undefined
   });
 
-  const nextEncryptedSecretsVal = (() => {
-    if (secretsVal === undefined) return undefined;
-
-    const secretKeys = getSystemToolSecretKeys(inputList);
-    const encrypted =
-      encryptSystemToolSecrets({
-        secretsVal,
-        existingSecretsVal: existing.secretsVal,
-        secretKeys
-      }) ?? {};
-
-    const decrypted = decryptSystemToolSecrets(encrypted);
-    const { available, missingRequiredKeys } = evaluateToolSecretValues({
-      decryptedValues: decrypted,
-      inputList
-    });
-    if (!available) {
-      throw new UserError(`Missing required secret fields: ${missingRequiredKeys.join(', ')}`);
-    }
-
-    return encrypted;
-  })();
+  const nextEncryptedSecretsVal =
+    secretsVal !== undefined
+      ? encryptAndValidateSecretValues({
+          secretsVal,
+          existingSecretsVal: existing.secretsVal,
+          inputList
+        })
+      : undefined;
 
   const dedupedClbs =
     collaborators !== undefined
@@ -592,9 +623,10 @@ export const updatePluginToolSecret = async ({
 
   return toSecretListItem({
     secret: updated,
-    currentTmbId: tmbId,
+    isOwner: isToolSecretOwner({ secret: updated, teamId, tmbId }),
     isShared: currentClbs.length > 0,
     ownerMap,
+    decryptedValues: decryptSystemToolSecrets(updated.secretsVal),
     inputList
   });
 };

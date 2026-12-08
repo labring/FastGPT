@@ -9,6 +9,8 @@ import {
   useDisclosure
 } from '@chakra-ui/react';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { SystemToolInputConfigParamSchema } from '@fastgpt/global/core/plugin/secret/type';
+import type { PluginToolSecretListItemType } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
@@ -114,6 +116,36 @@ export const normalizeInputValue = (
   return normalizeToolInputValue({ value, inputType }) ?? { value: '' };
 };
 
+/** 运行时窄化并解析表单所需的 system_input_config 值，替代未校验类型断言。 */
+export const parseToolParamsFormValue = (
+  value: unknown,
+  inputList?: InputConfigType[]
+): ToolParamsFormType | undefined => {
+  const parsed = SystemToolInputConfigParamSchema.safeParse(value);
+  if (!parsed.success || parsed.data.type === undefined) {
+    return undefined;
+  }
+
+  const inputTypeMap = new Map(inputList?.map((item) => [item.key, item.inputType]) ?? []);
+  const parsedValue = parsed.data.value
+    ? Object.fromEntries(
+        Object.entries(parsed.data.value).flatMap(([key, fieldVal]) => {
+          const normalized = normalizeToolInputValue({
+            value: fieldVal,
+            inputType: inputTypeMap.get(key) ?? 'input'
+          });
+          return normalized ? [[key, normalized]] : [];
+        })
+      )
+    : undefined;
+
+  return {
+    type: parsed.data.type,
+    ...(parsed.data.secretId !== undefined ? { secretId: parsed.data.secretId } : {}),
+    ...(parsedValue !== undefined ? { value: parsedValue } : {})
+  };
+};
+
 export const filterReferenceListByInputType = (
   referenceList: SecretReferenceList,
   inputType: InputConfigType['inputType']
@@ -165,11 +197,16 @@ export const SecretInputForm = ({
   const { isOpen: isSystemCostOpen, onToggle: onToggleSystemCost } = useDisclosure({
     defaultIsOpen: false
   });
-  const inputList = inputConfig?.inputList || [];
+  const inputList = useMemo(() => inputConfig.inputList || [], [inputConfig.inputList]);
   const [fieldModes, setFieldModes] = useState<Record<string, FieldMode>>({});
+  const toolScopeKey = `${parentId ?? ''}|${source ?? ''}|${version ?? ''}|${appId ?? ''}`;
   const [isCreatingSecret, setIsCreatingSecret] = useState(false);
+  const [createdSecretsState, setCreatedSecretsState] = useState<{
+    scopeKey: string;
+    items: PluginToolSecretListItemType[];
+  }>({ scopeKey: toolScopeKey, items: [] });
 
-  const initialValue = inputConfig.value as ToolParamsFormType | undefined;
+  const initialValue = parseToolParamsFormValue(inputConfig.value, inputList);
   // 冻结挂载时的初始配置态：避免内联表单首次 onChange 回写父级后，冲掉异步拉取密钥列表时的自动选中优先级，也避免每次切换密钥触发列表重拉。
   const wasInitiallyConfiguredRef = useRef(Boolean(initialValue));
   const initialSelectedSecretIdRef = useRef(
@@ -200,7 +237,7 @@ export const SecretInputForm = ({
 
   const form = useForm<ToolParamsFormType>({
     defaultValues: (() => {
-      const defaultValue = inputConfig.value as ToolParamsFormType | undefined;
+      const defaultValue = initialValue;
       const defaultFields = defaultValue?.value;
       return normalizeFormValue(
         defaultValue
@@ -208,16 +245,13 @@ export const SecretInputForm = ({
               ...defaultValue,
               ...(defaultValue.type === SystemToolSecretInputTypeEnum.manual
                 ? {
-                    value: inputList.reduce(
-                      (acc, item) => {
-                        acc[item.key] = normalizeInputValue(
-                          defaultFields?.[item.key],
-                          item.inputType
-                        );
-                        return acc;
-                      },
-                      {} as Record<string, any>
-                    )
+                    value: inputList.reduce<Record<string, SecretInputValue>>((acc, item) => {
+                      acc[item.key] = normalizeInputValue(
+                        defaultFields?.[item.key],
+                        item.inputType
+                      );
+                      return acc;
+                    }, {})
                   }
                 : {})
             }
@@ -226,13 +260,10 @@ export const SecretInputForm = ({
                 ? SystemToolSecretInputTypeEnum.system
                 : SystemToolSecretInputTypeEnum.manual,
               value:
-                inputList?.reduce(
-                  (acc, item) => {
-                    acc[item.key] = { value: '' };
-                    return acc;
-                  },
-                  {} as Record<string, InputConfigType['value']>
-                ) || {}
+                inputList?.reduce<Record<string, SecretInputValue>>((acc, item) => {
+                  acc[item.key] = { value: '' };
+                  return acc;
+                }, {}) || {}
             }
       );
     })()
@@ -245,7 +276,7 @@ export const SecretInputForm = ({
   const {
     data: secretListData,
     loading: loadingSecrets,
-    runAsync: refreshSecrets
+    run: refreshSecrets
   } = useRequest(
     async () => {
       if (!parentId) return null;
@@ -261,6 +292,7 @@ export const SecretInputForm = ({
       manual: false,
       refreshDeps: [parentId, source, version, appId],
       onSuccess(data) {
+        setCreatedSecretsState({ scopeKey: toolScopeKey, items: [] });
         // 首次未配置状态按产品优先级自动选中：团队密钥 > 我的密钥 > 系统密钥 > 临时密钥
         if (!data || wasInitiallyConfiguredRef.current || userTouchedSelectionRef.current) return;
         const firstAvailableTeam = data.teamSecrets.find((item) => item.available);
@@ -282,7 +314,14 @@ export const SecretInputForm = ({
     }
   );
 
-  const mySecrets = useMemo(() => secretListData?.mySecrets ?? [], [secretListData?.mySecrets]);
+  const mySecrets = useMemo(() => {
+    const serverSecrets = secretListData?.mySecrets ?? [];
+    const scopedCreatedSecrets =
+      createdSecretsState.scopeKey === toolScopeKey ? createdSecretsState.items : [];
+    if (scopedCreatedSecrets.length === 0) return serverSecrets;
+    const serverIds = new Set(serverSecrets.map((item) => item.id));
+    return [...scopedCreatedSecrets.filter((item) => !serverIds.has(item.id)), ...serverSecrets];
+  }, [createdSecretsState, toolScopeKey, secretListData?.mySecrets]);
   const teamSecrets = useMemo(
     () => secretListData?.teamSecrets ?? [],
     [secretListData?.teamSecrets]
@@ -467,8 +506,11 @@ export const SecretInputForm = ({
   });
 
   useEffect(() => {
-    emitOnChange(normalizeFormValue(formValues as ToolParamsFormType));
-  }, [formValues, normalizeFormValue, emitOnChange]);
+    const parsed = parseToolParamsFormValue(formValues, inputList);
+    if (parsed) {
+      emitOnChange(normalizeFormValue(parsed));
+    }
+  }, [formValues, inputList, normalizeFormValue, emitOnChange]);
 
   useEffect(() => {
     register('secretId', {
@@ -569,7 +611,9 @@ export const SecretInputForm = ({
                     fontSize={'sm'}
                     fontWeight={'500'}
                     color={'myGray.900'}
-                    noOfLines={1}
+                    overflow={'hidden'}
+                    textOverflow={'ellipsis'}
+                    whiteSpace={'nowrap'}
                     minW={0}
                   >
                     {otherOwnerLabel}
@@ -605,12 +649,19 @@ export const SecretInputForm = ({
                     version={version}
                     inputList={inputList}
                     onCancel={() => setIsCreatingSecret(false)}
-                    onSaved={async (created) => {
+                    onSaved={(created) => {
                       setIsCreatingSecret(false);
-                      await refreshSecrets();
+                      setCreatedSecretsState((prev) => {
+                        const prevItems = prev.scopeKey === toolScopeKey ? prev.items : [];
+                        return {
+                          scopeKey: toolScopeKey,
+                          items: [created, ...prevItems.filter((item) => item.id !== created.id)]
+                        };
+                      });
                       if (created.available) {
                         changeConfigType(SystemToolSecretInputTypeEnum.team, created.id);
                       }
+                      refreshSecrets();
                     }}
                   />
                 )}

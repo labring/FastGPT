@@ -1,5 +1,6 @@
 import { getSecretReferenceValue } from '@fastgpt/global/common/secret/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { stripAgentPromptRefs } from '@fastgpt/global/core/workflow/node/agent/promptRef/protocol';
 import { getWorkflowSecretInputKind } from '@fastgpt/global/common/workflow/input';
 import {
@@ -498,7 +499,7 @@ export const filterSensitiveNodesData = (nodes: StoreNodeItemType[]) => {
   const clearSystemInputConfig = (input: StoreNodeItemType['inputs'][number]) => {
     if (!isRecord(input.value)) return;
     // 托管命名密钥绑定团队内 secretId，导出/发布模板时重置为未激活态，防止泄露或跨团队失效。
-    if (input.value.type === 'team') {
+    if (input.value.type === SystemToolSecretInputTypeEnum.team) {
       input.value = undefined;
       return;
     }

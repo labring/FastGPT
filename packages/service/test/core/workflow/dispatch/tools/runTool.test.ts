@@ -32,6 +32,7 @@ const {
   runToolStreamMock,
   getSystemToolRuntimeMock,
   getSystemToolDetailMock,
+  resolveSystemToolInputConfigMock,
   workflowContextMock,
   mockLogger
 } = vi.hoisted(() => ({
@@ -44,6 +45,7 @@ const {
   runToolStreamMock: vi.fn(),
   getSystemToolRuntimeMock: vi.fn(),
   getSystemToolDetailMock: vi.fn(),
+  resolveSystemToolInputConfigMock: vi.fn(),
   workflowContextMock: { mcpClientMemory: {} as Record<string, unknown> },
   mockLogger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }
 }));
@@ -104,6 +106,16 @@ vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
     }))
   }
 }));
+
+vi.mock('@fastgpt/service/core/plugin/secret/service', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@fastgpt/service/core/plugin/secret/service')>();
+  resolveSystemToolInputConfigMock.mockImplementation(actual.resolveSystemToolInputConfig);
+  return {
+    ...actual,
+    resolveSystemToolInputConfig: resolveSystemToolInputConfigMock
+  };
+});
 
 const createRunToolProps = (
   toolConfig: Record<string, any>,
@@ -1290,5 +1302,58 @@ describe('parseToolId', () => {
       expect(res).toEqual({});
       expect(mockLogger.error).not.toHaveBeenCalled();
     });
+  });
+
+  it('resolves team tool secret under runningAppInfo.teamId when caller team differs', async () => {
+    getSystemToolRuntimeMock.mockResolvedValueOnce({
+      id: 'search',
+      version: '1.0.0',
+      currentCost: 0,
+      systemKeyCost: 5,
+      secretsVal: { apiKey: 'system-key' }
+    });
+    getSystemToolDetailMock.mockResolvedValueOnce({
+      secretSchema: {
+        type: 'object',
+        properties: { apiKey: { type: 'string', 'x-secret': true } },
+        required: ['apiKey']
+      }
+    });
+    resolveSystemToolInputConfigMock.mockResolvedValueOnce({
+      inputConfigParams: { apiKey: 'app-team-secret' },
+      useSystemKey: false
+    });
+    runToolStreamMock.mockResolvedValueOnce({ output: { result: 'ok' } });
+
+    const props = createRunToolProps(
+      { systemTool: { toolId: 'systemTool-search' } },
+      {
+        keyword: 'fastgpt',
+        system_input_config: {
+          type: SystemToolSecretInputTypeEnum.team,
+          secretId: '68ad85a7463006c963799a10'
+        }
+      }
+    );
+    props.runningAppInfo = { ...props.runningAppInfo, teamId: 'app-owner-team' };
+    props.runningUserInfo = { ...props.runningUserInfo, teamId: 'caller-other-team' };
+
+    await dispatchRunTool(props);
+
+    expect(resolveSystemToolInputConfigMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        teamId: 'app-owner-team',
+        toolId: 'systemTool-search',
+        systemInputConfig: {
+          type: SystemToolSecretInputTypeEnum.team,
+          secretId: '68ad85a7463006c963799a10'
+        }
+      })
+    );
+    expect(runToolStreamMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        secrets: { apiKey: 'app-team-secret' }
+      })
+    );
   });
 });

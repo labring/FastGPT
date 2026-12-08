@@ -198,6 +198,46 @@ describe('maskSystemToolSecrets', () => {
     });
     expect(maskSystemToolSecrets({ secretKeys })).toBeUndefined();
   });
+
+  it('never leaks persisted ciphertext objects when secretKeys is empty or omits a removed field', () => {
+    const cipher = encryptSecret('super-secret');
+    const existingSecretsVal = {
+      apiKey: { secret: cipher },
+      removedSecret: { secret: encryptSecret('legacy-secret') },
+      emptyCipher: { secret: '' },
+      baseUrl: 'https://api.example.com'
+    };
+
+    expect(
+      maskSystemToolSecrets({
+        secretsVal: existingSecretsVal,
+        secretKeys: new Set()
+      })
+    ).toEqual({
+      apiKey: SystemToolSecretMaskedValue,
+      removedSecret: SystemToolSecretMaskedValue,
+      emptyCipher: '',
+      baseUrl: 'https://api.example.com'
+    });
+
+    // 当编辑表单把旧密文字段的占位符回传时，保留既有密文对象而不是覆写为字面量占位符
+    const resaved = encryptSystemToolSecrets({
+      secretsVal: {
+        apiKey: SystemToolSecretMaskedValue,
+        removedSecret: SystemToolSecretMaskedValue,
+        ghostSecret: SystemToolSecretMaskedValue,
+        baseUrl: 'https://next.example.com'
+      },
+      existingSecretsVal,
+      secretKeys: new Set(['apiKey'])
+    });
+    expect(resaved).toEqual({
+      apiKey: { secret: cipher },
+      removedSecret: existingSecretsVal.removedSecret,
+      emptyCipher: { secret: '' },
+      baseUrl: 'https://next.example.com'
+    });
+  });
 });
 
 describe('decryptSystemToolSecrets', () => {

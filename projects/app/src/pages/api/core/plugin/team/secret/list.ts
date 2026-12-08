@@ -10,7 +10,7 @@ import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { TeamManagePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
-import { MongoChatSetting } from '@fastgpt/service/core/chat/setting/schema';
+import { getChatSettingSelectedTools } from '@fastgpt/service/core/chat/setting/service';
 import {
   hasTeamSecretBindingInNodes,
   hasTeamSecretBindingInSelectedTools
@@ -63,9 +63,9 @@ async function handler(
 
           // 无 appId 时（如团队对话首页工具配置）：仅团队管理员可查看已在团队 ChatSetting 中绑定的他人私有密钥脱敏态
           await authUserPer({ req, authToken: true, per: TeamManagePermissionVal });
-          const chatSetting = await MongoChatSetting.findOne({ teamId }, 'selectedTools').lean();
+          const selectedTools = await getChatSettingSelectedTools({ teamId });
           return hasTeamSecretBindingInSelectedTools({
-            tools: chatSetting?.selectedTools,
+            tools: selectedTools,
             secretId,
             pluginId,
             source: normalizedSource
