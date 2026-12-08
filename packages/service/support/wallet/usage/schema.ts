@@ -6,7 +6,7 @@ import {
   TeamCollectionName,
   TeamMemberCollectionName
 } from '@fastgpt/global/support/user/team/constant';
-import { UsageCollectionName, UsageItemCollectionName } from './constants';
+import { UsageCollectionName } from './constants';
 import { AppCollectionName } from '../../../core/app/schema';
 import { DatasetCollectionName } from '../../../core/dataset/schema';
 import { agentSkillsCollectionName } from '@fastgpt/global/core/ai/skill/constants';
@@ -73,12 +73,6 @@ const UsageSchema = new Schema(
     }
   }
 );
-
-UsageSchema.virtual('usageItems', {
-  ref: UsageItemCollectionName,
-  localField: '_id',
-  foreignField: 'usageId'
-});
 
 defineIndex(UsageSchema, {
   key: { teamId: 1, tmbId: 1, source: 1, time: 1, appName: 1, _id: -1 }

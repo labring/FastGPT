@@ -1,8 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import {
-  backfillSandboxInstanceTeamId,
-  findSandboxInstanceBySource
-} from '../infrastructure/instance/repository';
 import { resolveSandboxSourceTeamId } from './sourceGuard';
 
 /**
@@ -20,7 +18,8 @@ export async function ensureSandboxTeamOwnership(params: {
     throw new Error(`Sandbox source has no teamId: ${params.sourceType}/${params.sourceId}`);
   }
 
-  const current = await findSandboxInstanceBySource(params);
+  const sandboxRepo = injectRepo(SandboxInstanceRepoToken);
+  const current = await sandboxRepo.findBySource(params);
   if (!current) return { teamId, resource: null };
   if (current.sandboxId !== params.sandboxId) {
     throw new Error(`Sandbox identity does not match source: ${params.sandboxId}`);
@@ -32,14 +31,14 @@ export async function ensureSandboxTeamOwnership(params: {
     return { teamId, resource: { ...current, teamId } };
   }
 
-  const result = await backfillSandboxInstanceTeamId({
+  const backfilled = await sandboxRepo.backfillTeamId({
     sandboxId: current.sandboxId,
     teamId
   });
-  if (result.matchedCount === 1) return { teamId, resource: { ...current, teamId } };
+  if (backfilled) return { teamId, resource: { ...current, teamId } };
 
   // 并发回填可能已先完成；重新确认持久化结果，不能把未命中更新当成补齐成功。
-  const updated = await findSandboxInstanceBySource(params);
+  const updated = await sandboxRepo.findBySource(params);
   if (updated?.sandboxId !== params.sandboxId || updated.teamId !== teamId) {
     throw new Error(`Sandbox team ownership was not persisted: ${params.sandboxId}`);
   }

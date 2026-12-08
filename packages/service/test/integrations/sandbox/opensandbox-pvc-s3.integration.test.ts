@@ -10,7 +10,8 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   OPEN_SANDBOX_CONTAINER_RUNTIME_DIR,
-  OPEN_SANDBOX_DEFAULT_ROOT_PATH
+  OPEN_SANDBOX_DEFAULT_ROOT_PATH,
+  SandboxInstanceStatusEnum
 } from '@fastgpt/global/core/ai/sandbox/constants';
 import { createTarZstStream, parseTarZstStream } from '@fastgpt/service/common/file/tarZst';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
@@ -25,10 +26,7 @@ import {
 import { sandboxMigrationId, SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import { S3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { getAgentSandboxDiskBytes } from '@fastgpt/service/core/ai/sandbox/config';
-import {
-  ORPHAN_VOLUME_GRACE_PERIOD_MS,
-  SandboxInstanceStatusEnum
-} from '@fastgpt/service/core/ai/sandbox/constants';
+import { ORPHAN_VOLUME_GRACE_PERIOD_MS } from '@fastgpt/service/core/ai/sandbox/constants';
 import { archiveSandboxResource } from '@fastgpt/service/core/ai/sandbox/application/archive';
 import { getAuthenticatedIdeAgentEndpoint } from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
 import {
@@ -46,10 +44,9 @@ import {
   initSkillEditRuntimeSandbox,
   streamSkillEditWorkspaceZip
 } from '@fastgpt/service/core/ai/sandbox/application/skillEdit/runtime';
-import {
-  getLegacySandboxInstanceCollection,
-  MongoSandboxInstance
-} from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
+import { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/legacy/mongo/v2Collection';
+import { findSandboxInstanceBySandboxId } from '@test/utils/sandboxInstanceFixture';
+import { getSystemMigrationStateCollection } from '@test/utils/systemMigrationFixture';
 import {
   createRuntimeOpenSandboxClient,
   disconnectSandbox
@@ -241,7 +238,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     });
     expect(symlinkRes.exitCode).toBe(0);
 
-    const createdDoc = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+    const createdDoc = await findSandboxInstanceBySandboxId(query.sandboxId);
     const firstClaimName = getSessionVolumeClaimName(createdDoc?.storage);
     expect(firstClaimName).toBeTruthy();
     expect(createdDoc?.instanceId).toBeTruthy();
@@ -251,19 +248,19 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     const archive1 = await archiveSandboxResource(createdDoc!);
     expect(archive1.status).toBe('success');
 
-    const archivedDoc1 = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+    const archivedDoc1 = await findSandboxInstanceBySandboxId(query.sandboxId);
     expect(archivedDoc1?.status).toBe(SandboxInstanceStatusEnum.archived);
     expect(archivedDoc1?.instanceId).toBeUndefined();
     expect(archivedDoc1?.storage?.volumes).toBeUndefined();
     const archiveMeta1 = archivedDoc1?.storage?.archive;
     expect(archiveMeta1?.format).toBe('tar.zst');
     expect(archiveMeta1?.sizeBytes).toBeGreaterThan(5 * 1024 * 1024);
-    expect(await s3Sandbox.isObjectExists(archiveMeta1!.objectKey)).toBe(true);
+    expect(await s3Sandbox.isObjectExists(archiveMeta1!.objectKey!)).toBe(true);
     expect(await listSessionVolumes()).not.toContain(firstClaimName);
 
     // 3. 冷恢复到新 generation 卷，验证大文件 SHA256、权限、软链、PAX UTF-8、缓存目录、$HOME 点文件及 /tmp 零落盘
     client = await getSandboxClient(query);
-    const restoredDoc = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+    const restoredDoc = await findSandboxInstanceBySandboxId(query.sandboxId);
     const secondClaimName = getSessionVolumeClaimName(restoredDoc?.storage);
     expect(secondClaimName).toBeTruthy();
     expect(secondClaimName).not.toBe(firstClaimName);
@@ -305,14 +302,14 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     const archive2 = await archiveSandboxResource(restoredDoc!);
     expect(archive2.status).toBe('success');
 
-    const archivedDoc2 = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+    const archivedDoc2 = await findSandboxInstanceBySandboxId(query.sandboxId);
     const archiveMeta2 = archivedDoc2?.storage?.archive;
     expect(archiveMeta2?.objectKey).toBeTruthy();
     expect(archiveMeta2?.objectKey).not.toBe(archiveMeta1!.objectKey);
-    expect(await s3Sandbox.isObjectExists(archiveMeta2!.objectKey)).toBe(true);
+    expect(await s3Sandbox.isObjectExists(archiveMeta2!.objectKey!)).toBe(true);
     // 等待异步 deleteSupersededSandboxArchives 完成
     await expect
-      .poll(() => s3Sandbox.isObjectExists(archiveMeta1!.objectKey), { timeout: 10_000 })
+      .poll(() => s3Sandbox.isObjectExists(archiveMeta1!.objectKey!), { timeout: 10_000 })
       .toBe(false);
   });
 
@@ -326,14 +323,14 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     );
     await client.opensandbox.close();
 
-    const beforeDoc = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+    const beforeDoc = await findSandboxInstanceBySandboxId(query.sandboxId);
     const archiveRes = await archiveSandboxResource(beforeDoc!);
     expect(archiveRes.status).toBe('success');
 
-    const archived = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+    const archived = await findSandboxInstanceBySandboxId(query.sandboxId);
     expect(archived?.status).toBe(SandboxInstanceStatusEnum.archived);
     expect(archived?.storage?.archive?.sizeBytes).toBe(0);
-    expect(await s3Sandbox.isObjectExists(archived!.storage!.archive!.objectKey)).toBe(false);
+    expect(await s3Sandbox.isObjectExists(archived!.storage!.archive!.objectKey!)).toBe(false);
 
     // 冷恢复 sizeBytes=0 应不访问 S3 并建新空卷成功拉起（entrypoint 自动补建 /home/sandbox/workspace）
     client = await getSandboxClient(query);
@@ -439,7 +436,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     if (startedAsRoot) {
       await verifyAptMirrorOnRootSandbox(client1.opensandbox);
     }
-    const doc1 = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+    const doc1 = await findSandboxInstanceBySandboxId(query.sandboxId);
     const volumeClaim = getSessionVolumeClaimName(doc1?.storage);
     await client1.opensandbox.close();
 
@@ -460,7 +457,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     expect((await client2.exec('id -u')).stdout.trim()).toBe(runningExpectedUid);
     expect((await client2.exec('cat upgrade-file.txt')).stdout).toBe('persist-across-upgrade');
 
-    const doc2 = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+    const doc2 = await findSandboxInstanceBySandboxId(query.sandboxId);
     expect(getSessionVolumeClaimName(doc2?.storage)).toBe(volumeClaim);
     expect(doc2?.instanceId).not.toBe(doc1?.instanceId);
     expect(doc2?.storage?.archive).toBeUndefined();
@@ -477,7 +474,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     });
     expect((await client3.exec('id -u')).stdout.trim()).toBe(firstExpectedUid);
     expect((await client3.exec('cat upgrade-file.txt')).stdout).toBe('persist-across-upgrade');
-    const doc3 = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+    const doc3 = await findSandboxInstanceBySandboxId(query.sandboxId);
     expect(getSessionVolumeClaimName(doc3?.storage)).toBe(volumeClaim);
     await client3.opensandbox.close();
   });
@@ -601,10 +598,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     const v2ProtectedClaim = `${vmConfig.volumeNamePrefix.toLowerCase()}-${v2ProtectedPvcCase.query.sandboxId}-0`;
     const legacyArchiveKey = `${LEGACY_SANDBOX_ARCHIVE_PREFIX}/${encodeURIComponent(v2ProtectedPvcCase.query.sandboxId)}/package.zip`;
     const legacyCollection = getLegacySandboxInstanceCollection();
-    const migrationStateCollection = MongoSandboxInstance.db.collection<{
-      _id: string;
-      status: SystemMigrationStatusEnum;
-    }>('system_migration_states');
+    const migrationStateCollection = getSystemMigrationStateCollection();
 
     cleanupTasks.push(
       () => cleanupAppSandbox(devboxCase.query, s3Sandbox),
@@ -697,15 +691,11 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     await client.exec('printf v3-isolated > data.txt');
     await client.opensandbox.close();
 
-    const v3Doc = await MongoSandboxInstance.findOne({
-      sandboxId: v2ProtectedPvcCase.query.sandboxId
-    }).lean();
+    const v3Doc = await findSandboxInstanceBySandboxId(v2ProtectedPvcCase.query.sandboxId);
     expect(v3Doc).toBeTruthy();
     await deleteSandboxResource(v3Doc!);
 
-    expect(
-      await MongoSandboxInstance.findOne({ sandboxId: v2ProtectedPvcCase.query.sandboxId }).lean()
-    ).toBeNull();
+    expect(await findSandboxInstanceBySandboxId(v2ProtectedPvcCase.query.sandboxId)).toBeNull();
     expect(
       await legacyCollection.findOne({ sandboxId: v2ProtectedPvcCase.query.sandboxId })
     ).toBeTruthy();
@@ -739,7 +729,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     const createdSkillStorageKeys = new Set<string>();
 
     cleanupTasks.push(async () => {
-      const sb = await MongoSandboxInstance.findOne({ sandboxId }).lean();
+      const sb = await findSandboxInstanceBySandboxId(sandboxId);
       if (sb) await deleteSandboxResource(sb).catch(() => undefined);
       const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
       for (const storageKey of createdSkillStorageKeys) {
@@ -894,7 +884,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     await skillClient.opensandbox.close();
 
     // 5. 销毁容器与卷后，基于 v2 .tar.zst 重新初始化 Skill Edit sandbox，验证从 RustFS .tar.zst 重建还原
-    const currentSb = await MongoSandboxInstance.findOne({ sandboxId }).lean();
+    const currentSb = await findSandboxInstanceBySandboxId(sandboxId);
     await deleteSandboxResource(currentSb!);
     const ctx2 = await getSkillEditRuntimeContext({ skillId, teamId });
     await initSkillEditRuntimeSandbox({ context: ctx2 });

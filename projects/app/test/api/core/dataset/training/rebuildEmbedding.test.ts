@@ -16,9 +16,10 @@ import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { createTrainingUsage } from '@fastgpt/service/support/wallet/usage/controller';
-import { MongoUsageItem } from '@fastgpt/service/support/wallet/usage/usageItemSchema';
 import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getRootUser } from '@test/datas/users';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
@@ -398,16 +399,18 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
     const nextUsageId = updatedCollection?.training?.usageId;
     expect(nextUsageId).not.toBe(previousUsageId);
 
-    const oldVectorItem = await MongoUsageItem.findOne({
+    const usageItemRepo = injectRepo(UsageItemRepoToken);
+    const items = await usageItemRepo.listByUsageIds({
       teamId: root.teamId,
-      usageId: previousUsageId,
-      itemType: UsageItemTypeEnum.training_vector
-    }).lean();
-    const newVectorItem = await MongoUsageItem.findOne({
-      teamId: root.teamId,
-      usageId: nextUsageId,
-      itemType: UsageItemTypeEnum.training_vector
-    }).lean();
+      usageIds: [previousUsageId, nextUsageId!]
+    });
+    const oldVectorItem = items.find(
+      (item) =>
+        item.usageId === previousUsageId && item.itemType === UsageItemTypeEnum.training_vector
+    );
+    const newVectorItem = items.find(
+      (item) => item.usageId === nextUsageId && item.itemType === UsageItemTypeEnum.training_vector
+    );
     expect(String(oldVectorItem?.modelId)).toBe(textOnlyEmbeddingModel.modelId);
     expect(String(newVectorItem?.modelId)).toBe(visionEmbeddingModel.modelId);
   });

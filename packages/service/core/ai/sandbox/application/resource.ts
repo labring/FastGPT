@@ -3,10 +3,22 @@
  *
  * 所有远端 stop/delete 都在 Lifecycle Lease 内先抢占 Mongo operation。
  */
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import type {
+  SandboxInstanceDTO,
+  SandboxOrphanReconcileSnapshotDTO,
+  SandboxResourceRef
+} from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { RedisLeaseUnavailableError, type RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { batchRun, batchRunSettled } from '@fastgpt/global/common/system/utils';
+import {
+  expectedOperationByStatus,
+  SandboxInstanceStatusEnum
+} from '@fastgpt/global/core/ai/sandbox/constants';
+import type { SandboxSourceType } from '@fastgpt/global/core/ai/sandbox/type';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { scheduleS3Deletion } from '../../../../common/s3/utils';
 import {
@@ -16,15 +28,8 @@ import {
 import {
   findExistingSandboxVolumeClaimNames,
   findLegacySandboxInstanceBySandboxId,
-  findLegacySandboxInstancesBySandboxIds,
-  findSandboxInstanceBySandboxId,
-  findSandboxInstancesBySandboxIds,
-  findSandboxResourcesBySource,
-  findStaleSandboxOperations,
-  findSkillRelatedSandboxResources,
-  type SandboxResourceDoc,
-  type SandboxResourceRef
-} from '../infrastructure/instance/repository';
+  findLegacySandboxInstancesBySandboxIds
+} from '../infrastructure/instance/legacy';
 import { getOpenSandboxClientConfig } from '../infrastructure/opensandbox/config';
 import {
   createOpenSandboxResourceClient,
@@ -41,13 +46,10 @@ import {
   parseSandboxIdFromVolumeClaimName
 } from '../infrastructure/volume/service';
 import { getVolumeManagerEnvConfig } from '../infrastructure/volume/config';
-import type { SandboxSourceType } from '@fastgpt/global/core/ai/sandbox/type';
 import {
   ORPHAN_VOLUME_GRACE_PERIOD_MS,
   ORPHAN_VOLUME_OBSERVATION_TTL_SECONDS,
-  SANDBOX_STALE_OPERATION_TIMEOUT_MS,
-  SandboxInstanceStatusEnum,
-  expectedOperationByStatus
+  SANDBOX_STALE_OPERATION_TIMEOUT_MS
 } from '../constants';
 import { withSandboxLease } from './lease';
 import { SandboxLifecycleStateError, SandboxOperationConflictError } from './lifecycle/error';
@@ -104,7 +106,7 @@ export async function deleteOpenSandboxContainer(params: {
  * 删除接管旧过渡态前等待不可取消远端请求的保守隔离窗口。
  * 错误也可能来自超时或租约丢失，不能据此认定远端请求已终止。
  */
-const assertDeleteCanFenceCurrentOperation = (resource: SandboxResourceDoc) => {
+const assertDeleteCanFenceCurrentOperation = (resource: SandboxInstanceDTO) => {
   if (!expectedOperationByStatus[resource.status]) return;
   if (!canResumeSandboxOperation(resource)) {
     throw new SandboxLifecycleStateError(
@@ -125,7 +127,9 @@ export async function stopSandboxResource(
       label: `stop-sandbox:${resource.sandboxId}`,
       waitTimeoutMs: options?.waitTimeoutMs,
       fn: async (lease) => {
-        const current = await findSandboxInstanceBySandboxId({ sandboxId: resource.sandboxId });
+        const current = await injectRepo(SandboxInstanceRepoToken).findBySandboxId({
+          sandboxId: resource.sandboxId
+        });
         await stopSandboxResourceWithinLease({
           current,
           matchLastActiveAt: resource.lastActiveAt,
@@ -143,7 +147,7 @@ export async function stopSandboxResource(
 
 /** 锁内停止当前记录；运行准备可以续跑 stopping，不重复取得 lifecycle lease。 */
 export async function stopSandboxResourceWithinLease(params: {
-  current: SandboxResourceDoc | null;
+  current: SandboxInstanceDTO | null;
   matchLastActiveAt?: Date;
   lease: RedisLeaseContext;
 }) {
@@ -224,7 +228,7 @@ export async function deleteSandboxResourceWithinLease({
   current,
   lease
 }: {
-  current: SandboxResourceDoc;
+  current: SandboxInstanceDTO;
   lease: RedisLeaseContext;
 }): Promise<void> {
   assertDeleteCanFenceCurrentOperation(current);
@@ -273,7 +277,11 @@ export async function deleteSandboxResourceWithinLease({
           const archive = resource.storage?.archive;
           // 仅登记当前被删实例已提交的唯一代次 objectKey，严禁按可复用的 sandboxId 前缀删除，
           // 避免旧删除任务延后执行时误删重建沙盒的新归档；未提交代次由上传期 Write-Ahead TTL 兜底。
-          if (archive?.objectKey && archive.sizeBytes > 0) {
+          if (
+            archive?.objectKey &&
+            typeof archive.sizeBytes === 'number' &&
+            archive.sizeBytes > 0
+          ) {
             await scheduleS3Deletion({
               bucketName: 'private',
               key: archive.objectKey,
@@ -302,7 +310,9 @@ export async function deleteSandboxResource(
       label: `delete-sandbox:${resource.sandboxId}`,
       waitTimeoutMs: options?.waitTimeoutMs,
       fn: async (lease) => {
-        const current = await findSandboxInstanceBySandboxId({ sandboxId: resource.sandboxId });
+        const current = await injectRepo(SandboxInstanceRepoToken).findBySandboxId({
+          sandboxId: resource.sandboxId
+        });
         if (!current) return;
         await deleteSandboxResourceWithinLease({ current, lease });
       }
@@ -347,14 +357,14 @@ export const deleteSandboxResourcesBySource = async (params: {
   sourceType: SandboxSourceType;
   sourceId: string;
 }) => {
-  const instances = await findSandboxResourcesBySource(params);
+  const instances = await injectRepo(SandboxInstanceRepoToken).findManyBySource(params);
   await deleteSandboxResourceBatch(instances);
 };
 
 /** 清理已打删除标记 Skill 的 Sandbox 资源。 */
 export const deleteSkillEditSandboxes = async (skillIds: string[]) => {
   if (skillIds.length === 0) return;
-  const instances = await findSkillRelatedSandboxResources(skillIds);
+  const instances = await injectRepo(SandboxInstanceRepoToken).findBySkillIds({ skillIds });
   await deleteSandboxResourceBatch(instances);
 };
 
@@ -385,7 +395,7 @@ export async function stopSandboxResources(resources: SandboxResourceRef[]): Pro
 export async function retryStaleStoppingSandboxes(now = new Date()): Promise<void> {
   if (!isAgentSandboxOpenSandboxConfigured()) return;
 
-  const stale = await findStaleSandboxOperations({
+  const stale = await injectRepo(SandboxInstanceRepoToken).findStaleOperations({
     statuses: [SandboxInstanceStatusEnum.stopping],
     now,
     heartbeatBefore: new Date(now.getTime() - SANDBOX_STALE_OPERATION_TIMEOUT_MS)
@@ -397,7 +407,7 @@ export async function retryStaleStoppingSandboxes(now = new Date()): Promise<voi
 export async function retryStaleDeletingSandboxes(now = new Date()): Promise<void> {
   if (!isAgentSandboxOpenSandboxConfigured()) return;
 
-  const stale = await findStaleSandboxOperations({
+  const stale = await injectRepo(SandboxInstanceRepoToken).findStaleOperations({
     statuses: [SandboxInstanceStatusEnum.deleting],
     now,
     heartbeatBefore: new Date(now.getTime() - SANDBOX_STALE_OPERATION_TIMEOUT_MS)
@@ -426,7 +436,7 @@ export async function retryStaleDeletingSandboxes(now = new Date()): Promise<voi
 /** 判断带 `operationId` 标签的容器是否已被当前 Mongo 记录状态或新代次操作取代。 */
 const hasSupersededOperationId = (
   item: ManagedOpenSandboxItem,
-  doc: SandboxResourceDoc | null | undefined
+  doc: SandboxOrphanReconcileSnapshotDTO | null | undefined
 ): boolean => {
   const itemOperationId = item.metadata?.operationId;
   if (!itemOperationId || !doc) return false;
@@ -437,7 +447,7 @@ const hasSupersededOperationId = (
 
 const isOrphanManagedContainer = (
   item: ManagedOpenSandboxItem,
-  doc: SandboxResourceDoc | null | undefined
+  doc: SandboxOrphanReconcileSnapshotDTO | null | undefined
 ): boolean => {
   if (!doc) return true;
   if (
@@ -496,7 +506,11 @@ async function reconcileOrphanSandboxContainers({
   const sessionIds = Array.from(
     new Set(managed.map((item) => item.sessionId).filter((id): id is string => Boolean(id)))
   );
-  const docs = sessionIds.length > 0 ? await findSandboxInstancesBySandboxIds(sessionIds) : [];
+  const sandboxRepo = injectRepo(SandboxInstanceRepoToken);
+  const docs =
+    sessionIds.length > 0
+      ? await sandboxRepo.findOrphanReconcileSnapshotsBySandboxIds({ sandboxIds: sessionIds })
+      : [];
   const docBySandboxId = new Map(docs.map((doc) => [doc.sandboxId, doc]));
   // v3 未命中的会话继续只读回查 v2 遗留表，防止迁入完成前误杀未迁移运行中的 4.17.x OpenSandbox 容器。
   const missingSessionIds = sessionIds.filter((id) => !docBySandboxId.has(id));
@@ -547,8 +561,11 @@ async function reconcileOrphanSandboxContainers({
           label: `reconcile-orphan-container:${targetSessionId}`,
           waitTimeoutMs: 0,
           fn: async (lease) => {
+            const [v3Latest] = await sandboxRepo.findOrphanReconcileSnapshotsBySandboxIds({
+              sandboxIds: [targetSessionId]
+            });
             const latest =
-              (await findSandboxInstanceBySandboxId({ sandboxId: targetSessionId })) ??
+              v3Latest ??
               (await findLegacySandboxInstanceBySandboxId({ sandboxId: targetSessionId }));
             lease.assertValid();
             if (!isOrphanManagedContainer(item, latest)) return;
@@ -640,7 +657,10 @@ export async function reconcileOrphanSandboxVolumes({
   const candidateSandboxIds = Array.from(
     new Set(unreferencedVolumes.map((item) => item.candidateSandboxId))
   );
-  const sandboxDocs = (await findSandboxInstancesBySandboxIds(candidateSandboxIds)) ?? [];
+  const sandboxDocs =
+    (await injectRepo(SandboxInstanceRepoToken).findOrphanReconcileSnapshotsBySandboxIds({
+      sandboxIds: candidateSandboxIds
+    })) ?? [];
   const activeClaimNamesBySandboxId = new Map<string, Set<string>>();
   for (const doc of sandboxDocs) {
     const claimSet = new Set<string>();

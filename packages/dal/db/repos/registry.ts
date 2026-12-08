@@ -33,6 +33,7 @@ import { opsPerfEventMongoCollection } from './opsPerfEvent/mongo/schema';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
 import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
 import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
+import { sandboxInstanceMongoCollection } from './sandboxInstance/mongo/schema';
 import { systemInstanceConfigMongoCollection } from './systemInstanceConfig/mongo/schema';
 import { systemMigrationFailedRecordMongoCollection } from './systemMigrationFailedRecord/mongo/schema';
 import { systemMigrationStateMongoCollection } from './systemMigrationState/mongo/schema';
@@ -47,6 +48,7 @@ import { timerLockMongoCollection } from './timerLock/mongo/schema';
 import { tmpDataMongoCollection } from './tmpData/mongo/schema';
 import { trackMongoCollection } from './track/mongo/schema';
 import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
+import { usageItemMongoCollection } from './usageItem/mongo/schema';
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的全部 MongoDB 集合声明注册表（供后台异步只增索引同步使用）。 */
 export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[] = [
@@ -83,6 +85,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   s3DownloadAliasMongoCollection,
   s3TtlMongoCollection,
   s3UploadSessionMongoCollection,
+  sandboxInstanceMongoCollection,
   systemInstanceConfigMongoCollection,
   systemMigrationFailedRecordMongoCollection,
   systemMigrationStateMongoCollection,
@@ -96,7 +99,8 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   timerLockMongoCollection,
   tmpDataMongoCollection,
   trackMongoCollection,
-  ttsBufferMongoCollection
+  ttsBufferMongoCollection,
+  usageItemMongoCollection
 ];
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的 OceanBase 原生建表 DDL 列表（供测试环境初始化使用）。 */

@@ -119,6 +119,8 @@
     "./db/repos/s3Ttl/repo.type": "./db/repos/s3Ttl/repo.type.ts",
     "./db/repos/s3UploadSession/repo": "./db/repos/s3UploadSession/repo.ts",
     "./db/repos/s3UploadSession/repo.type": "./db/repos/s3UploadSession/repo.type.ts",
+    "./db/repos/sandboxInstance/repo": "./db/repos/sandboxInstance/repo.ts",
+    "./db/repos/sandboxInstance/repo.type": "./db/repos/sandboxInstance/repo.type.ts",
     "./db/repos/systemInstanceConfig/repo": "./db/repos/systemInstanceConfig/repo.ts",
     "./db/repos/systemInstanceConfig/repo.type": "./db/repos/systemInstanceConfig/repo.type.ts",
     "./db/repos/systemMigrationFailedRecord/repo": "./db/repos/systemMigrationFailedRecord/repo.ts",
@@ -149,6 +151,8 @@
     "./db/repos/track/repo.type": "./db/repos/track/repo.type.ts",
     "./db/repos/ttsBuffer/repo": "./db/repos/ttsBuffer/repo.ts",
     "./db/repos/ttsBuffer/repo.type": "./db/repos/ttsBuffer/repo.type.ts",
+    "./db/repos/usageItem/repo": "./db/repos/usageItem/repo.ts",
+    "./db/repos/usageItem/repo.type": "./db/repos/usageItem/repo.type.ts",
     "./db/repos/user/repo": "./db/repos/user/repo.ts",
     "./db/repos/user/repo.type": "./db/repos/user/repo.type.ts"
   },

@@ -22,7 +22,7 @@ import { getSandboxClient } from '@fastgpt/service/core/ai/sandbox/application/r
 import { getSandboxStaticRuntimePaths } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/runtimeProfile';
 import { joinSandboxPath } from '@fastgpt/service/core/ai/sandbox/utils';
 import { deleteSandboxResource } from '@fastgpt/service/core/ai/sandbox/application/resource';
-import { MongoSandboxInstance } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
+import { findSandboxInstanceBySandboxId } from '@test/utils/sandboxInstanceFixture';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getSandboxIntegrationProvider } from './config';
 
@@ -199,7 +199,7 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
     } finally {
       await sandboxClient?.opensandbox.close().catch(() => undefined);
 
-      const sandboxInstance = await MongoSandboxInstance.findOne({ sandboxId }).lean();
+      const sandboxInstance = await findSandboxInstanceBySandboxId(sandboxId);
       if (sandboxInstance) {
         await deleteSandboxResource(sandboxInstance);
       }
@@ -208,6 +208,6 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
       await MongoAgentSkills.deleteOne({ _id: skillId });
     }
 
-    expect(await MongoSandboxInstance.exists({ sandboxId })).toBeNull();
+    expect(await findSandboxInstanceBySandboxId(sandboxId)).toBeNull();
   });
 });

@@ -10,6 +10,7 @@ import type {
   AgentSkillsVersionDTO,
   AgentSkillsVersionRepository
 } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo.type';
+import type { SandboxInstanceRepository } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { createTarZstStream, type TarEntry } from '@fastgpt/service/common/file/tarZst';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
@@ -17,6 +18,14 @@ const encodeTarZst = (entries: TarEntry[]) => buffer(createTarZstStream(entries)
 
 const versionRepoOverrides = vi.hoisted(
   (): Partial<Pick<AgentSkillsVersionRepository, 'findByIdAndSkillId'>> => ({})
+);
+const sandboxRepoOverrides = vi.hoisted(
+  (): Partial<
+    Pick<
+      SandboxInstanceRepository,
+      'findBySandboxIdAndSource' | 'findBySource' | 'updateRunningBySandboxId'
+    >
+  > => ({})
 );
 
 const mocks = vi.hoisted(() => ({
@@ -27,10 +36,12 @@ const mocks = vi.hoisted(() => ({
   connectToOpenSandbox: vi.fn(),
   disconnectSandbox: vi.fn(),
   getSandboxClient: vi.fn(),
-  findSandboxInstanceBySandboxIdAndSource: vi.fn(),
-  findSandboxInstanceBySource: vi.fn(),
-  hasPendingLegacySandboxInstance: vi.fn(),
-  updateSandboxInstanceRecordBySandboxId: vi.fn(),
+  findSandboxInstanceBySandboxIdAndSource:
+    vi.fn<SandboxInstanceRepository['findBySandboxIdAndSource']>(),
+  findSandboxInstanceBySource: vi.fn<SandboxInstanceRepository['findBySource']>(),
+  hasPendingLegacySandboxInstance: vi.fn<() => Promise<boolean>>(),
+  updateSandboxInstanceRecordBySandboxId:
+    vi.fn<SandboxInstanceRepository['updateRunningBySandboxId']>(),
   assertSandboxAvailable: vi.fn(),
   prepareSandbox: vi.fn(),
   preparePackageMirrors: vi.fn(),
@@ -49,10 +60,15 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  return createDalRepoContainerMock({
+  const withVersionMock = createDalRepoContainerMock({
     actual,
     tokenName: 'AgentSkillsVersionRepository',
     overrides: versionRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withVersionMock,
+    tokenName: 'SandboxInstanceRepository',
+    overrides: sandboxRepoOverrides
   });
 });
 
@@ -112,11 +128,8 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/runtime/client', () => ({
   getSandboxClient: mocks.getSandboxClient
 }));
 
-vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/instance/repository', () => ({
-  findSandboxInstanceBySandboxIdAndSource: mocks.findSandboxInstanceBySandboxIdAndSource,
-  findSandboxInstanceBySource: mocks.findSandboxInstanceBySource,
-  hasPendingLegacySandboxInstance: mocks.hasPendingLegacySandboxInstance,
-  updateSandboxInstanceRecordBySandboxId: mocks.updateSandboxInstanceRecordBySandboxId
+vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/instance/legacy', () => ({
+  hasPendingLegacySandboxInstance: mocks.hasPendingLegacySandboxInstance
 }));
 
 vi.mock('@fastgpt/service/common/logger', async (importOriginal) => ({
@@ -201,6 +214,10 @@ const createPackageSandbox = () => ({
 describe('skillEdit streaming packaging', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDalRepoOverrides(sandboxRepoOverrides);
+    sandboxRepoOverrides.findBySandboxIdAndSource = mocks.findSandboxInstanceBySandboxIdAndSource;
+    sandboxRepoOverrides.findBySource = mocks.findSandboxInstanceBySource;
+    sandboxRepoOverrides.updateRunningBySandboxId = mocks.updateSandboxInstanceRecordBySandboxId;
     (global as any).systemInstanceConfig = createDefaultInstanceConfig();
     mocks.disconnectSandbox.mockResolvedValue(undefined);
     mocks.withSandboxLease.mockImplementation(async ({ fn }) =>
@@ -442,6 +459,10 @@ describe('skill edit runtime initialization', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDalRepoOverrides(sandboxRepoOverrides);
+    sandboxRepoOverrides.findBySandboxIdAndSource = mocks.findSandboxInstanceBySandboxIdAndSource;
+    sandboxRepoOverrides.findBySource = mocks.findSandboxInstanceBySource;
+    sandboxRepoOverrides.updateRunningBySandboxId = mocks.updateSandboxInstanceRecordBySandboxId;
     mocks.getSandboxClient.mockResolvedValue(client);
     mocks.prepareSandbox.mockResolvedValue(undefined);
     mocks.preparePackageMirrors.mockReturnValue({ step: 'mirrors' });
@@ -573,6 +594,10 @@ describe('skill edit runtime initialization', () => {
 describe('skill edit runtime context and read-only query', () => {
   beforeEach(() => {
     resetDalRepoOverrides(versionRepoOverrides);
+    resetDalRepoOverrides(sandboxRepoOverrides);
+    sandboxRepoOverrides.findBySandboxIdAndSource = mocks.findSandboxInstanceBySandboxIdAndSource;
+    sandboxRepoOverrides.findBySource = mocks.findSandboxInstanceBySource;
+    sandboxRepoOverrides.updateRunningBySandboxId = mocks.updateSandboxInstanceRecordBySandboxId;
     vi.clearAllMocks();
     mocks.assertSandboxAvailable.mockResolvedValue(undefined);
     mocks.mongoSkillFindOne.mockResolvedValue({

@@ -10,7 +10,7 @@ import {
   disconnectSandbox
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
 import { assertSessionVolumeExists } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
-import type { SandboxArchiveInfoType } from '@fastgpt/service/core/ai/sandbox/type';
+import type { SandboxArchiveInfoType } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { commitMigratedSandboxArchive, type SandboxMigrationDoc } from './utils';
 
 const logger = getLogger(LogCategories.SYSTEM.UPGRADE);

@@ -5,8 +5,10 @@ import {
   OPEN_SANDBOX_CONTAINER_RUNTIME_DIR,
   OPEN_SANDBOX_DEFAULT_HOME_PATH,
   OPEN_SANDBOX_DEFAULT_ROOT_PATH,
-  SANDBOX_IMAGE_REFERENCE_RE
+  SANDBOX_IMAGE_REFERENCE_RE,
+  SANDBOX_PROVIDER
 } from '@fastgpt/global/core/ai/sandbox/constants';
+import type { SandboxProviderType } from '@fastgpt/global/core/ai/sandbox/type';
 import { SANDBOX_WS_MAX_FRAME_BYTES, SANDBOX_WS_MAX_MESSAGE_BYTES } from '../../constants';
 import {
   getAgentSandboxCommonConfig,
@@ -15,7 +17,6 @@ import {
 } from '../../config';
 import { joinSandboxPath } from '../../utils';
 import type { Volume } from '@alibaba-group/opensandbox';
-import { SANDBOX_PROVIDER, type SandboxProviderType } from '../../type';
 import { buildOpenSandboxNetworkOptions, buildSandboxOutboundProxyEnv } from './network';
 import type { ResourceLimits, SandboxCreateSpec } from './type';
 

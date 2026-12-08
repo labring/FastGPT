@@ -1,10 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  SandboxInstanceDTO,
+  SandboxInstanceRepository
+} from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
+import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { GetAgentSandboxOpsListResponseSchema } from '@fastgpt/global/openapi/admin/ops/agentSandbox';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
-import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
 import { SandboxLifecycleStateError } from '@fastgpt/service/core/ai/sandbox/application/lifecycle/error';
-import type { SandboxResourceDoc } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/repository';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+
+const sandboxRepoOverrides = vi.hoisted(
+  (): Partial<
+    Pick<
+      SandboxInstanceRepository,
+      'getOpsOverviewStats' | 'findOpsInstancesPage' | 'findBySandboxId'
+    >
+  > => ({})
+);
 
 const mocks = vi.hoisted(() => ({
   isAgentSandboxEnabled: vi.fn(),
@@ -12,9 +25,9 @@ const mocks = vi.hoisted(() => ({
   getAgentSandboxCommonConfig: vi.fn(),
   getAgentSandboxOpenSandboxConfig: vi.fn(),
   getAgentSandboxSecrets: vi.fn(),
-  getSandboxOpsOverviewStats: vi.fn(),
-  findSandboxOpsInstancesPage: vi.fn(),
-  findSandboxInstanceBySandboxId: vi.fn(),
+  getSandboxOpsOverviewStats: vi.fn<SandboxInstanceRepository['getOpsOverviewStats']>(),
+  findSandboxOpsInstancesPage: vi.fn<SandboxInstanceRepository['findOpsInstancesPage']>(),
+  findSandboxInstanceBySandboxId: vi.fn<SandboxInstanceRepository['findBySandboxId']>(),
   createOpenSandboxResourceClient: vi.fn(),
   connectToOpenSandbox: vi.fn(),
   disconnectSandbox: vi.fn(),
@@ -30,17 +43,23 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@fastgpt/dal/redis/caches/sandboxArchiveRun', () => ({
   sandboxArchiveRunCache: { get: mocks.getArchiveRun, save: vi.fn() }
 }));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'SandboxInstanceRepository',
+    overrides: sandboxRepoOverrides
+  });
+});
 vi.mock('@fastgpt/service/core/ai/sandbox/config', () => ({
   isAgentSandboxEnabled: mocks.isAgentSandboxEnabled,
   isAgentSandboxOpenSandboxConfigured: mocks.isAgentSandboxOpenSandboxConfigured,
   getAgentSandboxCommonConfig: mocks.getAgentSandboxCommonConfig,
   getAgentSandboxOpenSandboxConfig: mocks.getAgentSandboxOpenSandboxConfig,
   getAgentSandboxSecrets: mocks.getAgentSandboxSecrets
-}));
-vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/instance/repository', () => ({
-  getSandboxOpsOverviewStats: mocks.getSandboxOpsOverviewStats,
-  findSandboxOpsInstancesPage: mocks.findSandboxOpsInstancesPage,
-  findSandboxInstanceBySandboxId: mocks.findSandboxInstanceBySandboxId
 }));
 vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox', () => ({
   createOpenSandboxResourceClient: mocks.createOpenSandboxResourceClient,
@@ -98,8 +117,8 @@ const makeOpenSandboxConfig = (overrides: Record<string, unknown> = {}) => ({
   ...overrides
 });
 
-const makeDoc = (overrides: Partial<SandboxResourceDoc> = {}): SandboxResourceDoc => ({
-  _id: 'doc-1',
+const makeDoc = (overrides: Partial<SandboxInstanceDTO> = {}): SandboxInstanceDTO => ({
+  _id: '68ad85a7463006c963799a01',
   provider: 'opensandbox',
   sandboxId: 'app-0123456789abcdef',
   instanceId: 'sbx-remote-1',
@@ -128,6 +147,10 @@ const makeDoc = (overrides: Partial<SandboxResourceDoc> = {}): SandboxResourceDo
 describe('sandbox ops application service', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDalRepoOverrides(sandboxRepoOverrides);
+    sandboxRepoOverrides.getOpsOverviewStats = mocks.getSandboxOpsOverviewStats;
+    sandboxRepoOverrides.findOpsInstancesPage = mocks.findSandboxOpsInstancesPage;
+    sandboxRepoOverrides.findBySandboxId = mocks.findSandboxInstanceBySandboxId;
     mocks.isAgentSandboxEnabled.mockReturnValue(true);
     mocks.isAgentSandboxOpenSandboxConfigured.mockReturnValue(true);
     mocks.getAgentSandboxCommonConfig.mockReturnValue({
@@ -161,6 +184,11 @@ describe('sandbox ops application service', () => {
     expect('backlog' in overview).toBe(false);
     expect(mocks.getSandboxOpsOverviewStats).toHaveBeenCalledWith({
       now,
+      staleErrorPolicy: expect.objectContaining({
+        staleOperationTimeoutMs: expect.any(Number),
+        createUncertainTimeoutMs: expect.any(Number),
+        inFlightCreatePhases: expect.any(Array)
+      }),
       currentImageForms: expect.arrayContaining([
         'registry.local/fastgpt-agent-sandbox:v0.5.0',
         { repository: 'registry.local/fastgpt-agent-sandbox', tag: 'v0.5.0' }

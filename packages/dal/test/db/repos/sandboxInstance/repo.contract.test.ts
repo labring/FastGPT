@@ -1,0 +1,1639 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { Model } from 'mongoose';
+import {
+  assertLegacyMongoIndexUpgradeInPlace,
+  assertPhase1APureOceanBaseFailClosed,
+  captureAndExplainMongoQuery,
+  createContractBackends,
+  createMongoTestHarness,
+  inspectMongoExplainResult,
+  runPhase1AHybridVerification,
+  type ContractBackendContext
+} from '@fastgpt/dal/testing';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  SANDBOX_PROVIDER,
+  SandboxInstanceStatusEnum,
+  SandboxOperationTypeEnum
+} from '@fastgpt/global/core/ai/sandbox/constants';
+import { getSandboxImageStoredForms } from '@fastgpt/global/core/ai/sandbox/image';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
+import { injectRepo } from '../../../../db/container';
+import { DbTransactionConflictError } from '../../../../db/errors';
+import { inspectMongoIndexes } from '../../../../db/mongo/indexSync';
+import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
+import { getDbRuntime } from '../../../../db/runtime';
+import { runInTransaction } from '../../../../db/transaction';
+import {
+  SandboxInstanceCollectionName,
+  sandboxInstanceMongoCollection,
+  type SandboxInstanceMongoDoc
+} from '../../../../db/repos/sandboxInstance/mongo/schema';
+import { SandboxInstanceRepoToken } from '../../../../db/repos/sandboxInstance/repo';
+import type {
+  SandboxArchiveCandidateCursor,
+  SandboxInstanceDTO,
+  SandboxInstanceRepository,
+  SandboxOpsStaleErrorPolicy
+} from '../../../../db/repos/sandboxInstance/repo.type';
+
+const STALE_TIMEOUT_MS = 60_000;
+const CREATE_UNCERTAIN_TIMEOUT_MS = 240_000;
+
+const TEST_STALE_POLICY: SandboxOpsStaleErrorPolicy = {
+  staleOperationTimeoutMs: STALE_TIMEOUT_MS,
+  createUncertainTimeoutMs: CREATE_UNCERTAIN_TIMEOUT_MS,
+  inFlightCreatePhases: [
+    { status: SandboxInstanceStatusEnum.provisioning, phase: 'claimed' },
+    { status: SandboxInstanceStatusEnum.restoring, phase: 'volumeAssigned' },
+    {
+      status: SandboxInstanceStatusEnum.archiving,
+      phase: 'claimed',
+      previousStatus: SandboxInstanceStatusEnum.stopped
+    }
+  ]
+};
+
+const backends = createContractBackends({
+  mongoCollections: [sandboxInstanceMongoCollection]
+});
+
+let seq = 0;
+const nextIdentity = (tag = 'app') => {
+  seq += 1;
+  return {
+    sandboxId: `sb-${tag}-${seq}`,
+    sourceId: `src-${tag}-${seq}`,
+    userId: `usr-${tag}-${seq}`
+  };
+};
+
+describe.each(backends)('SandboxInstanceRepository contract ($name)', (backend) => {
+  let ctx: ContractBackendContext;
+  let repo: SandboxInstanceRepository;
+
+  beforeAll(async () => {
+    ctx = await backend.setup();
+    repo = injectRepo(SandboxInstanceRepoToken);
+  });
+
+  afterAll(async () => {
+    await backend.teardown();
+  });
+
+  beforeEach(async () => {
+    await ctx.clearAll();
+  });
+
+  const getMongoModel = () =>
+    getDbRuntime('mongo').bindMongoModel<SandboxInstanceMongoDoc, Model<SandboxInstanceMongoDoc>>(
+      sandboxInstanceMongoCollection
+    );
+
+  const seedRunning = async (overrides: Partial<Record<string, unknown>> = {}) => {
+    const identity = nextIdentity();
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    const doc = await getMongoModel().create({
+      provider: SANDBOX_PROVIDER,
+      sourceType: ChatSourceTypeEnum.app,
+      ...identity,
+      teamId: 'team-default',
+      status: SandboxInstanceStatusEnum.running,
+      lastActiveAt: now,
+      createdAt: now,
+      ...overrides
+    });
+    return (await repo.findBySandboxId({ sandboxId: doc.sandboxId }))!;
+  };
+
+  it('creates provisioning claims idempotently, never upserts running rows, and enforces CAS fencing', async () => {
+    const identity = nextIdentity('prov');
+
+    const first = await repo.createProvisioning({
+      data: {
+        ...identity,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-a',
+        image: '  registry.local/sandbox:v1  ',
+        limit: { cpuCount: 2, memoryMiB: 2048 },
+        storage: {
+          mountPath: '/home/sandbox',
+          volumes: [
+            {
+              name: 'workspace',
+              claimName: 'claim-gen-0',
+              mountPath: '/home/sandbox'
+            }
+          ]
+        }
+      }
+    });
+    expect(first.created).toBe(true);
+    expect(first.instance?._id).toMatch(/^[a-f0-9]{24}$/);
+    expect(first.instance).toMatchObject({
+      provider: SANDBOX_PROVIDER,
+      status: SandboxInstanceStatusEnum.provisioning,
+      image: 'registry.local/sandbox:v1',
+      limit: { cpuCount: 2, memoryMiB: 2048 },
+      operation: {
+        type: SandboxOperationTypeEnum.provision,
+        phase: 'claimed'
+      }
+    });
+
+    // 重复创建命中唯一键时返回已有逻辑记录（非事务下）
+    const duplicate = await repo.createProvisioning({
+      data: {
+        ...identity,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-a'
+      }
+    });
+    expect(duplicate.created).toBe(false);
+    expect(duplicate.instance?._id).toBe(first.instance?._id);
+
+    // 过渡态不可被 touchRunning 或 updateRunningBySandboxId 触碰
+    await expect(
+      repo.touchRunning({
+        ...identity,
+        sourceType: ChatSourceTypeEnum.app
+      })
+    ).resolves.toBeNull();
+    await expect(
+      repo.updateRunningBySandboxId({
+        ...identity,
+        sourceType: ChatSourceTypeEnum.app,
+        versionId: 'v-blocked'
+      })
+    ).resolves.toBeNull();
+
+    // 旧 token 无法完成发布
+    const opId = first.instance!.operation!.id;
+    await expect(
+      repo.completeOperation({
+        resource: first.instance!,
+        operationId: 'stale-token',
+        fromStatus: SandboxInstanceStatusEnum.provisioning,
+        status: SandboxInstanceStatusEnum.running,
+        touchActive: true
+      })
+    ).resolves.toBeNull();
+
+    // 正确 token 发布为 running 并清除 operation
+    const published = await repo.completeOperation({
+      resource: first.instance!,
+      operationId: opId,
+      fromStatus: SandboxInstanceStatusEnum.provisioning,
+      status: SandboxInstanceStatusEnum.running,
+      set: { instanceId: 'remote-1', versionId: 'v1' },
+      touchActive: true
+    });
+    expect(published?.status).toBe(SandboxInstanceStatusEnum.running);
+    expect(published?.operation).toBeUndefined();
+    expect(published?.instanceId).toBe('remote-1');
+    expect(published?.versionId).toBe('v1');
+
+    // touchRunning 校验 workspace claimName CAS 且不覆盖 storage
+    await expect(
+      repo.touchRunning({
+        ...identity,
+        sourceType: ChatSourceTypeEnum.app,
+        expectedWorkspaceClaimName: 'wrong-claim'
+      })
+    ).resolves.toBeNull();
+    const touched = await repo.touchRunning({
+      ...identity,
+      sourceType: ChatSourceTypeEnum.app,
+      expectedWorkspaceClaimName: 'claim-gen-0'
+    });
+    expect(touched?.storage?.volumes?.[0]?.claimName).toBe('claim-gen-0');
+
+    // running 稳定态允许 updateRunningBySandboxId 更新稳定字段
+    const updated = await repo.updateRunningBySandboxId({
+      ...identity,
+      sourceType: ChatSourceTypeEnum.app,
+      versionId: 'v2',
+      touchActive: true
+    });
+    expect(updated?.versionId).toBe('v2');
+  });
+
+  it('advances, heartbeats, marks failed, completes with unset conflict resolution, and deletes with fencing', async () => {
+    const running = await seedRunning({
+      instanceId: 'remote-stop-1',
+      storage: {
+        mountPath: '/home/sandbox',
+        volumes: [{ name: 'workspace', claimName: 'claim-stop-1', mountPath: '/home/sandbox' }]
+      }
+    });
+
+    // matchInstanceIdentity 拦截过期 instanceId 或错误 claimName
+    await expect(
+      repo.claimOperation({
+        resource: { ...running, instanceId: 'stale-remote' },
+        status: SandboxInstanceStatusEnum.stopping,
+        type: SandboxOperationTypeEnum.stop,
+        matchInstanceIdentity: true
+      })
+    ).resolves.toBeNull();
+
+    const claimed = await repo.claimOperation({
+      resource: running,
+      status: SandboxInstanceStatusEnum.stopping,
+      type: SandboxOperationTypeEnum.stop,
+      matchInstanceIdentity: true
+    });
+    expect(claimed?.status).toBe(SandboxInstanceStatusEnum.stopping);
+    expect(claimed?.operation?.previousStatus).toBe(SandboxInstanceStatusEnum.running);
+
+    const opId = claimed!.operation!.id;
+    expect(
+      await repo.touchOperationHeartbeat({
+        resource: claimed!,
+        operationId: opId,
+        status: SandboxInstanceStatusEnum.stopping
+      })
+    ).toBe(true);
+    expect(
+      await repo.touchOperationHeartbeat({
+        resource: claimed!,
+        operationId: 'wrong-op',
+        status: SandboxInstanceStatusEnum.stopping
+      })
+    ).toBe(false);
+
+    const retryAt = new Date('2026-06-01T00:05:00.000Z');
+    expect(
+      await repo.markOperationFailed({
+        resource: claimed!,
+        operationId: opId,
+        status: SandboxInstanceStatusEnum.stopping,
+        error: 'transient 502',
+        retryAfter: retryAt
+      })
+    ).toBe(true);
+
+    // advanceOperation 清除失败字段并推进阶段；undefined 键不覆盖现有字段
+    const advanced = await repo.advanceOperation({
+      resource: claimed!,
+      operationId: opId,
+      status: SandboxInstanceStatusEnum.stopping,
+      phase: 'providerStopped',
+      set: { versionId: 'v-keep', instanceId: undefined }
+    });
+    expect(advanced?.operation?.phase).toBe('providerStopped');
+    expect(advanced?.operation?.error).toBeUndefined();
+    expect(advanced?.operation?.failedAt).toBeUndefined();
+    expect(advanced?.operation?.retryAfter).toBeUndefined();
+    expect(advanced?.instanceId).toBe('remote-stop-1');
+
+    // completeOperation 当 set 写入 storage 时自动忽略路径冲突的 storage.volumes unset
+    const archiveMeta = {
+      objectKey: 'sandbox/archive-v2/sb/gen1.tar.zst',
+      generation: 'gen1',
+      format: 'tar.zst' as const,
+      sizeBytes: 256,
+      archivedAt: new Date('2026-06-01T00:10:00.000Z')
+    };
+    const archived = await repo.completeOperation({
+      resource: advanced!,
+      operationId: opId,
+      fromStatus: SandboxInstanceStatusEnum.stopping,
+      status: SandboxInstanceStatusEnum.archived,
+      set: { storage: { archive: archiveMeta } },
+      unset: ['instanceId', 'storage.volumes', 'storage.mountPath']
+    });
+    expect(archived?.status).toBe(SandboxInstanceStatusEnum.archived);
+    expect(archived?.instanceId).toBeUndefined();
+    expect(archived?.storage).toEqual({ archive: archiveMeta });
+
+    // 删除前必须先抢占 deleting token，旧 token 无法删除
+    const deleting = await repo.claimOperation({
+      resource: archived!,
+      status: SandboxInstanceStatusEnum.deleting,
+      type: SandboxOperationTypeEnum.delete
+    });
+    expect(
+      await repo.deleteClaimed({
+        resource: deleting!,
+        operationId: 'wrong-token'
+      })
+    ).toBe(0);
+    expect(
+      await repo.deleteClaimed({
+        resource: deleting!,
+        operationId: deleting!.operation!.id
+      })
+    ).toBe(1);
+    expect(await repo.existsBySandboxId({ sandboxId: running.sandboxId })).toBe(false);
+  });
+
+  it('supports insertArchivedIfAbsent idempotently and enforces transaction rollback & conflict safety', async () => {
+    const id = createEntityId();
+    const identity = nextIdentity('mig');
+    const archive = {
+      objectKey: 'sandbox/archive-v2/mig/gen1.tar.zst',
+      generation: 'gen1',
+      format: 'tar.zst' as const,
+      sizeBytes: 512,
+      archivedAt: new Date('2026-06-02T00:00:00.000Z')
+    };
+
+    const inserted = await repo.insertArchivedIfAbsent({
+      data: {
+        _id: id,
+        ...identity,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-mig',
+        archive
+      }
+    });
+    expect(inserted).toBe(true);
+
+    const found = await repo.findBySandboxIdOrSource({
+      sandboxId: identity.sandboxId,
+      source: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: identity.sourceId,
+        userId: identity.userId
+      }
+    });
+    expect(found?._id).toBe(id);
+    expect(found?.status).toBe(SandboxInstanceStatusEnum.archived);
+    expect(
+      await repo.existsBySandboxIdOrSource({
+        sandboxId: identity.sandboxId,
+        source: {
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: identity.sourceId,
+          userId: identity.userId
+        }
+      })
+    ).toBe(true);
+
+    // 重复按同 source 或同 sandboxId 幂等返回 false
+    expect(
+      await repo.insertArchivedIfAbsent({
+        data: {
+          ...identity,
+          sourceType: ChatSourceTypeEnum.app,
+          archive
+        }
+      })
+    ).toBe(false);
+    expect(
+      await repo.insertArchivedIfAbsent({
+        data: {
+          sandboxId: identity.sandboxId,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: 'different-src',
+          userId: 'different-usr',
+          archive
+        }
+      })
+    ).toBe(false);
+
+    // 事务内回滚生效（advanceOperation + deleteClaimed）
+    const prov = await repo.createProvisioning({
+      data: {
+        ...nextIdentity('tx-rb'),
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-tx'
+      }
+    });
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          const adv = await repo.advanceOperation({
+            resource: prov.instance!,
+            operationId: prov.instance!.operation!.id,
+            status: SandboxInstanceStatusEnum.provisioning,
+            phase: 'providerEnsured',
+            tx
+          });
+          expect(adv?.operation?.phase).toBe('providerEnsured');
+          throw new Error('force rollback');
+        },
+        { repos: [SandboxInstanceRepoToken] }
+      )
+    ).rejects.toThrow('force rollback');
+    expect(
+      (await repo.findBySandboxId({ sandboxId: prov.instance!.sandboxId }))?.operation?.phase
+    ).toBe('claimed');
+
+    // 活跃事务内触发 E11000 冲突必须映射为 DbTransactionConflictError（绝不复用已中止会话触发 251）
+    await expect(
+      runInTransaction(
+        async (tx) =>
+          repo.createProvisioning({
+            data: {
+              ...identity,
+              sourceType: ChatSourceTypeEnum.app,
+              teamId: 'team-mig'
+            },
+            tx
+          }),
+        { repos: [SandboxInstanceRepoToken], maxConflictRetries: 0 }
+      )
+    ).rejects.toBeInstanceOf(DbTransactionConflictError);
+
+    await expect(
+      runInTransaction(
+        async (tx) =>
+          repo.insertArchivedIfAbsent({
+            data: {
+              sandboxId: identity.sandboxId,
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: 'tx-conflict-src',
+              userId: 'tx-conflict-usr',
+              archive
+            },
+            tx
+          }),
+        { repos: [SandboxInstanceRepoToken], maxConflictRetries: 0 }
+      )
+    ).rejects.toBeInstanceOf(DbTransactionConflictError);
+  });
+
+  it('enforces multi-tenant isolation, backfillTeamId, source queries, and chunked $in (>500 items)', async () => {
+    const teamA1 = await seedRunning({ teamId: 'team-a', sourceType: ChatSourceTypeEnum.app });
+    await seedRunning({ teamId: 'team-a', status: SandboxInstanceStatusEnum.stopped });
+    await seedRunning({ teamId: 'team-b', sourceType: ChatSourceTypeEnum.workflowBuilder });
+    const noTeam = await seedRunning({ teamId: undefined });
+    const explicitNullTeam = nextIdentity('null-team');
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...explicitNullTeam,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: null,
+        status: SandboxInstanceStatusEnum.running,
+        lastActiveAt: new Date('2026-06-01T00:00:00.000Z'),
+        createdAt: new Date('2026-06-01T00:00:00.000Z')
+      }
+    });
+
+    expect(await repo.countActive()).toBe(4);
+    expect(await repo.countActive({ teamId: 'team-a' })).toBe(1);
+    expect(await repo.countActive({ teamId: 'team-b' })).toBe(1);
+
+    // backfillTeamId 兼容缺失与显式 null，绝不覆写已有 teamId
+    expect(await repo.backfillTeamId({ sandboxId: noTeam.sandboxId, teamId: 'team-c' })).toBe(true);
+    expect(await repo.backfillTeamId({ sandboxId: noTeam.sandboxId, teamId: 'team-d' })).toBe(
+      false
+    );
+    expect(
+      await repo.backfillTeamId({
+        sandboxId: explicitNullTeam.sandboxId,
+        teamId: 'team-null-fixed'
+      })
+    ).toBe(true);
+    expect((await repo.findBySandboxId({ sandboxId: noTeam.sandboxId }))?.teamId).toBe('team-c');
+    expect((await repo.findBySandboxId({ sandboxId: explicitNullTeam.sandboxId }))?.teamId).toBe(
+      'team-null-fixed'
+    );
+
+    // findManyBySource 与 findBySandboxIdAndSource
+    expect(
+      (
+        await repo.findManyBySource({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: teamA1.sourceId
+        })
+      ).map((item) => item.sandboxId)
+    ).toEqual([teamA1.sandboxId]);
+    expect(
+      (
+        await repo.findBySandboxIdAndSource({
+          sandboxId: teamA1.sandboxId,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: teamA1.sourceId,
+          status: SandboxInstanceStatusEnum.running
+        })
+      )?.sandboxId
+    ).toBe(teamA1.sandboxId);
+    await expect(
+      repo.findManyBySource({
+        sourceType: ChatSourceTypeEnum.chatAgentHelper,
+        sourceId: 'helper-1'
+      })
+    ).rejects.toThrow('ChatAgentHelper source does not support sandbox resources');
+
+    // 分片 $in 边界测试（DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1 = 501，跨越至少 2 个 chunk）
+    const totalChunkItems = DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1;
+    const claimTarget = 'claim-chunk-tail-501';
+    const skillTarget = 'skill-chunk-tail-501';
+    const tailDoc = await seedRunning({
+      sourceType: ChatSourceTypeEnum.skillEdit,
+      sourceId: skillTarget,
+      storage: {
+        volumes: [{ name: 'workspace', claimName: claimTarget, mountPath: '/home/sandbox' }]
+      }
+    });
+
+    const claimNames = Array.from({ length: totalChunkItems - 1 }, (_, i) => `claim-miss-${i}`);
+    claimNames.push(claimTarget);
+    expect(await repo.findExistingVolumeClaimNames({ claimNames })).toEqual([claimTarget]);
+
+    const sandboxIds = Array.from({ length: totalChunkItems - 1 }, (_, i) => `sb-miss-${i}`);
+    sandboxIds.push(tailDoc.sandboxId);
+    const orphanSnaps = await repo.findOrphanReconcileSnapshotsBySandboxIds({ sandboxIds });
+    expect(orphanSnaps.map((s) => s.sandboxId)).toEqual([tailDoc.sandboxId]);
+
+    const skillIds = Array.from({ length: totalChunkItems - 1 }, (_, i) => `skill-miss-${i}`);
+    skillIds.push(skillTarget);
+    const skillDocs = await repo.findBySkillIds({ skillIds });
+    expect(skillDocs.map((s) => s.sandboxId)).toEqual([tailDoc.sandboxId]);
+  });
+
+  it('maintains read/query symmetry for explicit null fields, dirty Mixed storage, and orphan GC fail-safe reads', async () => {
+    const oldTime = new Date('2026-01-01T00:00:00.000Z');
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    const runningNullOp = nextIdentity('null-op');
+    const staleNullRetry = nextIdentity('null-retry');
+    const dirtyLive = nextIdentity('dirty-gc');
+
+    // 显式 operation: null 必须被 findInactiveRunning / countArchiveCandidates / claimOperation / touchRunning 命中
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...runningNullOp,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-sym',
+        status: SandboxInstanceStatusEnum.running,
+        operation: null,
+        limit: { cpuCount: null, memoryMiB: 2048 },
+        lastActiveAt: oldTime,
+        createdAt: oldTime
+      }
+    });
+
+    // 显式 operation.retryAfter: null 必须被 findStaleOperations 命中（与 ReadSchema 对称）
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...staleNullRetry,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-sym',
+        status: SandboxInstanceStatusEnum.stopping,
+        operation: {
+          id: 'op-null-retry',
+          type: SandboxOperationTypeEnum.stop,
+          phase: 'claimed',
+          startedAt: oldTime,
+          heartbeatAt: oldTime,
+          retryAfter: null
+        },
+        lastActiveAt: oldTime,
+        createdAt: oldTime
+      }
+    });
+
+    // 脏记录 1（非法 status + 非字符串 volume/archive 字段）：GC 窄快照与卷引用查询必须保留绝不丢行
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...dirtyLive,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-sym',
+        status: 'legacy_unknown_status',
+        instanceId: 'live-container-dirty',
+        storage: {
+          volumes: [
+            { claimName: 123 },
+            { name: 'workspace', claimName: 'claim-dirty-live', mountPath: '/home/sandbox' }
+          ],
+          archive: {
+            objectKey: 'sandbox/archive-v2/dirty.tar.zst',
+            sizeBytes: Number.NaN,
+            archivedAt: 'not-a-date'
+          }
+        },
+        lastActiveAt: oldTime,
+        createdAt: oldTime
+      }
+    });
+
+    // 脏记录 2（非字符串 status / instanceId / operation.id + 混合脏 volumes）：权威窄读同样绝不丢行
+    const dirtyNonString = nextIdentity('dirty-non-string');
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...dirtyNonString,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-sym',
+        status: 42,
+        instanceId: 999,
+        operation: { id: 777 },
+        storage: {
+          volumes: [{ claimName: 123 }, { claimName: 'claim-dirty-nonstring' }, 'bad-entry']
+        },
+        lastActiveAt: oldTime,
+        createdAt: oldTime
+      }
+    });
+
+    // 脏记录 3（单对象 storage.volumes，无数组包裹）：与 Mongo 点路径匹配对称，v3 卷引用与对账快照均不得丢卷
+    const singleObjVol = nextIdentity('single-obj-vol');
+    const singleObjNamedVol = nextIdentity('single-obj-named-vol');
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...singleObjVol,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-sym',
+        status: SandboxInstanceStatusEnum.stopped,
+        storage: {
+          volumes: { claimName: 'claim-single-object-only' }
+        },
+        lastActiveAt: oldTime,
+        createdAt: oldTime
+      }
+    });
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...singleObjNamedVol,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-sym',
+        status: SandboxInstanceStatusEnum.stopped,
+        storage: {
+          volumes: {
+            name: 'workspace',
+            claimName: 'claim-single-object-named',
+            mountPath: '/home/sandbox'
+          }
+        },
+        lastActiveAt: oldTime,
+        createdAt: oldTime
+      }
+    });
+
+    const inactive = await repo.findInactiveRunning({ inactiveBefore: now });
+    expect(inactive.map((doc) => doc.sandboxId)).toEqual([runningNullOp.sandboxId]);
+    expect(inactive[0]?.limit).toEqual({ cpuCount: undefined, memoryMiB: 2048 });
+    expect(inactive[0]?.operation).toBeUndefined();
+
+    expect(
+      await repo.countArchiveCandidates({
+        statuses: ['running'],
+        inactiveBefore: now
+      })
+    ).toBe(1);
+
+    const stale = await repo.findStaleOperations({
+      statuses: [SandboxInstanceStatusEnum.stopping],
+      heartbeatBefore: new Date(now.getTime() - STALE_TIMEOUT_MS),
+      now
+    });
+    expect(stale.map((doc) => doc.sandboxId)).toEqual([staleNullRetry.sandboxId]);
+    expect(stale[0]?.operation?.retryAfter).toBeUndefined();
+
+    // 孤儿 GC 窄快照与卷引用检查必须保留脏记录与单对象 volumes，绝不误判为缺失导致误删活容器/PVC
+    const orphanSnaps = await repo.findOrphanReconcileSnapshotsBySandboxIds({
+      sandboxIds: [
+        dirtyLive.sandboxId,
+        dirtyNonString.sandboxId,
+        singleObjVol.sandboxId,
+        singleObjNamedVol.sandboxId
+      ]
+    });
+    expect(orphanSnaps).toHaveLength(4);
+    const snapById = new Map(orphanSnaps.map((snap) => [snap.sandboxId, snap]));
+    expect(snapById.get(dirtyLive.sandboxId)).toEqual({
+      sandboxId: dirtyLive.sandboxId,
+      status: 'legacy_unknown_status',
+      instanceId: 'live-container-dirty',
+      storage: { volumes: [{ claimName: undefined }, { claimName: 'claim-dirty-live' }] }
+    });
+    expect(snapById.get(dirtyNonString.sandboxId)).toEqual({
+      sandboxId: dirtyNonString.sandboxId,
+      status: undefined,
+      instanceId: undefined,
+      operation: { id: undefined },
+      storage: { volumes: [{ claimName: undefined }, { claimName: 'claim-dirty-nonstring' }] }
+    });
+    expect(snapById.get(singleObjVol.sandboxId)).toEqual({
+      sandboxId: singleObjVol.sandboxId,
+      status: SandboxInstanceStatusEnum.stopped,
+      instanceId: undefined,
+      storage: { volumes: [{ claimName: 'claim-single-object-only' }] }
+    });
+    expect(snapById.get(singleObjNamedVol.sandboxId)).toEqual({
+      sandboxId: singleObjNamedVol.sandboxId,
+      status: SandboxInstanceStatusEnum.stopped,
+      instanceId: undefined,
+      storage: { volumes: [{ claimName: 'claim-single-object-named' }] }
+    });
+    expect(
+      await repo.findExistingVolumeClaimNames({
+        claimNames: [
+          'claim-dirty-live',
+          'claim-dirty-nonstring',
+          'claim-single-object-only',
+          'claim-single-object-named'
+        ]
+      })
+    ).toEqual(
+      expect.arrayContaining([
+        'claim-dirty-live',
+        'claim-dirty-nonstring',
+        'claim-single-object-only',
+        'claim-single-object-named'
+      ])
+    );
+
+    const loadedNamedSingle = await repo.findBySandboxId({
+      sandboxId: singleObjNamedVol.sandboxId
+    });
+    expect(loadedNamedSingle?.storage?.volumes).toEqual([
+      {
+        name: 'workspace',
+        claimName: 'claim-single-object-named',
+        mountPath: '/home/sandbox',
+        subPath: undefined
+      }
+    ]);
+    const singleObjStats = await repo.getOpsOverviewStats({
+      now,
+      staleErrorPolicy: TEST_STALE_POLICY,
+      maxPerTeam: null
+    });
+    expect(singleObjStats.warmVolumeCount).toBe(2); // dirtyLive + singleObjNamedVol
+  });
+
+  it('enforces workspace claimName CAS symmetrically for single-object and array storage.volumes without relaxing same-element protection', async () => {
+    const oldTime = new Date('2026-01-01T00:00:00.000Z');
+    const singleRun = nextIdentity('single-cas');
+    const singleOtherName = nextIdentity('single-other-name');
+    const multiArrayRun = nextIdentity('array-cas');
+
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...singleRun,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-cas',
+        status: SandboxInstanceStatusEnum.running,
+        instanceId: 'remote-single-1',
+        storage: {
+          volumes: {
+            name: 'workspace',
+            claimName: 'claim-single-gen-2',
+            mountPath: '/home/sandbox'
+          }
+        },
+        lastActiveAt: oldTime,
+        createdAt: oldTime
+      }
+    });
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...singleOtherName,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-cas',
+        status: SandboxInstanceStatusEnum.running,
+        instanceId: 'remote-single-other',
+        storage: {
+          volumes: {
+            name: 'cache',
+            claimName: 'claim-single-gen-2',
+            mountPath: '/cache'
+          }
+        },
+        lastActiveAt: oldTime,
+        createdAt: oldTime
+      }
+    });
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...multiArrayRun,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-cas',
+        status: SandboxInstanceStatusEnum.running,
+        instanceId: 'remote-array-1',
+        storage: {
+          volumes: [
+            { name: 'workspace', claimName: 'claim-array-gen-2', mountPath: '/home/sandbox' },
+            { name: 'cache', claimName: 'claim-array-gen-1', mountPath: '/cache' }
+          ]
+        },
+        lastActiveAt: oldTime,
+        createdAt: oldTime
+      }
+    });
+
+    // 1. 单对象运行态实例：旧代次与 `$$` 聚合变量路径字符串必须被拒绝，当前代次允许 touchRunning 与锁内抢占 stop
+    await expect(
+      repo.touchRunning({
+        ...singleRun,
+        sourceType: ChatSourceTypeEnum.app,
+        expectedWorkspaceClaimName: 'claim-single-gen-1'
+      })
+    ).resolves.toBeNull();
+    await expect(
+      repo.touchRunning({
+        ...singleRun,
+        sourceType: ChatSourceTypeEnum.app,
+        expectedWorkspaceClaimName: '$$vol.claimName'
+      })
+    ).resolves.toBeNull();
+
+    const touchedSingle = await repo.touchRunning({
+      ...singleRun,
+      sourceType: ChatSourceTypeEnum.app,
+      expectedWorkspaceClaimName: 'claim-single-gen-2'
+    });
+    expect(touchedSingle).not.toBeNull();
+    expect(touchedSingle!.lastActiveAt.getTime()).toBeGreaterThan(oldTime.getTime());
+    expect(touchedSingle!.storage?.volumes).toEqual([
+      {
+        name: 'workspace',
+        claimName: 'claim-single-gen-2',
+        mountPath: '/home/sandbox',
+        subPath: undefined
+      }
+    ]);
+
+    // 旧代次快照抢占 stop 必须被拒绝
+    await expect(
+      repo.claimOperation({
+        resource: {
+          ...touchedSingle!,
+          storage: {
+            volumes: [{ name: 'workspace', claimName: 'claim-single-gen-1' }]
+          }
+        },
+        status: SandboxInstanceStatusEnum.stopping,
+        type: SandboxOperationTypeEnum.stop,
+        matchInstanceIdentity: true
+      })
+    ).resolves.toBeNull();
+
+    // 匹配代次的单对象快照抢占 stop 成功
+    const claimedSingle = await repo.claimOperation({
+      resource: touchedSingle!,
+      status: SandboxInstanceStatusEnum.stopping,
+      type: SandboxOperationTypeEnum.stop,
+      matchInstanceIdentity: true
+    });
+    expect(claimedSingle?.status).toBe(SandboxInstanceStatusEnum.stopping);
+    expect(claimedSingle?.operation?.type).toBe(SandboxOperationTypeEnum.stop);
+
+    // 2. 单对象非 workspace 卷绝不因 claimName 相同而误匹配
+    const loadedOtherSingle = await repo.findBySandboxId({ sandboxId: singleOtherName.sandboxId });
+    await expect(
+      repo.touchRunning({
+        ...singleOtherName,
+        sourceType: ChatSourceTypeEnum.app,
+        expectedWorkspaceClaimName: 'claim-single-gen-2'
+      })
+    ).resolves.toBeNull();
+    await expect(
+      repo.claimOperation({
+        resource: {
+          ...loadedOtherSingle!,
+          storage: {
+            volumes: [{ name: 'workspace', claimName: 'claim-single-gen-2' }]
+          }
+        },
+        status: SandboxInstanceStatusEnum.stopping,
+        type: SandboxOperationTypeEnum.stop,
+        matchInstanceIdentity: true
+      })
+    ).resolves.toBeNull();
+
+    // 3. 多卷数组必须约束 name='workspace' 与 claimName 落在同一元素（禁止跨元素匹配 cache 的旧 claimName）
+    const loadedMultiArray = await repo.findBySandboxId({ sandboxId: multiArrayRun.sandboxId });
+    await expect(
+      repo.touchRunning({
+        ...multiArrayRun,
+        sourceType: ChatSourceTypeEnum.app,
+        expectedWorkspaceClaimName: 'claim-array-gen-1'
+      })
+    ).resolves.toBeNull();
+    await expect(
+      repo.claimOperation({
+        resource: {
+          ...loadedMultiArray!,
+          storage: {
+            volumes: [{ name: 'workspace', claimName: 'claim-array-gen-1' }]
+          }
+        },
+        status: SandboxInstanceStatusEnum.stopping,
+        type: SandboxOperationTypeEnum.stop,
+        matchInstanceIdentity: true
+      })
+    ).resolves.toBeNull();
+
+    const touchedMultiArray = await repo.touchRunning({
+      ...multiArrayRun,
+      sourceType: ChatSourceTypeEnum.app,
+      expectedWorkspaceClaimName: 'claim-array-gen-2'
+    });
+    expect(touchedMultiArray).not.toBeNull();
+    const claimedMultiArray = await repo.claimOperation({
+      resource: touchedMultiArray!,
+      status: SandboxInstanceStatusEnum.stopping,
+      type: SandboxOperationTypeEnum.stop,
+      matchInstanceIdentity: true
+    });
+    expect(claimedMultiArray?.status).toBe(SandboxInstanceStatusEnum.stopping);
+  });
+
+  it('keeps Mixed storage read contract symmetric with ops stats/list/detail and post-write claimOperation', async () => {
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    const corruptedStorage = nextIdentity('mixed-corrupted');
+    const badVolumeClaim = nextIdentity('mixed-bad-claim');
+
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...corruptedStorage,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-mixed',
+        status: SandboxInstanceStatusEnum.stopped,
+        limit: 'corrupted-limit',
+        storage: {
+          volumes: 'corrupted',
+          mountPath: 123,
+          archive: {
+            objectKey: 999,
+            generation: 123,
+            format: false,
+            sizeBytes: Number.NaN,
+            archivedAt: 'not-a-date'
+          }
+        },
+        lastActiveAt: now,
+        createdAt: now
+      }
+    });
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...badVolumeClaim,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-mixed',
+        status: SandboxInstanceStatusEnum.stopped,
+        storage: {
+          volumes: [{ name: 'workspace', claimName: 123 }, 'not-an-object']
+        },
+        lastActiveAt: now,
+        createdAt: now
+      }
+    });
+
+    const stats = await repo.getOpsOverviewStats({
+      now,
+      staleErrorPolicy: TEST_STALE_POLICY,
+      maxPerTeam: null
+    });
+    expect(stats.total).toBe(2);
+    expect(stats.stopped).toBe(2);
+    expect(stats.warmVolumeCount).toBe(0);
+    expect(stats.totalArchiveSizeBytes).toBe(0);
+
+    const page = await repo.findOpsInstancesPage({
+      teamId: 'team-mixed',
+      staleErrorPolicy: TEST_STALE_POLICY,
+      offset: 0,
+      pageSize: 10,
+      now
+    });
+    expect(page.total).toBe(2);
+    expect(page.list).toHaveLength(2);
+
+    const loaded = await repo.findBySandboxId({ sandboxId: corruptedStorage.sandboxId });
+    expect(loaded).not.toBeNull();
+    expect(loaded?.limit).toBeUndefined();
+    expect(loaded?.storage).toEqual({
+      volumes: undefined,
+      mountPath: undefined,
+      archive: {
+        objectKey: undefined,
+        generation: undefined,
+        format: undefined,
+        sizeBytes: undefined,
+        archivedAt: undefined
+      }
+    });
+
+    const loadedBadClaim = await repo.findBySandboxId({ sandboxId: badVolumeClaim.sandboxId });
+    expect(loadedBadClaim?.storage?.volumes).toEqual([
+      { name: 'workspace', claimName: undefined, mountPath: undefined, subPath: undefined }
+    ]);
+
+    // 写后全量解析绝不能因历史 Mixed storage 脏字段抛错而留下悬挂 deleting 过渡态
+    const claimed = await repo.claimOperation({
+      resource: loaded!,
+      status: SandboxInstanceStatusEnum.deleting,
+      type: SandboxOperationTypeEnum.delete
+    });
+    expect(claimed?.status).toBe(SandboxInstanceStatusEnum.deleting);
+    expect(claimed?.operation?.id).toBeTruthy();
+
+    const deletedCount = await repo.deleteClaimed({
+      resource: claimed!,
+      operationId: claimed!.operation!.id
+    });
+    expect(deletedCount).toBe(1);
+    expect(await repo.findBySandboxId({ sandboxId: corruptedStorage.sandboxId })).toBeNull();
+  });
+
+  it('paginates archive candidates via (lastActiveAt, _id) keyset and advances past dirty tail rows', async () => {
+    const t1 = new Date('2026-05-01T00:00:00.000Z');
+    const t2 = new Date('2026-05-02T00:00:00.000Z');
+    const t3 = new Date('2026-05-03T00:00:00.000Z');
+
+    const s1 = await seedRunning({ status: SandboxInstanceStatusEnum.stopped, lastActiveAt: t1 });
+    const s2 = await seedRunning({ status: SandboxInstanceStatusEnum.stopped, lastActiveAt: t1 });
+    // 同页尾插入一条缺少 sandboxId 的脏 stopped 文档，验证游标基于原始尾文档正常推进不停滞
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'dirty-tail-src',
+        userId: 'dirty-tail-usr',
+        status: SandboxInstanceStatusEnum.stopped,
+        lastActiveAt: t2,
+        createdAt: t2
+      }
+    });
+    const s3 = await seedRunning({ status: SandboxInstanceStatusEnum.running, lastActiveAt: t3 });
+    await seedRunning({
+      status: SandboxInstanceStatusEnum.stopped,
+      lastActiveAt: new Date('2026-05-05T00:00:00.000Z')
+    });
+
+    expect(
+      await repo.countArchiveCandidates({
+        statuses: ['stopped', 'running'],
+        activeAtOrBefore: t3
+      })
+    ).toBe(4);
+
+    const collected: string[] = [];
+    let cursor: SandboxArchiveCandidateCursor | undefined;
+    let pages = 0;
+    while (pages < 5) {
+      pages += 1;
+      const page = await repo.findArchiveCandidates({
+        statuses: ['stopped', 'running'],
+        activeAtOrBefore: t3,
+        cursor,
+        limit: 2
+      });
+      collected.push(...page.items.map((item) => item.sandboxId));
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+
+    expect(collected).toEqual(
+      [
+        [s1, s2].sort((a, b) => a._id.localeCompare(b._id)).map((d) => d.sandboxId),
+        [s3.sandboxId]
+      ].flat()
+    );
+  });
+
+  it('aggregates ops overview stats and filters ops pages with legacy image objects and dirty archive protection', async () => {
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    const currentImage = 'registry.example.com:5000/team/runtime:v2';
+    const currentImageForms = getSandboxImageStoredForms(currentImage);
+
+    // 1. 标准字符串最新镜像（running + warm volume）
+    await seedRunning({
+      teamId: 'team-hot',
+      image: currentImage,
+      storage: {
+        volumes: [{ name: 'workspace', claimName: 'claim-hot-1', mountPath: '/home/sandbox' }]
+      },
+      lastActiveAt: new Date(now.getTime() - 10_000)
+    });
+    // 2. 4.18.0 早期对象形态最新镜像（stopped）
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...nextIdentity('legacy-img-match'),
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-hot',
+        status: SandboxInstanceStatusEnum.stopped,
+        image: { repository: 'registry.example.com:5000/team/runtime', tag: 'v2' },
+        lastActiveAt: new Date(now.getTime() - 20_000),
+        createdAt: new Date(now.getTime() - 20_000)
+      }
+    });
+    // 3. 4.18.0 早期对象形态旧镜像（running）
+    const outdatedId = nextIdentity('legacy-img-old');
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...outdatedId,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-hot',
+        status: SandboxInstanceStatusEnum.running,
+        image: { repository: 'registry.example.com:5000/team/runtime', tag: 'v1' },
+        lastActiveAt: new Date(now.getTime() - 30_000),
+        createdAt: new Date(now.getTime() - 30_000)
+      }
+    });
+    // 4. 合法 archived（sizeBytes: 1024） + 脏 archived（sizeBytes: NaN，不应污染总字节数）
+    await seedRunning({
+      teamId: 'team-arch',
+      status: SandboxInstanceStatusEnum.archived,
+      storage: {
+        archive: {
+          objectKey: 'sandbox/archive-v2/ok.tar.zst',
+          generation: 'g1',
+          format: 'tar.zst',
+          sizeBytes: 1024,
+          archivedAt: new Date(now.getTime() - 40_000)
+        }
+      },
+      lastActiveAt: new Date(now.getTime() - 40_000)
+    });
+    const dirtyArchId = nextIdentity('dirty-arch');
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...dirtyArchId,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-arch',
+        status: SandboxInstanceStatusEnum.archived,
+        storage: {
+          archive: {
+            objectKey: 'sandbox/archive-v2/nan.tar.zst',
+            sizeBytes: Number.NaN,
+            archivedAt: 'not-a-date'
+          }
+        },
+        lastActiveAt: new Date(now.getTime() - 50_000),
+        createdAt: new Date(now.getTime() - 50_000)
+      }
+    });
+    // 5. 异常过渡态（含显式 retryAfter: null 且 heartbeat 超时）
+    const errId = nextIdentity('ops-err');
+    await ctx.insertRawRow({
+      table: SandboxInstanceCollectionName,
+      row: {
+        provider: SANDBOX_PROVIDER,
+        ...errId,
+        sourceType: ChatSourceTypeEnum.skillEdit,
+        teamId: 'team-err',
+        status: SandboxInstanceStatusEnum.stopping,
+        operation: {
+          id: 'op-err',
+          type: SandboxOperationTypeEnum.stop,
+          phase: 'claimed',
+          startedAt: new Date(now.getTime() - 120_000),
+          heartbeatAt: new Date(now.getTime() - 90_000),
+          retryAfter: null
+        },
+        lastActiveAt: new Date(now.getTime() - 60_000),
+        createdAt: new Date(now.getTime() - 60_000)
+      }
+    });
+
+    const stats = await repo.getOpsOverviewStats({
+      now,
+      staleErrorPolicy: TEST_STALE_POLICY,
+      currentImageForms,
+      maxPerTeam: 2
+    });
+    expect(stats).toMatchObject({
+      total: 6,
+      activeCount: 3, // 2 running + 1 stopping
+      running: 2,
+      stopped: 1,
+      archived: 2,
+      transitional: 1,
+      errorCount: 1,
+      totalArchiveSizeBytes: 1024, // NaN 未污染总和
+      warmVolumeCount: 1,
+      outdatedImageCount: 1,
+      teamsAtLimitCount: 1
+    });
+    expect(stats.topTeams[0]).toEqual({
+      teamId: 'team-hot',
+      activeCount: 2,
+      totalCount: 3
+    });
+
+    const outdatedPage = await repo.findOpsInstancesPage({
+      onlyOutdatedImage: true,
+      currentImageForms,
+      staleErrorPolicy: TEST_STALE_POLICY,
+      offset: 0,
+      pageSize: 10,
+      now
+    });
+    expect(outdatedPage.total).toBe(1);
+    expect(outdatedPage.list[0]?.sandboxId).toBe(outdatedId.sandboxId);
+    expect(outdatedPage.list[0]?.image).toBe('registry.example.com:5000/team/runtime:v1');
+
+    const errorPage = await repo.findOpsInstancesPage({
+      onlyError: true,
+      staleErrorPolicy: TEST_STALE_POLICY,
+      offset: 0,
+      pageSize: 10,
+      now
+    });
+    expect(errorPage.total).toBe(1);
+    expect(errorPage.list[0]?.sandboxId).toBe(errId.sandboxId);
+
+    // 含脏归档的页仍可正常解析输出，不抛 DbRecordCorruptedError
+    const archivedPage = await repo.findOpsInstancesPage({
+      status: SandboxInstanceStatusEnum.archived,
+      staleErrorPolicy: TEST_STALE_POLICY,
+      offset: 0,
+      pageSize: 10,
+      now
+    });
+    expect(archivedPage.total).toBe(2);
+    expect(archivedPage.list).toHaveLength(2);
+    const parsedDirty = archivedPage.list.find(
+      (item: SandboxInstanceDTO) => item.sandboxId === dirtyArchId.sandboxId
+    );
+    expect(parsedDirty?.storage?.archive?.sizeBytes).toBeUndefined();
+    expect(parsedDirty?.storage?.archive?.archivedAt).toBeUndefined();
+
+    // 活跃事务内 getOpsOverviewStats 串行调度成对聚合并读己之写
+    const txStats = await runInTransaction(
+      (tx) =>
+        repo.getOpsOverviewStats({
+          now,
+          staleErrorPolicy: TEST_STALE_POLICY,
+          currentImageForms,
+          maxPerTeam: null,
+          tx
+        }),
+      { repos: [SandboxInstanceRepoToken] }
+    );
+    expect(txStats.total).toBe(6);
+    expect(txStats.teamsAtLimitCount).toBe(0);
+  });
+
+  it('supports PaginationPageSizeLimit (> 100) across consecutive findOpsInstancesPage pages without skipping rows', async () => {
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    const totalRows = 201;
+    const pageSize = 200;
+    const baseMs = now.getTime();
+    const rawRows = Array.from({ length: totalRows }, (_, i) => {
+      const identity = nextIdentity(`ops-page-${i}`);
+      const ts = new Date(baseMs - i * 1000);
+      return {
+        provider: SANDBOX_PROVIDER,
+        ...identity,
+        sourceType: ChatSourceTypeEnum.app,
+        teamId: 'team-ops-page',
+        status: SandboxInstanceStatusEnum.stopped,
+        lastActiveAt: ts,
+        createdAt: ts
+      };
+    });
+    await getMongoModel().collection.insertMany(rawRows);
+
+    const page1 = await repo.findOpsInstancesPage({
+      teamId: 'team-ops-page',
+      staleErrorPolicy: TEST_STALE_POLICY,
+      offset: 0,
+      pageSize,
+      now
+    });
+    const page2 = await repo.findOpsInstancesPage({
+      teamId: 'team-ops-page',
+      staleErrorPolicy: TEST_STALE_POLICY,
+      offset: pageSize,
+      pageSize,
+      now
+    });
+
+    expect(page1.total).toBe(totalRows);
+    expect(page1.list).toHaveLength(pageSize);
+    expect(page2.total).toBe(totalRows);
+    expect(page2.list).toHaveLength(1);
+
+    const combinedIds = [
+      ...page1.list.map((item) => item.sandboxId),
+      ...page2.list.map((item) => item.sandboxId)
+    ];
+    expect(combinedIds).toEqual(rawRows.map((row) => row.sandboxId));
+    expect(new Set(combinedIds).size).toBe(totalRows);
+
+    // 超出 PaginationPageSizeLimit 时按公共上限 500 截断，且不低于 201
+    const fullPage = await repo.findOpsInstancesPage({
+      teamId: 'team-ops-page',
+      staleErrorPolicy: TEST_STALE_POLICY,
+      offset: 0,
+      pageSize: PaginationPageSizeLimit + 50,
+      now
+    });
+    expect(fullPage.total).toBe(totalRows);
+    expect(fullPage.list).toHaveLength(totalRows);
+  });
+
+  it('enforces schema lifecycle pre-validate invariants on stable and transitional states', async () => {
+    const model = getMongoModel();
+    const base = {
+      provider: SANDBOX_PROVIDER,
+      sandboxId: 'validate-sb-1',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'validate-app-1',
+      userId: 'validate-user-1',
+      lastActiveAt: new Date(),
+      createdAt: new Date()
+    };
+
+    await expect(new model({ ...base, status: 'running' }).validate()).resolves.toBeUndefined();
+    await expect(new model({ ...base, status: 'archiving' }).validate()).rejects.toThrow(
+      'Status archiving requires archive operation'
+    );
+    await expect(
+      new model({
+        ...base,
+        status: 'archiving',
+        operation: {
+          id: 'op-wrong',
+          type: 'stop',
+          phase: 'claimed',
+          startedAt: new Date(),
+          heartbeatAt: new Date()
+        }
+      }).validate()
+    ).rejects.toThrow('Status archiving requires archive operation');
+    await expect(
+      new model({
+        ...base,
+        status: 'running',
+        operation: {
+          id: 'op-stale',
+          type: 'stop',
+          phase: 'claimed',
+          startedAt: new Date(),
+          heartbeatAt: new Date()
+        }
+      }).validate()
+    ).rejects.toThrow('Stable status running must not keep an operation');
+  });
+
+  it('uses declared indexes without COLLSCAN on core Mongo queries', async () => {
+    if (backend.dialect !== 'mongo') return;
+    const model = getMongoModel();
+    const now = new Date('2026-06-01T00:00:00.000Z');
+    const sample = await seedRunning({
+      teamId: 'team-explain',
+      lastActiveAt: new Date('2026-05-01T00:00:00.000Z'),
+      storage: {
+        volumes: [{ name: 'workspace', claimName: 'claim-explain-1', mountPath: '/home/sandbox' }]
+      }
+    });
+    await seedRunning({
+      teamId: 'team-explain',
+      status: SandboxInstanceStatusEnum.stopped,
+      lastActiveAt: new Date('2026-05-01T00:00:00.000Z')
+    });
+
+    const bySandbox = await captureAndExplainMongoQuery({
+      model,
+      method: 'findOne',
+      run: () => repo.findBySandboxId({ sandboxId: sample.sandboxId })
+    });
+    expect(bySandbox.explain.hasCollscan).toBe(false);
+    expect(bySandbox.explain.usesIndex('provider_1_sandboxId_1')).toBe(true);
+
+    const bySource = await captureAndExplainMongoQuery({
+      model,
+      method: 'findOne',
+      run: () =>
+        repo.findBySource({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: sample.sourceId,
+          userId: sample.userId
+        })
+    });
+    expect(bySource.explain.hasCollscan).toBe(false);
+    expect(bySource.explain.usesIndex('sourceType_1_sourceId_1_userId_1')).toBe(true);
+
+    const inactive = await captureAndExplainMongoQuery({
+      model,
+      method: 'find',
+      run: () => repo.findInactiveRunning({ inactiveBefore: now })
+    });
+    expect(inactive.explain.hasCollscan).toBe(false);
+    expect(inactive.explain.usesIndex('status_1_lastActiveAt_1')).toBe(true);
+
+    const archiveCand = await captureAndExplainMongoQuery({
+      model,
+      method: 'find',
+      run: () =>
+        repo.findArchiveCandidates({
+          statuses: ['stopped'],
+          inactiveBefore: now,
+          limit: 10
+        })
+    });
+    expect(archiveCand.explain.hasCollscan).toBe(false);
+    expect(
+      archiveCand.explain.usesIndex('status_1_lastActiveAt_1') ||
+        archiveCand.explain.usesIndex('fg_sandbox_inst_last_active')
+    ).toBe(true);
+
+    const staleOps = await captureAndExplainMongoQuery({
+      model,
+      method: 'find',
+      run: () =>
+        repo.findStaleOperations({
+          statuses: [SandboxInstanceStatusEnum.stopping],
+          heartbeatBefore: now,
+          now
+        })
+    });
+    expect(staleOps.explain.hasCollscan).toBe(false);
+    expect(
+      staleOps.explain.usesIndex('status_1_operation.heartbeatAt_1') ||
+        staleOps.explain.usesIndex('status_1_lastActiveAt_1')
+    ).toBe(true);
+
+    const claims = await captureAndExplainMongoQuery({
+      model,
+      method: 'find',
+      run: () => repo.findExistingVolumeClaimNames({ claimNames: ['claim-explain-1'] })
+    });
+    expect(claims.explain.hasCollscan).toBe(false);
+    expect(claims.explain.usesIndex('fg_sandbox_inst_claim_name')).toBe(true);
+
+    const opsPage = await captureAndExplainMongoQuery({
+      model,
+      method: 'find',
+      run: () =>
+        repo.findOpsInstancesPage({
+          staleErrorPolicy: TEST_STALE_POLICY,
+          offset: 0,
+          pageSize: 20,
+          now
+        })
+    });
+    expect(opsPage.explain.hasCollscan).toBe(false);
+    expect(opsPage.explain.usesIndex('fg_sandbox_inst_last_active')).toBe(true);
+    expect(opsPage.explain.hasSort).toBe(false);
+
+    const touchExplain = await captureAndExplainMongoQuery({
+      model,
+      method: 'findOneAndUpdate',
+      run: () =>
+        repo.touchRunning({
+          sandboxId: sample.sandboxId,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: sample.sourceId,
+          userId: sample.userId,
+          expectedWorkspaceClaimName: 'claim-explain-1'
+        })
+    });
+    expect(touchExplain.explain.hasCollscan).toBe(false);
+    expect(
+      touchExplain.explain.usesIndex('provider_1_sandboxId_1') ||
+        touchExplain.explain.usesIndex('sourceType_1_sourceId_1_userId_1')
+    ).toBe(true);
+
+    const claimStopExplain = await captureAndExplainMongoQuery({
+      model,
+      method: 'findOneAndUpdate',
+      run: () =>
+        repo.claimOperation({
+          resource: sample,
+          status: SandboxInstanceStatusEnum.stopping,
+          type: SandboxOperationTypeEnum.stop,
+          matchInstanceIdentity: true
+        })
+    });
+    expect(claimStopExplain.explain.hasCollscan).toBe(false);
+
+    // 验证 teamId 活跃计数与团队聚合均走 { teamId: 1, status: 1 } 索引
+    const teamAggExplain = inspectMongoExplainResult(
+      await model
+        .aggregate([
+          { $match: { teamId: { $gt: '' } } },
+          { $group: { _id: '$teamId', totalCount: { $sum: 1 } } }
+        ])
+        .explain('executionStats')
+    );
+    expect(teamAggExplain.hasCollscan).toBe(false);
+    expect(teamAggExplain.usesIndex('teamId_1_status_1')).toBe(true);
+  });
+});
+
+describe('SandboxInstanceRepository Mongo index upgrade & Phase 1A topology guardrails', () => {
+  it('preserves all 7 frozen legacy Mongo indexes in-place with zero errors or option drift', async () => {
+    const harness = await createMongoTestHarness({
+      collections: [sandboxInstanceMongoCollection]
+    });
+    try {
+      const { liveIndexes } = await assertLegacyMongoIndexUpgradeInPlace({
+        client: harness.client,
+        collection: sandboxInstanceMongoCollection,
+        legacyIndexes: [
+          { key: { provider: 1, sandboxId: 1 }, options: { unique: true } },
+          { key: { sourceType: 1, sourceId: 1, userId: 1 }, options: { unique: true } },
+          { key: { teamId: 1, status: 1 } },
+          { key: { status: 1, lastActiveAt: 1 } },
+          { key: { status: 1, 'operation.heartbeatAt': 1 } },
+          {
+            key: { 'storage.volumes.claimName': 1 },
+            options: { name: 'fg_sandbox_inst_claim_name' }
+          },
+          { key: { lastActiveAt: -1, _id: -1 }, options: { name: 'fg_sandbox_inst_last_active' } }
+        ]
+      });
+      // _id_ + 7 个冻结索引
+      expect(liveIndexes).toHaveLength(8);
+      const inspectReport = await inspectMongoIndexes({
+        client: harness.client,
+        collections: [sandboxInstanceMongoCollection]
+      });
+      expect(inspectReport.missingIndexes).toEqual([]);
+      expect(inspectReport.optionMismatches).toEqual([]);
+      expect(inspectReport.extraManagedIndexes).toEqual([]);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('fails closed on pure OceanBase runtime without fallbackMongo', async () => {
+    await assertPhase1APureOceanBaseFailClosed({
+      invocations: [
+        () => injectRepo(SandboxInstanceRepoToken).findBySandboxId({ sandboxId: 'sb-1' }),
+        () => injectRepo(SandboxInstanceRepoToken).countActive(),
+        () =>
+          runInTransaction(async () => undefined, {
+            repos: [SandboxInstanceRepoToken]
+          })
+      ],
+      expectedMessagePattern: /OceanBase|not yet implemented/i
+    });
+  });
+
+  it('routes through fallbackMongo in hybrid OceanBase mode and rejects foreign OceanBase sessions', async () => {
+    await runPhase1AHybridVerification({
+      collections: [sandboxInstanceMongoCollection],
+      verify: async ({ assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(SandboxInstanceRepoToken);
+        const identity = nextIdentity('hybrid');
+        const created = await repo.createProvisioning({
+          data: {
+            ...identity,
+            sourceType: ChatSourceTypeEnum.app,
+            teamId: 'team-hybrid'
+          }
+        });
+        expect(created.created).toBe(true);
+        expect((await repo.findBySandboxId({ sandboxId: identity.sandboxId }))?._id).toBe(
+          created.instance?._id
+        );
+        expect(await repo.countActive({ teamId: 'team-hybrid' })).toBe(1);
+
+        // 显式验证跨方言 OceanBase DbSession 在读写边界被 fail-closed 拒绝
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findBySandboxId({ sandboxId: identity.sandboxId, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.backfillTeamId({ sandboxId: identity.sandboxId, teamId: 'team-hybrid', tx: obTx })
+        );
+
+        // 通过 repos 推导自动走 fallbackMongo 事务
+        await runInTransaction(
+          async (tx) => {
+            const deleted = await repo.deleteClaimed({
+              resource: created.instance!,
+              operationId: created.instance!.operation!.id,
+              status: SandboxInstanceStatusEnum.provisioning,
+              tx
+            });
+            expect(deleted).toBe(1);
+          },
+          { repos: [SandboxInstanceRepoToken] }
+        );
+        expect(await repo.existsBySandboxId({ sandboxId: identity.sandboxId })).toBe(false);
+      }
+    });
+  });
+});

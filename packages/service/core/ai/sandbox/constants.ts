@@ -1,73 +1,18 @@
-/** Sandbox 内部状态、运行策略与限制常量；时间策略默认使用毫秒，其他单位在名称中明确。 */
-import {
-  MIB_BYTES,
-  type sandboxInstanceStatusList,
-  type sandboxOperationTypeList
-} from '@fastgpt/global/core/ai/sandbox/constants';
+/** Sandbox 内部运行策略与限制常量；时间策略默认使用毫秒，其他单位在名称中明确。 */
+import { MIB_BYTES, SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import type {
-  SandboxInstanceStatusType,
-  SandboxOperationType,
-  SandboxStableStatusType
+  SandboxStableStatusType,
+  SandboxTransitionalStatusType
 } from '@fastgpt/global/core/ai/sandbox/type';
-
-export const SandboxInstanceStatusEnum = {
-  provisioning: 'provisioning',
-  running: 'running',
-  stopping: 'stopping',
-  stopped: 'stopped',
-  archiving: 'archiving',
-  archived: 'archived',
-  restoring: 'restoring',
-  deleting: 'deleting'
-} as const satisfies Record<(typeof sandboxInstanceStatusList)[number], string>;
-
-/**
- * 计入沙箱 Quota 的实例状态：占用或正在激活/释放计算容器，不含 stopped/archived/deleting 以及正在冷归档回收的 archiving。
- * 系统总上限与团队配额共用同一个计数池（忽略 provider 与 sourceType）。
- * archiving 与 deleting 同样处于资源下线释放路径，不得被 Quota 阻塞。
- */
-export const sandboxActiveStatusList = [
-  'provisioning',
-  'running',
-  'stopping',
-  'restoring'
-] as const satisfies readonly (typeof sandboxInstanceStatusList)[number][];
-
-export const sandboxTransitionalStatusList = [
-  'provisioning',
-  'stopping',
-  'archiving',
-  'restoring',
-  'deleting'
-] as const satisfies readonly (typeof sandboxInstanceStatusList)[number][];
-
-export const SandboxOperationTypeEnum = {
-  provision: 'provision',
-  stop: 'stop',
-  archive: 'archive',
-  restore: 'restore',
-  delete: 'delete'
-} as const satisfies Record<(typeof sandboxOperationTypeList)[number], string>;
-
-export const expectedOperationByStatus = {
-  running: undefined,
-  stopped: undefined,
-  archived: undefined,
-  provisioning: 'provision',
-  stopping: 'stop',
-  archiving: 'archive',
-  restoring: 'restore',
-  deleting: 'delete'
-} as const satisfies Record<SandboxInstanceStatusType, SandboxOperationType | undefined>;
 
 /**
  * 可能存在尚未返回响应的 `POST /sandboxes` 在途创建请求的过渡态阶段集合：
  * - `provisioning:claimed`、`restoring:volumeAssigned` 会触发新容器创建；
  * - 从静态 `stopped` 启动的 `archiving:claimed` 也可能拉起临时容器打包。
- * 由生命周期超时判定（`lifecycle/utils.ts`）与运维异常筛选（`repository.ts`）共用，保持口径一致。
+ * 由生命周期超时判定（`lifecycle/utils.ts`）与运维异常筛选（`ops.ts` -> DAL）共用，保持口径一致。
  */
 export const SANDBOX_IN_FLIGHT_CREATE_PHASES: ReadonlyArray<{
-  status: Exclude<SandboxInstanceStatusType, SandboxStableStatusType>;
+  status: SandboxTransitionalStatusType;
   phase: string;
   previousStatus?: SandboxStableStatusType;
 }> = [

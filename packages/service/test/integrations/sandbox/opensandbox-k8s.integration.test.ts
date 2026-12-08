@@ -8,10 +8,8 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { S3SandboxSource } from '@fastgpt/service/common/s3/sources/sandbox';
-import {
-  ORPHAN_VOLUME_GRACE_PERIOD_MS,
-  SandboxInstanceStatusEnum
-} from '@fastgpt/service/core/ai/sandbox/constants';
+import { SandboxInstanceStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
+import { ORPHAN_VOLUME_GRACE_PERIOD_MS } from '@fastgpt/service/core/ai/sandbox/constants';
 import { archiveSandboxResource } from '@fastgpt/service/core/ai/sandbox/application/archive';
 import {
   reconcileOrphanSandboxResources,
@@ -19,7 +17,7 @@ import {
 } from '@fastgpt/service/core/ai/sandbox/application/resource';
 import { getSandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
 import type { SandboxClientQuery } from '@fastgpt/service/core/ai/sandbox/application/runtime/type';
-import { MongoSandboxInstance } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
+import { findSandboxInstanceBySandboxId } from '@test/utils/sandboxInstanceFixture';
 import {
   createRuntimeOpenSandboxClient,
   disconnectSandbox
@@ -258,7 +256,7 @@ describe
       // 兼容软链 `/workspace -> /home/sandbox/workspace` 保持可读
       expect((await client.exec('cat /workspace/spec.txt')).stdout).toBe('k8s-spec-ok');
 
-      const doc = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+      const doc = await findSandboxInstanceBySandboxId(query.sandboxId);
       expect(doc?.instanceId).toBeTruthy();
       const claimName = getSessionVolumeClaimName(doc?.storage)!;
       expect(claimName).toBeTruthy();
@@ -316,7 +314,7 @@ describe
       await client1.exec(
         'printf "persist-on-local-path-pv" > /home/sandbox/workspace/pv-check.txt && printf "home-dot-ok" > /home/sandbox/.custom-home-rc && mkdir -p /home/sandbox/workspace/node_modules/pkg && printf "cache-kept" > /home/sandbox/workspace/node_modules/pkg/index.js'
       );
-      const doc1 = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+      const doc1 = await findSandboxInstanceBySandboxId(query.sandboxId);
       const firstInstanceId = doc1!.instanceId!;
       const firstClaimName = getSessionVolumeClaimName(doc1?.storage)!;
       const pvcBeforeStop = kubectlJson(['get', 'pvc', firstClaimName], K8sPvcSchema);
@@ -341,7 +339,7 @@ describe
         'persist-on-local-path-pv'
       );
       expect((await client2.exec('cat /home/sandbox/.custom-home-rc')).stdout).toBe('home-dot-ok');
-      const doc2 = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+      const doc2 = await findSandboxInstanceBySandboxId(query.sandboxId);
       expect(doc2!.instanceId).not.toBe(firstInstanceId);
       expect(getSessionVolumeClaimName(doc2?.storage)).toBe(firstClaimName);
       await client2.opensandbox.close();
@@ -350,9 +348,7 @@ describe
       const archiveRes = await archiveSandboxResource(doc2!);
       expect(archiveRes.status).toBe('success');
 
-      const docArchived = await MongoSandboxInstance.findOne({
-        sandboxId: query.sandboxId
-      }).lean();
+      const docArchived = await findSandboxInstanceBySandboxId(query.sandboxId);
       expect(docArchived?.status).toBe(SandboxInstanceStatusEnum.archived);
       expect(docArchived?.storage?.archive?.format).toBe('tar.zst');
       expect(docArchived?.storage?.archive?.objectKey).toMatch(/\.tar\.zst$/);
@@ -375,9 +371,7 @@ describe
       expect(
         (await client3.exec('cat /home/sandbox/workspace/node_modules/pkg/index.js')).stdout
       ).toBe('cache-kept');
-      const docRestored = await MongoSandboxInstance.findOne({
-        sandboxId: query.sandboxId
-      }).lean();
+      const docRestored = await findSandboxInstanceBySandboxId(query.sandboxId);
       const restoredClaimName = getSessionVolumeClaimName(docRestored?.storage)!;
       expect(restoredClaimName).toBeTruthy();
       expect(restoredClaimName).not.toBe(firstClaimName);
@@ -390,7 +384,7 @@ describe
       cleanupTasks.push(() => cleanupAppSandbox(query, s3Sandbox));
 
       const client = await getSandboxClient(query);
-      const doc = await MongoSandboxInstance.findOne({ sandboxId: query.sandboxId }).lean();
+      const doc = await findSandboxInstanceBySandboxId(query.sandboxId);
       expect(doc?.instanceId).toBeTruthy();
 
       // 从当前集群动态解析宿主机节点 IP（kubelet 10250 端口）与 volume-manager ClusterIP，避免硬编码环境 IP

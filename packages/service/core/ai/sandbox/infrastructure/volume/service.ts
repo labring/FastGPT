@@ -24,7 +24,10 @@ import {
 import type { Volume } from '@alibaba-group/opensandbox';
 import { getInitialSandboxVolumeStorageSize } from '../../config';
 import { shouldForwardAllowLegacyUnlabeled } from '../../legacy';
-import type { SandboxStorageType } from '../../type';
+import type {
+  SandboxStorageReadDTO,
+  SandboxStorageType
+} from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { withTimeoutSignal } from '../../utils';
 import { getVolumeManagerEnvConfig, type VolumeManagerConfig } from './config';
 
@@ -177,8 +180,9 @@ export const parseSandboxIdFromVolumeClaimName = ({
  *
  * stopped/running 只能复用这个名称；archived restore 会先生成并持久化下一代名称。
  */
-export const getSessionVolumeClaimName = (storage?: SandboxStorageType | null) =>
-  storage?.volumes?.find((volume) => volume.name === SANDBOX_WORKSPACE_VOLUME_NAME)?.claimName;
+export const getSessionVolumeClaimName = (
+  storage?: Pick<SandboxStorageReadDTO, 'volumes'> | null
+) => storage?.volumes?.find((volume) => volume.name === SANDBOX_WORKSPACE_VOLUME_NAME)?.claimName;
 
 /**
  * 为一次新的 workspace generation 生成唯一 claimName。

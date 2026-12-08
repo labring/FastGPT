@@ -47,6 +47,8 @@ jobs:
   typecheck-app:
     needs: validate-version
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4

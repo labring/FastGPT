@@ -1,7 +1,14 @@
 import { z } from 'zod';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { SandboxInstanceRepoToken } from '@fastgpt/dal/db/repos/sandboxInstance/repo';
+import type { SandboxInstanceDTO } from '@fastgpt/dal/db/repos/sandboxInstance/repo.type';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { IntSchema } from '@fastgpt/global/common/zod';
+import {
+  SANDBOX_PROVIDER,
+  SandboxInstanceStatusEnum
+} from '@fastgpt/global/core/ai/sandbox/constants';
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
 import {
@@ -9,19 +16,15 @@ import {
   LEGACY_SANDBOX_ARCHIVE_PREFIX,
   SANDBOX_ARCHIVE_PREFIX
 } from '@fastgpt/service/common/s3/sources/sandbox';
+import { parseRestorableSandboxArchive } from '@fastgpt/service/core/ai/sandbox/application/archive';
 import { withSandboxLease } from '@fastgpt/service/core/ai/sandbox/application/lease';
 import { deleteOpenSandboxContainer } from '@fastgpt/service/core/ai/sandbox/application/resource';
-import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
-import {
-  getLegacySandboxInstanceCollection,
-  MongoSandboxInstance
-} from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
 import {
   deleteSessionVolume,
   getSessionVolumeClaimName
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
 import { LEGACY_DEVBOX_PROVIDER } from '@fastgpt/service/core/ai/sandbox/legacy';
-import { SANDBOX_PROVIDER } from '@fastgpt/service/core/ai/sandbox/type';
+import { getLegacySandboxInstanceCollection } from '@fastgpt/service/core/ai/sandbox/legacy/mongo/v2Collection';
 import { systemMigrationBatchSize } from '@/migration/constants';
 import type { SystemMigrationContext } from '@/migration/registry';
 import {
@@ -84,7 +87,7 @@ const createInitialCheckpoint = (): CheckpointState => ({
  */
 export const cleanupLegacySandboxResources = async (context: SystemMigrationContext) => {
   const legacyCollection = getLegacySandboxInstanceCollection();
-  const targetCollection = MongoSandboxInstance.collection;
+  const sandboxRepo = injectRepo(SandboxInstanceRepoToken);
   const s3Source = getS3SandboxSource();
   const activeSourceCache = new Map<string, boolean>();
   const listLegacyZipKeys = async () =>
@@ -202,24 +205,21 @@ export const cleanupLegacySandboxResources = async (context: SystemMigrationCont
     sandboxId: string;
     legacyRow?: Pick<SandboxMigrationDoc, 'sourceType' | 'sourceId' | 'userId'> | null;
   }) =>
-    targetCollection.findOne<SandboxMigrationDoc>(
-      params.legacyRow
+    sandboxRepo.findBySandboxIdOrSource({
+      sandboxId: params.sandboxId,
+      ...(params.legacyRow
         ? {
-            $or: [
-              {
-                sourceType: params.legacyRow.sourceType,
-                sourceId: params.legacyRow.sourceId,
-                userId: params.legacyRow.userId
-              },
-              { provider: SANDBOX_PROVIDER, sandboxId: params.sandboxId }
-            ]
+            source: {
+              sourceType: params.legacyRow.sourceType,
+              sourceId: params.legacyRow.sourceId,
+              userId: params.legacyRow.userId
+            }
           }
-        : { provider: SANDBOX_PROVIDER, sandboxId: params.sandboxId },
-      { projection: SANDBOX_MIGRATION_PROJECTION }
-    );
+        : {})
+    });
 
   const validateTargetTarZstArchive = async (
-    targetRow: SandboxMigrationDoc
+    targetRow: SandboxInstanceDTO
   ): Promise<{ missingObjectKey?: string }> => {
     const archive = targetRow.storage?.archive;
     if (
@@ -227,14 +227,18 @@ export const cleanupLegacySandboxResources = async (context: SystemMigrationCont
       targetRow.status === SandboxInstanceStatusEnum.archived ||
       targetRow.status === SandboxInstanceStatusEnum.restoring
     ) {
-      if (!archive || archive.format !== 'tar.zst') {
+      const restorableArchive = parseRestorableSandboxArchive(archive);
+      if (!restorableArchive) {
         throw new Error('Sandbox record lacks validated tar.zst archive metadata');
       }
-      if (!archive.objectKey.startsWith(`${SANDBOX_ARCHIVE_PREFIX}/`)) {
+      if (!restorableArchive.objectKey.startsWith(`${SANDBOX_ARCHIVE_PREFIX}/`)) {
         throw new Error(`Sandbox archive objectKey must reside under ${SANDBOX_ARCHIVE_PREFIX}/`);
       }
-      if (archive.sizeBytes > 0 && !(await s3Source.isObjectExists(archive.objectKey))) {
-        return { missingObjectKey: archive.objectKey };
+      if (
+        restorableArchive.sizeBytes > 0 &&
+        !(await s3Source.isObjectExists(restorableArchive.objectKey))
+      ) {
+        return { missingObjectKey: restorableArchive.objectKey };
       }
     }
     return {};
