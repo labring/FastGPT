@@ -898,6 +898,7 @@
   "error.verify_code_too_frequently": "Too many operations. Please try again later.",
   "error.sso_password_unavailable": "Password is unavailable. Use an identity provider to sign in.",
   "error.verification_channel_unavailable": "This verification method is currently unavailable.",
+  "error.verified_account_mismatch": "The verified account does not match the current account. Please try again with the current account.",
   "error.too_many_request": "Too many request",
   "error.tool_not_exist": "Uninstalled",
   "error.link_invalid_or_expired_desc": "This access link is invalid or has expired. Please request a new access URL.",

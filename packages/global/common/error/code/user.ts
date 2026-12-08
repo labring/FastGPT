@@ -19,7 +19,8 @@ export enum UserErrEnum {
   ssoPasswordUnavailable = 'ssoPasswordUnavailable',
   verificationChannelUnavailable = 'verificationChannelUnavailable',
   captchaRenderQueueFull = 'captchaRenderQueueFull',
-  captchaRenderQueueTimeout = 'captchaRenderQueueTimeout'
+  captchaRenderQueueTimeout = 'captchaRenderQueueTimeout',
+  verifiedAccountMismatch = 'verifiedAccountMismatch'
 }
 const errList: Array<{
   statusText: UserErrEnum;
@@ -110,6 +111,11 @@ const errList: Array<{
     statusText: UserErrEnum.captchaRenderQueueTimeout,
     message: i18nT('common:error.captcha_queue_timeout'),
     httpStatus: 503
+  },
+  {
+    statusText: UserErrEnum.verifiedAccountMismatch,
+    message: i18nT('common:error.verified_account_mismatch'),
+    httpStatus: 403
   }
 ];
 export default errList.reduce((acc, cur, index) => {
