@@ -16,10 +16,10 @@ import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { ApiHttpError } from '@fastgpt/service/common/http/apiError';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
@@ -267,7 +267,9 @@ it.skipIf(!redisUrl)(
             )
           ).toHaveLength(3);
           expect(
-            await MongoDatasetDataText.countDocuments({ collectionId: scope.collectionId })
+            await connectionMongo.connection
+              .collection('dataset_data_texts')
+              .countDocuments({ collectionId: new Types.ObjectId(scope.collectionId) })
           ).toBe(0);
           const collection = await MongoDatasetCollection.findById(scope.collectionId).lean();
           expect(collection?.training).toBeUndefined();

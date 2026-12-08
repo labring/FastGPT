@@ -15,7 +15,6 @@ import {
   runLegacyDeprecatedMongoIndexCleanup
 } from '@fastgpt/service/common/mongo/legacyDeprecatedIndexCleanup';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
@@ -1128,11 +1127,15 @@ describe('Step 0 Mongo index safety fixes', () => {
 
 describe('dataset legacy full-text index retention', () => {
   it('retains all three dataset_data_texts active indexes without deprecation during compatibility window', () => {
-    expect(MongoDatasetDataText.schema.indexes()).toEqual([
+    const datasetDataTextCollection = coreMongoCollections.find(
+      (item) => item.name === 'dataset_data_texts'
+    );
+    expect(datasetDataTextCollection).toBeDefined();
+    expect(datasetDataTextCollection!.schema.indexes()).toEqual([
       [{ teamId: 1, fullTextToken: 'text' }, expect.objectContaining({ default_language: 'none' })],
       [{ teamId: 1, datasetId: 1, collectionId: 1 }, expect.any(Object)],
       [{ dataId: 'hashed' }, expect.any(Object)]
     ]);
-    expect(getSchemaDeprecatedMongoIndexes(MongoDatasetDataText.schema)).toEqual([]);
+    expect(getSchemaDeprecatedMongoIndexes(datasetDataTextCollection!.schema)).toEqual([]);
   });
 });

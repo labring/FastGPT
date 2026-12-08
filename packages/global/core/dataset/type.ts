@@ -391,16 +391,6 @@ export const DatasetDataSchema = DatasetDataFieldSchema.extend({
 });
 export type DatasetDataSchemaType = z.infer<typeof DatasetDataSchema>;
 
-export const DatasetDataTextSchema = z.object({
-  _id: ObjectIdSchema.meta({ description: '数据文本 ID' }),
-  teamId: ObjectIdSchema.meta({ description: '团队 ID' }),
-  datasetId: ObjectIdSchema.meta({ description: '数据集 ID' }),
-  collectionId: ObjectIdSchema.meta({ description: '集合 ID' }),
-  dataId: ObjectIdSchema.meta({ description: '数据 ID' }),
-  fullTextToken: z.string().meta({ description: '全文 token' })
-});
-export type DatasetDataTextSchemaType = z.infer<typeof DatasetDataTextSchema>;
-
 /* ===== Training ===== */
 export type DatasetTrainingAppendResultType = { insertLen: number; dataIds: string[] };
 

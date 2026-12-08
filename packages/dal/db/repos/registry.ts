@@ -14,6 +14,7 @@ import { chatSettingMongoCollection } from './chatSetting/mongo/schema';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
 import { datasetCollectionTagV2MongoCollection } from './datasetCollectionTagV2/mongo/schema';
+import { datasetDataTextMongoCollection } from './datasetDataText/mongo/schema';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
 import { datasetSynonymMongoCollection } from './datasetSynonym/mongo/schema';
 import { datasetSynonymMappingMongoCollection } from './datasetSynonymMapping/mongo/schema';
@@ -66,6 +67,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   countLimitMongoCollection,
   datasetCollectionTagMongoCollection,
   datasetCollectionTagV2MongoCollection,
+  datasetDataTextMongoCollection,
   datasetQaTrainingMongoCollection,
   datasetSynonymMongoCollection,
   datasetSynonymMappingMongoCollection,

@@ -1,5 +1,5 @@
 import z from 'zod';
-import type { ClientSession } from '../mongo';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { DatasetVectorSearchDataSchema } from '@fastgpt/global/core/dataset/vectorData/type';
 import {
   HNSW_EF_SEARCH_MIN,
@@ -192,14 +192,14 @@ export type FullTextWriteProps = {
  */
 export type FullTextStore = {
   search(props: FullTextSearchProps): Promise<FullTextSearchItem[]>;
-  write(props: FullTextWriteProps[], session?: ClientSession): Promise<void>;
-  deleteByDataId(dataId: string, session?: ClientSession): Promise<void>;
+  write(props: FullTextWriteProps[], tx?: DbSession): Promise<void>;
+  deleteByDataId(dataId: string, tx?: DbSession): Promise<void>;
   deleteByDatasetIds(
     props: { teamId: string; datasetIds: string[] },
-    session?: ClientSession
+    tx?: DbSession
   ): Promise<void>;
   deleteByCollectionIds(
     props: { teamId: string; datasetIds: string[]; collectionIds: string[] },
-    session?: ClientSession
+    tx?: DbSession
   ): Promise<void>;
 };

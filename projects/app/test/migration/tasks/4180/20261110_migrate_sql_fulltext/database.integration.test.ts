@@ -52,15 +52,15 @@ import {
   createVectorController,
   initVectorStore
 } from '@fastgpt/service/common/vectorDB/controller';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { getFullTextProvider } from '@fastgpt/service/common/vectorDB/fullText/config';
 import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
 import { getFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetDataTextRepoToken } from '@fastgpt/dal/db/repos/datasetDataText/repo';
 import { SystemMigrationStateRepoToken } from '@fastgpt/dal/db/repos/systemMigrationState/repo';
 import { findSystemMigrationState } from '@test/utils/systemMigrationFixture';
 import { systemMigrations } from '@/migration/registry';
@@ -218,18 +218,23 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
         a: '',
         indexes: [{ dataId: vectorId, text, type: 'custom' }]
       });
-      await MongoDatasetDataText.create({
-        teamId,
-        datasetId,
-        collectionId,
-        dataId: data._id,
-        fullTextToken: `${text} legacyonlyproof`
+      await injectRepo(DatasetDataTextRepoToken).upsertMany({
+        items: [
+          {
+            teamId,
+            datasetId,
+            collectionId,
+            dataId: String(data._id),
+            fullTextToken: `${text} legacyonlyproof`
+          }
+        ]
       });
       fixtures.push({ id: String(data._id), search });
     }
+    const datasetDataTextCollection = connectionMongo.connection.collection('dataset_data_texts');
     const before = await snapshot();
     const source = await MongoDatasetData.find().sort({ _id: 1 }).lean();
-    expect(await MongoDatasetDataText.countDocuments()).toBe(3);
+    expect(await datasetDataTextCollection.countDocuments()).toBe(3);
     const operation = new DatasetDataOperation(model);
     const store = getFullTextStore();
     const hits = async (term: string) =>
@@ -294,7 +299,9 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
       });
       concurrentId = String(during.insertId);
       expect(await hits('concurrentproof')).toEqual([concurrentId]);
-      expect(await MongoDatasetDataText.findOne({ dataId: concurrentId }).lean()).toBeTruthy();
+      expect(
+        await datasetDataTextCollection.findOne({ dataId: new Types.ObjectId(concurrentId) })
+      ).toBeTruthy();
       expect(await queryFullTextMatch('concurrentproof')).toHaveLength(1);
       env.compatibility = false;
       expect(await hits('legacyonlyproof')).toEqual([]);
@@ -345,7 +352,7 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
         .sort({ _id: 1 })
         .lean()
     ).toEqual(source);
-    expect(await MongoDatasetDataText.countDocuments()).toBe(4);
+    expect(await datasetDataTextCollection.countDocuments()).toBe(4);
     expect(await hits('legacyonlyproof')).toHaveLength(3);
     expect(await hits('concurrentproof')).toEqual([concurrentId]);
     const compatibilityWrite = await operation.create({
@@ -358,7 +365,9 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
       embeddingModel: model
     });
     expect(
-      await MongoDatasetDataText.findOne({ dataId: compatibilityWrite.insertId }).lean()
+      await datasetDataTextCollection.findOne({
+        dataId: new Types.ObjectId(String(compatibilityWrite.insertId))
+      })
     ).toBeTruthy();
     expect(await hits('compatibilityproof')).toEqual([String(compatibilityWrite.insertId)]);
 
@@ -398,7 +407,11 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
       a: '',
       embeddingModel: model
     });
-    expect(await MongoDatasetDataText.exists({ dataId: created.insertId })).toBeNull();
+    expect(
+      await datasetDataTextCollection.findOne({
+        dataId: new Types.ObjectId(String(created.insertId))
+      })
+    ).toBeNull();
     expect(await hits('nativecreateproof')).toEqual([String(created.insertId)]);
     await operation.updateByIndexes({
       dataId: created.insertId,
@@ -412,7 +425,7 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
     const current = (await MongoDatasetData.findById(created.insertId).lean())!;
     await operation.delete({ ...current, id: String(created.insertId) });
     expect(await hits('nativeupdateproof')).toEqual([]);
-    expect(await MongoDatasetDataText.countDocuments()).toBe(5);
+    expect(await datasetDataTextCollection.countDocuments()).toBe(5);
     expect(await queryFullTextMatch('nativeupdateproof')).toEqual([]);
   }, 120000);
 
