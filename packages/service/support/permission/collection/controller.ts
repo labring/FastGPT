@@ -7,7 +7,6 @@ import type { ClientSession } from '../../../common/mongo';
 import { MongoDatasetCollection } from '../../../core/dataset/collection/schema';
 import { MongoDataset } from '../../../core/dataset/schema';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
-import { MongoResourcePermission } from '../schema';
 import { getCollaboratorId } from '@fastgpt/global/support/permission/utils';
 import {
   assertCollectionPermissionEditable,
@@ -266,11 +265,12 @@ export async function deleteCollectionPermissions({
 }): Promise<void> {
   if (collectionIds.length === 0) return;
 
-  await MongoResourcePermission.deleteMany({
-    resourceType: PerResourceTypeEnum.collection,
+  await resourcePermissionRepo.deleteByResources({
     teamId,
-    resourceId: { $in: collectionIds }
-  }).session(session);
+    resourceType: PerResourceTypeEnum.collection,
+    resourceIds: collectionIds,
+    session
+  });
 }
 
 /** 单个 collection 快照 old→new 的 diff patches（insert/update/delete）。 */

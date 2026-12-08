@@ -218,16 +218,197 @@ export const createResourcePermissions = async ({
  * 这样取消继承的节点及其独立子树都不会被父级更新覆盖。
  * `stopResourceIds` 用于批量移动：停止节点已有按自身新父级算出的 ACL，不能沿用祖先的传播结果覆盖它。
  */
-type SyncChildrenPermissionDescendantType = Pick<
+export type ResourceTreePermissionDescendant = Pick<
   SyncChildrenPermissionResourceType,
   '_id' | 'parentId' | 'inheritPermission'
 >;
 
+/** 资源树权限同步端口（DB 无关）：由已迁移领域仓储注入，替代裸 Mongoose `Model`。 */
+export type ResourceTreePermissionAdapter = {
+  /** 按层读取指定父节点列表的直接子节点（最小树字段）。 */
+  findDirectChildren: (params: {
+    teamId: string;
+    datasetId?: string;
+    parentIds: string[];
+    tx?: DbSession;
+  }) => Promise<ResourceTreePermissionDescendant[]>;
+  /** 仅 Collection 资源树在根未携带 `datasetId` 时回查所属知识库 ID。 */
+  findCollectionDatasetId?: (params: {
+    teamId: string;
+    collectionId: string;
+    tx?: DbSession;
+  }) => Promise<string | undefined>;
+  /** 更新目标资源的 `inheritPermission` 继承开关（协作者冲突断继承 / 恢复继承时调用）。 */
+  setInheritPermission?: (params: {
+    teamId: string;
+    resourceId: string;
+    inheritPermission: boolean;
+    tx?: DbSession;
+  }) => Promise<void>;
+};
+
+/** 支持写回 `inheritPermission` 的资源树权限端口（`updateResourceCollaborators` / `resumeResourcePermissionInheritance` 使用）。 */
+export type WritableResourceTreePermissionAdapter = ResourceTreePermissionAdapter & {
+  setInheritPermission: NonNullable<ResourceTreePermissionAdapter['setInheritPermission']>;
+};
+
+/** 过渡期二选一来源：新调用方注入 `resourceTreeAdapter`，未迁资源暂保留 `resourceModel` 兼容重载。 */
+export type ResourceTreePermissionSource =
+  | {
+      resourceTreeAdapter: ResourceTreePermissionAdapter;
+      resourceModel?: never;
+    }
+  | {
+      /** 存量调用方透传的裸 Model；待 App/Skill/Dataset/Collection 全部迁入 DAL 后移除。 */
+      resourceModel: ResourceModel;
+      resourceTreeAdapter?: never;
+    };
+
+export type WritableResourceTreePermissionSource =
+  | {
+      resourceTreeAdapter: WritableResourceTreePermissionAdapter;
+      resourceModel?: never;
+    }
+  | {
+      /** 存量调用方透传的裸 Model；待 App/Skill/Dataset/Collection 全部迁入 DAL 后移除。 */
+      resourceModel: ResourceModel;
+      resourceTreeAdapter?: never;
+    };
+
+/** 统一归一化双会话入口：禁止同时传入不同底层会话的 `session` 与 `tx`，并在早退分支前完成校验。 */
+const normalizePermissionSession = ({
+  session,
+  tx,
+  operationName
+}: {
+  session?: ClientSession | null;
+  tx?: DbSession;
+  operationName: string;
+}): {
+  effectiveSession?: ClientSession;
+  effectiveTx?: DbSession;
+} => {
+  const normalizedSession = session ?? undefined;
+  const bridgedClientSession = bridgeDbSessionToClientSession(tx, 'main');
+  if (
+    normalizedSession !== undefined &&
+    tx !== undefined &&
+    normalizedSession !== bridgedClientSession
+  ) {
+    throw new DbConfigurationError(
+      `${operationName} received mismatched ClientSession and DbSession`
+    );
+  }
+  return {
+    effectiveSession: normalizedSession ?? bridgedClientSession,
+    effectiveTx: tx ?? bridgeClientSessionToDbSession(normalizedSession, 'main')
+  };
+};
+
+const assertResourceTreeSource = ({
+  resourceTreeAdapter,
+  resourceModel,
+  requireWritable,
+  operationName
+}: {
+  resourceTreeAdapter?: ResourceTreePermissionAdapter;
+  resourceModel?: ResourceModel;
+  requireWritable: boolean;
+  operationName: string;
+}): void => {
+  if (resourceTreeAdapter !== undefined && resourceModel !== undefined) {
+    throw new Error(
+      `${operationName} accepts either resourceTreeAdapter or resourceModel, not both`
+    );
+  }
+  if (resourceTreeAdapter === undefined && resourceModel === undefined) {
+    throw new Error(`${operationName} requires resourceTreeAdapter or resourceModel`);
+  }
+  if (
+    requireWritable &&
+    resourceTreeAdapter !== undefined &&
+    typeof resourceTreeAdapter.setInheritPermission !== 'function'
+  ) {
+    throw new Error(`${operationName} requires resourceTreeAdapter.setInheritPermission`);
+  }
+};
+
+/** 兼容未迁资源（App/Skill/Dataset/Collection）的无状态过渡适配器，待全量迁入 DAL 后移除。 */
+const createMongooseResourceTreeAdapter = (
+  resourceModel: ResourceModel
+): WritableResourceTreePermissionAdapter => ({
+  findCollectionDatasetId: async ({ teamId, collectionId, tx }) => {
+    const mongoSession = bridgeDbSessionToClientSession(tx, 'main');
+    const doc = await resourceModel
+      .findOne({ _id: collectionId, teamId }, { datasetId: 1 })
+      .lean<{ datasetId?: string } | null>()
+      .session(mongoSession ?? null);
+    return doc?.datasetId ? String(doc.datasetId) : undefined;
+  },
+  findDirectChildren: ({ teamId, datasetId, parentIds, tx }) => {
+    const mongoSession = bridgeDbSessionToClientSession(tx, 'main');
+    return resourceModel
+      .find(
+        {
+          teamId,
+          ...(datasetId ? { datasetId } : {}),
+          parentId: { $in: parentIds }
+        },
+        { _id: 1, parentId: 1, inheritPermission: 1 }
+      )
+      .lean<ResourceTreePermissionDescendant[]>()
+      .session(mongoSession ?? null);
+  },
+  setInheritPermission: async ({ teamId, resourceId, inheritPermission, tx }) => {
+    const mongoSession = bridgeDbSessionToClientSession(tx, 'main');
+    await resourceModel.updateOne(
+      { _id: resourceId, teamId },
+      { inheritPermission },
+      mongoSession ? { session: mongoSession } : undefined
+    );
+  }
+});
+
+const resolveResourceTreeAdapter = ({
+  resourceTreeAdapter,
+  resourceModel,
+  operationName
+}: {
+  resourceTreeAdapter?: ResourceTreePermissionAdapter;
+  resourceModel?: ResourceModel;
+  operationName: string;
+}): ResourceTreePermissionAdapter => {
+  assertResourceTreeSource({
+    resourceTreeAdapter,
+    resourceModel,
+    requireWritable: false,
+    operationName
+  });
+  return resourceTreeAdapter ?? createMongooseResourceTreeAdapter(resourceModel!);
+};
+
+const resolveWritableResourceTreeAdapter = ({
+  resourceTreeAdapter,
+  resourceModel,
+  operationName
+}: {
+  resourceTreeAdapter?: WritableResourceTreePermissionAdapter;
+  resourceModel?: ResourceModel;
+  operationName: string;
+}): WritableResourceTreePermissionAdapter => {
+  assertResourceTreeSource({
+    resourceTreeAdapter,
+    resourceModel,
+    requireWritable: true,
+    operationName
+  });
+  return resourceTreeAdapter ?? createMongooseResourceTreeAdapter(resourceModel!);
+};
+
 export const syncResourceTreePermissions = async ({
   resource,
+  resourceTreeAdapter,
   resourceModel,
-  findCollectionDatasetId,
-  findDirectChildren,
   resourceType,
   oldParentCollaborators,
   newParentCollaborators,
@@ -236,47 +417,24 @@ export const syncResourceTreePermissions = async ({
   tx
 }: {
   resource: SyncChildrenPermissionResourceType;
-  /** 存量调用方透传的裸 Model；新调用方应注入 `findDirectChildren` 并传 `tx: DbSession`。 */
-  resourceModel?: ResourceModel;
-  /** 新调用方注入的集合归属查询函数（仅 collection 资源且未提供 resource.datasetId 时调用）。 */
-  findCollectionDatasetId?: (params: {
-    teamId: string;
-    collectionId: string;
-    tx?: DbSession;
-  }) => Promise<string | undefined>;
-  /** 新调用方注入的按层后代读取函数，由所属仓储解包 `DbSession`。 */
-  findDirectChildren?: (params: {
-    teamId: string;
-    datasetId?: string;
-    parentIds: string[];
-    tx?: DbSession;
-  }) => Promise<SyncChildrenPermissionDescendantType[]>;
   resourceType: PerResourceTypeEnum;
   oldParentCollaborators: CollaboratorItemType[];
   newParentCollaborators: CollaboratorItemType[];
   /** 停在这些节点之前：它们会由调用方使用各自的新快照单独同步。 */
-  stopResourceIds?: Set<string>;
+  stopResourceIds?: ReadonlySet<string>;
   session?: ClientSession;
   tx?: DbSession;
-}) => {
-  if (!findDirectChildren && !resourceModel) {
-    throw new Error('findDirectChildren or resourceModel is required for resource tree sync');
-  }
-
-  // 统一归一化双会话入口：禁止同时传入不同底层会话的 session 与 tx，并保证 resourceModel 与
-  // findDirectChildren 两条路径都能完整继承外层事务而不静默脱轨。
-  const bridgedClientSession = bridgeDbSessionToClientSession(tx, 'main');
-  if (
-    session !== undefined &&
-    bridgedClientSession !== undefined &&
-    session !== bridgedClientSession
-  ) {
-    throw new DbConfigurationError(
-      'syncResourceTreePermissions received mismatched ClientSession and DbSession'
-    );
-  }
-  const effectiveSession = session ?? bridgedClientSession;
-  const effectiveTx = tx ?? bridgeClientSessionToDbSession(session, 'main');
+} & ResourceTreePermissionSource) => {
+  const { effectiveSession, effectiveTx } = normalizePermissionSession({
+    session,
+    tx,
+    operationName: 'syncResourceTreePermissions'
+  });
+  const adapter = resolveResourceTreeAdapter({
+    resourceTreeAdapter,
+    resourceModel,
+    operationName: 'syncResourceTreePermissions'
+  });
   const oldInheritedCollaborators = toInheritedCollaborators(oldParentCollaborators);
   const newInheritedCollaborators = toInheritedCollaborators(newParentCollaborators);
   const parentCollaboratorsById = new Map(
@@ -324,46 +482,27 @@ export const syncResourceTreePermissions = async ({
     if (resourceType !== PerResourceTypeEnum.collection) return undefined;
     const datasetId =
       resource.datasetId ??
-      (findCollectionDatasetId
-        ? await findCollectionDatasetId({
-            teamId: resource.teamId,
-            collectionId: String(resource._id),
-            tx: effectiveTx
-          })
-        : (
-            await resourceModel
-              ?.findOne({ _id: resource._id, teamId: resource.teamId }, 'datasetId')
-              .lean<{ datasetId?: string } | null>()
-              .session(effectiveSession ?? null)
-          )?.datasetId);
+      (await adapter.findCollectionDatasetId?.({
+        teamId: resource.teamId,
+        collectionId: String(resource._id),
+        tx: effectiveTx
+      }));
     if (!datasetId) throw new Error('Collection dataset not found');
     return String(datasetId);
   })();
 
   const allDescendantIds: string[] = [];
-  const descendantNodes: SyncChildrenPermissionDescendantType[] = [];
+  const descendantNodes: ResourceTreePermissionDescendant[] = [];
   let pendingParentIds = [String(resource._id)];
 
   // 按层查询资源树，每次只查询当前 frontier 的直接子资源，避免加载整个团队资源。
   while (pendingParentIds.length > 0) {
-    const children = findDirectChildren
-      ? await findDirectChildren({
-          teamId: resource.teamId,
-          datasetId: collectionDatasetId,
-          parentIds: pendingParentIds,
-          tx: effectiveTx
-        })
-      : await resourceModel!
-          .find(
-            {
-              teamId: resource.teamId,
-              ...(collectionDatasetId ? { datasetId: collectionDatasetId } : {}),
-              parentId: { $in: pendingParentIds }
-            },
-            '_id parentId inheritPermission'
-          )
-          .lean<SyncChildrenPermissionDescendantType[]>()
-          .session(effectiveSession ?? null);
+    const children = await adapter.findDirectChildren({
+      teamId: resource.teamId,
+      datasetId: collectionDatasetId,
+      parentIds: pendingParentIds,
+      tx: effectiveTx
+    });
     // 被 stop 的节点不加入下一层 frontier，因此其整个分支都交由调用方的独立同步计划处理。
     const inheritingChildren = children.filter(
       (child) =>
@@ -494,22 +633,35 @@ export const syncResourceTreePermissions = async ({
  */
 export const updateResourceCollaborators = async ({
   resource,
+  resourceTreeAdapter,
   resourceModel,
   resourceType,
   oldCollaborators,
   newCollaborators,
   parentCollaborators,
-  session
+  session,
+  tx
 }: {
   resource: SyncChildrenPermissionResourceType;
-  resourceModel: ResourceModel;
   resourceType: PerResourceTypeEnum;
   oldCollaborators: CollaboratorItemType[];
   newCollaborators: CollaboratorItemType[];
   /** 兼容旧版协作者 API，用于判断继承冲突。 */
   parentCollaborators?: CollaboratorItemType[];
-  session: ClientSession;
-}) => {
+  session?: ClientSession;
+  tx?: DbSession;
+} & WritableResourceTreePermissionSource) => {
+  const { effectiveSession, effectiveTx } = normalizePermissionSession({
+    session,
+    tx,
+    operationName: 'updateResourceCollaborators'
+  });
+  const adapter = resolveWritableResourceTreeAdapter({
+    resourceTreeAdapter,
+    resourceModel,
+    operationName: 'updateResourceCollaborators'
+  });
+
   // 冲突判断放宽为「有父级」：根 collection（parentId 空）传入 dataset 父级 clbs 时同样可触发
   if (
     parentCollaborators &&
@@ -520,7 +672,12 @@ export const updateResourceCollaborators = async ({
       newChildClbs: newCollaborators
     })
   ) {
-    await resourceModel.updateOne({ _id: resource._id }, { inheritPermission: false }, { session });
+    await adapter.setInheritPermission({
+      teamId: resource.teamId,
+      resourceId: String(resource._id),
+      inheritPermission: false,
+      tx: effectiveTx
+    });
   }
 
   await resourcePermissionRepo.replaceResource({
@@ -528,15 +685,17 @@ export const updateResourceCollaborators = async ({
     resourceType,
     resourceId: String(resource._id),
     collaborators: newCollaborators,
-    session
+    session: effectiveSession,
+    tx: effectiveTx
   });
   await syncResourceTreePermissions({
     resource,
-    resourceModel,
+    resourceTreeAdapter: adapter,
     resourceType,
     oldParentCollaborators: oldCollaborators,
     newParentCollaborators: newCollaborators,
-    session
+    session: effectiveSession,
+    tx: effectiveTx
   });
 };
 
@@ -544,21 +703,34 @@ export const updateResourceCollaborators = async ({
 export const moveResourcePermissions = async ({
   resource,
   newParentId,
+  resourceTreeAdapter,
   resourceModel,
   resourceType,
   newParentCollaborators,
   oldParentCollaborators: oldParentCollaboratorsOverride,
-  session
+  session,
+  tx
 }: {
   resource: SyncChildrenPermissionResourceType;
   newParentId?: ParentIdType;
-  resourceModel: ResourceModel;
   resourceType: PerResourceTypeEnum;
   newParentCollaborators: CollaboratorItemType[];
   /** 旧父级快照覆盖（'从根移动'：根 collection 旧父级 = dataset，缺省时内部按 resource.parentId 读取）。 */
   oldParentCollaborators?: CollaboratorItemType[];
-  session: ClientSession;
-}) => {
+  session?: ClientSession;
+  tx?: DbSession;
+} & ResourceTreePermissionSource) => {
+  const { effectiveSession, effectiveTx } = normalizePermissionSession({
+    session,
+    tx,
+    operationName: 'moveResourcePermissions'
+  });
+  const adapter = resolveResourceTreeAdapter({
+    resourceTreeAdapter,
+    resourceModel,
+    operationName: 'moveResourcePermissions'
+  });
+
   // 同一事务 session 内必须串行读取
   const oldParentCollaborators =
     oldParentCollaboratorsOverride ??
@@ -567,14 +739,16 @@ export const moveResourcePermissions = async ({
           teamId: resource.teamId,
           resourceType,
           resourceId: String(resource.parentId),
-          session
+          session: effectiveSession,
+          tx: effectiveTx
         })
       : []);
   const oldResourceCollaborators = await resourcePermissionRepo.findByResource({
     teamId: resource.teamId,
     resourceType,
     resourceId: String(resource._id),
-    session
+    session: effectiveSession,
+    tx: effectiveTx
   });
   const newResourceCollaborators = calculateInheritedResourceCollaborators({
     oldParentCollaborators,
@@ -587,16 +761,18 @@ export const moveResourcePermissions = async ({
     resourceType,
     resourceId: String(resource._id),
     collaborators: newResourceCollaborators,
-    session
+    session: effectiveSession,
+    tx: effectiveTx
   });
 
   await syncResourceTreePermissions({
     resource,
-    resourceModel,
+    resourceTreeAdapter: adapter,
     resourceType,
     oldParentCollaborators: oldResourceCollaborators,
     newParentCollaborators: newResourceCollaborators,
-    session
+    session: effectiveSession,
+    tx: effectiveTx
   });
 
   return { newParentId, collaborators: newResourceCollaborators };
@@ -605,35 +781,57 @@ export const moveResourcePermissions = async ({
 /** 恢复继承时保留相对当前父级独有的权限位，并同步整个子树。 */
 export const resumeResourcePermissionInheritance = async ({
   resource,
+  resourceTreeAdapter,
   resourceModel,
   resourceType,
   parentResourceType,
   parentResourceId,
-  session
+  session,
+  tx
 }: {
   resource: SyncChildrenPermissionResourceType;
-  resourceModel: ResourceModel;
   resourceType: PerResourceTypeEnum;
   /** 跨类型父级覆盖（根 collection → dataset）。缺省时父级 = resource.parentId（同类型）。 */
   parentResourceType?: PerResourceTypeEnum;
   parentResourceId?: string;
   session?: ClientSession;
-}) => {
-  const fn = async (activeSession: ClientSession) => {
+  tx?: DbSession;
+} & WritableResourceTreePermissionSource) => {
+  const { effectiveSession, effectiveTx } = normalizePermissionSession({
+    session,
+    tx,
+    operationName: 'resumeResourcePermissionInheritance'
+  });
+  // 进入事务前先解析并校验来源合法性，避免配置错误仍开启空事务。
+  const adapter = resolveWritableResourceTreeAdapter({
+    resourceTreeAdapter,
+    resourceModel,
+    operationName: 'resumeResourcePermissionInheritance'
+  });
+
+  const fn = async ({
+    activeSession,
+    activeTx
+  }: {
+    activeSession?: ClientSession;
+    activeTx?: DbSession;
+  }) => {
     const parentCollaborators =
       (parentResourceId ?? resource.parentId)
         ? await resourcePermissionRepo.findByResource({
             teamId: resource.teamId,
             resourceType: parentResourceType ?? resourceType,
             resourceId: String(parentResourceId ?? resource.parentId),
-            session: activeSession
+            session: activeSession,
+            tx: activeTx
           })
         : [];
     const oldResourceCollaborators = await resourcePermissionRepo.findByResource({
       teamId: resource.teamId,
       resourceType,
       resourceId: String(resource._id),
-      session: activeSession
+      session: activeSession,
+      tx: activeTx
     });
     const newResourceCollaborators = calculateInheritedResourceCollaborators({
       oldParentCollaborators: parentCollaborators,
@@ -646,22 +844,33 @@ export const resumeResourcePermissionInheritance = async ({
       resourceType,
       resourceId: String(resource._id),
       collaborators: newResourceCollaborators,
-      session: activeSession
+      session: activeSession,
+      tx: activeTx
     });
     await syncResourceTreePermissions({
       resource,
-      resourceModel,
+      resourceTreeAdapter: adapter,
       resourceType,
       oldParentCollaborators: oldResourceCollaborators,
       newParentCollaborators: newResourceCollaborators,
-      session: activeSession
+      session: activeSession,
+      tx: activeTx
     });
-    await resourceModel.updateOne(
-      { _id: resource._id },
-      { inheritPermission: true },
-      { session: activeSession }
-    );
+    await adapter.setInheritPermission({
+      teamId: resource.teamId,
+      resourceId: String(resource._id),
+      inheritPermission: true,
+      tx: activeTx
+    });
   };
 
-  return session ? fn(session) : mongoSessionRun(fn);
+  if (effectiveSession !== undefined || effectiveTx !== undefined) {
+    return fn({ activeSession: effectiveSession, activeTx: effectiveTx });
+  }
+  return mongoSessionRun((activeSession) =>
+    fn({
+      activeSession,
+      activeTx: bridgeClientSessionToDbSession(activeSession, 'main')
+    })
+  );
 };

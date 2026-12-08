@@ -165,8 +165,10 @@ describe('applyCollectionPermissionStates', () => {
         inheritPermission: true
       },
       resourceType: expect.anything(),
-      findCollectionDatasetId: expect.any(Function),
-      findDirectChildren: expect.any(Function),
+      resourceTreeAdapter: {
+        findCollectionDatasetId: expect.any(Function),
+        findDirectChildren: expect.any(Function)
+      },
       oldParentCollaborators: folder.currentCollaborators,
       newParentCollaborators: folder.collaborators,
       stopResourceIds: new Set([
@@ -179,12 +181,12 @@ describe('applyCollectionPermissionStates', () => {
     });
 
     const syncCallArg = syncResourceTreePermissions.mock.calls[0][0];
-    await syncCallArg.findCollectionDatasetId({
+    await syncCallArg.resourceTreeAdapter.findCollectionDatasetId({
       teamId,
       collectionId: folder.collectionId,
       tx: fakeTx
     });
-    await syncCallArg.findDirectChildren({
+    await syncCallArg.resourceTreeAdapter.findDirectChildren({
       teamId,
       datasetId,
       parentIds: [folder.collectionId],

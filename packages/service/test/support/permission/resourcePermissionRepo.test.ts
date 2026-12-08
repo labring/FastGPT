@@ -1,17 +1,22 @@
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   ManagePermissionVal,
+  ManageRoleVal,
   NullRoleVal,
   OwnerPermissionVal,
   OwnerRoleVal,
   PerResourceTypeEnum,
   ReadPermissionVal,
-  WritePermissionVal
+  ReadRoleVal,
+  WritePermissionVal,
+  WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import {
   AppRolePerMap,
   AppReadChatLogRoleVal
 } from '@fastgpt/global/support/permission/app/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { resourcePermissionRepo } from '@fastgpt/service/support/permission/repository/resourcePermissionRepo';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -946,6 +951,297 @@ describe('resourcePermissionRepo.insertResources', () => {
     } finally {
       inserts.mockRestore();
       deletes.mockRestore();
+    }
+  });
+});
+
+describe('resourcePermissionRepo collection permission helpers and session guards', () => {
+  const readableRoleMask = ReadRoleVal | WriteRoleVal | ManageRoleVal;
+
+  it('queries candidate rows and distinct readable IDs by bitmask with team isolation', async () => {
+    const teamId = objectId();
+    const otherTeamId = objectId();
+    const tmbId = objectId();
+    const groupId = objectId();
+    const orgId = objectId();
+    const ownerColId = objectId();
+    const groupColId = objectId();
+    const orgColId = objectId();
+    const deniedColId = objectId();
+    const otherTeamColId = objectId();
+
+    await MongoResourcePermission.collection.insertMany([
+      {
+        teamId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: ownerColId,
+        tmbId,
+        permission: OwnerRoleVal
+      },
+      {
+        teamId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: groupColId,
+        groupId,
+        permission: ReadRoleVal
+      },
+      {
+        teamId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: orgColId,
+        orgId,
+        permission: WriteRoleVal
+      },
+      {
+        teamId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: deniedColId,
+        tmbId,
+        permission: NullRoleVal
+      },
+      {
+        teamId: otherTeamId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: otherTeamColId,
+        tmbId,
+        permission: ReadRoleVal
+      }
+    ]);
+
+    const query = {
+      teamId: String(teamId),
+      resourceType: PerResourceTypeEnum.collection,
+      resourceIds: [
+        String(ownerColId),
+        String(groupColId),
+        String(groupColId),
+        String(orgColId),
+        String(deniedColId),
+        String(otherTeamColId)
+      ],
+      tmbId: String(tmbId),
+      groupIds: [String(groupId), String(groupId)],
+      orgIds: [String(orgId)],
+      permissionMask: readableRoleMask
+    };
+
+    const rows = await resourcePermissionRepo.findByResourceIdsWithAnyPermissionBits(query);
+    expect(rows).toHaveLength(3);
+    expect(new Set(rows.map((row) => String(row.resourceId)))).toEqual(
+      new Set([String(ownerColId), String(groupColId), String(orgColId)])
+    );
+
+    const distinctIds =
+      await resourcePermissionRepo.findDistinctResourceIdsWithAnyPermissionBits(query);
+    expect(new Set(distinctIds)).toEqual(
+      new Set([String(ownerColId), String(groupColId), String(orgColId)])
+    );
+
+    await expect(
+      resourcePermissionRepo.findByResourceIdsWithAnyPermissionBits({
+        ...query,
+        resourceIds: []
+      })
+    ).resolves.toEqual([]);
+    await expect(
+      resourcePermissionRepo.findDistinctResourceIdsWithAnyPermissionBits({
+        ...query,
+        resourceIds: []
+      })
+    ).resolves.toEqual([]);
+    await expect(
+      resourcePermissionRepo.findByResourceIdsWithAnyPermissionBits({
+        ...query,
+        permissionMask: 0
+      })
+    ).rejects.toThrow('Permission mask');
+    await expect(
+      resourcePermissionRepo.findDistinctResourceIdsWithAnyPermissionBits({
+        ...query,
+        permissionMask: -1
+      })
+    ).rejects.toThrow('Permission mask');
+  });
+
+  it('upserts resource collaborators in batches across chunk boundaries and deletes scoped resources', async () => {
+    const teamId = String(objectId());
+    const otherTeamId = String(objectId());
+    const ownerId = String(objectId());
+    const existingColId = String(objectId());
+    const otherTeamColId = String(objectId());
+    const batchColIds = Array.from({ length: 1001 }, () => String(objectId()));
+
+    await MongoResourcePermission.create([
+      {
+        teamId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: existingColId,
+        tmbId: ownerId,
+        permission: ReadRoleVal
+      },
+      {
+        teamId: otherTeamId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: otherTeamColId,
+        tmbId: ownerId,
+        permission: OwnerRoleVal
+      }
+    ]);
+
+    await runInTransaction(
+      async (tx) => {
+        await resourcePermissionRepo.upsertResourceCollaborators({
+          teamId,
+          resourceType: PerResourceTypeEnum.collection,
+          entries: [
+            {
+              resourceId: existingColId,
+              collaborator: { tmbId: ownerId },
+              permission: OwnerRoleVal
+            },
+            ...batchColIds.map((resourceId) => ({
+              resourceId,
+              collaborator: { tmbId: ownerId },
+              permission: OwnerRoleVal
+            }))
+          ],
+          tx
+        });
+      },
+      { dialect: 'mongo' }
+    );
+
+    await expect(
+      MongoResourcePermission.findOne({
+        teamId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: existingColId,
+        tmbId: ownerId
+      }).lean()
+    ).resolves.toMatchObject({ permission: OwnerRoleVal });
+    expect(
+      await MongoResourcePermission.countDocuments({
+        teamId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: { $in: batchColIds }
+      })
+    ).toBe(1001);
+
+    await expect(
+      Reflect.apply(resourcePermissionRepo.upsertResourceCollaborators, undefined, [
+        {
+          teamId,
+          resourceType: PerResourceTypeEnum.collection,
+          entries: [
+            {
+              resourceId: existingColId,
+              collaborator: {},
+              permission: OwnerRoleVal
+            }
+          ]
+        }
+      ])
+    ).rejects.toThrow('requires exactly one collaborator identifier');
+
+    await expect(
+      resourcePermissionRepo.deleteByResources({
+        teamId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceIds: []
+      })
+    ).resolves.toEqual({ acknowledged: true, deletedCount: 0 });
+
+    const deleted = await resourcePermissionRepo.deleteByResources({
+      teamId,
+      resourceType: PerResourceTypeEnum.collection,
+      resourceIds: [existingColId, otherTeamColId]
+    });
+    expect(deleted.deletedCount).toBe(1);
+    expect(
+      await MongoResourcePermission.countDocuments({
+        teamId: otherTeamId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId: otherTeamColId
+      })
+    ).toBe(1);
+  });
+
+  it('validates session and tx consistency before empty-array early returns', async () => {
+    const teamId = String(objectId());
+    const otherSession = await connectionMongo.startSession();
+    const oceanbaseTx = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: null
+    });
+    try {
+      await runInTransaction(
+        async (tx) => {
+          await expect(
+            resourcePermissionRepo.findByResourceIdsAndCollaborators({
+              teamId,
+              resourceType: PerResourceTypeEnum.collection,
+              resourceIds: [],
+              collaborators: [],
+              session: otherSession,
+              tx
+            })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+
+          await expect(
+            resourcePermissionRepo.replaceResources({
+              teamId,
+              resourceType: PerResourceTypeEnum.collection,
+              resources: [],
+              session: otherSession,
+              tx
+            })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+
+          await expect(
+            resourcePermissionRepo.patchResources({
+              teamId,
+              resourceType: PerResourceTypeEnum.collection,
+              patches: [],
+              session: otherSession,
+              tx
+            })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+
+          await expect(
+            resourcePermissionRepo.upsertResourceCollaborators({
+              teamId,
+              resourceType: PerResourceTypeEnum.collection,
+              entries: [],
+              session: otherSession,
+              tx
+            })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+
+          await expect(
+            resourcePermissionRepo.deleteByResources({
+              teamId,
+              resourceType: PerResourceTypeEnum.collection,
+              resourceIds: [],
+              session: otherSession,
+              tx
+            })
+          ).rejects.toBeInstanceOf(DbConfigurationError);
+        },
+        { dialect: 'mongo' }
+      );
+
+      await expect(
+        resourcePermissionRepo.deleteByResources({
+          teamId,
+          resourceType: PerResourceTypeEnum.collection,
+          resourceIds: [],
+          tx: oceanbaseTx.session
+        })
+      ).rejects.toBeInstanceOf(DbConfigurationError);
+    } finally {
+      oceanbaseTx.dispose('aborted');
+      await otherSession.endSession();
     }
   });
 });

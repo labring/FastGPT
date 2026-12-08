@@ -1,3 +1,4 @@
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import {
@@ -63,6 +64,31 @@ type ResourcePermissionSnapshot = {
   collaborators: CollaboratorItemType[];
 };
 
+export type ResourcePermissionMemberBitsQuery = {
+  teamId: string;
+  resourceType: PerResourceTypeEnum;
+  resourceIds: string[];
+  tmbId: string;
+  groupIds: string[];
+  orgIds: string[];
+  permissionMask: PermissionValueType;
+};
+
+export type ResourcePermissionMemberRow = Pick<
+  ResourcePermissionType,
+  'resourceId' | 'permission'
+> & {
+  tmbId?: string;
+  groupId?: string;
+  orgId?: string;
+};
+
+export type ResourcePermissionUpsertEntry = {
+  resourceId: string;
+  collaborator: CollaboratorIdType;
+  permission: PermissionValueType;
+};
+
 export type ResourcePermissionPatch =
   | {
       resourceId: string;
@@ -95,6 +121,55 @@ type FindResourceKeysByCollaboratorsPermissionProps = {
 };
 
 const withSession = (session?: ClientSession) => (session ? { session } : undefined);
+
+/** 统一校验并归一化历史 `ClientSession` 与新 `DbSession` 双会话入口（在早退分支前调用）。 */
+const toMongoSessionOptions = (
+  session: ClientSession | null | undefined,
+  tx: DbSession | undefined,
+  operationName: string
+): { session: ClientSession } | undefined => {
+  const normalizedSession = session ?? undefined;
+  const bridgedSession = bridgeDbSessionToClientSession(tx, 'main');
+  if (normalizedSession !== undefined && tx !== undefined && normalizedSession !== bridgedSession) {
+    throw new DbConfigurationError(
+      `resourcePermissionRepo.${operationName} received mismatched ClientSession and DbSession`
+    );
+  }
+  const resolved = normalizedSession ?? bridgedSession;
+  return resolved ? { session: resolved } : undefined;
+};
+
+const assertValidPermissionMask = (permissionMask: PermissionValueType): void => {
+  if (!Number.isSafeInteger(permissionMask) || permissionMask <= 0) {
+    throw new Error('Permission mask must be a positive safe integer');
+  }
+};
+
+/** 构造候选资源集合上的成员位掩码过滤条件（个人 / 组 `$in` / 组织 `$in` 三分支匹配部分索引）。 */
+const buildMemberPermissionBitsFilter = ({
+  teamId,
+  resourceType,
+  resourceIds,
+  tmbId,
+  groupIds,
+  orgIds,
+  permissionMask
+}: ResourcePermissionMemberBitsQuery) => {
+  const uniqueGroupIds = Array.from(new Set(groupIds));
+  const uniqueOrgIds = Array.from(new Set(orgIds));
+  return {
+    resourceType,
+    teamId,
+    resourceId: { $in: resourceIds },
+    permission: { $bitsAnySet: permissionMask },
+    $or: [
+      { tmbId },
+      ...(uniqueGroupIds.length > 0 ? [{ groupId: { $in: uniqueGroupIds } }] : []),
+      ...(uniqueOrgIds.length > 0 ? [{ orgId: { $in: uniqueOrgIds } }] : [])
+    ]
+  };
+};
+
 const resourceIdFilter = (resourceId?: string) =>
   // 历史团队 ACL 既可能存储 null，也可能没有 resourceId 字段。
   resourceId === null || resourceId === undefined || resourceId === ''
@@ -140,21 +215,24 @@ const insertResourcePermissionSnapshots = async ({
  * 该模块只处理查询、写入和删除，不包含父子资源权限语义。
  */
 export const resourcePermissionRepo = {
-  findByResource: ({
+  findByResource: async ({
     teamId,
     resourceType,
     resourceId,
-    session
-  }: ResourcePermissionQuery & { session?: ClientSession }) =>
-    MongoResourcePermission.find(
+    session,
+    tx
+  }: ResourcePermissionQuery & { session?: ClientSession; tx?: DbSession }) => {
+    const sessionOpts = toMongoSessionOptions(session, tx, 'findByResource');
+    return MongoResourcePermission.find(
       {
         teamId,
         resourceType,
         ...resourceIdFilter(resourceId)
       },
       undefined,
-      withSession(session)
-    ).lean(),
+      sessionOpts
+    ).lean();
+  },
 
   findByResourceIds: ({
     teamId,
@@ -177,7 +255,7 @@ export const resourcePermissionRepo = {
       withSession(session)
     ).lean(),
 
-  findByResourceIdsAndCollaborators: ({
+  findByResourceIdsAndCollaborators: async ({
     teamId,
     resourceType,
     resourceIds,
@@ -192,14 +270,13 @@ export const resourcePermissionRepo = {
     session?: ClientSession;
     tx?: DbSession;
   }) => {
-    if (resourceIds.length === 0 || collaborators.length === 0) return Promise.resolve([]);
+    const sessionOpts = toMongoSessionOptions(session, tx, 'findByResourceIdsAndCollaborators');
+    if (resourceIds.length === 0 || collaborators.length === 0) return [];
 
     const collaboratorFilters = collaborators
       .map(pickCollaboratorIdFields)
       .filter((filter) => Object.keys(filter).length === 1);
-    if (collaboratorFilters.length === 0) return Promise.resolve([]);
-
-    const mongoSession = session ?? bridgeDbSessionToClientSession(tx, 'main');
+    if (collaboratorFilters.length === 0) return [];
 
     return MongoResourcePermission.find(
       {
@@ -209,8 +286,73 @@ export const resourcePermissionRepo = {
         $or: collaboratorFilters
       },
       'resourceId permission tmbId groupId orgId',
-      withSession(mongoSession)
+      sessionOpts
     ).lean();
+  },
+
+  /**
+   * 按候选资源 ID 与成员主体（个人/用户组/组织）查询命中任意指定角色位的 ACL 行，
+   * 供批量权限解析（如 Collection 列表）使用。
+   */
+  findByResourceIdsWithAnyPermissionBits: async ({
+    teamId,
+    resourceType,
+    resourceIds,
+    tmbId,
+    groupIds,
+    orgIds,
+    permissionMask
+  }: ResourcePermissionMemberBitsQuery): Promise<ResourcePermissionMemberRow[]> => {
+    assertValidPermissionMask(permissionMask);
+    const uniqueResourceIds = Array.from(new Set(resourceIds));
+    if (uniqueResourceIds.length === 0) return [];
+
+    return MongoResourcePermission.find(
+      buildMemberPermissionBitsFilter({
+        teamId,
+        resourceType,
+        resourceIds: uniqueResourceIds,
+        tmbId,
+        groupIds,
+        orgIds,
+        permissionMask
+      }),
+      { resourceId: 1, permission: 1, tmbId: 1, groupId: 1, orgId: 1 }
+    ).lean<ResourcePermissionMemberRow[]>();
+  },
+
+  /**
+   * 按候选资源 ID 与成员主体（个人/用户组/组织）筛选命中任意指定角色位的去重资源 ID 列表，
+   * 在数据库侧通过位运算过滤后仅返回去重 ID，无需加载完整 ACL 行。
+   */
+  findDistinctResourceIdsWithAnyPermissionBits: async ({
+    teamId,
+    resourceType,
+    resourceIds,
+    tmbId,
+    groupIds,
+    orgIds,
+    permissionMask
+  }: ResourcePermissionMemberBitsQuery): Promise<string[]> => {
+    assertValidPermissionMask(permissionMask);
+    const uniqueResourceIds = Array.from(new Set(resourceIds));
+    if (uniqueResourceIds.length === 0) return [];
+
+    const distinctResourceIds = await MongoResourcePermission.distinct(
+      'resourceId',
+      buildMemberPermissionBitsFilter({
+        teamId,
+        resourceType,
+        resourceIds: uniqueResourceIds,
+        tmbId,
+        groupIds,
+        orgIds,
+        permissionMask
+      })
+    );
+    return distinctResourceIds
+      .filter((resourceId) => resourceId !== null && resourceId !== undefined)
+      .map(String);
   },
 
   findByResourceName: ({
@@ -606,6 +748,56 @@ export const resourcePermissionRepo = {
     );
   },
 
+  /**
+   * 批量 upsert 多个资源上的指定协作者权限行（如启用 Collection 级权限时补齐各资源 owner 行），
+   * 避免业务层直接构造底层 Mongo bulkWrite 操作。
+   */
+  upsertResourceCollaborators: async ({
+    teamId,
+    resourceType,
+    entries,
+    session,
+    tx
+  }: {
+    teamId: string;
+    resourceType: PerResourceTypeEnum;
+    entries: ResourcePermissionUpsertEntry[];
+    session?: ClientSession;
+    tx?: DbSession;
+  }): Promise<void> => {
+    const sessionOpts = toMongoSessionOptions(session, tx, 'upsertResourceCollaborators');
+    if (entries.length === 0) return;
+
+    const operations: AnyBulkWriteOperation<ResourcePermissionType>[] = entries.map((entry) => {
+      const collaboratorFilter = pickCollaboratorIdFields(entry.collaborator);
+      if (Object.keys(collaboratorFilter).length !== 1) {
+        throw new Error(
+          'upsertResourceCollaborators requires exactly one collaborator identifier per entry'
+        );
+      }
+      return {
+        updateOne: {
+          filter: {
+            resourceType,
+            teamId,
+            resourceId: entry.resourceId,
+            ...collaboratorFilter
+          },
+          update: { $set: { permission: entry.permission } },
+          upsert: true
+        }
+      };
+    });
+
+    const batchSize = 1000;
+    for (let offset = 0; offset < operations.length; offset += batchSize) {
+      await MongoResourcePermission.bulkWrite(
+        operations.slice(offset, offset + batchSize),
+        sessionOpts
+      );
+    }
+  },
+
   deleteByResource: ({
     teamId,
     resourceType,
@@ -617,21 +809,28 @@ export const resourcePermissionRepo = {
       withSession(session)
     ),
 
-  deleteByResources: ({
+  deleteByResources: async ({
     teamId,
     resourceType,
     resourceIds,
-    session
+    session,
+    tx
   }: {
     teamId: string;
     resourceType: PerResourceTypeEnum;
     resourceIds: string[];
     session?: ClientSession;
-  }): Promise<MongoDeleteResult> =>
-    MongoResourcePermission.deleteMany(
+    tx?: DbSession;
+  }): Promise<MongoDeleteResult> => {
+    const sessionOpts = toMongoSessionOptions(session, tx, 'deleteByResources');
+    if (resourceIds.length === 0) {
+      return { acknowledged: true, deletedCount: 0 };
+    }
+    return MongoResourcePermission.deleteMany(
       { teamId, resourceType, resourceId: { $in: resourceIds } },
-      withSession(session)
-    ),
+      sessionOpts
+    );
+  },
 
   /** 按团队集合（可选）与资源 ID 批量清理 ACL，支持显式 `tx: DbSession`。 */
   deleteByResourceIdsForTeams: async ({
@@ -804,16 +1003,16 @@ export const resourcePermissionRepo = {
     resourceType,
     resourceId,
     collaborators,
-    session
+    session,
+    tx
   }: ResourcePermissionQuery & {
     resourceId: string;
     collaborators: CollaboratorItemType[];
     session?: ClientSession;
+    tx?: DbSession;
   }) => {
-    await MongoResourcePermission.deleteMany(
-      { teamId, resourceType, resourceId },
-      withSession(session)
-    );
+    const sessionOpts = toMongoSessionOptions(session, tx, 'replaceResource');
+    await MongoResourcePermission.deleteMany({ teamId, resourceType, resourceId }, sessionOpts);
 
     if (collaborators.length === 0) return;
 
@@ -828,7 +1027,7 @@ export const resourcePermissionRepo = {
             ...pickCollaboratorIdFields(collaborator)
           }) as ResourcePermissionType
       ),
-      { ...(session ? { session } : {}), ordered: true }
+      { ...sessionOpts, ordered: true }
     );
   },
 
@@ -847,9 +1046,9 @@ export const resourcePermissionRepo = {
     session?: ClientSession;
     tx?: DbSession;
   }) => {
+    const sessionOpts = toMongoSessionOptions(session, tx, 'replaceResources');
     if (resources.length === 0) return;
 
-    const mongoSession = session ?? bridgeDbSessionToClientSession(tx, 'main');
     const snapshots = new Map(
       resources.map((resource) => [String(resource.resourceId), resource.collaborators])
     );
@@ -857,7 +1056,7 @@ export const resourcePermissionRepo = {
 
     await MongoResourcePermission.deleteMany(
       { teamId, resourceType, resourceId: { $in: resourceIds } },
-      withSession(mongoSession)
+      sessionOpts
     );
 
     await insertResourcePermissionSnapshots({
@@ -867,7 +1066,7 @@ export const resourcePermissionRepo = {
         resourceId,
         collaborators
       })),
-      session: mongoSession
+      session: sessionOpts?.session
     });
   },
 
@@ -885,9 +1084,9 @@ export const resourcePermissionRepo = {
     session?: ClientSession;
     tx?: DbSession;
   }) => {
+    const sessionOpts = toMongoSessionOptions(session, tx, 'patchResources');
     if (patches.length === 0) return;
 
-    const mongoSession = session ?? bridgeDbSessionToClientSession(tx, 'main');
     const patchesByKey = new Map<string, ResourcePermissionPatch>();
     for (const patch of patches) {
       const collaborator = pickCollaboratorIdFields(patch.collaborator);
@@ -936,7 +1135,7 @@ export const resourcePermissionRepo = {
       for (let index = 0; index < operations.length; index += batchSize) {
         await MongoResourcePermission.bulkWrite(
           operations.slice(index, index + batchSize),
-          withSession(mongoSession)
+          sessionOpts
         );
       }
     };
@@ -945,7 +1144,7 @@ export const resourcePermissionRepo = {
 
     for (let index = 0; index < updateOperations.length; index += batchSize) {
       const operations = updateOperations.slice(index, index + batchSize);
-      const result = await MongoResourcePermission.bulkWrite(operations, withSession(mongoSession));
+      const result = await MongoResourcePermission.bulkWrite(operations, sessionOpts);
       if (result.matchedCount !== operations.length) {
         throw new MongoTransactionConflictError(
           new Error('Resource permission update matched fewer rows than expected')
@@ -956,7 +1155,7 @@ export const resourcePermissionRepo = {
     try {
       for (let index = 0; index < insertDocuments.length; index += batchSize) {
         await MongoResourcePermission.insertMany(insertDocuments.slice(index, index + batchSize), {
-          ...(mongoSession ? { session: mongoSession } : {}),
+          ...sessionOpts,
           ordered: true
         });
       }
