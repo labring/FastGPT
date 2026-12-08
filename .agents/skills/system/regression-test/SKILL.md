@@ -15,14 +15,13 @@ description: 仅在 FastGPT 内部开发者显式调用 `$regression-test` 或 `
 
 ## Step 0：权限预检与子模块就绪
 
-1. 先检查 `./test-case/.agents/skills/fastgpt-dev-regression/SKILL.md` 是否存在且包含 `## 运行模式识别`；若已满足，直接进入 Step 1。
-2. 否则，先执行非交互权限探针（不修改 git 配置、不等待输入）：
+1. 无论 `./test-case/` 是否已初始化，先执行非交互权限探针（不修改 git 配置、不等待输入）：
    ```bash
    url=$(git config --file .gitmodules --get submodule.test-case.url)
    GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "$url" HEAD >/dev/null 2>&1
    ```
-3. **探针失败（非 0 退出）**：立即停止并礼貌告知用户当前环境无权访问私有仓库 `fastgpt-apps/fastgpt-test`（本能力仅限 FastGPT 内部团队；开源/社区开发者请继续使用 `pnpm test` 与 `.agents/test/`），不要重试或修改 git 配置。
-4. **探针成功**：按当前分支基线拉取子模块：
+2. **探针失败（非 0 退出）**：立即停止并告知用户「当前无法访问测试仓 `fastgpt-apps/fastgpt-test`（可能缺少私有仓库访问权限，或存在网络/认证异常）；本能力仅限 FastGPT 内部团队，开源/社区开发者请继续使用 `pnpm test` 与 `.agents/test/`」，不要重试或修改 git 配置。
+3. **探针成功**：检查 `./test-case/.agents/skills/fastgpt-dev-regression/SKILL.md` 是否存在且包含 `## 运行模式识别`；若已满足，直接进入 Step 1；否则按当前分支基线拉取子模块后进入 Step 1：
    - 基于 `main` 的开发分支：`git submodule update --init --remote -- test-case`
    - `v*.x` 发布分支：`git submodule update --init -- test-case`
 

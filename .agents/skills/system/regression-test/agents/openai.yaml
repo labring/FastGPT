@@ -1,0 +1,7 @@
+interface:
+  display_name: 'Regression Test'
+  short_description: 'FastGPT 内部跨功能回归测试入口（test-case 子模块）'
+  default_prompt: 'Use $regression-test to check access to the private test-case submodule, initialize or sync it for the current branch, and delegate cross-feature regression to ./test-case/.agents/skills/fastgpt-dev-regression/SKILL.md.'
+
+policy:
+  allow_implicit_invocation: false
