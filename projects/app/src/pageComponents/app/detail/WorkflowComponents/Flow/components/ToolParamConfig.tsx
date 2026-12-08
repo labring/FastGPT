@@ -5,6 +5,7 @@ import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/
 import { Box, Button } from '@chakra-ui/react';
 import { useBoolean } from 'ahooks';
 import { SystemToolSecretInputTypeMap } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { getAgentToolSource, getSystemToolSecretToolId } from '@fastgpt/global/core/app/tool/utils';
 import SecretInputModal, {
   type SecretReferenceList,
   type ToolParamsFormType
@@ -90,8 +91,8 @@ const ToolConfig = ({ nodeId, inputs }: { nodeId?: string; inputs?: FlowNodeInpu
             secretCost={nodeData?.systemKeyCost}
             courseUrl={courseUrl}
             readmeUrl={nodeData?.readmeUrl}
-            parentId={nodeData?.pluginId}
-            source={nodeData?.source}
+            parentId={nodeData ? getSystemToolSecretToolId(nodeData) : undefined}
+            source={nodeData ? getAgentToolSource(nodeData) : undefined}
             version={nodeData?.version}
             onClose={setFalse}
             onSubmit={onSubmit}

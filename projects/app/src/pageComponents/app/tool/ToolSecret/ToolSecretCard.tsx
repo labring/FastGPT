@@ -120,6 +120,66 @@ const ToolSecretCard = ({
   ) : null;
 
   if (isSelectable) {
+    if (actions) {
+      const selectableBody = (
+        <Flex
+          as={'button'}
+          type={'button'}
+          flex={1}
+          minW={0}
+          textAlign={'left'}
+          alignItems={'center'}
+          justifyContent={'space-between'}
+          cursor={isDisabled ? 'not-allowed' : 'pointer'}
+          aria-disabled={isDisabled}
+          aria-pressed={isChecked}
+          onClick={() => {
+            if (isDisabled) return;
+            onSelect();
+          }}
+          gap={2}
+        >
+          {leftContent}
+          {ownerContent}
+        </Flex>
+      );
+
+      return (
+        <Flex
+          role={'group'}
+          alignItems={'center'}
+          justifyContent={'space-between'}
+          px={3}
+          py={2.5}
+          borderRadius={'md'}
+          border={'1px solid'}
+          borderColor={isChecked ? 'primary.600' : 'myGray.200'}
+          bg={isChecked ? 'primary.50' : isDisabled ? 'myGray.50' : 'white'}
+          opacity={isDisabled ? 0.55 : 1}
+          transition={'border-color 0.15s'}
+          _hover={isDisabled ? undefined : { borderColor: 'primary.400' }}
+          gap={2}
+        >
+          {isDisabled && missingFieldsTip ? (
+            <MyTooltip label={missingFieldsTip}>{selectableBody}</MyTooltip>
+          ) : (
+            selectableBody
+          )}
+          <HStack
+            spacing={1}
+            opacity={0}
+            _groupHover={{ opacity: 1 }}
+            _groupFocusWithin={{ opacity: 1 }}
+            transition={'opacity 0.15s'}
+            flexShrink={0}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {actions}
+          </HStack>
+        </Flex>
+      );
+    }
+
     const selectableCard = (
       <Flex
         as={'button'}

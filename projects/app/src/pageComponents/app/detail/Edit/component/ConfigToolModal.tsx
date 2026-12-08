@@ -30,6 +30,7 @@ import {
   type ToolParamsFormType
 } from '@/pageComponents/app/tool/SecretInputModal';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { getAgentToolSource, getSystemToolSecretToolId } from '@fastgpt/global/core/app/tool/utils';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import type { FlowNodeTemplateType } from '@fastgpt/global/core/workflow/type/node';
 import {
@@ -56,7 +57,11 @@ import { getAppVersionList } from '@/web/core/app/api/version';
 import { getTeamToolVersions } from '@/web/core/plugin/team/api';
 import type { SystemToolVersionType } from '@fastgpt/global/core/app/tool/systemTool/type/base';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
-import { isDebugToolSource, splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
+import {
+  isDebugToolSource,
+  isTeamPluginSource,
+  splitCombineToolId
+} from '@fastgpt/global/core/app/tool/utils';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import type { SelectedToolItemType } from '@fastgpt/global/core/app/formEdit/type';
 import { getNodeToolSetList } from '../../WorkflowComponents/Flow/nodes/components/ToolSetList';
@@ -365,13 +370,15 @@ const getSecretInputInitialExpanded = ({
 
 const isSecretInputConfigValid = ({
   input,
-  value
+  value,
+  hasSystemSecret
 }: {
   input: FlowNodeTemplateType['inputs'][number];
   value?: ToolParamsFormType;
+  hasSystemSecret: boolean;
 }) => {
   if (!value) return false;
-  if (value.type === SystemToolSecretInputTypeEnum.system) return true;
+  if (value.type === SystemToolSecretInputTypeEnum.system) return hasSystemSecret;
   if (value.type === SystemToolSecretInputTypeEnum.team) {
     return typeof value.secretId === 'string' && value.secretId.trim().length > 0;
   }
@@ -559,7 +566,8 @@ const SecretInputControl = ({
   configTool: FlowNodeTemplateType;
 }) => {
   const appId = useContextSelector(AppContext, (v) => v?.appId) || undefined;
-  const hasSystemSecret = configTool.hasSystemSecret === true;
+  const hasSystemSecret =
+    !isTeamPluginSource(getAgentToolSource(configTool)) && configTool.hasSystemSecret === true;
   const initialValue = parseToolParamsFormValue(input.value, input.inputList);
   const [isExpanded, setIsExpanded] = useState(() =>
     getSecretInputInitialExpanded({ value: initialValue, hasSystemSecret })
@@ -581,16 +589,19 @@ const SecretInputControl = ({
           }
           return isSecretInputConfigValid({
             input,
-            value: val
+            value: val,
+            hasSystemSecret
           });
         }
       }}
       render={({ field: { onChange, value } }) => {
         const val = parseToolParamsFormValue(value, input.inputList);
+        const secretToolId = getSystemToolSecretToolId(configTool);
+        const secretSource = getAgentToolSource(configTool);
 
         return (
           <SecretInputForm
-            key={`${configTool?.pluginId || configTool?.id || ''}:${configTool?.version || ''}`}
+            key={`${secretToolId || ''}:${secretSource || ''}:${configTool?.version || ''}`}
             appId={appId}
             isFolder={configTool?.isFolder}
             inputConfig={{
@@ -601,8 +612,8 @@ const SecretInputControl = ({
             secretCost={configTool?.systemKeyCost}
             courseUrl={configTool?.courseUrl}
             readmeUrl={configTool?.readmeUrl}
-            parentId={configTool?.pluginId}
-            source={configTool?.source}
+            parentId={secretToolId}
+            source={secretSource}
             version={configTool?.version}
             showTitle={false}
             showExpandControl
@@ -1034,6 +1045,7 @@ const ConfigToolModal = ({
     <MyModal
       isOpen
       isCentered
+      closeOnOverlayClick={false}
       showCloseButton={false}
       overflow={'hidden'}
       w={['90vw', '560px']}

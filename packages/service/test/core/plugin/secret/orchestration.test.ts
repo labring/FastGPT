@@ -497,6 +497,53 @@ describe('PluginToolSecret orchestration', () => {
       available: false,
       missingRequiredKeys: []
     });
+
+    // 成员 B 绑定的共享密钥被取消共享后，B 自己打开画布直接依据列表权限回退为失效态（exists: false, available: false）
+    mocks.getSharedToolSecretIds.mockResolvedValueOnce([]);
+    mocks.getResourceOwnedClbsByResourceIds.mockResolvedValueOnce([]);
+    repo.findById.mockResolvedValueOnce(privateFromA);
+    const resRevokedSelf = await listPluginToolSecrets({
+      teamId,
+      tmbId: memberB,
+      toolId: 'systemTool-dalle3',
+      selectedSecretId: privateFromA._id,
+      canInspectSelectedSecret: async () => ({ allowed: true, boundByTmbId: memberB }),
+      secretService,
+      loadTeamMemberMap
+    });
+    expect(resRevokedSelf.selectedSecretStatus).toEqual({
+      id: privateFromA._id,
+      exists: false,
+      available: false,
+      missingRequiredKeys: []
+    });
+
+    // 另一位协作者（或原创建者 A）打开由成员 B 绑定但已被撤回共享的节点：校验 boundByTmbId(memberB) 失效，回退为 exists: false
+    mocks.getSharedToolSecretIds.mockResolvedValueOnce([]);
+    mocks.getResourceOwnedClbsByResourceIds.mockResolvedValueOnce([]);
+    repo.findById.mockResolvedValueOnce(privateFromA);
+    const checkRevoked = vi.fn().mockResolvedValue(false);
+    const resRevokedOther = await listPluginToolSecrets({
+      teamId,
+      tmbId: ownerA,
+      toolId: 'systemTool-dalle3',
+      selectedSecretId: privateFromA._id,
+      canInspectSelectedSecret: async () => ({ allowed: true, boundByTmbId: memberB }),
+      checkSecretAccess: checkRevoked,
+      secretService,
+      loadTeamMemberMap
+    });
+    expect(checkRevoked).toHaveBeenCalledWith({
+      teamId,
+      tmbId: memberB,
+      secret: privateFromA
+    });
+    expect(resRevokedOther.selectedSecretStatus).toEqual({
+      id: privateFromA._id,
+      exists: false,
+      available: false,
+      missingRequiredKeys: []
+    });
   });
 
   it('enforces owner-only delete and cleans up collaborator permissions', async () => {
@@ -670,5 +717,155 @@ describe('PluginToolSecret orchestration', () => {
     });
     expect(parseCollaboratorTarget({})).toBeNull();
     expect(parseCollaboratorTarget({ tmbId: '' })).toBeNull();
+  });
+
+  it('keeps write OpenAPI schemas length-bounded while read response schemas accept legacy overlong fields', async () => {
+    const {
+      CreatePluginToolSecretBodySchema,
+      UpdatePluginToolSecretBodySchema,
+      PluginToolSecretListItemSchema,
+      SelectedPluginToolSecretStatusSchema,
+      GetPluginToolSecretDetailResponseSchema
+    } = await import('@fastgpt/global/openapi/core/plugin/team/secret/api');
+
+    const overlongName = 'N'.repeat(80);
+    const overlongDescription = 'D'.repeat(300);
+    const id = createEntityId();
+
+    expect(
+      CreatePluginToolSecretBodySchema.safeParse({
+        toolId: 'systemTool-dalle3',
+        name: overlongName,
+        description: overlongDescription,
+        secretsVal: { apiKey: 'sk-1' }
+      }).success
+    ).toBe(false);
+
+    expect(
+      UpdatePluginToolSecretBodySchema.safeParse({
+        id,
+        name: overlongName,
+        description: overlongDescription
+      }).success
+    ).toBe(false);
+
+    const now = new Date('2026-12-02T10:00:00.000Z').toISOString();
+    const listItem = PluginToolSecretListItemSchema.safeParse({
+      id,
+      name: overlongName,
+      description: overlongDescription,
+      isOwner: true,
+      isShared: false,
+      owner: { tmbId: ownerA, name: 'Alice' },
+      available: true,
+      missingRequiredKeys: [],
+      createTime: now,
+      updateTime: now
+    });
+    expect(listItem.success).toBe(true);
+
+    const detail = GetPluginToolSecretDetailResponseSchema.safeParse({
+      id,
+      pluginId: 'dalle3',
+      source: 'system',
+      name: overlongName,
+      description: overlongDescription,
+      isShared: false,
+      secretsVal: {},
+      collaborators: [],
+      createTime: now,
+      updateTime: now
+    });
+    expect(detail.success).toBe(true);
+
+    const selectedStatus = SelectedPluginToolSecretStatusSchema.safeParse({
+      id,
+      exists: true,
+      available: true,
+      missingRequiredKeys: [],
+      name: overlongName
+    });
+    expect(selectedStatus.success).toBe(true);
+  });
+
+  it('preserves existing encrypted required key when partial update omits unchanged keys', async () => {
+    const secretId = createEntityId();
+    const now = new Date('2026-12-02T10:00:00.000Z');
+    const existing: PluginToolSecretDomainDTO = {
+      _id: secretId,
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3',
+      source: 'system',
+      name: 'Partial Key',
+      secretsVal: encryptSystemToolSecrets({
+        secretsVal: { apiKey: 'sk-preserve', baseUrl: 'https://old.example.com' },
+        secretKeys: new Set(['apiKey'])
+      })!,
+      createTime: now,
+      updateTime: now
+    };
+    const repo = createMockPluginToolSecretRepo({
+      findById: vi.fn().mockResolvedValue(existing),
+      updateByOwner: vi.fn().mockImplementation(async ({ data }) => ({
+        ...existing,
+        ...data,
+        updateTime: new Date('2026-12-02T11:00:00.000Z')
+      }))
+    });
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+
+    await updatePluginToolSecret({
+      teamId,
+      tmbId: ownerA,
+      id: secretId,
+      secretsVal: { baseUrl: null },
+      secretService,
+      loadTeamMemberMap
+    });
+
+    const savedSecretsVal = repo.updateByOwner.mock.calls[0][0].data.secretsVal;
+    expect(decryptSystemToolSecrets(savedSecretsVal)).toEqual({
+      apiKey: 'sk-preserve'
+    });
+    expect(mocks.replaceResource).not.toHaveBeenCalled();
+  });
+
+  it('normalizes uppercase 24-hex selectedSecretId when resolving selectedSecretStatus', async () => {
+    const now = new Date('2026-12-02T10:00:00.000Z');
+    const ownSecret: PluginToolSecretDomainDTO = {
+      _id: '68ad85a7463006c963799a10',
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3',
+      source: 'system',
+      name: 'Alice Key',
+      secretsVal: encryptSystemToolSecrets({
+        secretsVal: { apiKey: 'sk-a' },
+        secretKeys: new Set(['apiKey'])
+      })!,
+      createTime: now,
+      updateTime: now
+    };
+    const repo = createMockPluginToolSecretRepo({
+      listAccessibleByTool: vi.fn().mockResolvedValue([ownSecret])
+    });
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+
+    const res = await listPluginToolSecrets({
+      teamId,
+      tmbId: ownerA,
+      toolId: 'systemTool-dalle3',
+      selectedSecretId: ownSecret._id.toUpperCase(),
+      secretService,
+      loadTeamMemberMap
+    });
+
+    expect(res.selectedSecretStatus).toMatchObject({
+      id: ownSecret._id,
+      exists: true,
+      available: true,
+      name: 'Alice Key'
+    });
   });
 });

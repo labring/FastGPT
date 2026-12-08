@@ -35,6 +35,7 @@ import {
   isAgentGeneratedToolInput,
   isToolInputValueConfigured
 } from '../../../../core/app/formEdit/utils';
+import { isTeamPluginSource } from '../../../../core/app/tool/utils';
 import { ModelTypeEnum } from '../../../../core/ai/constants';
 import { getModelReferenceValue, isEmptyModelValue } from '../../../../core/ai/model/reference';
 import {
@@ -429,7 +430,16 @@ export const collectNodeIssues = (
   // 工具调用下游工具只有 systemInputConfig 未配置时才算未激活；
   // 普通必填参数为空由下面的通用必填校验单独提示，不能复用整体工具配置状态。
   const systemInputConfig = inputMap.get(NodeInputKeyEnum.systemInputConfig);
-  if (systemInputConfig && !isToolInputValueConfigured({ input: systemInputConfig })) {
+  const toolSource =
+    data.toolConfig?.systemTool?.source ?? data.toolConfig?.systemToolSet?.source ?? data.source;
+  const effectiveHasSystemSecret = isTeamPluginSource(toolSource) ? false : data.hasSystemSecret;
+  if (
+    systemInputConfig &&
+    !isToolInputValueConfigured({
+      input: systemInputConfig,
+      hasSystemSecret: effectiveHasSystemSecret
+    })
+  ) {
     addIssue({ code: 'tool_waiting_config', inputKey: NodeInputKeyEnum.systemInputConfig });
   }
 

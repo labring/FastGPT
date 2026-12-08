@@ -2,6 +2,7 @@ import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import type { PluginToolSecretDomainDTO } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { isSecretValueConfigured } from '@fastgpt/global/common/secret/utils';
 import { jsonSchema2SecretInput } from '@fastgpt/global/core/app/jsonschema';
 import { SystemToolSecretMaskedValue } from '@fastgpt/global/core/app/tool/systemTool/constants';
@@ -30,6 +31,7 @@ import {
 import { resourcePermissionRepo } from '../../../support/permission/repository/resourcePermissionRepo';
 import {
   getSharedToolSecretIds,
+  hasToolSecretReadAccess,
   isToolSecretOwner
 } from '../../../support/permission/toolSecret/auth';
 import { getTeamMemberMap } from '../../../support/user/team/utils';
@@ -62,11 +64,18 @@ export type LoadTeamMemberMapFn = (params: {
   fields?: string;
 }) => Promise<Map<string, TeamMemberSummary>>;
 
+export type SelectedSecretInspectionResult =
+  | boolean
+  | {
+      allowed: boolean;
+      boundByTmbId?: string;
+    };
+
 export type CanInspectSelectedSecretFn = (params: {
   secretId: string;
   pluginId: string;
   source: string;
-}) => Promise<boolean>;
+}) => Promise<SelectedSecretInspectionResult>;
 
 const assertSecretToolSourceAccess = async ({
   teamId,
@@ -213,7 +222,8 @@ export const listPluginToolSecrets = async ({
   selectedSecretId,
   canInspectSelectedSecret,
   secretService = new PluginToolSecretService(),
-  loadTeamMemberMap = getTeamMemberMap
+  loadTeamMemberMap = getTeamMemberMap,
+  checkSecretAccess = hasToolSecretReadAccess
 }: {
   teamId: string;
   tmbId: string;
@@ -221,10 +231,11 @@ export const listPluginToolSecrets = async ({
   source?: string;
   version?: string;
   selectedSecretId?: string;
-  /** 当 selectedSecretId 不在当前成员可见列表时，校验调用方是否因应用绑定而有权查看其脱敏状态。 */
+  /** 当 selectedSecretId 不在当前成员可见列表时，校验调用方是否因应用绑定而有权查看其脱敏状态，并可选返回绑定者 boundByTmbId。 */
   canInspectSelectedSecret?: CanInspectSelectedSecretFn;
   secretService?: PluginToolSecretService;
   loadTeamMemberMap?: LoadTeamMemberMapFn;
+  checkSecretAccess?: typeof hasToolSecretReadAccess;
 }): Promise<ListPluginToolSecretsResponseType> => {
   await assertSecretToolSourceAccess({ teamId, tmbId, toolId, source });
 
@@ -244,26 +255,53 @@ export const listPluginToolSecrets = async ({
     toolId: normalizedPluginId
   });
 
+  const normalizedSelectedSecretId = selectedSecretId
+    ? normalizeEntityId(selectedSecretId.trim())
+    : undefined;
+
   const selectedSecret: PluginToolSecretDomainDTO | null = await (async () => {
-    if (!selectedSecretId) return null;
+    if (!normalizedSelectedSecretId) return null;
 
-    const matchedInList = secrets.find((item) => item._id === selectedSecretId);
-    if (matchedInList) return matchedInList;
+    const matchedInList = secrets.find((item) => item._id === normalizedSelectedSecretId);
+    const rawInspection = canInspectSelectedSecret
+      ? await canInspectSelectedSecret({
+          secretId: normalizedSelectedSecretId,
+          pluginId: normalizedPluginId,
+          source: normalizedSource
+        })
+      : undefined;
+    const inspection =
+      typeof rawInspection === 'boolean'
+        ? { allowed: rawInspection, boundByTmbId: undefined }
+        : rawInspection;
 
-    if (!canInspectSelectedSecret) return null;
-    const isAllowed = await canInspectSelectedSecret({
-      secretId: selectedSecretId,
-      pluginId: normalizedPluginId,
-      source: normalizedSource
-    });
-    if (!isAllowed) return null;
+    const candidate = await (async (): Promise<PluginToolSecretDomainDTO | null> => {
+      if (matchedInList) return matchedInList;
+      if (!inspection?.allowed) return null;
+      const found = await secretService.findById({ id: normalizedSelectedSecretId, teamId });
+      return found && found.pluginId === normalizedPluginId && found.source === normalizedSource
+        ? found
+        : null;
+    })();
 
-    const candidate = await secretService.findById({ id: selectedSecretId, teamId });
-    return candidate &&
-      candidate.pluginId === normalizedPluginId &&
-      candidate.source === normalizedSource
-      ? candidate
-      : null;
+    if (!candidate) return null;
+
+    // 若已记录该节点的绑定者 boundByTmbId，校验绑定者是否仍具备该密钥的使用权（撤回团队共享后立即失效）。
+    const boundByTmbId = inspection?.boundByTmbId?.trim();
+    if (boundByTmbId) {
+      if (boundByTmbId === tmbId) {
+        if (!matchedInList) return null;
+      } else {
+        const binderStillAuthorized = await checkSecretAccess({
+          teamId,
+          tmbId: boundByTmbId,
+          secret: candidate
+        });
+        if (!binderStillAuthorized) return null;
+      }
+    }
+
+    return candidate;
   })();
 
   const allResourceIds = Array.from(
@@ -311,10 +349,10 @@ export const listPluginToolSecrets = async ({
   }
 
   const selectedSecretStatus: SelectedPluginToolSecretStatusType | undefined = (() => {
-    if (!selectedSecretId) return undefined;
+    if (!normalizedSelectedSecretId) return undefined;
     if (!selectedSecret) {
       return {
-        id: selectedSecretId,
+        id: normalizedSelectedSecretId,
         exists: false,
         available: false,
         missingRequiredKeys: []

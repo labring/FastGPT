@@ -481,6 +481,9 @@ const ToolKitProvider = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
             })
           }
           renderActivationAction={({ parentTool, isToolSet, currentVersion }) => {
+            const querySource = getTeamToolQuerySource(selectedTool.source);
+            const effectiveHasSystemSecret =
+              !isTeamPluginSource(querySource) && Boolean(parentTool?.hasSystemSecret);
             const secretInputList: InputConfigType[] =
               jsonSchema2SecretInput({
                 jsonSchema: parentTool?.secretSchema,
@@ -489,19 +492,20 @@ const ToolKitProvider = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
               parentTool?.secretInputConfig ??
               parentTool?.inputList ??
               [];
-            if (secretInputList.length === 0 && !parentTool?.hasSystemSecret) return null;
+            if (secretInputList.length === 0 && !effectiveHasSystemSecret) return null;
 
             return (
               <Button
                 size={'sm'}
                 variant={'whitePrimary'}
+                leftIcon={<MyIcon name={'common/addLight'} w={'14px'} />}
                 onClick={() => {
                   setManageSecretModalData({
                     toolId: selectedTool.id,
-                    source: getTeamToolQuerySource(selectedTool.source),
+                    source: querySource,
                     version: currentVersion,
                     inputList: secretInputList,
-                    hasSystemSecret: parentTool?.hasSystemSecret,
+                    hasSystemSecret: effectiveHasSystemSecret,
                     secretCost: parentTool?.systemKeyCost,
                     isFolder: isToolSet
                   });

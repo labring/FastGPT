@@ -7,6 +7,7 @@ import {
 import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
 import { isToolInputValueConfigured } from '@fastgpt/global/core/app/formEdit/utils';
+import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import {
   getAbnormalWorkflowAgentTools,
   getAgentDatasetResourceSource,
@@ -148,7 +149,16 @@ export const checkWorkflowNodeResourceRules = ({
 
   // 密钥激活是运行/发布前置条件，普通串联工具与 selectedTools 挂载工具都需要检查。
   const systemInputConfig = inputs.get(NodeInputKeyEnum.systemInputConfig);
-  if (systemInputConfig && !isToolInputValueConfigured({ input: systemInputConfig })) {
+  const toolSource =
+    data.toolConfig?.systemTool?.source ?? data.toolConfig?.systemToolSet?.source ?? data.source;
+  const effectiveHasSystemSecret = isTeamPluginSource(toolSource) ? false : data.hasSystemSecret;
+  if (
+    systemInputConfig &&
+    !isToolInputValueConfigured({
+      input: systemInputConfig,
+      hasSystemSecret: effectiveHasSystemSecret
+    })
+  ) {
     issues.push({
       code: WorkflowCheckIssueCodeEnum.toolWaitingConfig,
       inputKey: NodeInputKeyEnum.systemInputConfig

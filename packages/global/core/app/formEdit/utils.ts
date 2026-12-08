@@ -11,6 +11,7 @@ import { isSecretValueConfigured } from '../../../common/secret/utils';
 import { SecretRefValueSchema } from '../../../common/secret/type';
 import { normalizeToolInputValue } from '../tool/systemTool/codec';
 import { SystemToolSecretInputTypeEnum } from '../tool/systemTool/constants';
+import { isTeamPluginSource } from '../tool/utils';
 import { PluginStatusEnum } from '../../plugin/type';
 
 const formRenderTypesMap: Record<string, boolean> = {
@@ -577,18 +578,23 @@ const hasConfiguredValue = (value: unknown): boolean => {
  */
 export const isToolInputValueConfigured = ({
   input,
-  value = input.value
+  value = input.value,
+  hasSystemSecret
 }: {
   input: Pick<
     FlowNodeInputItemType,
     'key' | 'renderTypeList' | 'selectedType' | 'value' | 'defaultValue' | 'inputList'
   >;
   value?: FlowNodeInputItemType['value'];
+  /** 传入 false 表示系统密钥未配置或已被管理员清除，绑定 type=system 应回退未激活态。 */
+  hasSystemSecret?: boolean;
 }) => {
   const configuredValue = value ?? input.defaultValue;
   if (input.key === NodeInputKeyEnum.systemInputConfig && isRecord(configuredValue)) {
-    // 平台托管优先，旧数据残留的空 value 表不影响已激活状态。
-    if (configuredValue.type === SystemToolSecretInputTypeEnum.system) return true;
+    // 平台托管优先，旧数据残留的空 value 表不影响已激活状态；若明确无系统密钥则回到未激活。
+    if (configuredValue.type === SystemToolSecretInputTypeEnum.system) {
+      return hasSystemSecret !== false;
+    }
     // 托管命名密钥（个人/团队共享）：静态结构校验要求存在非空 secretId，是否存在或满足版本必填项由后端列表状态进一步校验。
     if (configuredValue.type === SystemToolSecretInputTypeEnum.team) {
       return (
@@ -724,6 +730,8 @@ export const getToolConfigStatus = ({
 }: {
   tool: {
     inputs?: FlowNodeTemplateType['inputs'];
+    hasSystemSecret?: boolean;
+    source?: string;
   };
 }): {
   needConfig: boolean;
@@ -764,8 +772,9 @@ export const getToolConfigStatus = ({
   });
 
   // Check if all required fields are filled
+  const effectiveHasSystemSecret = isTeamPluginSource(tool.source) ? false : tool.hasSystemSecret;
   const allConfigured = configInputs.every((input) => {
-    return isToolInputValueConfigured({ input });
+    return isToolInputValueConfigured({ input, hasSystemSecret: effectiveHasSystemSecret });
   });
 
   return {
@@ -776,7 +785,10 @@ export const getToolConfigStatus = ({
 
 /** 先检查工具资源有效性，再推导配置完整性，供卡片、提示词和运行/发布校验共用。 */
 export const getAgentToolRuntimeStatus = (
-  tool: Pick<FlowNodeTemplateType, 'inputs' | 'status' | 'pluginData'>
+  tool: Pick<
+    FlowNodeTemplateType,
+    'inputs' | 'status' | 'pluginData' | 'hasSystemSecret' | 'source'
+  >
 ) => {
   if (tool.pluginData?.error) return 'invalid';
   if ((tool.status ?? tool.pluginData?.status) === PluginStatusEnum.Offline) return 'offline';

@@ -1,16 +1,13 @@
-import { deletePluginToolSecret, getPluginToolSecretList } from '@/web/core/plugin/team/api';
-import { Box, Button, Flex, HStack, IconButton, Skeleton, VStack } from '@chakra-ui/react';
+import { getPluginToolSecretList } from '@/web/core/plugin/team/api';
+import { Box, Button, HStack, VStack } from '@chakra-ui/react';
+import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
-import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
-import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { useToast } from '@fastgpt/web/hooks/useToast';
-import React, { useState } from 'react';
-import InlineSecretForm from './InlineSecretForm';
-import ToolSecretCard from './ToolSecretCard';
+import React from 'react';
+import ManagedToolSecretsList from './ManagedToolSecretsList';
 
 export type ToolSecretManageModalProps = {
   toolId: string;
@@ -25,6 +22,7 @@ export type ToolSecretManageModalProps = {
 
 /**
  * 系统工具管理页「密钥激活」管理视角弹窗（3 分组：我的密钥 / 团队密钥 / 系统密钥）。
+ * 与编排选择弹窗复用同一托管密钥列表组件，仅不包含临时密钥分组。
  */
 const ToolSecretManageModal = ({
   toolId,
@@ -37,13 +35,8 @@ const ToolSecretManageModal = ({
   onClose
 }: ToolSecretManageModalProps) => {
   const { t } = useSafeTranslation();
-  const { toast } = useToast();
-  const [isCreating, setIsCreating] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
 
-  const { ConfirmModal, openConfirm } = useConfirm({
-    type: 'delete'
-  });
+  const effectiveHasSystemSecret = !isTeamPluginSource(source) && Boolean(hasSystemSecret);
 
   const {
     data: secretListData,
@@ -65,23 +58,12 @@ const ToolSecretManageModal = ({
   const mySecrets = secretListData?.mySecrets ?? [];
   const teamSecrets = secretListData?.teamSecrets ?? [];
 
-  const { runAsync: handleDelete, loading: deleting } = useRequest(
-    (id: string) => deletePluginToolSecret({ id }),
-    {
-      onSuccess() {
-        toast({
-          status: 'success',
-          title: t('common:delete_success')
-        });
-        refreshList();
-      }
-    }
-  );
-
   return (
     <MyModal
       isOpen
       onClose={onClose}
+      closeOnOverlayClick={false}
+      maxH={'90vh'}
       title={t('app:toolkit_activation_label')}
       size={'md'}
       isCentered
@@ -92,120 +74,21 @@ const ToolSecretManageModal = ({
       }
     >
       <VStack align={'stretch'} spacing={5}>
-        {/* 1. 我的密钥 */}
-        <Box>
-          <Flex alignItems={'center'} justifyContent={'space-between'} mb={2.5}>
-            <Box fontSize={'sm'} fontWeight={'600'} color={'myGray.900'}>
-              {t('app:my_secret')}
-            </Box>
-            <Button
-              size={'xs'}
-              variant={'whiteBase'}
-              leftIcon={<MyIcon name={'common/addLight'} w={'14px'} />}
-              onClick={() => {
-                setEditingId(null);
-                setIsCreating(true);
-              }}
-            >
-              {t('common:Add')}
-            </Button>
-          </Flex>
+        <ManagedToolSecretsList
+          toolId={toolId}
+          source={source}
+          version={version}
+          inputList={inputList}
+          mySecrets={mySecrets}
+          teamSecrets={teamSecrets}
+          loading={loadingList}
+          hasSystemSecret={effectiveHasSystemSecret}
+          onRefresh={refreshList}
+          sectionTitleFontSize={'sm'}
+        />
 
-          <VStack align={'stretch'} spacing={2}>
-            {isCreating && (
-              <InlineSecretForm
-                toolId={toolId}
-                source={source}
-                version={version}
-                inputList={inputList}
-                onCancel={() => setIsCreating(false)}
-                onSaved={() => {
-                  setIsCreating(false);
-                  refreshList();
-                }}
-              />
-            )}
-
-            {loadingList ? (
-              <Skeleton h={10} borderRadius={'md'} />
-            ) : mySecrets.length > 0 ? (
-              mySecrets.map((item) =>
-                editingId === item.id ? (
-                  <InlineSecretForm
-                    key={item.id}
-                    toolId={toolId}
-                    source={source}
-                    version={version}
-                    inputList={inputList}
-                    secretId={item.id}
-                    onCancel={() => setEditingId(null)}
-                    onSaved={() => {
-                      setEditingId(null);
-                      refreshList();
-                    }}
-                  />
-                ) : (
-                  <ToolSecretCard
-                    key={item.id}
-                    item={item}
-                    actions={
-                      <>
-                        <IconButton
-                          aria-label={t('common:Edit')}
-                          icon={<MyIcon name={'edit'} w={'14px'} />}
-                          size={'xs'}
-                          variant={'ghost'}
-                          color={'myGray.600'}
-                          _hover={{ color: 'primary.600', bg: 'primary.50' }}
-                          onClick={() => {
-                            setIsCreating(false);
-                            setEditingId(item.id);
-                          }}
-                        />
-                        <IconButton
-                          aria-label={t('common:Delete')}
-                          icon={<MyIcon name={'delete'} w={'14px'} />}
-                          size={'xs'}
-                          variant={'ghost'}
-                          color={'myGray.600'}
-                          isLoading={deleting}
-                          _hover={{ color: 'red.600', bg: 'red.50' }}
-                          onClick={() =>
-                            openConfirm({
-                              customContent: t('app:tool_secret_delete_confirm', {
-                                name: item.name
-                              }),
-                              onConfirm: () => handleDelete(item.id)
-                            })()
-                          }
-                        />
-                      </>
-                    }
-                  />
-                )
-              )
-            ) : (
-              !isCreating && <EmptyTip mt={0} py={6} text={t('app:tool_secret_empty_mine')} />
-            )}
-          </VStack>
-        </Box>
-
-        {/* 2. 团队密钥（只读，无团队密钥时不显示） */}
-        {teamSecrets.length > 0 && (
-          <Box>
-            <Box fontSize={'sm'} fontWeight={'600'} color={'myGray.900'} mb={2.5}>
-              {t('app:team_secret')}
-            </Box>
-            <VStack align={'stretch'} spacing={2}>
-              {teamSecrets.map((item) => (
-                <ToolSecretCard key={item.id} item={item} showOwner />
-              ))}
-            </VStack>
-          </Box>
-        )}
-
-        {/* 3. 系统密钥（仅管理员已配置时展示，只读） */}
-        {hasSystemSecret && (
+        {/* 3. 系统密钥（仅非团队自安装插件且管理员已配置时展示，只读） */}
+        {effectiveHasSystemSecret && (
           <Box>
             <Box fontSize={'sm'} fontWeight={'600'} color={'myGray.900'} mb={2.5}>
               {t('app:system_secret')}
@@ -233,8 +116,6 @@ const ToolSecretManageModal = ({
           </Box>
         )}
       </VStack>
-
-      <ConfirmModal />
     </MyModal>
   );
 };

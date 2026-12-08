@@ -60,8 +60,14 @@ export const PluginToolSecretListItemSchema = z.object({
     example: '68ad85a7463006c963799a10',
     description: '密钥唯一 ID'
   }),
-  name: PluginToolSecretNameSchema,
-  description: PluginToolSecretDescriptionSchema.optional(),
+  name: z.string().meta({
+    example: '生产环境 Key',
+    description: '密钥名称'
+  }),
+  description: z.string().optional().meta({
+    example: '用于线上客服工作流',
+    description: '密钥备注描述'
+  }),
   isShared: z.boolean().meta({
     example: true,
     description: '是否已共享给其他成员/群组/部门（true 展示「共享」标签，false 展示「私有」标签）'
@@ -220,8 +226,14 @@ export const GetPluginToolSecretDetailResponseSchema = z.object({
     example: 'system',
     description: '工具来源'
   }),
-  name: PluginToolSecretNameSchema,
-  description: PluginToolSecretDescriptionSchema.optional(),
+  name: z.string().meta({
+    example: '生产环境 Key',
+    description: '密钥名称'
+  }),
+  description: z.string().optional().meta({
+    example: '用于线上客服工作流',
+    description: '密钥备注描述'
+  }),
   isShared: z.boolean().meta({
     example: true,
     description: '是否已共享给其他成员/群组/部门'

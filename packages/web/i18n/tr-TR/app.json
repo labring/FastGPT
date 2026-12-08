@@ -434,7 +434,7 @@
   "team_secret": "Ekip Anahtarları",
   "tool_secret_delete_confirm": "\"{{name}}\" anahtarını silmek istiyor musunuz? Bu anahtarı kullanan uygulamalar düzgün çalışmayacaktır.",
   "tool_secret_empty_mine": "Henüz anahtarınız yok, lütfen önce bir tane ekleyin",
-  "tool_secret_manage_btn": "Anahtarları Yönet",
+  "tool_secret_manage_btn": "Yapılandır",
   "tool_secret_missing_fields_tip": "Bu sürüm için eksik zorunlu alanlar: {{fields}}",
   "tool_secret_name": "Anahtar Adı",
   "tool_secret_name_placeholder": "Anahtar adını girin",

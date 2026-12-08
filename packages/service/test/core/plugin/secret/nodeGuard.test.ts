@@ -221,7 +221,8 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
     const firstAgentTool = Array.isArray(agentSelectedTools) ? agentSelectedTools[0] : undefined;
     expect(firstAgentTool?.config?.[NodeInputKeyEnum.systemInputConfig]).toEqual({
       type: SystemToolSecretInputTypeEnum.team,
-      secretId: sharedSecretA._id
+      secretId: sharedSecretA._id,
+      boundByTmbId: copierB
     });
   });
 
@@ -544,5 +545,237 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
         secretRepo: repo
       })
     ).rejects.toThrow(/No permission/i);
+  });
+  it('normalizes uppercase 24-hex secretId consistently across node and selectedTools guards', async () => {
+    const teamId = createEntityId();
+    const ownerA = createEntityId();
+    const secretId = '68ad85a7463006c963799a10';
+    const upperSecretId = secretId.toUpperCase();
+    const ownedSecret = makeSecret({
+      _id: secretId,
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3',
+      source: 'system'
+    });
+    const repo = createMockPluginToolSecretRepo({
+      findByIds: vi.fn().mockResolvedValue([ownedSecret])
+    });
+
+    const upperNode = makeToolNode({ toolId: 'systemTool-dalle3', secretId: upperSecretId });
+
+    await expect(
+      assertNodesTeamSecretAccess({
+        nodes: [upperNode],
+        previousNodes: [],
+        teamId,
+        tmbId: ownerA,
+        secretRepo: repo
+      })
+    ).resolves.toBeUndefined();
+    expect(repo.findByIds).toHaveBeenCalledWith({ ids: [secretId], teamId });
+
+    expect(
+      hasTeamSecretBindingInNodes({
+        nodes: [upperNode],
+        pluginId: 'dalle3',
+        source: 'system',
+        secretId
+      })
+    ).toBe(true);
+
+    const copyNodes = [structuredClone(upperNode)];
+    await stripUnauthorizedTeamSecretsFromNodes({
+      nodes: copyNodes,
+      teamId,
+      tmbId: ownerA,
+      secretRepo: repo
+    });
+    expect(copyNodes[0].inputs[0].value).toEqual({
+      type: SystemToolSecretInputTypeEnum.team,
+      secretId: upperSecretId,
+      boundByTmbId: ownerA
+    });
+
+    const selectedTools = [
+      {
+        pluginId: 'systemTool-dalle3',
+        source: 'system',
+        inputs: {
+          [NodeInputKeyEnum.systemInputConfig]: {
+            type: SystemToolSecretInputTypeEnum.team,
+            secretId: upperSecretId
+          }
+        }
+      }
+    ];
+    await expect(
+      assertSelectedToolsTeamSecretAccess({
+        tools: selectedTools,
+        previousTools: [],
+        teamId,
+        tmbId: ownerA,
+        secretRepo: repo
+      })
+    ).resolves.toBeUndefined();
+
+    expect(
+      hasTeamSecretBindingInSelectedTools({
+        tools: selectedTools,
+        pluginId: 'dalle3',
+        source: 'system',
+        secretId
+      })
+    ).toBe(true);
+  });
+
+  it('rejects system secret type on team-installed plugins across nodes, selectedTools, and chatHome', async () => {
+    const teamId = createEntityId();
+    const memberA = createEntityId();
+    const teamSource = `teamId:${teamId}`;
+
+    const teamPluginSystemNode: TeamSecretInspectableNode = {
+      nodeId: 'node-team-plugin',
+      flowNodeType: FlowNodeTypeEnum.tool,
+      toolConfig: {
+        systemTool: {
+          toolId: 'systemTool-myTeamPlugin',
+          source: teamSource
+        }
+      },
+      inputs: [
+        {
+          key: NodeInputKeyEnum.systemInputConfig,
+          value: { type: SystemToolSecretInputTypeEnum.system }
+        }
+      ]
+    };
+
+    await expect(
+      assertNodesTeamSecretAccess({
+        nodes: [teamPluginSystemNode],
+        teamId,
+        tmbId: memberA
+      })
+    ).rejects.toThrow(/Team plugins do not support system secrets/i);
+
+    const agentWithTeamPluginSystem: TeamSecretInspectableNode = {
+      nodeId: 'agent-team-plugin',
+      flowNodeType: FlowNodeTypeEnum.agent,
+      inputs: [
+        {
+          key: NodeInputKeyEnum.selectedTools,
+          value: [
+            {
+              id: 'systemTool-myTeamPlugin',
+              toolConfig: {
+                systemTool: {
+                  toolId: 'systemTool-myTeamPlugin',
+                  source: teamSource
+                }
+              },
+              config: {
+                [NodeInputKeyEnum.systemInputConfig]: {
+                  type: SystemToolSecretInputTypeEnum.system
+                }
+              }
+            }
+          ]
+        }
+      ]
+    };
+
+    await expect(
+      assertNodesTeamSecretAccess({
+        nodes: [agentWithTeamPluginSystem],
+        teamId,
+        tmbId: memberA
+      })
+    ).rejects.toThrow(/Team plugins do not support system secrets/i);
+
+    await expect(
+      assertSelectedToolsTeamSecretAccess({
+        tools: [
+          {
+            pluginId: 'systemTool-myTeamPlugin',
+            source: teamSource,
+            inputs: {
+              [NodeInputKeyEnum.systemInputConfig]: {
+                type: SystemToolSecretInputTypeEnum.system
+              }
+            }
+          }
+        ],
+        teamId,
+        tmbId: memberA
+      })
+    ).rejects.toThrow(/Team plugins do not support system secrets/i);
+
+    await expect(
+      assertHomeChatNodesTeamSecretAccess({
+        nodes: [teamPluginSystemNode],
+        loadConfiguredTools: vi.fn().mockResolvedValue([]),
+        teamId,
+        tmbId: memberA
+      })
+    ).rejects.toThrow(/Team plugins do not support system secrets/i);
+  });
+
+  it('stamps boundByTmbId on new bindings, preserves previous binder on unchanged saves, and strips spoofed boundByTmbId', async () => {
+    const teamId = createEntityId();
+    const ownerA = createEntityId();
+    const memberB = createEntityId();
+    const sharedSecret = makeSecret({
+      _id: createEntityId(),
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3'
+    });
+    const repo = createMockPluginToolSecretRepo({
+      findByIds: vi.fn().mockResolvedValue([sharedSecret])
+    });
+    mocks.getTmbPermissionMap.mockResolvedValueOnce(new Map([[sharedSecret._id, ReadRoleVal]]));
+
+    // 1. 成员 B 新绑定共享密钥时写入 boundByTmbId = memberB
+    const newNode = makeToolNode({ secretId: sharedSecret._id });
+    await assertNodesTeamSecretAccess({
+      nodes: [newNode],
+      previousNodes: [],
+      teamId,
+      tmbId: memberB,
+      secretRepo: repo
+    });
+    expect(newNode.inputs[0].value).toEqual({
+      type: SystemToolSecretInputTypeEnum.team,
+      secretId: sharedSecret._id,
+      boundByTmbId: memberB
+    });
+
+    // 2. 协作者尝试伪造 boundByTmbId 为 ownerA 但未改 secretId：服务端强制还原为原 prev.boundByTmbId
+    const spoofedNode: TeamSecretInspectableNode = {
+      ...makeToolNode({ secretId: sharedSecret._id }),
+      inputs: [
+        {
+          key: NodeInputKeyEnum.systemInputConfig,
+          value: {
+            type: SystemToolSecretInputTypeEnum.team,
+            secretId: sharedSecret._id,
+            boundByTmbId: ownerA
+          }
+        }
+      ]
+    };
+    await assertNodesTeamSecretAccess({
+      nodes: [spoofedNode],
+      previousNodes: [newNode],
+      teamId,
+      tmbId: memberB,
+      secretRepo: repo
+    });
+    expect(spoofedNode.inputs?.[0].value).toEqual({
+      type: SystemToolSecretInputTypeEnum.team,
+      secretId: sharedSecret._id,
+      boundByTmbId: memberB
+    });
   });
 });

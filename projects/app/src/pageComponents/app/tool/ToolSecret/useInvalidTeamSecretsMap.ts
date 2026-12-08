@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { SystemToolInputConfigParamSchema } from '@fastgpt/global/core/plugin/secret/type';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
@@ -19,7 +20,7 @@ export const getBoundTeamSecretId = (value: unknown): string | undefined => {
     return undefined;
   }
   const secretId = parsed.data.secretId?.trim();
-  return secretId && secretId.length > 0 ? secretId : undefined;
+  return secretId && secretId.length > 0 ? normalizeEntityId(secretId) : undefined;
 };
 
 /**
@@ -50,16 +51,17 @@ export const useInvalidTeamSecretsMap = ({
 
       const results = await Promise.all(
         targets.map(async (target) => {
+          const normalizedTargetId = normalizeEntityId(target.secretId.trim());
           const res = await getPluginToolSecretList({
             toolId: target.toolId,
             source: target.source,
             version: target.version,
             appId,
-            selectedSecretId: target.secretId
+            selectedSecretId: normalizedTargetId
           }).catch(() => null);
           const status = res?.selectedSecretStatus;
           const isInvalid =
-            !!status && status.id === target.secretId && (!status.exists || !status.available);
+            !!status && status.id === normalizedTargetId && (!status.exists || !status.available);
           return [target.key, isInvalid] as const;
         })
       );

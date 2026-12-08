@@ -28,13 +28,18 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { LOGO_ICON } from '@fastgpt/global/common/system/constants';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
+import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import type { SystemToolVersionType } from '@fastgpt/global/core/app/tool/systemTool/type/base';
 import {
+  getAgentToolSource,
+  getSystemToolSecretToolId,
   getToolRawId,
   isDebugToolSource,
+  isTeamPluginSource,
   mergeToolSetChildDescriptions,
   splitCombineToolId
 } from '@fastgpt/global/core/app/tool/utils';
+import { SystemToolInputConfigParamSchema } from '@fastgpt/global/core/plugin/secret/type';
 import type {
   DeepReadonly,
   WorkflowNodeData,
@@ -226,8 +231,8 @@ const NodeCard = (props: Props) => {
 
   const appId = useContextSelector(AppContext, (v) => v?.appId) || undefined;
   const boundTeamSecretId = getBoundTeamSecretId(inputConfig?.value);
-  const nodePluginId = node?.pluginId;
-  const nodeSource = node?.source;
+  const nodePluginId = node ? getSystemToolSecretToolId(node) : undefined;
+  const nodeSource = node ? getAgentToolSource(node) : undefined;
   const nodeVersion = node?.version;
   const teamSecretTargets = useMemo(
     () =>
@@ -245,12 +250,18 @@ const NodeCard = (props: Props) => {
     [boundTeamSecretId, nodePluginId, nodeSource, nodeVersion, nodeId]
   );
 
-  // 若节点绑定的托管密钥已被删除或缺少当前工具版本必填字段，则自动回退到未激活状态。
+  // 若节点绑定的托管密钥已被删除、取消共享或缺少当前工具版本必填字段，则自动回退到未激活状态。
   const invalidTeamSecretMap = useInvalidTeamSecretsMap({
     targets: teamSecretTargets,
     appId
   });
   const isTeamSecretInvalid = Boolean(invalidTeamSecretMap[nodeId]);
+  // 若节点绑定系统密钥但管理员已重置清除（或为团队自安装插件），同样回退到未激活状态。
+  const parsedSecretConfig = SystemToolInputConfigParamSchema.safeParse(inputConfig?.value);
+  const isSystemSecretInvalid =
+    parsedSecretConfig.success &&
+    parsedSecretConfig.data.type === SystemToolSecretInputTypeEnum.system &&
+    (node?.hasSystemSecret === false || isTeamPluginSource(nodeSource));
 
   const handleDoubleClick = useCallback(() => {
     nodeActions?.setFolded(false);
@@ -546,7 +557,8 @@ const NodeCard = (props: Props) => {
             >
               {!isFolded ? (
                 <>
-                  {inputConfig && (!inputConfig?.value || isTeamSecretInvalid) ? (
+                  {inputConfig &&
+                  (!inputConfig?.value || isTeamSecretInvalid || isSystemSecretInvalid) ? (
                     <NodeSecret
                       appId={appId}
                       nodeId={nodeId}
@@ -554,8 +566,8 @@ const NodeCard = (props: Props) => {
                       courseUrl={courseUrl}
                       readmeUrl={readmeUrl}
                       hasSystemSecret={node?.hasSystemSecret}
-                      pluginId={node?.pluginId}
-                      source={node?.source}
+                      pluginId={nodePluginId}
+                      source={nodeSource}
                       version={node?.version}
                       systemKeyCost={node?.systemKeyCost}
                       inputConfig={inputConfig as unknown as FlowNodeInputItemType}

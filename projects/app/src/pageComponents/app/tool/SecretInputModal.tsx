@@ -1,19 +1,11 @@
-import {
-  Box,
-  Button,
-  Flex,
-  HStack,
-  Input,
-  Skeleton,
-  VStack,
-  useDisclosure
-} from '@chakra-ui/react';
+import { Box, Button, Flex, HStack, Input, Tag, VStack, useDisclosure } from '@chakra-ui/react';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import { SystemToolInputConfigParamSchema } from '@fastgpt/global/core/plugin/secret/type';
 import type { PluginToolSecretListItemType } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
-import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
+import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useTranslation } from 'next-i18next';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMemoizedFn } from 'ahooks';
@@ -48,8 +40,8 @@ import SecretValueInput from '@/components/common/secret/SecretValueInput';
 import NodeInputSelect from '@fastgpt/web/components/core/workflow/NodeInputSelect';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
-import InlineSecretForm from './ToolSecret/InlineSecretForm';
-import ToolSecretCard, { SecretRadioDot } from './ToolSecret/ToolSecretCard';
+import ManagedToolSecretsList from './ToolSecret/ManagedToolSecretsList';
+import { SecretRadioDot } from './ToolSecret/ToolSecretCard';
 
 export type ToolParamsFormType = {
   type: SystemToolSecretInputTypeEnum;
@@ -194,25 +186,32 @@ export const SecretInputForm = ({
   onSubmit
 }: SecretInputFormProps) => {
   const { t, i18n } = useTranslation();
+  const { feConfigs } = useSystemStore();
+  const isPlus = Boolean(feConfigs?.isPlus);
+  const effectiveHasSystemSecret = !isTeamPluginSource(source) && Boolean(hasSystemSecret);
   const { isOpen: isSystemCostOpen, onToggle: onToggleSystemCost } = useDisclosure({
     defaultIsOpen: false
   });
   const inputList = useMemo(() => inputConfig.inputList || [], [inputConfig.inputList]);
   const [fieldModes, setFieldModes] = useState<Record<string, FieldMode>>({});
   const toolScopeKey = `${parentId ?? ''}|${source ?? ''}|${version ?? ''}|${appId ?? ''}`;
-  const [isCreatingSecret, setIsCreatingSecret] = useState(false);
   const [createdSecretsState, setCreatedSecretsState] = useState<{
     scopeKey: string;
     items: PluginToolSecretListItemType[];
   }>({ scopeKey: toolScopeKey, items: [] });
 
   const initialValue = parseToolParamsFormValue(inputConfig.value, inputList);
+  const isInitiallyInvalidSystemSecret =
+    initialValue?.type === SystemToolSecretInputTypeEnum.system && !effectiveHasSystemSecret;
   // 冻结挂载时的初始配置态：避免内联表单首次 onChange 回写父级后，冲掉异步拉取密钥列表时的自动选中优先级，也避免每次切换密钥触发列表重拉。
-  const wasInitiallyConfiguredRef = useRef(Boolean(initialValue));
+  const wasInitiallyConfiguredRef = useRef(
+    Boolean(initialValue) && !isInitiallyInvalidSystemSecret
+  );
   const initialSelectedSecretIdRef = useRef(
     initialValue?.type === SystemToolSecretInputTypeEnum.team ? initialValue.secretId : undefined
   );
   const userTouchedSelectionRef = useRef(false);
+  const [userTouchedSelection, setUserTouchedSelection] = useState(false);
 
   /** 按类型收敛提交载荷：system 不带凭证与 secretId，team 只带 secretId，manual 只带 value。 */
   const normalizeFormValue = useCallback((data: ToolParamsFormType): ToolParamsFormType => {
@@ -237,7 +236,7 @@ export const SecretInputForm = ({
 
   const form = useForm<ToolParamsFormType>({
     defaultValues: (() => {
-      const defaultValue = initialValue;
+      const defaultValue = isInitiallyInvalidSystemSecret ? undefined : initialValue;
       const defaultFields = defaultValue?.value;
       return normalizeFormValue(
         defaultValue
@@ -256,7 +255,7 @@ export const SecretInputForm = ({
                 : {})
             }
           : {
-              type: hasSystemSecret
+              type: effectiveHasSystemSecret
                 ? SystemToolSecretInputTypeEnum.system
                 : SystemToolSecretInputTypeEnum.manual,
               value:
@@ -293,20 +292,22 @@ export const SecretInputForm = ({
       refreshDeps: [parentId, source, version, appId],
       onSuccess(data) {
         setCreatedSecretsState({ scopeKey: toolScopeKey, items: [] });
-        // 首次未配置状态按产品优先级自动选中：团队密钥 > 我的密钥 > 系统密钥 > 临时密钥
+        // 首次未配置状态按产品优先级自动选中：我的密钥 > 团队密钥（商业版）> 系统密钥 > 临时密钥
         if (!data || wasInitiallyConfiguredRef.current || userTouchedSelectionRef.current) return;
-        const firstAvailableTeam = data.teamSecrets.find((item) => item.available);
-        if (firstAvailableTeam) {
-          setValue('type', SystemToolSecretInputTypeEnum.team);
-          setValue('secretId', firstAvailableTeam.id);
-          setValue('value', undefined);
-          onTypeChange?.(SystemToolSecretInputTypeEnum.team);
-          return;
-        }
         const firstAvailableMine = data.mySecrets.find((item) => item.available);
         if (firstAvailableMine) {
           setValue('type', SystemToolSecretInputTypeEnum.team);
           setValue('secretId', firstAvailableMine.id);
+          setValue('value', undefined);
+          onTypeChange?.(SystemToolSecretInputTypeEnum.team);
+          return;
+        }
+        const firstAvailableTeam = isPlus
+          ? data.teamSecrets.find((item) => item.available)
+          : undefined;
+        if (firstAvailableTeam) {
+          setValue('type', SystemToolSecretInputTypeEnum.team);
+          setValue('secretId', firstAvailableTeam.id);
           setValue('value', undefined);
           onTypeChange?.(SystemToolSecretInputTypeEnum.team);
         }
@@ -323,8 +324,8 @@ export const SecretInputForm = ({
     return [...scopedCreatedSecrets.filter((item) => !serverIds.has(item.id)), ...serverSecrets];
   }, [createdSecretsState, toolScopeKey, secretListData?.mySecrets]);
   const teamSecrets = useMemo(
-    () => secretListData?.teamSecrets ?? [],
-    [secretListData?.teamSecrets]
+    () => (isPlus ? (secretListData?.teamSecrets ?? []) : []),
+    [isPlus, secretListData?.teamSecrets]
   );
   const selectedSecretStatus = secretListData?.selectedSecretStatus;
 
@@ -332,7 +333,7 @@ export const SecretInputForm = ({
     if (!selectedSecretStatus) return false;
     return (
       mySecrets.some((item) => item.id === selectedSecretStatus.id) ||
-      teamSecrets.some((item) => item.id === selectedSecretStatus.id)
+      teamSecrets.some((item) => item.id === selectedSecretStatus.id && item.available)
     );
   }, [mySecrets, teamSecrets, selectedSecretStatus]);
 
@@ -343,7 +344,8 @@ export const SecretInputForm = ({
     selectedSecretStatus.available;
 
   const showInvalidSelectedBanner =
-    !!selectedSecretStatus && (!selectedSecretStatus.exists || !selectedSecretStatus.available);
+    (isInitiallyInvalidSystemSecret && !userTouchedSelection) ||
+    (!!selectedSecretStatus && (!selectedSecretStatus.exists || !selectedSecretStatus.available));
 
   const isTeamSecretSelectable = useCallback(
     (id?: string) => {
@@ -375,6 +377,7 @@ export const SecretInputForm = ({
 
   const changeConfigType = (type: SystemToolSecretInputTypeEnum, nextSecretId?: string) => {
     userTouchedSelectionRef.current = true;
+    setUserTouchedSelection(true);
     setValue('type', type);
     if (type === SystemToolSecretInputTypeEnum.team) {
       setValue('secretId', nextSecretId);
@@ -620,100 +623,95 @@ export const SecretInputForm = ({
                   </Box>
                 </MyTooltip>
               </HStack>
+              <Tag size={'sm'} flexShrink={0} colorScheme={'blue'} variant={'subtle'}>
+                {t('common:had_auth_value')}
+              </Tag>
             </Flex>
           )}
 
-          {/* 1. 我的密钥 */}
+          {/* 1. 我的密钥 & 2. 团队密钥（与系统工具管理弹窗复用同一组件，支持增删改与单选） */}
           {parentId && (
-            <Box>
-              <Flex alignItems={'center'} justifyContent={'space-between'} mb={2}>
-                <Box fontSize={'xs'} fontWeight={'600'} color={'myGray.700'}>
-                  {t('app:my_secret')}
-                </Box>
-                <Button
-                  type="button"
-                  size={'xs'}
-                  variant={'whiteBase'}
-                  leftIcon={<MyIcon name={'common/addLight'} w={'13px'} />}
-                  onClick={() => setIsCreatingSecret(true)}
-                >
-                  {t('common:Add')}
-                </Button>
-              </Flex>
-
-              <VStack align={'stretch'} spacing={2}>
-                {isCreatingSecret && (
-                  <InlineSecretForm
-                    toolId={parentId}
-                    source={source}
-                    version={version}
-                    inputList={inputList}
-                    onCancel={() => setIsCreatingSecret(false)}
-                    onSaved={(created) => {
-                      setIsCreatingSecret(false);
-                      setCreatedSecretsState((prev) => {
-                        const prevItems = prev.scopeKey === toolScopeKey ? prev.items : [];
-                        return {
-                          scopeKey: toolScopeKey,
-                          items: [created, ...prevItems.filter((item) => item.id !== created.id)]
-                        };
-                      });
-                      if (created.available) {
-                        changeConfigType(SystemToolSecretInputTypeEnum.team, created.id);
-                      }
-                      refreshSecrets();
-                    }}
-                  />
-                )}
-
-                {loadingSecrets ? (
-                  <Skeleton h={10} borderRadius={'md'} />
-                ) : mySecrets.length > 0 ? (
-                  mySecrets.map((item) => (
-                    <ToolSecretCard
-                      key={item.id}
-                      item={item}
-                      isChecked={
-                        configType === SystemToolSecretInputTypeEnum.team &&
-                        selectedSecretId === item.id
-                      }
-                      onSelect={() => changeConfigType(SystemToolSecretInputTypeEnum.team, item.id)}
-                    />
-                  ))
-                ) : (
-                  !isCreatingSecret && (
-                    <EmptyTip mt={0} py={4} text={t('app:tool_secret_empty_mine')} />
-                  )
-                )}
-              </VStack>
-            </Box>
-          )}
-
-          {/* 2. 团队密钥（无团队密钥时不显示） */}
-          {parentId && teamSecrets.length > 0 && (
-            <Box>
-              <Box fontSize={'xs'} fontWeight={'600'} color={'myGray.700'} mb={2}>
-                {t('app:team_secret')}
-              </Box>
-              <VStack align={'stretch'} spacing={2}>
-                {teamSecrets.map((item) => (
-                  <ToolSecretCard
-                    key={item.id}
-                    item={item}
-                    showOwner
-                    isChecked={
-                      configType === SystemToolSecretInputTypeEnum.team &&
-                      selectedSecretId === item.id
-                    }
-                    onSelect={() => changeConfigType(SystemToolSecretInputTypeEnum.team, item.id)}
-                  />
-                ))}
-              </VStack>
-            </Box>
+            <ManagedToolSecretsList
+              toolId={parentId}
+              source={source}
+              version={version}
+              inputList={inputList}
+              mySecrets={mySecrets}
+              teamSecrets={teamSecrets}
+              loading={loadingSecrets}
+              hasSystemSecret={effectiveHasSystemSecret}
+              selectable
+              isTeamSelected={configType === SystemToolSecretInputTypeEnum.team}
+              selectedSecretId={selectedSecretId}
+              onSelectSecret={(id) => changeConfigType(SystemToolSecretInputTypeEnum.team, id)}
+              onCreated={(created) => {
+                setCreatedSecretsState((prev) => {
+                  const prevItems = prev.scopeKey === toolScopeKey ? prev.items : [];
+                  return {
+                    scopeKey: toolScopeKey,
+                    items: [created, ...prevItems.filter((item) => item.id !== created.id)]
+                  };
+                });
+                if (created.available) {
+                  changeConfigType(SystemToolSecretInputTypeEnum.team, created.id);
+                }
+              }}
+              onUpdated={(updated) => {
+                setCreatedSecretsState((prev) => {
+                  if (prev.scopeKey !== toolScopeKey) return prev;
+                  return {
+                    scopeKey: toolScopeKey,
+                    items: prev.items.map((item) => (item.id === updated.id ? updated : item))
+                  };
+                });
+                if (
+                  configType === SystemToolSecretInputTypeEnum.team &&
+                  selectedSecretId === updated.id &&
+                  updated.available
+                ) {
+                  changeConfigType(SystemToolSecretInputTypeEnum.team, updated.id);
+                }
+              }}
+              onDeleted={(deletedId) => {
+                setCreatedSecretsState((prev) => {
+                  if (prev.scopeKey !== toolScopeKey) return prev;
+                  return {
+                    scopeKey: toolScopeKey,
+                    items: prev.items.filter((item) => item.id !== deletedId)
+                  };
+                });
+                if (
+                  configType === SystemToolSecretInputTypeEnum.team &&
+                  selectedSecretId === deletedId
+                ) {
+                  const nextMine = mySecrets.find(
+                    (item) => item.id !== deletedId && item.available
+                  );
+                  if (nextMine) {
+                    changeConfigType(SystemToolSecretInputTypeEnum.team, nextMine.id);
+                    return;
+                  }
+                  const nextTeam = teamSecrets.find(
+                    (item) => item.id !== deletedId && item.available
+                  );
+                  if (nextTeam) {
+                    changeConfigType(SystemToolSecretInputTypeEnum.team, nextTeam.id);
+                    return;
+                  }
+                  if (effectiveHasSystemSecret) {
+                    changeConfigType(SystemToolSecretInputTypeEnum.system);
+                    return;
+                  }
+                  changeConfigType(SystemToolSecretInputTypeEnum.manual);
+                }
+              }}
+              onRefresh={refreshSecrets}
+              sectionTitleFontSize={'xs'}
+            />
           )}
 
           {/* 3. 系统密钥 */}
-          {hasSystemSecret && (
+          {effectiveHasSystemSecret && (
             <Box
               borderRadius={'md'}
               border={'1px solid'}
@@ -1007,6 +1005,8 @@ const SecretInputModal = ({
       isOpen
       title={t('workflow:tool_active_config')}
       onClose={onClose}
+      closeOnOverlayClick={false}
+      maxH={'90vh'}
       size={'md'}
       isCentered
       footer={

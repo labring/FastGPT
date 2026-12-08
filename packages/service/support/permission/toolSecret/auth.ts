@@ -4,6 +4,7 @@ import type {
   PluginToolSecretDomainDTO,
   PluginToolSecretRepository
 } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   PerResourceTypeEnum,
   ReadPermissionVal
@@ -28,6 +29,44 @@ export const isToolSecretOwner = ({
   teamId: string;
   tmbId: string;
 }): boolean => String(secret.teamId) === String(teamId) && String(secret.tmbId) === String(tmbId);
+
+/**
+ * 校验指定成员对单条托管密钥是否仍具备有效使用权（本人创建或协作者表仍授予 read）。
+ * 供运行时解密与画布已绑定密钥状态校验复用，确保取消团队共享后立即失效同时保留创建者私有密钥快照。
+ */
+export const hasToolSecretReadAccess = async ({
+  teamId,
+  tmbId,
+  secret
+}: {
+  teamId: string;
+  tmbId: string;
+  secret: Pick<PluginToolSecretDomainDTO, '_id' | 'teamId' | 'tmbId'>;
+}): Promise<boolean> => {
+  if (isToolSecretOwner({ secret, teamId, tmbId })) {
+    return true;
+  }
+  if (String(secret.teamId) !== String(teamId)) {
+    return false;
+  }
+
+  const [groups, orgIdSet] = await Promise.all([
+    getGroupsByTmbId({ tmbId, teamId }),
+    getOrgIdSetWithParentByTmbId({ tmbId, teamId })
+  ]);
+  const perMap = await getTmbPermissionMap({
+    resourceType: PerResourceTypeEnum.toolSecret,
+    resourceIds: [secret._id],
+    teamId,
+    tmbId,
+    groupIds: groups.map((group) => String(group._id)),
+    orgIds: Array.from(orgIdSet).map(String)
+  });
+
+  const role = perMap.get(secret._id) ?? 0;
+  const per = new ToolSecretPermission({ role, isOwner: false });
+  return per.checkPer(ReadPermissionVal);
+};
 
 /**
  * 查询当前成员通过细粒度协作者表（成员/群组/组织部门）获得「使用权（read）」的全部密钥 ID。
@@ -74,7 +113,9 @@ export const getAuthorizedToolSecretMap = async ({
   secretIds: readonly string[];
   secretRepo?: PluginToolSecretRepository;
 }): Promise<Map<string, PluginToolSecretDomainDTO>> => {
-  const uniqueIds = Array.from(new Set(secretIds.filter((id) => id.trim().length > 0)));
+  const uniqueIds = Array.from(
+    new Set(secretIds.map((id) => normalizeEntityId(id.trim())).filter((id) => isValidEntityId(id)))
+  );
   if (uniqueIds.length === 0) {
     return new Map();
   }

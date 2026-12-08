@@ -9,7 +9,11 @@ import {
   type PluginStatusType
 } from '@fastgpt/global/core/plugin/type';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import { getAgentToolSource, isDebugToolSource } from '@fastgpt/global/core/app/tool/utils';
+import {
+  getAgentToolSource,
+  getSystemToolSecretToolId,
+  isDebugToolSource
+} from '@fastgpt/global/core/app/tool/utils';
 import {
   getAgentToolIdentityKey,
   getPromptRefToolId
@@ -56,7 +60,7 @@ const SelectedToolCardList = React.memo(function SelectedToolCardList({
           (input) => input.key === NodeInputKeyEnum.systemInputConfig
         );
         const secretId = getBoundTeamSecretId(secretInput?.value);
-        const toolId = item.pluginId || item.id;
+        const toolId = getSystemToolSecretToolId(item);
         if (!secretId || !toolId) return acc;
 
         acc.push({

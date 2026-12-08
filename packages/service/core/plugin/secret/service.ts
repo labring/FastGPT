@@ -8,11 +8,13 @@ import type {
 } from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { SecretValueReferenceResolver } from '@fastgpt/global/common/secret/utils';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
-import { isDebugToolSource } from '@fastgpt/global/core/app/tool/utils';
+import { isDebugToolSource, isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import type { SystemToolInputConfigParamType } from '@fastgpt/global/core/plugin/secret/type';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
+import { hasToolSecretReadAccess } from '../../../support/permission/toolSecret/auth';
 import { resolveToolInputValues } from '../../app/tool/secretConfig';
 import { decryptSystemToolSecrets } from '../../app/tool/systemTool/secrets';
 import {
@@ -112,37 +114,51 @@ export class PluginToolSecretService {
 /**
  * 统一系统工具运行时密钥解析器（收口 runTool 与 Agent sub tool 两处调度）：
  * - manual：走手工临时密钥与工作流变量引用解析，不收取系统密钥费用；
- * - team：按 (secretId, teamId, source, parentPluginId) 查库并解密，按当前版本 secretSchema 过滤与必填校验，
- *   不校验运行人 === 密钥创建者（随应用生效，支持团队成员对话/分享链接/OpenAPI/定时触发），不收取系统密钥费用；
- * - system / 默认：非 debug 来源时返回管理员配置的系统密钥，并收取系统密钥费用。
+ * - team：按 (secretId, teamId, source, parentPluginId) 查库并校验绑定者（boundByTmbId 或应用所有者）仍具备有效使用权，
+ *   再解密并按当前版本 secretSchema 过滤与必填校验；创建者私有密钥随应用发布快照生效，团队共享被撤回后立即失效；
+ * - system：团队自安装插件禁止使用系统密钥；非 debug 来源时校验管理员系统密钥仍有效后返回，并收取系统密钥费用；
+ * - 未激活（缺省）：若工具存在必填密钥字段且非 debug 来源则直接报错，防止未激活节点静默回退到系统密钥。
  */
 export const resolveSystemToolInputConfig = async ({
   systemInputConfig,
   teamId,
+  binderTmbId,
   toolId,
   runtimeToolSource,
   toolSecretsVal,
   inputList,
   resolveReference,
-  secretService
+  secretService,
+  checkSecretAccess = hasToolSecretReadAccess
 }: {
   systemInputConfig?: SystemToolInputConfigParamType;
   teamId: string;
+  /** 当 systemInputConfig 未记录 boundByTmbId 时回退使用的绑定者 tmbId（通常为应用所属 tmbId）。 */
+  binderTmbId?: string;
   toolId: string;
   runtimeToolSource: string;
   toolSecretsVal?: Record<string, unknown>;
   inputList?: InputConfigType[];
   resolveReference?: SecretValueReferenceResolver;
   secretService?: PluginToolSecretService;
+  checkSecretAccess?: (params: {
+    teamId: string;
+    tmbId: string;
+    secret: Pick<PluginToolSecretDomainDTO, '_id' | 'teamId' | 'tmbId'>;
+  }) => Promise<boolean>;
 }): Promise<{
   inputConfigParams: Record<string, unknown>;
   useSystemKey: boolean;
 }> => {
   switch (systemInputConfig?.type) {
     case SystemToolSecretInputTypeEnum.team: {
-      const secretId = systemInputConfig.secretId?.trim();
-      if (!secretId) {
+      const rawSecretId = systemInputConfig.secretId?.trim();
+      if (!rawSecretId) {
         throw new UserError('Selected tool secret is missing');
+      }
+      const secretId = normalizeEntityId(rawSecretId);
+      if (!isValidEntityId(secretId)) {
+        throw new UserError('Selected tool secret does not exist or has been deleted');
       }
 
       const service = secretService ?? new PluginToolSecretService();
@@ -155,6 +171,18 @@ export const resolveSystemToolInputConfig = async ({
       const expectedSource = normalizeToolSecretSource(runtimeToolSource);
       if (!secret || secret.pluginId !== expectedPluginId || secret.source !== expectedSource) {
         throw new UserError('Selected tool secret does not exist or has been deleted');
+      }
+
+      const effectiveBinderTmbId = systemInputConfig.boundByTmbId?.trim() || binderTmbId?.trim();
+      if (effectiveBinderTmbId) {
+        const hasAccess = await checkSecretAccess({
+          teamId,
+          tmbId: effectiveBinderTmbId,
+          secret
+        });
+        if (!hasAccess) {
+          throw new UserError('Selected tool secret does not exist or permission has been revoked');
+        }
       }
 
       const decrypted = decryptSystemToolSecrets(secret.secretsVal);
@@ -188,11 +216,50 @@ export const resolveSystemToolInputConfig = async ({
       };
     }
 
-    case SystemToolSecretInputTypeEnum.system:
-    default: {
+    case SystemToolSecretInputTypeEnum.system: {
+      if (isTeamPluginSource(runtimeToolSource)) {
+        throw new UserError('Team plugins do not support system secrets');
+      }
+      if (isDebugToolSource(runtimeToolSource)) {
+        return {
+          inputConfigParams: {},
+          useSystemKey: true
+        };
+      }
+      if (inputList && inputList.length > 0) {
+        if (!toolSecretsVal) {
+          throw new UserError('System tool secret is not configured or has been reset');
+        }
+        const { available, missingRequiredKeys } = evaluateToolSecretValues({
+          decryptedValues: toolSecretsVal,
+          inputList
+        });
+        if (!available) {
+          throw new UserError(
+            `System tool secret is missing required fields: ${missingRequiredKeys.join(', ')}`
+          );
+        }
+      }
       return {
-        inputConfigParams: isDebugToolSource(runtimeToolSource) ? {} : (toolSecretsVal ?? {}),
+        inputConfigParams: toolSecretsVal ?? {},
         useSystemKey: true
+      };
+    }
+
+    default: {
+      if (isDebugToolSource(runtimeToolSource)) {
+        return {
+          inputConfigParams: {},
+          useSystemKey: true
+        };
+      }
+      // 未激活（未配置 system_input_config）且工具存在必填密钥字段时，直接报错而不静默回退到平台系统密钥。
+      if (inputList?.some((item) => item.required)) {
+        throw new UserError('Tool secret is not configured');
+      }
+      return {
+        inputConfigParams: isTeamPluginSource(runtimeToolSource) ? {} : (toolSecretsVal ?? {}),
+        useSystemKey: !isTeamPluginSource(runtimeToolSource)
       };
     }
   }

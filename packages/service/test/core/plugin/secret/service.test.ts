@@ -244,4 +244,159 @@ describe('PluginToolSecretService & resolveSystemToolInputConfig', () => {
       useSystemKey: true
     });
   });
+  it('normalizes uppercase 24-hex secretId and rejects malformed secretId before querying repo', async () => {
+    const secret = makeSecretDoc({ _id: '68ad85a7463006c963799a10' });
+    const repo = createMockPluginToolSecretRepo({
+      findById: vi.fn().mockResolvedValue(secret)
+    });
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+
+    const res = await resolveSystemToolInputConfig({
+      systemInputConfig: {
+        type: SystemToolSecretInputTypeEnum.team,
+        secretId: `  ${secret._id.toUpperCase()}  `
+      },
+      teamId: secret.teamId,
+      toolId: 'systemTool-dalle3',
+      runtimeToolSource: 'system',
+      inputList: [{ key: 'apiKey', label: 'API Key', inputType: 'secret', required: true }],
+      secretService
+    });
+    expect(repo.findById).toHaveBeenCalledWith({ id: secret._id, teamId: secret.teamId });
+    expect(res).toEqual({
+      inputConfigParams: { apiKey: 'sk-live-123' },
+      useSystemKey: false
+    });
+
+    repo.findById.mockClear();
+    await expect(
+      resolveSystemToolInputConfig({
+        systemInputConfig: {
+          type: SystemToolSecretInputTypeEnum.team,
+          secretId: 'not-a-valid-entity-id'
+        },
+        teamId: secret.teamId,
+        toolId: 'systemTool-dalle3',
+        runtimeToolSource: 'system',
+        secretService
+      })
+    ).rejects.toThrow(/does not exist|deleted/i);
+    expect(repo.findById).not.toHaveBeenCalled();
+  });
+
+  it('rejects revoked team secret sharing while preserving owner-bound private secrets', async () => {
+    const ownerA = createEntityId();
+    const memberB = createEntityId();
+    const secret = makeSecretDoc({ tmbId: ownerA });
+    const repo = createMockPluginToolSecretRepo({
+      findById: vi.fn().mockResolvedValue(secret)
+    });
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+    const inputList: InputConfigType[] = [
+      { key: 'apiKey', label: 'API Key', inputType: 'secret', required: true }
+    ];
+
+    // 绑定者是成员 B，但 A 取消了团队共享 -> 校验失败，运行时立即报错
+    const checkRevoked = vi.fn().mockResolvedValue(false);
+    await expect(
+      resolveSystemToolInputConfig({
+        systemInputConfig: {
+          type: SystemToolSecretInputTypeEnum.team,
+          secretId: secret._id,
+          boundByTmbId: memberB
+        },
+        teamId: secret.teamId,
+        binderTmbId: ownerA,
+        toolId: 'systemTool-dalle3',
+        runtimeToolSource: 'system',
+        inputList,
+        secretService,
+        checkSecretAccess: checkRevoked
+      })
+    ).rejects.toThrow(/revoked|does not exist/i);
+    expect(checkRevoked).toHaveBeenCalledWith({
+      teamId: secret.teamId,
+      tmbId: memberB,
+      secret
+    });
+
+    // 绑定者是创建者 A（私有密钥随已发布应用生效）-> 校验通过
+    const checkOwner = vi.fn().mockResolvedValue(true);
+    const ownerRes = await resolveSystemToolInputConfig({
+      systemInputConfig: {
+        type: SystemToolSecretInputTypeEnum.team,
+        secretId: secret._id,
+        boundByTmbId: ownerA
+      },
+      teamId: secret.teamId,
+      binderTmbId: memberB,
+      toolId: 'systemTool-dalle3',
+      runtimeToolSource: 'system',
+      inputList,
+      secretService,
+      checkSecretAccess: checkOwner
+    });
+    expect(ownerRes.inputConfigParams).toEqual({ apiKey: 'sk-live-123' });
+    expect(checkOwner).toHaveBeenCalledWith({
+      teamId: secret.teamId,
+      tmbId: ownerA,
+      secret
+    });
+  });
+
+  it('rejects system secret on team plugins, reset platform secrets, and unactivated required-secret tools', async () => {
+    const teamId = createEntityId();
+    const inputList: InputConfigType[] = [
+      { key: 'apiKey', label: 'API Key', inputType: 'secret', required: true }
+    ];
+
+    // 团队自安装插件禁止 system 类型
+    await expect(
+      resolveSystemToolInputConfig({
+        systemInputConfig: { type: SystemToolSecretInputTypeEnum.system },
+        teamId,
+        toolId: 'systemTool-teamPlugin',
+        runtimeToolSource: `teamId:${teamId}`,
+        toolSecretsVal: { apiKey: 'should-not-be-used' },
+        inputList
+      })
+    ).rejects.toThrow(/Team plugins do not support system secrets/i);
+
+    // 平台系统密钥被重置（toolSecretsVal 为空）时，已绑定 system 的节点报错
+    await expect(
+      resolveSystemToolInputConfig({
+        systemInputConfig: { type: SystemToolSecretInputTypeEnum.system },
+        teamId,
+        toolId: 'systemTool-dalle3',
+        runtimeToolSource: 'system',
+        toolSecretsVal: undefined,
+        inputList
+      })
+    ).rejects.toThrow(/reset|not configured/i);
+
+    // 未激活节点（无 systemInputConfig）且存在必填密钥字段时，直接报错而非回退系统密钥
+    await expect(
+      resolveSystemToolInputConfig({
+        systemInputConfig: undefined,
+        teamId,
+        toolId: 'systemTool-dalle3',
+        runtimeToolSource: 'system',
+        toolSecretsVal: { apiKey: 'platform-key' },
+        inputList
+      })
+    ).rejects.toThrow(/not configured/i);
+
+    // 免激活工具（无必填密钥字段）缺省放行
+    const noRequiredRes = await resolveSystemToolInputConfig({
+      systemInputConfig: undefined,
+      teamId,
+      toolId: 'systemTool-freeTool',
+      runtimeToolSource: 'system',
+      inputList: []
+    });
+    expect(noRequiredRes).toEqual({
+      inputConfigParams: {},
+      useSystemKey: true
+    });
+  });
 });

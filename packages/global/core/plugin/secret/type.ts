@@ -69,6 +69,8 @@ export type PluginToolSecretCollaboratorTargetType = z.infer<
 export const SystemToolInputConfigParamSchema = z.object({
   type: z.nativeEnum(SystemToolSecretInputTypeEnum).optional(),
   secretId: z.string().optional(),
+  /** 绑定该托管密钥的成员 tmbId，供运行时与画布在分享权限被撤回时立即失效校验。 */
+  boundByTmbId: EntityIdStringSchema.optional(),
   value: z.record(z.string(), z.unknown()).optional()
 });
 export type SystemToolInputConfigParamType = z.infer<typeof SystemToolInputConfigParamSchema>;

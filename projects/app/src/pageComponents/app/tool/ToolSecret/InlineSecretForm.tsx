@@ -17,6 +17,7 @@ import {
   DEFAULT_USER_AVATAR
 } from '@fastgpt/global/common/system/constants';
 import { SystemToolSecretMaskedValue } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { parseToolsetToolId } from '@fastgpt/global/core/app/tool/utils';
 import { parseCollaboratorTarget } from '@fastgpt/global/core/plugin/secret/utils';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
 import type {
@@ -35,7 +36,41 @@ import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+type InlineSecretCreateDraft = {
+  name: string;
+  values: Record<string, unknown>;
+  collaborators: PluginToolSecretCollaboratorItemType[];
+};
+
+const createSecretDraftMap = new Map<string, InlineSecretCreateDraft>();
+
+const getCreateSecretDraftKey = ({
+  teamId,
+  tmbId,
+  toolId,
+  source
+}: {
+  teamId?: string;
+  tmbId?: string;
+  toolId: string;
+  source?: string;
+}) => {
+  const parentId = parseToolsetToolId(toolId).parentId || toolId;
+  const normalizedSource = source?.trim() || 'system';
+  return `${teamId ?? ''}:${tmbId ?? ''}:${parentId}:${normalizedSource}`;
+};
+
+const isDraftEmpty = (draft: InlineSecretCreateDraft): boolean =>
+  draft.name.trim().length === 0 &&
+  draft.collaborators.length === 0 &&
+  Object.values(draft.values).every((val) => val === undefined || val === null || val === '');
+
+/** 清空新建密钥草稿缓存（主要用于单测隔离）。 */
+export const clearInlineSecretCreateDrafts = () => {
+  createSecretDraftMap.clear();
+};
 
 const COLLABORATOR_DEFAULT_AVATAR_MAP = {
   tmbId: DEFAULT_USER_AVATAR,
@@ -72,6 +107,34 @@ const fromCollaboratorDetail = (
   };
 };
 
+const toCollaboratorTargetKeys = (items: PluginToolSecretCollaboratorItemType[]): string[] =>
+  Array.from(
+    new Set(
+      items
+        .map((item) => parseCollaboratorTarget(item))
+        .filter((parsed): parsed is NonNullable<typeof parsed> => parsed !== null)
+        .map((parsed) => `${parsed.kind}:${parsed.id}`)
+    )
+  ).sort();
+
+const areStringArraysEqual = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((val, index) => val === b[index]);
+
+type EditDetailBaseline = {
+  name: string;
+  collaboratorKeys: string[];
+  values: Record<string, unknown>;
+  maskedKeys: Record<string, boolean>;
+};
+
+const normalizeComparableFieldValue = (val: unknown): string | number | boolean | null => {
+  if (val === undefined || val === '' || val === null) return null;
+  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+    return val;
+  }
+  return null;
+};
+
 export type InlineSecretFormProps = {
   toolId: string;
   source?: string;
@@ -100,14 +163,53 @@ const InlineSecretForm = ({
   const { feConfigs } = useSystemStore();
   const { userInfo } = useUserStore();
   const isEdit = !!secretId;
+  const createDraftKey = useMemo(
+    () =>
+      getCreateSecretDraftKey({
+        teamId: userInfo?.team?.teamId,
+        tmbId: userInfo?.team?.tmbId,
+        toolId,
+        source
+      }),
+    [userInfo?.team?.teamId, userInfo?.team?.tmbId, toolId, source]
+  );
+  const initialDraft = !isEdit ? createSecretDraftMap.get(createDraftKey) : undefined;
 
-  const [name, setName] = useState('');
-  const [values, setValues] = useState<Record<string, unknown>>({});
+  const [name, setName] = useState(() => initialDraft?.name ?? '');
+  const [values, setValues] = useState<Record<string, unknown>>(() =>
+    initialDraft ? { ...initialDraft.values } : {}
+  );
   const [maskedKeys, setMaskedKeys] = useState<Record<string, boolean>>({});
-  const [collaborators, setCollaborators] = useState<PluginToolSecretCollaboratorItemType[]>([]);
-  const collaboratorsRef = useRef<PluginToolSecretCollaboratorItemType[]>([]);
+  const [collaborators, setCollaborators] = useState<PluginToolSecretCollaboratorItemType[]>(() =>
+    initialDraft ? [...initialDraft.collaborators] : []
+  );
+  const collaboratorsRef = useRef<PluginToolSecretCollaboratorItemType[]>(
+    initialDraft ? [...initialDraft.collaborators] : []
+  );
+  const editBaselineRef = useRef<EditDetailBaseline | null>(null);
   const [detailLoadSeq, setDetailLoadSeq] = useState(0);
   const [invalidKeys, setInvalidKeys] = useState<Record<string, boolean>>({});
+
+  const persistCreateDraft = useCallback(
+    (nextDraft: InlineSecretCreateDraft) => {
+      if (isEdit) return;
+      if (isDraftEmpty(nextDraft)) {
+        createSecretDraftMap.delete(createDraftKey);
+      } else {
+        createSecretDraftMap.set(createDraftKey, {
+          name: nextDraft.name,
+          values: { ...nextDraft.values },
+          collaborators: [...nextDraft.collaborators]
+        });
+      }
+    },
+    [isEdit, createDraftKey]
+  );
+
+  // 新建模式下保存草稿，关闭表单/弹窗后重新打开可恢复上次未保存输入；编辑模式不读写草稿，关闭即丢弃。
+  useEffect(() => {
+    persistCreateDraft({ name, values, collaborators });
+  }, [name, values, collaborators, persistCreateDraft]);
 
   const ownerPermission = useMemo(() => new ToolSecretPermission({ isOwner: true }), []);
 
@@ -143,14 +245,8 @@ const InlineSecretForm = ({
       manual: false,
       refreshDeps: [secretId, version],
       onSuccess(detail) {
-        if (!detail) {
-          setName('');
-          setValues({});
-          setMaskedKeys({});
-          collaboratorsRef.current = [];
-          setCollaborators([]);
-          setDetailLoadSeq((seq) => seq + 1);
-          setInvalidKeys({});
+        if (!secretId || !detail) {
+          editBaselineRef.current = null;
           return;
         }
         setName(detail.name);
@@ -169,6 +265,12 @@ const InlineSecretForm = ({
             nextValues[key] = val;
           }
         }
+        editBaselineRef.current = {
+          name: detail.name,
+          collaboratorKeys: toCollaboratorTargetKeys(nextCollaborators),
+          values: nextValues,
+          maskedKeys: nextMasked
+        };
         setValues(nextValues);
         setMaskedKeys(nextMasked);
       }
@@ -209,16 +311,62 @@ const InlineSecretForm = ({
         return null;
       }
 
+      const collaboratorTargets = collaborators
+        .map((clb) => parseCollaboratorTarget(clb)?.target ?? null)
+        .filter((item): item is NonNullable<typeof item> => item !== null);
+
+      if (isEdit && secretId) {
+        const baseline = editBaselineRef.current;
+        const changedSecretsVal: Record<string, string | number | boolean | null> = {};
+
+        for (const item of inputList) {
+          const val = values[item.key];
+          const isMasked = !!maskedKeys[item.key];
+          const wasMasked = !!baseline?.maskedKeys[item.key];
+
+          if (wasMasked) {
+            if (isMasked) continue;
+            changedSecretsVal[item.key] = normalizeComparableFieldValue(val);
+            continue;
+          }
+
+          if (isMasked) {
+            changedSecretsVal[item.key] = SystemToolSecretMaskedValue;
+            continue;
+          }
+
+          const currentNormalized = normalizeComparableFieldValue(val);
+          const baselineNormalized = baseline
+            ? normalizeComparableFieldValue(baseline.values[item.key])
+            : null;
+          if (!baseline || currentNormalized !== baselineNormalized) {
+            changedSecretsVal[item.key] = currentNormalized;
+          }
+        }
+
+        const isNameChanged = !baseline || trimmedName !== baseline.name;
+        const isCollaboratorsChanged =
+          feConfigs?.isPlus &&
+          (!baseline ||
+            !areStringArraysEqual(
+              toCollaboratorTargetKeys(collaborators),
+              baseline.collaboratorKeys
+            ));
+
+        return updatePluginToolSecret({
+          id: secretId,
+          version,
+          ...(isNameChanged ? { name: trimmedName } : {}),
+          ...(isCollaboratorsChanged ? { collaborators: collaboratorTargets } : {}),
+          ...(Object.keys(changedSecretsVal).length > 0 ? { secretsVal: changedSecretsVal } : {})
+        });
+      }
+
       const payloadSecretsVal: Record<string, string | number | boolean | null> = {};
       for (const item of inputList) {
         const val = values[item.key];
-        if (maskedKeys[item.key]) {
-          payloadSecretsVal[item.key] = SystemToolSecretMaskedValue;
-        } else if (val === undefined || val === '') {
-          if (isEdit) {
-            payloadSecretsVal[item.key] = null;
-          }
-        } else if (
+        if (val === undefined || val === '') continue;
+        if (
           typeof val === 'string' ||
           typeof val === 'number' ||
           typeof val === 'boolean' ||
@@ -226,20 +374,6 @@ const InlineSecretForm = ({
         ) {
           payloadSecretsVal[item.key] = val;
         }
-      }
-
-      const collaboratorTargets = collaborators
-        .map((clb) => parseCollaboratorTarget(clb)?.target ?? null)
-        .filter((item): item is NonNullable<typeof item> => item !== null);
-
-      if (isEdit && secretId) {
-        return updatePluginToolSecret({
-          id: secretId,
-          version,
-          name: trimmedName,
-          collaborators: feConfigs?.isPlus ? collaboratorTargets : undefined,
-          secretsVal: payloadSecretsVal
-        });
       }
 
       return createPluginToolSecret({
@@ -254,6 +388,13 @@ const InlineSecretForm = ({
     {
       onSuccess(result) {
         if (!result) return;
+        if (!isEdit) {
+          createSecretDraftMap.delete(createDraftKey);
+          setName('');
+          setValues({});
+          collaboratorsRef.current = [];
+          setCollaborators([]);
+        }
         toast({
           status: 'success',
           title: isEdit ? t('common:update_success') : t('common:create_success')
@@ -263,7 +404,7 @@ const InlineSecretForm = ({
     }
   );
 
-  if (loadingDetail) {
+  if (isEdit && loadingDetail) {
     return (
       <Box
         p={4}

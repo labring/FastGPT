@@ -7,6 +7,7 @@ import {
   parseDashboardImportConfig,
   resolveImportAppType
 } from '@/pageComponents/dashboard/agent/utils/appTemplateParse';
+import { sanitizeImportedWorkflowSecrets } from '@/pageComponents/app/tool/ToolSecret/sanitizeImportedSecrets';
 import { getUploadAvatarPresignedUrl } from '@/web/common/file/api';
 import { getModelList } from '@/web/core/ai/model/modelData';
 import { postCreateApp } from '@/web/core/app/api';
@@ -156,6 +157,9 @@ const JsonImportModal = ({ scene, onClose }: JsonImportModalProps) => {
         models: await getModelList(),
         modelCatalogLoaded: true
       });
+      const sanitizedNodes = await sanitizeImportedWorkflowSecrets({
+        nodes: workflow.nodes
+      });
 
       return postCreateApp({
         parentId,
@@ -163,7 +167,7 @@ const JsonImportModal = ({ scene, onClose }: JsonImportModalProps) => {
         name: (name || '').trim() || t('app:unnamed_app'),
         intro: (intro || '').trim(),
         type: appType,
-        nodes: workflow.nodes,
+        nodes: sanitizedNodes,
         edges: workflow.edges || [],
         chatConfig: workflow.chatConfig,
         referenceSnapshots: workflow.referenceSnapshots,
