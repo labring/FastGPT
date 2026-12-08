@@ -6,14 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import type { GetUsageBodyType } from '@fastgpt/global/openapi/support/wallet/usage/api';
-import type {
-  UsageFilterContext,
-  UsageSubjectFilter
-} from '@fastgpt/global/support/wallet/usage/filter';
-import type { MultiSelectFilterValue } from '@fastgpt/web/components/common/TagFilter';
-import UsageTableList from '@/pageComponents/account/usage/UsageTable';
+import type { DateRangeType } from '@fastgpt/web/components/common/DateRangePicker';
+import type { MultiSelectFilterValue } from '@fastgpt/web/components/common/TagFilter/multiSelectFilterUtils';
 import type { UsageFilterController } from '@/pageComponents/account/usage/useUsageFilterController';
 import UsagePage from '@/pages/account/usage';
+import { contextFor } from './fixtures';
 
 const mocks = vi.hoisted(() => ({
   getUserUsages: vi.fn(),
@@ -34,7 +31,7 @@ const mocks = vi.hoisted(() => ({
     | ((value: MultiSelectFilterValue<UsageSourceEnum>) => void)
     | undefined,
   latestSourceValue: undefined as MultiSelectFilterValue<UsageSourceEnum> | undefined,
-  latestDateSuccess: undefined as ((range: { from: Date; to: Date }) => void) | undefined
+  latestDateSuccess: undefined as ((range: DateRangeType) => void) | undefined
 }));
 
 vi.mock('@/web/support/wallet/usage/api', () => ({
@@ -91,7 +88,7 @@ vi.mock('@/pageComponents/account/usage/UsageSubjectFilter', () => ({
   }
 }));
 vi.mock('@fastgpt/web/components/common/DateRangePicker', () => ({
-  default: ({ onSuccess }: { onSuccess?: (range: { from: Date; to: Date }) => void }) => {
+  default: ({ onSuccess }: { onSuccess?: (range: DateRangeType) => void }) => {
     mocks.latestDateSuccess = onSuccess;
     return null;
   }
@@ -125,58 +122,6 @@ vi.mock('@fastgpt/web/components/common/TagFilter', async () => {
   };
 });
 
-const contextFor = (
-  subjectFilter: UsageSubjectFilter = { type: 'member', ids: [] },
-  manage = true
-): UsageFilterContext => ({
-  canManageMembers: manage,
-  scope: manage ? 'team' : 'self',
-  subjectFilter: manage ? subjectFilter : { type: 'member', ids: [] },
-  selectedItems: !manage
-    ? []
-    : subjectFilter.ids.map((id) => ({ id, name: id, status: TeamMemberStatusEnum.active })),
-  notices: [],
-  selectionChanged: false,
-  scopeChanged: false,
-  resetPagination: false
-});
-
-const createController = (
-  overrides: Partial<UsageFilterController> = {}
-): UsageFilterController => ({
-  canManageMembers: true,
-  subjectFilter: { type: 'member', ids: [] },
-  context: undefined,
-  isOpen: false,
-  optionsLoading: false,
-  exporting: false,
-  search: '',
-  directoryId: '',
-  options: [],
-  directory: undefined,
-  requestParams: {
-    dateStart: '2026-12-01T00:00:00.000Z',
-    dateEnd: '2026-12-08T23:59:59.999Z',
-    sources: undefined,
-    projectName: '',
-    subjectFilter: { type: 'member', ids: [] },
-    expectedScope: 'team'
-  },
-  queryKey: 'key',
-  open: vi.fn(),
-  close: vi.fn(),
-  changeType: vi.fn(),
-  toggleItem: vi.fn(),
-  clear: vi.fn(),
-  searchOptions: vi.fn(),
-  navigate: vi.fn(),
-  loadMore: vi.fn(),
-  fetchUsages: vi.fn(async () => ({ list: [], total: 0 })),
-  fetchDashboard: vi.fn(),
-  exportUsage: vi.fn(),
-  ...overrides
-});
-
 describe('UsageTableList empty state', () => {
   let dom: JSDOM;
   let root: Root;
@@ -186,9 +131,9 @@ describe('UsageTableList empty state', () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
     });
 
-  const renderElement = async (element: React.ReactElement) => {
+  const renderPage = async () => {
     await act(async () => {
-      root.render(React.createElement(ChakraProvider, null, element));
+      root.render(React.createElement(ChakraProvider, null, React.createElement(UsagePage)));
     });
     await flush();
   };
@@ -197,6 +142,20 @@ describe('UsageTableList empty state', () => {
     Array.from(dom.window.document.querySelectorAll('button')).find(
       (btn) => btn.textContent === 'account_usage:clear_filters'
     );
+
+  const expectGenericEmptyState = () => {
+    expect(dom.window.document.body.textContent).toContain('account_usage:no_usage_records');
+    expect(dom.window.document.body.textContent).not.toContain('account_usage:no_matching_records');
+    expect(findClearButton()).toBeUndefined();
+  };
+
+  const expectFilteredEmptyState = () => {
+    expect(dom.window.document.body.textContent).toContain('account_usage:no_matching_records');
+    expect(dom.window.document.body.textContent).not.toContain('account_usage:no_usage_records');
+    const clearButton = findClearButton();
+    expect(clearButton).toBeDefined();
+    return clearButton!;
+  };
 
   beforeEach(() => {
     dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
@@ -250,134 +209,97 @@ describe('UsageTableList empty state', () => {
     vi.unstubAllGlobals();
   });
 
-  it.each([
-    {
-      name: 'default unfiltered admin state',
-      overrides: {
-        canManageMembers: true,
-        subjectFilter: { type: 'member' as const, ids: [] }
-      }
-    },
-    {
-      name: 'department type selected with no specific ids',
-      overrides: {
-        canManageMembers: true,
-        subjectFilter: { type: 'department' as const, ids: [] }
-      }
-    },
-    {
-      name: 'group type selected with no specific ids',
-      overrides: {
-        canManageMembers: true,
-        subjectFilter: { type: 'group' as const, ids: [] }
-      }
-    },
-    {
-      name: 'ordinary member with no source filter even if subjectFilter has stale ids',
-      overrides: {
-        canManageMembers: false,
-        subjectFilter: { type: 'member' as const, ids: ['200000000000000000000002'] }
-      }
+  it('renders generic no_usage_records without clear button for unfiltered admin states', async () => {
+    await renderPage();
+    expectGenericEmptyState();
+
+    for (const type of ['department', 'group'] as const) {
+      await act(async () => {
+        mocks.latestController?.changeType(type);
+      });
+      await flush();
+      expectGenericEmptyState();
     }
-  ])('renders generic no_usage_records without clear button for $name', async ({ overrides }) => {
-    const onClearFilters = vi.fn();
-    const controller = createController(overrides);
-
-    await renderElement(
-      React.createElement(UsageTableList, {
-        controller,
-        Tabs: null,
-        Selectors: null,
-        onClearFilters
-      })
-    );
-
-    expect(dom.window.document.body.textContent).toContain('account_usage:no_usage_records');
-    expect(dom.window.document.body.textContent).not.toContain('account_usage:no_matching_records');
-    expect(findClearButton()).toBeUndefined();
-  });
-
-  it.each([
-    {
-      name: 'selected member filter',
-      overrides: {
-        canManageMembers: true,
-        subjectFilter: { type: 'member' as const, ids: ['200000000000000000000002'] }
-      }
-    },
-    {
-      name: 'selected department filter',
-      overrides: {
-        canManageMembers: true,
-        subjectFilter: { type: 'department' as const, ids: ['300000000000000000000001'] }
-      }
-    },
-    {
-      name: 'selected group filter',
-      overrides: {
-        canManageMembers: true,
-        subjectFilter: { type: 'group' as const, ids: ['400000000000000000000001'] }
-      }
-    },
-    {
-      name: 'selected source filter as admin',
-      overrides: {
-        canManageMembers: true,
-        requestParams: {
-          dateStart: '2026-12-01T00:00:00.000Z',
-          dateEnd: '2026-12-08T23:59:59.999Z',
-          sources: [UsageSourceEnum.share],
-          projectName: '',
-          subjectFilter: { type: 'member' as const, ids: [] },
-          expectedScope: 'team' as const
-        }
-      }
-    },
-    {
-      name: 'selected source filter as ordinary member',
-      overrides: {
-        canManageMembers: false,
-        requestParams: {
-          dateStart: '2026-12-01T00:00:00.000Z',
-          dateEnd: '2026-12-08T23:59:59.999Z',
-          sources: [UsageSourceEnum.api],
-          projectName: '',
-          subjectFilter: { type: 'member' as const, ids: [] },
-          expectedScope: 'self' as const
-        }
-      }
-    }
-  ])('renders filtered empty state and invokes onClearFilters for $name', async ({ overrides }) => {
-    const onClearFilters = vi.fn();
-    const controller = createController(overrides);
-
-    await renderElement(
-      React.createElement(UsageTableList, {
-        controller,
-        Tabs: null,
-        Selectors: null,
-        onClearFilters
-      })
-    );
-
-    expect(dom.window.document.body.textContent).toContain('account_usage:no_matching_records');
-    expect(dom.window.document.body.textContent).not.toContain('account_usage:no_usage_records');
-    const clearButton = findClearButton();
-    expect(clearButton).toBeDefined();
 
     await act(async () => {
-      clearButton!.click();
+      mocks.latestSourceChange?.({ mode: 'selected', values: [] });
     });
-    expect(onClearFilters).toHaveBeenCalledTimes(1);
+    await flush();
+    expectGenericEmptyState();
   });
 
+  it('renders generic no_usage_records for ordinary members even if context carries stale subject ids', async () => {
+    mocks.userInfo = {
+      team: {
+        teamId: '100000000000000000000001',
+        tmbId: '200000000000000000000001',
+        permission: {
+          hasManagePer: false
+        }
+      }
+    };
+    mocks.getUserUsages.mockResolvedValueOnce({
+      list: [],
+      total: 0,
+      context: {
+        ...contextFor({ type: 'member', ids: [] }, false),
+        subjectFilter: { type: 'member', ids: ['200000000000000000000002'] }
+      }
+    });
+
+    await renderPage();
+    expect(mocks.latestController?.canManageMembers).toBe(false);
+    expect(mocks.latestController?.subjectFilter.ids).toEqual(['200000000000000000000002']);
+    expectGenericEmptyState();
+  });
+
+  it.each([
+    {
+      type: 'member' as const,
+      id: '200000000000000000000002',
+      name: 'Member B'
+    },
+    {
+      type: 'department' as const,
+      id: '300000000000000000000001',
+      name: 'Engineering'
+    },
+    {
+      type: 'group' as const,
+      id: '400000000000000000000001',
+      name: 'Core Group'
+    }
+  ])(
+    'renders filtered empty state and clears selected $type filter while keeping subject type',
+    async ({ type, id, name }) => {
+      await renderPage();
+
+      await act(async () => {
+        mocks.latestController?.changeType(type);
+        mocks.latestController?.toggleItem({
+          id,
+          name,
+          status: TeamMemberStatusEnum.active
+        });
+      });
+      await flush();
+
+      const clearButton = expectFilteredEmptyState();
+      await act(async () => {
+        clearButton.click();
+      });
+      await flush();
+
+      expect(mocks.latestController?.subjectFilter).toEqual({ type, ids: [] });
+      expectGenericEmptyState();
+    }
+  );
+
   it('clears both subject and source filters while keeping the selected date range on UsagePage', async () => {
-    await renderElement(React.createElement(UsagePage));
+    await renderPage();
+    expectGenericEmptyState();
 
-    expect(dom.window.document.body.textContent).toContain('account_usage:no_usage_records');
-    expect(findClearButton()).toBeUndefined();
-
-    const customRange = {
+    const customRange: DateRangeType = {
       from: new Date('2026-11-01T00:00:00.000Z'),
       to: new Date('2026-11-05T00:00:00.000Z')
     };
@@ -403,12 +325,10 @@ describe('UsageTableList empty state', () => {
       mode: 'selected',
       values: [UsageSourceEnum.share]
     });
-    expect(dom.window.document.body.textContent).toContain('account_usage:no_matching_records');
 
-    const clearButton = findClearButton();
-    expect(clearButton).toBeDefined();
+    const clearButton = expectFilteredEmptyState();
     await act(async () => {
-      clearButton!.click();
+      clearButton.click();
     });
     await flush();
 
@@ -417,42 +337,46 @@ describe('UsageTableList empty state', () => {
     expect(mocks.latestController?.requestParams.sources).toBeUndefined();
     expect(mocks.latestController?.requestParams.dateStart).toBe(dateStartBeforeClear);
     expect(mocks.latestController?.requestParams.dateEnd).toBe(dateEndBeforeClear);
-    expect(dom.window.document.body.textContent).toContain('account_usage:no_usage_records');
-    expect(findClearButton()).toBeUndefined();
+    expectGenericEmptyState();
   });
 
-  it('clears source filter for ordinary members without calling subject clear on UsagePage', async () => {
-    mocks.userInfo = {
-      team: {
-        teamId: '100000000000000000000001',
-        tmbId: '200000000000000000000001',
-        permission: {
-          hasManagePer: false
+  it('clears source filter for admins and ordinary members without touching subject type', async () => {
+    for (const hasManagePer of [true, false]) {
+      mocks.userInfo = {
+        team: {
+          teamId: '100000000000000000000001',
+          tmbId: '200000000000000000000001',
+          permission: { hasManagePer }
         }
-      }
-    };
+      };
 
-    await renderElement(React.createElement(UsagePage));
+      await renderPage();
+      expectGenericEmptyState();
 
-    expect(dom.window.document.body.textContent).toContain('account_usage:no_usage_records');
-    expect(findClearButton()).toBeUndefined();
+      await act(async () => {
+        if (hasManagePer) {
+          mocks.latestController?.changeType('group');
+        }
+        mocks.latestSourceChange?.({ mode: 'selected', values: [UsageSourceEnum.api] });
+      });
+      await flush();
 
-    await act(async () => {
-      mocks.latestSourceChange?.({ mode: 'selected', values: [UsageSourceEnum.api] });
-    });
-    await flush();
+      const clearButton = expectFilteredEmptyState();
+      await act(async () => {
+        clearButton.click();
+      });
+      await flush();
 
-    expect(dom.window.document.body.textContent).toContain('account_usage:no_matching_records');
-    const clearButton = findClearButton();
-    expect(clearButton).toBeDefined();
+      expect(mocks.latestSourceValue).toEqual({ mode: 'all', values: [] });
+      expect(mocks.latestController?.requestParams.sources).toBeUndefined();
+      expect(mocks.latestController?.subjectFilter).toEqual({
+        type: hasManagePer ? 'group' : 'member',
+        ids: []
+      });
+      expectGenericEmptyState();
 
-    await act(async () => {
-      clearButton!.click();
-    });
-    await flush();
-
-    expect(mocks.latestSourceValue).toEqual({ mode: 'all', values: [] });
-    expect(dom.window.document.body.textContent).toContain('account_usage:no_usage_records');
-    expect(findClearButton()).toBeUndefined();
+      await act(async () => root.unmount());
+      root = createRoot(dom.window.document.getElementById('root')!);
+    }
   });
 });

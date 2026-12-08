@@ -79,14 +79,19 @@ const UsageTable = () => {
     filters: filterParams
   });
 
+  const hasActiveSubjectFilter =
+    controller.canManageMembers && controller.subjectFilter.ids.length > 0;
+  const hasActiveSourceFilter = Boolean(controller.requestParams.sources?.length);
+  const hasActiveFilters = hasActiveSubjectFilter || hasActiveSourceFilter;
+
   // 仅清空主体与来源筛选项，保留用户当前选择的时间范围。
-  const onClearFilters = useMemoizedFn(() => {
-    if (controller.canManageMembers && controller.subjectFilter.ids.length > 0) {
+  const clearFilters = useMemoizedFn(() => {
+    if (hasActiveSubjectFilter) {
       controller.clear();
     }
-    setSourceFilter((prev) =>
-      prev.mode === 'selected' || prev.values.length > 0 ? createMultiSelectFilter() : prev
-    );
+    if (hasActiveSourceFilter) {
+      setSourceFilter(createMultiSelectFilter());
+    }
   });
 
   const Tabs = useMemo(
@@ -183,7 +188,7 @@ const UsageTable = () => {
               controller={controller}
               Tabs={Tabs}
               Selectors={Selectors}
-              onClearFilters={onClearFilters}
+              onClearFilters={hasActiveFilters ? clearFilters : undefined}
             />
           )}
           {usageTab === UsageTabEnum.dashboard && (

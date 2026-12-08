@@ -27,13 +27,10 @@ const UsageTableList = ({
   Tabs: React.ReactNode;
   Selectors: React.ReactNode;
   controller: UsageFilterController;
-  onClearFilters: () => void;
+  onClearFilters?: () => void;
 }) => {
   const { t } = useSafeTranslation();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const hasSubjectFilter = controller.canManageMembers && controller.subjectFilter.ids.length > 0;
-  const hasSourceFilter = Boolean(controller.requestParams.sources?.length);
-  const hasActiveFilters = hasSubjectFilter || hasSourceFilter;
 
   const {
     data: usages,
@@ -137,7 +134,7 @@ const UsageTableList = ({
         {!isLoading && usages.length === 0 && (
           <EmptyTip
             text={
-              hasActiveFilters ? (
+              onClearFilters ? (
                 <Box color={'myGray.500'}>
                   {t('account_usage:no_matching_records')}
                   <Box
