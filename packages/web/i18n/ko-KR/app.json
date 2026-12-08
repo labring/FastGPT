@@ -108,7 +108,7 @@
   "csv_input_lexicon_template_example": "AIGC 발전 단계는 어떻게 구분되나요?",
   "csv_input_lexicon_template_header": "첫 번째 열 내용",
   "csv_input_lexicon_template_tip": "첫 번째 열의 내용만 가져오며 나머지 열은 무시됩니다",
-  "csv_input_lexicon_tip": "CSV 및 XLSX 일괄 가져오기를 지원합니다. 클릭하여 템플릿을 다운로드하세요",
+  "csv_input_lexicon_tip": "CSV 일괄 가져오기만 지원합니다. 클릭하여 템플릿을 다운로드하세요",
   "current_package": "현재 요금제: ",
   "custom_input_guide_url": "사용자 정의 어휘집 URL",
   "custom_plugin": "사용자 정의 플러그인",

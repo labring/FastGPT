@@ -108,7 +108,7 @@
   "csv_input_lexicon_template_example": "AIGC 發展分為幾個階段？",
   "csv_input_lexicon_template_header": "第一欄內容",
   "csv_input_lexicon_template_tip": "僅會匯入第一欄內容，其餘欄位將被忽略",
-  "csv_input_lexicon_tip": "支援 CSV、XLSX 批次匯入，點選下載範本",
+  "csv_input_lexicon_tip": "僅支援 CSV 批次匯入，點選下載範本",
   "current_package": "當前套餐：",
   "custom_input_guide_url": "自訂詞彙庫網址",
   "custom_plugin": "自訂外掛",

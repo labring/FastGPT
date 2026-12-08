@@ -108,7 +108,7 @@
   "csv_input_lexicon_template_example": "What are the stages of AIGC development?",
   "csv_input_lexicon_template_header": "Content",
   "csv_input_lexicon_template_tip": "Only the first column will be imported. All other columns will be ignored.",
-  "csv_input_lexicon_tip": "CSV and XLSX files are supported. Click to download the template.",
+  "csv_input_lexicon_tip": "CSV files only. Click to download the template.",
   "current_package": "Current plan: ",
   "custom_input_guide_url": "Custom Lexicon URL",
   "custom_plugin": "Custom Plugin",

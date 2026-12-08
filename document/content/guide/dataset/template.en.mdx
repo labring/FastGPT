@@ -69,7 +69,7 @@ The `metadata` column stores operational tags, department codes, timestamps, and
 
 ## Formula Injection Escape Protection
 
-FastGPT writes exported values as text cells in XLSX. Values starting with `=`, `+`, `-`, `@`, or `|` and values containing commas, quotes, or line breaks are preserved as written. You can import the workbook directly as a template.
+FastGPT writes XLSX values as text cells, including values that start with `=`, `+`, `-`, `@`, or `|` or contain commas or quotes. On export, FastGPT converts CRLF line endings within cells to LF and preserves standalone CR characters. You can import the workbook directly as a template.
 
 ---
 

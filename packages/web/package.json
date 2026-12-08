@@ -54,7 +54,6 @@
     "rehype-external-links": "^3.0.0",
     "remark-gfm": "catalog:",
     "use-context-selector": "^1.4.4",
-    "xlsx": "catalog:",
     "zustand": "^4.3.5"
   },
   "devDependencies": {

@@ -1,7 +1,7 @@
 import { createElement, useCallback, useState } from 'react';
 import { useTranslation } from 'next-i18next';
 import { useSelectFile } from '@/web/common/file/hooks/useSelectFile';
-import { readCsvRawText, readXlsxFirstColumn } from '@fastgpt/web/common/file/utils';
+import { readCsvRawText } from '@fastgpt/web/common/file/utils';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useVirtualList } from '@fastgpt/web/hooks/useVirtualList';
@@ -19,13 +19,13 @@ const normalizeGuideTextList = (textList: string[]) =>
 
 /**
  * 封装输入引导词库弹窗的数据加载和写操作。
- * 列表增删改采用本地乐观更新，批量导入统一读取表格第一列并去空白。
+ * 列表增删改采用本地乐观更新，批量导入读取 CSV 第一列并去空白。
  */
 export const useInputGuideLexicon = ({ appId }: { appId: string }) => {
   const { t } = useTranslation();
   const { toast } = useToast();
   const { File: SelectFile, onOpen: onOpenSelectFile } = useSelectFile({
-    fileType: '.csv,.xlsx'
+    fileType: '.csv'
   });
   const [newData, setNewData] = useState<string>();
   const [selectedRows, setSelectedRows] = useState<string[]>([]);
@@ -163,10 +163,11 @@ export const useInputGuideLexicon = ({ appId }: { appId: string }) => {
     async (files: File[]) => {
       const [file] = files;
       if (!file) return;
-      const textList = /\.xlsx$/i.test(file.name)
-        ? await readXlsxFirstColumn(file)
-        : (await readCsvRawText({ file })).map(([value]) => value ?? '');
-      createNewData(textList);
+      if (!/\.csv$/i.test(file.name)) {
+        throw new Error(t('app:csv_input_lexicon_tip'));
+      }
+      const rows = await readCsvRawText({ file });
+      createNewData(rows.map(([value]) => value ?? ''));
     },
     { errorToast: t('common:import_failed') }
   );

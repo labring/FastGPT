@@ -1,4 +1,4 @@
-import archiver from 'archiver';
+import { ZipArchive } from 'archiver';
 import { once } from 'node:events';
 import { addAbortSignal, Readable, type Writable } from 'node:stream';
 import { finished, pipeline } from 'node:stream/promises';
@@ -24,7 +24,7 @@ export async function writeXlsx({
   const { worksheets, metadata } = planWorkbook(sheets.map(({ name }) => name));
   const abort = new AbortController();
   const runSignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
-  const archive = archiver('zip', { highWaterMark: 64 * 1024, zlib: { level: 1 } });
+  const archive = new ZipArchive({ highWaterMark: 64 * 1024, zlib: { level: 1 } });
   const stop = (error: unknown) => abort.abort(error);
   const abortZip = () => archive.abort();
   runSignal.addEventListener('abort', abortZip, { once: true });
