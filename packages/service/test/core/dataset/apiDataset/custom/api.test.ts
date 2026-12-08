@@ -162,7 +162,13 @@ describe('listFiles', () => {
     ['not-array', 'Invalid file list format'],
     [[{ id: '', name: 'Doc', type: 'file' }], 'Invalid file data format'],
     [[{ id: '1', name: '', type: 'file' }], 'Invalid file data format'],
-    [[{ id: '1', name: 'Doc' }], 'Invalid file data format']
+    [[{ id: '1', name: 'Doc' }], 'Invalid file data format'],
+    // 未知 type 与非法 parentId 的节点没有本地记录，放行会静默丢子树，必须整表拒绝
+    [[{ id: '1', name: 'Doc', type: 'link' }], 'Invalid file data format'],
+    [[{ id: '1', name: 'Doc', type: 'file', parentId: 1 }], 'Invalid file data format'],
+    [[null], 'Invalid file data format'],
+    [[42], 'Invalid file data format'],
+    [['not-an-object'], 'Invalid file data format']
   ])('拒绝无效列表 %#', async (data, message) => {
     mocks.request.mockResolvedValueOnce(ok(data));
     await expect(provider().listFiles({})).rejects.toBe(message);

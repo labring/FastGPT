@@ -156,8 +156,8 @@ describe('createProviderFixture', () => {
       'Unexpected external request'
     );
   });
-  it.each([0, -1, 0.5, Infinity])('拒绝无效分页大小 %s', (pageSize) => {
-    expect(() => createProviderFixture({ provider: 'custom', nodes: [], pageSize })).toThrow(
+  it.each([0, -1, 0.5, Infinity])('拒绝无效 pageSize %s', (pageSize) => {
+    expect(() => createProviderFixture({ provider: 'feishu', nodes: [], pageSize })).toThrow(
       'positive safe integer'
     );
   });
