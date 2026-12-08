@@ -599,373 +599,378 @@ const withDatabaseNameInUrl = (rawUri: string, dbName: string): string => {
 
 const liveOceanBaseUri = process.env.FASTGPT_TEST_OCEANBASE_URI?.trim() ?? '';
 const requireLiveOceanBase = process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1';
+const describeLiveOceanBase = describe.skipIf(
+  !requireLiveOceanBase && liveOceanBaseUri.length === 0
+);
 
-describe('@fastgpt/dal/db/oceanbase live SeekDB / OceanBase pool, timeout & RO routing', () => {
-  afterEach(async () => {
-    await closeDbRuntime();
-  });
+describeLiveOceanBase(
+  '@fastgpt/dal/db/oceanbase live SeekDB / OceanBase pool, timeout & RO routing',
+  () => {
+    afterEach(async () => {
+      await closeDbRuntime();
+    });
 
-  if (requireLiveOceanBase && liveOceanBaseUri.length === 0) {
-    it('fails closed when FASTGPT_TEST_REQUIRED_OCEANBASE=1 without FASTGPT_TEST_OCEANBASE_URI', () => {
-      throw new DbConfigurationError(
-        'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires a non-empty FASTGPT_TEST_OCEANBASE_URI'
+    if (requireLiveOceanBase && liveOceanBaseUri.length === 0) {
+      it('fails closed when FASTGPT_TEST_REQUIRED_OCEANBASE=1 without FASTGPT_TEST_OCEANBASE_URI', () => {
+        throw new DbConfigurationError(
+          'FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires a non-empty FASTGPT_TEST_OCEANBASE_URI'
+        );
+      });
+      return;
+    }
+
+    it('injects session ob_query_timeout/ob_trx_timeout on new pool connections and enforces standalone query timeout on real SeekDB', async () => {
+      const dbName = buildWorkerIsolatedDatabaseName('fg_wp22_qt');
+      const adminPool = createPool({ uri: liveOceanBaseUri, connectionLimit: 2 }).promise();
+      await adminPool.query(
+        `CREATE DATABASE IF NOT EXISTS \`${dbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
       );
-    });
-    return;
-  }
 
-  if (liveOceanBaseUri.length === 0) {
-    return;
-  }
-
-  it('injects session ob_query_timeout/ob_trx_timeout on new pool connections and enforces standalone query timeout on real SeekDB', async () => {
-    const dbName = buildWorkerIsolatedDatabaseName('fg_wp22_qt');
-    const adminPool = createPool({ uri: liveOceanBaseUri, connectionLimit: 2 }).promise();
-    await adminPool.query(
-      `CREATE DATABASE IF NOT EXISTS \`${dbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
-    );
-
-    const metricsCalls: Array<{
-      datasource: string;
-      operation: string;
-      success: boolean;
-      readReplica?: boolean;
-    }> = [];
-    const mainWriteUrl = withDatabaseNameInUrl(liveOceanBaseUri, dbName);
-    const deps = createOceanBaseRuntimeDeps({
-      mainWriteUrl,
-      maxConnections: 2,
-      queryTimeoutMs: 400,
-      trxTimeoutMs: 1_500
-    });
-
-    try {
-      configureDbRuntime({
-        dialect: 'oceanbase',
+      const metricsCalls: Array<{
+        datasource: string;
+        operation: string;
+        success: boolean;
+        readReplica?: boolean;
+      }> = [];
+      const mainWriteUrl = withDatabaseNameInUrl(liveOceanBaseUri, dbName);
+      const deps = createOceanBaseRuntimeDeps({
         mainWriteUrl,
-        metrics: {
-          operationCompleted: (metric) => {
-            metricsCalls.push({
-              datasource: metric.datasource,
-              operation: metric.operation,
-              success: metric.success,
-              readReplica: metric.readReplica
-            });
-          }
-        },
-        ...deps
+        maxConnections: 2,
+        queryTimeoutMs: 400,
+        trxTimeoutMs: 1_500
       });
 
-      const db = deps.oceanBaseExecutorResolver({ datasource: 'main', useReadReplica: false });
-      const varsRes = await sql<{ qt: string | number; tt: string | number }>`
+      try {
+        configureDbRuntime({
+          dialect: 'oceanbase',
+          mainWriteUrl,
+          metrics: {
+            operationCompleted: (metric) => {
+              metricsCalls.push({
+                datasource: metric.datasource,
+                operation: metric.operation,
+                success: metric.success,
+                readReplica: metric.readReplica
+              });
+            }
+          },
+          ...deps
+        });
+
+        const db = deps.oceanBaseExecutorResolver({ datasource: 'main', useReadReplica: false });
+        const varsRes = await sql<{ qt: string | number; tt: string | number }>`
         SELECT @@session.ob_query_timeout AS qt, @@session.ob_trx_timeout AS tt
       `.execute(db);
-      expect(Number(varsRes.rows[0]?.qt)).toBe(400_000);
-      expect(Number(varsRes.rows[0]?.tt)).toBe(1_500_000);
-      // 建连初始化 SET SESSION 绕过 Kysely.log，不产生伪查询打点
-      expect(metricsCalls).toHaveLength(1);
-      expect(metricsCalls[0]).toMatchObject({
-        datasource: 'main',
-        operation: 'select',
-        success: true
-      });
+        expect(Number(varsRes.rows[0]?.qt)).toBe(400_000);
+        expect(Number(varsRes.rows[0]?.tt)).toBe(1_500_000);
+        // 建连初始化 SET SESSION 绕过 Kysely.log，不产生伪查询打点
+        expect(metricsCalls).toHaveLength(1);
+        expect(metricsCalls[0]).toMatchObject({
+          datasource: 'main',
+          operation: 'select',
+          success: true
+        });
 
-      const startedAt = Date.now();
-      await expect(sql`SELECT SLEEP(2)`.execute(db)).rejects.toThrow(/timeout/i);
-      expect(Date.now() - startedAt).toBeLessThan(1_800);
-      expect(metricsCalls[metricsCalls.length - 1]).toMatchObject({
-        datasource: 'main',
-        operation: 'select',
-        success: false
-      });
-    } finally {
-      await closeDbRuntime();
-      await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
-      await adminPool.end().catch(() => undefined);
-    }
-  }, 20_000);
+        const startedAt = Date.now();
+        await expect(sql`SELECT SLEEP(2)`.execute(db)).rejects.toThrow(/timeout/i);
+        expect(Date.now() - startedAt).toBeLessThan(1_800);
+        expect(metricsCalls[metricsCalls.length - 1]).toMatchObject({
+          datasource: 'main',
+          operation: 'select',
+          success: false
+        });
+      } finally {
+        await closeDbRuntime();
+        await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
+        await adminPool.end().catch(() => undefined);
+      }
+    }, 20_000);
 
-  it('routes real SQL across main write, read replica (OCEANBASE_DB_READ_URI), separate log pool, and read-your-writes in transaction', async () => {
-    const mainDbName = buildWorkerIsolatedDatabaseName('fg_wp22_main');
-    const readDbName = buildWorkerIsolatedDatabaseName('fg_wp22_ro');
-    const logDbName = buildWorkerIsolatedDatabaseName('fg_wp22_log');
-    const adminPool = createPool({ uri: liveOceanBaseUri, connectionLimit: 2 }).promise();
+    it('routes real SQL across main write, read replica (OCEANBASE_DB_READ_URI), separate log pool, and read-your-writes in transaction', async () => {
+      const mainDbName = buildWorkerIsolatedDatabaseName('fg_wp22_main');
+      const readDbName = buildWorkerIsolatedDatabaseName('fg_wp22_ro');
+      const logDbName = buildWorkerIsolatedDatabaseName('fg_wp22_log');
+      const adminPool = createPool({ uri: liveOceanBaseUri, connectionLimit: 2 }).promise();
 
-    for (const name of [mainDbName, readDbName, logDbName]) {
-      await adminPool.query(
-        `CREATE DATABASE IF NOT EXISTS \`${name}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
-      );
-    }
+      for (const name of [mainDbName, readDbName, logDbName]) {
+        await adminPool.query(
+          `CREATE DATABASE IF NOT EXISTS \`${name}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
+        );
+      }
 
-    const mainWriteUrl = withDatabaseNameInUrl(liveOceanBaseUri, mainDbName);
-    const mainReadUrl = withDatabaseNameInUrl(liveOceanBaseUri, readDbName);
-    const logWriteUrl = withDatabaseNameInUrl(liveOceanBaseUri, logDbName);
-    const recordedMetrics: Array<{
-      datasource: string;
-      table?: string;
-      readReplica?: boolean;
-    }> = [];
+      const mainWriteUrl = withDatabaseNameInUrl(liveOceanBaseUri, mainDbName);
+      const mainReadUrl = withDatabaseNameInUrl(liveOceanBaseUri, readDbName);
+      const logWriteUrl = withDatabaseNameInUrl(liveOceanBaseUri, logDbName);
+      const recordedMetrics: Array<{
+        datasource: string;
+        table?: string;
+        readReplica?: boolean;
+      }> = [];
 
-    const deps = createOceanBaseRuntimeDeps({
-      mainWriteUrl,
-      mainReadUrl,
-      logWriteUrl,
-      maxConnections: 4
-    });
-
-    try {
-      const runtime = configureDbRuntime({
-        dialect: 'oceanbase',
+      const deps = createOceanBaseRuntimeDeps({
         mainWriteUrl,
         mainReadUrl,
         logWriteUrl,
-        metrics: {
-          operationCompleted: (metric) => {
-            recordedMetrics.push({
-              datasource: metric.datasource,
-              table: metric.table,
-              readReplica: metric.readReplica
-            });
-          }
-        },
-        ...deps
+        maxConnections: 4
       });
-      expect(runtime.hasReadReplica()).toBe(true);
-      expect(runtime.hasSeparateLogDatabase()).toBe(true);
 
-      const mainDb = deps.oceanBaseExecutorResolver({ datasource: 'main', useReadReplica: false });
-      const readDb = deps.oceanBaseExecutorResolver({ datasource: 'main', useReadReplica: true });
-      const logDb = deps.oceanBaseExecutorResolver({ datasource: 'log', useReadReplica: true });
-
-      const [mainDbRow, readDbRow, logDbRow] = await Promise.all([
-        sql<{ db: string }>`SELECT DATABASE() AS db`.execute(mainDb),
-        sql<{ db: string }>`SELECT DATABASE() AS db`.execute(readDb),
-        sql<{ db: string }>`SELECT DATABASE() AS db`.execute(logDb)
-      ]);
-      expect(mainDbRow.rows[0]?.db).toBe(mainDbName);
-      expect(readDbRow.rows[0]?.db).toBe(readDbName);
-      expect(logDbRow.rows[0]?.db).toBe(logDbName);
-
-      // 在 main 与 mainRead 各自建表，并在 mainRead 写入一条仅副本可见的标记记录以验证真实池路由
-      for (const ddl of coreOceanBaseDdls) {
-        await sql.raw(ddl).execute(mainDb);
-        await sql.raw(ddl).execute(readDb);
-      }
-
-      const teamId = createEntityId();
-      const tmbId = createEntityId();
-      const replicaOnlyId = createEntityId();
-      const replicaAppId = createEntityId();
-      await readDb
-        .insertInto('app_registrations')
-        .values({
-          _id: replicaOnlyId,
-          team_id: teamId,
-          tmb_id: tmbId,
-          app_id: replicaAppId,
-          created_at: new Date('2026-06-01T00:00:00.000Z')
-        })
-        .execute();
-
-      recordedMetrics.length = 0;
-      const repo = injectRepo(AppRegistrationRepoToken);
-
-      // 1. 非事务 useReadReplica: true 命中 mainRead 池并上报 readReplica: true
-      const fromReplica = await repo.findById({
-        id: replicaOnlyId,
-        teamId,
-        useReadReplica: true
-      });
-      expect(fromReplica?._id).toBe(replicaOnlyId);
-      expect(recordedMetrics).toContainEqual(
-        expect.objectContaining({
-          datasource: 'main',
-          table: 'app_registrations',
-          readReplica: true
-        })
-      );
-
-      // 2. 非事务默认读（useReadReplica: false）命中 main 写池，读不到 replicaOnlyId
-      expect(await repo.findById({ id: replicaOnlyId, teamId, useReadReplica: false })).toBeNull();
-
-      // 3. 活跃事务内即便传 useReadReplica: true 也强制走 main 写事务连接（保证读己之写）
-      const txAppId = createEntityId();
-      const txReadResult = await runInTransaction(async (tx) => {
-        const created = await repo.create({
-          data: { teamId, tmbId, appId: txAppId },
-          tx
-        });
-        const ownRead = await repo.findById({
-          id: created._id,
-          teamId,
-          tx,
-          useReadReplica: true
-        });
-        const replicaInTx = await repo.findById({
-          id: replicaOnlyId,
-          teamId,
-          tx,
-          useReadReplica: true
-        });
-        return { created, ownRead, replicaInTx };
-      });
-      expect(txReadResult.ownRead?._id).toBe(txReadResult.created._id);
-      expect(txReadResult.replicaInTx).toBeNull();
-    } finally {
-      await closeDbRuntime();
-      for (const name of [mainDbName, readDbName, logDbName]) {
-        await adminPool.query(`DROP DATABASE IF EXISTS \`${name}\``).catch(() => undefined);
-      }
-      await adminPool.end().catch(() => undefined);
-    }
-  }, 25_000);
-
-  it('enforces per-transaction timeoutMs on real SeekDB, restores session defaults on pooled connection, and aborts slow transactions without retry', async () => {
-    const dbName = buildWorkerIsolatedDatabaseName('fg_wp22_tx');
-    const adminPool = createPool({ uri: liveOceanBaseUri, connectionLimit: 2 }).promise();
-    await adminPool.query(
-      `CREATE DATABASE IF NOT EXISTS \`${dbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
-    );
-
-    const txMetrics: Array<{ operation: string; success: boolean }> = [];
-    const mainWriteUrl = withDatabaseNameInUrl(liveOceanBaseUri, dbName);
-    // maxConnections=1 强制复用同一物理连接，精确验证覆盖后归还时会话超时恢复与断链替换
-    const deps = createOceanBaseRuntimeDeps({
-      mainWriteUrl,
-      maxConnections: 1,
-      queryTimeoutMs: 5_000,
-      trxTimeoutMs: 10_000
-    });
-
-    try {
-      configureDbRuntime({
-        dialect: 'oceanbase',
-        mainWriteUrl,
-        metrics: {
-          operationCompleted: (metric) => {
-            txMetrics.push({ operation: metric.operation, success: metric.success });
-          }
-        },
-        ...deps
-      });
-      const db = deps.oceanBaseExecutorResolver({ datasource: 'main', useReadReplica: false });
-      for (const ddl of coreOceanBaseDdls) {
-        await sql.raw(ddl).execute(db);
-      }
-      const repo = injectRepo(AppRegistrationRepoToken);
-
-      // 1. 短 timeoutMs (2s < queryTimeoutMs 5s)：事务内 ob_trx_timeout 与 ob_query_timeout 均收紧为 2s，提交后恢复 10s / 5s
-      let leakedTrx: ReturnType<typeof deps.oceanBaseExecutorResolver> | undefined;
-      const shortVars = await runInTransaction(
-        async (tx) => {
-          const nativeTx = unwrapNativeDbSession<ReturnType<typeof deps.oceanBaseExecutorResolver>>(
-            tx,
-            { dialect: 'oceanbase', datasource: 'main' }
-          )!;
-          leakedTrx = nativeTx;
-          const res = await sql<{ qt: string | number; tt: string | number }>`
-            SELECT @@session.ob_query_timeout AS qt, @@session.ob_trx_timeout AS tt
-          `.execute(nativeTx);
-          return res.rows[0];
-        },
-        { timeoutMs: 2_000 }
-      );
-      expect(Number(shortVars?.tt)).toBe(2_000_000);
-      expect(Number(shortVars?.qt)).toBe(2_000_000);
-
-      // 提交后的旧事务执行器必须立即拒绝后续查询，避免污染已归还连接
-      await expect(sql`SELECT 1`.execute(leakedTrx!)).rejects.toThrow(DbConfigurationError);
-
-      const restoredAfterShort = await sql<{ qt: string | number; tt: string | number }>`
-        SELECT @@session.ob_query_timeout AS qt, @@session.ob_trx_timeout AS tt
-      `.execute(db);
-      expect(Number(restoredAfterShort.rows[0]?.qt)).toBe(5_000_000);
-      expect(Number(restoredAfterShort.rows[0]?.tt)).toBe(10_000_000);
-
-      // 2. 长 timeoutMs (120s > trxTimeoutMs 10s)：ob_trx_timeout 扩至 120s，单条 ob_query_timeout 仍保持池上限 5s
-      const longVars = await runInTransaction(
-        async (tx) => {
-          const nativeTx = unwrapNativeDbSession<ReturnType<typeof deps.oceanBaseExecutorResolver>>(
-            tx,
-            { dialect: 'oceanbase', datasource: 'main' }
-          )!;
-          const res = await sql<{ qt: string | number; tt: string | number }>`
-            SELECT @@session.ob_query_timeout AS qt, @@session.ob_trx_timeout AS tt
-          `.execute(nativeTx);
-          return res.rows[0];
-        },
-        { timeoutMs: 120_000 }
-      );
-      expect(Number(longVars?.tt)).toBe(120_000_000);
-      expect(Number(longVars?.qt)).toBe(5_000_000);
-
-      const restoredAfterLong = await sql<{ qt: string | number; tt: string | number }>`
-        SELECT @@session.ob_query_timeout AS qt, @@session.ob_trx_timeout AS tt
-      `.execute(db);
-      expect(Number(restoredAfterLong.rows[0]?.qt)).toBe(5_000_000);
-      expect(Number(restoredAfterLong.rows[0]?.tt)).toBe(10_000_000);
-
-      // 3. 事务内慢 SQL 触发 timeoutMs：立即中断回滚（零落库）、业务 finally 与错误指标正常闭环且不叠加重试
-      const teamId = createEntityId();
-      const tmbId = createEntityId();
-      const slowSqlAppId = createEntityId();
-      let slowSqlAttempts = 0;
-      let slowSqlFinallyRan = false;
-      txMetrics.length = 0;
-      const t0 = Date.now();
-      await expect(
-        runInTransaction(
-          async (tx) => {
-            slowSqlAttempts += 1;
-            try {
-              await repo.create({ data: { teamId, tmbId, appId: slowSqlAppId }, tx });
-              const nativeTx = unwrapNativeDbSession<
-                ReturnType<typeof deps.oceanBaseExecutorResolver>
-              >(tx, { dialect: 'oceanbase', datasource: 'main' })!;
-              await sql`SELECT SLEEP(2)`.execute(nativeTx);
-            } finally {
-              slowSqlFinallyRan = true;
+      try {
+        const runtime = configureDbRuntime({
+          dialect: 'oceanbase',
+          mainWriteUrl,
+          mainReadUrl,
+          logWriteUrl,
+          metrics: {
+            operationCompleted: (metric) => {
+              recordedMetrics.push({
+                datasource: metric.datasource,
+                table: metric.table,
+                readReplica: metric.readReplica
+              });
             }
           },
-          { timeoutMs: 300 }
-        )
-      ).rejects.toBeInstanceOf(DbTransactionTimeoutError);
-      expect(Date.now() - t0).toBeLessThan(1_800);
-      expect(slowSqlAttempts).toBe(1);
-      // 等待微任务刷新，验证在途查询已立即 reject 触发 Kysely error log 与业务 finally
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(slowSqlFinallyRan).toBe(true);
-      expect(txMetrics).toContainEqual({ operation: 'select', success: false });
-      expect(await repo.findByTeamAndApp({ teamId, appId: slowSqlAppId })).toBeNull();
+          ...deps
+        });
+        expect(runtime.hasReadReplica()).toBe(true);
+        expect(runtime.hasSeparateLogDatabase()).toBe(true);
 
-      // 4. 事务内 JS 等待超过 timeoutMs（覆盖提交前超时）：确定回滚零落库，不误按 6002 重试
-      const slowWaitAppId = createEntityId();
-      let slowWaitAttempts = 0;
-      const t1 = Date.now();
-      await expect(
-        runInTransaction(
-          async (tx) => {
-            slowWaitAttempts += 1;
-            await repo.create({ data: { teamId, tmbId, appId: slowWaitAppId }, tx });
-            await new Promise((resolve) => setTimeout(resolve, 450));
-          },
-          { timeoutMs: 200 }
-        )
-      ).rejects.toBeInstanceOf(DbTransactionTimeoutError);
-      expect(Date.now() - t1).toBeLessThan(1_500);
-      expect(slowWaitAttempts).toBe(1);
-      expect(await repo.findByTeamAndApp({ teamId, appId: slowWaitAppId })).toBeNull();
+        const mainDb = deps.oceanBaseExecutorResolver({
+          datasource: 'main',
+          useReadReplica: false
+        });
+        const readDb = deps.oceanBaseExecutorResolver({ datasource: 'main', useReadReplica: true });
+        const logDb = deps.oceanBaseExecutorResolver({ datasource: 'log', useReadReplica: true });
 
-      // 5. 超时销毁旧连接后，单连接池仍可健康重建连接完成正常事务提交
-      const healthyAppId = createEntityId();
-      const committed = await runInTransaction(async (tx) =>
-        repo.create({ data: { teamId, tmbId, appId: healthyAppId }, tx })
+        const [mainDbRow, readDbRow, logDbRow] = await Promise.all([
+          sql<{ db: string }>`SELECT DATABASE() AS db`.execute(mainDb),
+          sql<{ db: string }>`SELECT DATABASE() AS db`.execute(readDb),
+          sql<{ db: string }>`SELECT DATABASE() AS db`.execute(logDb)
+        ]);
+        expect(mainDbRow.rows[0]?.db).toBe(mainDbName);
+        expect(readDbRow.rows[0]?.db).toBe(readDbName);
+        expect(logDbRow.rows[0]?.db).toBe(logDbName);
+
+        // 在 main 与 mainRead 各自建表，并在 mainRead 写入一条仅副本可见的标记记录以验证真实池路由
+        for (const ddl of coreOceanBaseDdls) {
+          await sql.raw(ddl).execute(mainDb);
+          await sql.raw(ddl).execute(readDb);
+        }
+
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const replicaOnlyId = createEntityId();
+        const replicaAppId = createEntityId();
+        await readDb
+          .insertInto('app_registrations')
+          .values({
+            _id: replicaOnlyId,
+            team_id: teamId,
+            tmb_id: tmbId,
+            app_id: replicaAppId,
+            created_at: new Date('2026-06-01T00:00:00.000Z')
+          })
+          .execute();
+
+        recordedMetrics.length = 0;
+        const repo = injectRepo(AppRegistrationRepoToken);
+
+        // 1. 非事务 useReadReplica: true 命中 mainRead 池并上报 readReplica: true
+        const fromReplica = await repo.findById({
+          id: replicaOnlyId,
+          teamId,
+          useReadReplica: true
+        });
+        expect(fromReplica?._id).toBe(replicaOnlyId);
+        expect(recordedMetrics).toContainEqual(
+          expect.objectContaining({
+            datasource: 'main',
+            table: 'app_registrations',
+            readReplica: true
+          })
+        );
+
+        // 2. 非事务默认读（useReadReplica: false）命中 main 写池，读不到 replicaOnlyId
+        expect(
+          await repo.findById({ id: replicaOnlyId, teamId, useReadReplica: false })
+        ).toBeNull();
+
+        // 3. 活跃事务内即便传 useReadReplica: true 也强制走 main 写事务连接（保证读己之写）
+        const txAppId = createEntityId();
+        const txReadResult = await runInTransaction(async (tx) => {
+          const created = await repo.create({
+            data: { teamId, tmbId, appId: txAppId },
+            tx
+          });
+          const ownRead = await repo.findById({
+            id: created._id,
+            teamId,
+            tx,
+            useReadReplica: true
+          });
+          const replicaInTx = await repo.findById({
+            id: replicaOnlyId,
+            teamId,
+            tx,
+            useReadReplica: true
+          });
+          return { created, ownRead, replicaInTx };
+        });
+        expect(txReadResult.ownRead?._id).toBe(txReadResult.created._id);
+        expect(txReadResult.replicaInTx).toBeNull();
+      } finally {
+        await closeDbRuntime();
+        for (const name of [mainDbName, readDbName, logDbName]) {
+          await adminPool.query(`DROP DATABASE IF EXISTS \`${name}\``).catch(() => undefined);
+        }
+        await adminPool.end().catch(() => undefined);
+      }
+    }, 25_000);
+
+    it('enforces per-transaction timeoutMs on real SeekDB, restores session defaults on pooled connection, and aborts slow transactions without retry', async () => {
+      const dbName = buildWorkerIsolatedDatabaseName('fg_wp22_tx');
+      const adminPool = createPool({ uri: liveOceanBaseUri, connectionLimit: 2 }).promise();
+      await adminPool.query(
+        `CREATE DATABASE IF NOT EXISTS \`${dbName}\` DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin`
       );
-      expect(await repo.findById({ id: committed._id, teamId })).toEqual(committed);
-    } finally {
-      await closeDbRuntime();
-      await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
-      await adminPool.end().catch(() => undefined);
-    }
-  }, 25_000);
-});
+
+      const txMetrics: Array<{ operation: string; success: boolean }> = [];
+      const mainWriteUrl = withDatabaseNameInUrl(liveOceanBaseUri, dbName);
+      // maxConnections=1 强制复用同一物理连接，精确验证覆盖后归还时会话超时恢复与断链替换
+      const deps = createOceanBaseRuntimeDeps({
+        mainWriteUrl,
+        maxConnections: 1,
+        queryTimeoutMs: 5_000,
+        trxTimeoutMs: 10_000
+      });
+
+      try {
+        configureDbRuntime({
+          dialect: 'oceanbase',
+          mainWriteUrl,
+          metrics: {
+            operationCompleted: (metric) => {
+              txMetrics.push({ operation: metric.operation, success: metric.success });
+            }
+          },
+          ...deps
+        });
+        const db = deps.oceanBaseExecutorResolver({ datasource: 'main', useReadReplica: false });
+        for (const ddl of coreOceanBaseDdls) {
+          await sql.raw(ddl).execute(db);
+        }
+        const repo = injectRepo(AppRegistrationRepoToken);
+
+        // 1. 短 timeoutMs (2s < queryTimeoutMs 5s)：事务内 ob_trx_timeout 与 ob_query_timeout 均收紧为 2s，提交后恢复 10s / 5s
+        let leakedTrx: ReturnType<typeof deps.oceanBaseExecutorResolver> | undefined;
+        const shortVars = await runInTransaction(
+          async (tx) => {
+            const nativeTx = unwrapNativeDbSession<
+              ReturnType<typeof deps.oceanBaseExecutorResolver>
+            >(tx, { dialect: 'oceanbase', datasource: 'main' })!;
+            leakedTrx = nativeTx;
+            const res = await sql<{ qt: string | number; tt: string | number }>`
+            SELECT @@session.ob_query_timeout AS qt, @@session.ob_trx_timeout AS tt
+          `.execute(nativeTx);
+            return res.rows[0];
+          },
+          { timeoutMs: 2_000 }
+        );
+        expect(Number(shortVars?.tt)).toBe(2_000_000);
+        expect(Number(shortVars?.qt)).toBe(2_000_000);
+
+        // 提交后的旧事务执行器必须立即拒绝后续查询，避免污染已归还连接
+        await expect(sql`SELECT 1`.execute(leakedTrx!)).rejects.toThrow(DbConfigurationError);
+
+        const restoredAfterShort = await sql<{ qt: string | number; tt: string | number }>`
+        SELECT @@session.ob_query_timeout AS qt, @@session.ob_trx_timeout AS tt
+      `.execute(db);
+        expect(Number(restoredAfterShort.rows[0]?.qt)).toBe(5_000_000);
+        expect(Number(restoredAfterShort.rows[0]?.tt)).toBe(10_000_000);
+
+        // 2. 长 timeoutMs (120s > trxTimeoutMs 10s)：ob_trx_timeout 扩至 120s，单条 ob_query_timeout 仍保持池上限 5s
+        const longVars = await runInTransaction(
+          async (tx) => {
+            const nativeTx = unwrapNativeDbSession<
+              ReturnType<typeof deps.oceanBaseExecutorResolver>
+            >(tx, { dialect: 'oceanbase', datasource: 'main' })!;
+            const res = await sql<{ qt: string | number; tt: string | number }>`
+            SELECT @@session.ob_query_timeout AS qt, @@session.ob_trx_timeout AS tt
+          `.execute(nativeTx);
+            return res.rows[0];
+          },
+          { timeoutMs: 120_000 }
+        );
+        expect(Number(longVars?.tt)).toBe(120_000_000);
+        expect(Number(longVars?.qt)).toBe(5_000_000);
+
+        const restoredAfterLong = await sql<{ qt: string | number; tt: string | number }>`
+        SELECT @@session.ob_query_timeout AS qt, @@session.ob_trx_timeout AS tt
+      `.execute(db);
+        expect(Number(restoredAfterLong.rows[0]?.qt)).toBe(5_000_000);
+        expect(Number(restoredAfterLong.rows[0]?.tt)).toBe(10_000_000);
+
+        // 3. 事务内慢 SQL 触发 timeoutMs：立即中断回滚（零落库）、业务 finally 与错误指标正常闭环且不叠加重试
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const slowSqlAppId = createEntityId();
+        let slowSqlAttempts = 0;
+        let slowSqlFinallyRan = false;
+        txMetrics.length = 0;
+        const t0 = Date.now();
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              slowSqlAttempts += 1;
+              try {
+                await repo.create({ data: { teamId, tmbId, appId: slowSqlAppId }, tx });
+                const nativeTx = unwrapNativeDbSession<
+                  ReturnType<typeof deps.oceanBaseExecutorResolver>
+                >(tx, { dialect: 'oceanbase', datasource: 'main' })!;
+                await sql`SELECT SLEEP(2)`.execute(nativeTx);
+              } finally {
+                slowSqlFinallyRan = true;
+              }
+            },
+            { timeoutMs: 300 }
+          )
+        ).rejects.toBeInstanceOf(DbTransactionTimeoutError);
+        expect(Date.now() - t0).toBeLessThan(1_800);
+        expect(slowSqlAttempts).toBe(1);
+        // 等待微任务刷新，验证在途查询已立即 reject 触发 Kysely error log 与业务 finally
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(slowSqlFinallyRan).toBe(true);
+        expect(txMetrics).toContainEqual({ operation: 'select', success: false });
+        expect(await repo.findByTeamAndApp({ teamId, appId: slowSqlAppId })).toBeNull();
+
+        // 4. 事务内 JS 等待超过 timeoutMs（覆盖提交前超时）：确定回滚零落库，不误按 6002 重试
+        const slowWaitAppId = createEntityId();
+        let slowWaitAttempts = 0;
+        const t1 = Date.now();
+        await expect(
+          runInTransaction(
+            async (tx) => {
+              slowWaitAttempts += 1;
+              await repo.create({ data: { teamId, tmbId, appId: slowWaitAppId }, tx });
+              await new Promise((resolve) => setTimeout(resolve, 450));
+            },
+            { timeoutMs: 200 }
+          )
+        ).rejects.toBeInstanceOf(DbTransactionTimeoutError);
+        expect(Date.now() - t1).toBeLessThan(1_500);
+        expect(slowWaitAttempts).toBe(1);
+        expect(await repo.findByTeamAndApp({ teamId, appId: slowWaitAppId })).toBeNull();
+
+        // 5. 超时销毁旧连接后，单连接池仍可健康重建连接完成正常事务提交
+        const healthyAppId = createEntityId();
+        const committed = await runInTransaction(async (tx) =>
+          repo.create({ data: { teamId, tmbId, appId: healthyAppId }, tx })
+        );
+        expect(await repo.findById({ id: committed._id, teamId })).toEqual(committed);
+      } finally {
+        await closeDbRuntime();
+        await adminPool.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
+        await adminPool.end().catch(() => undefined);
+      }
+    }, 25_000);
+  }
+);
