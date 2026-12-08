@@ -182,5 +182,10 @@
   "migrations.20261110_migrate_sql_fulltext.result": "已回填 {{scanned}} 条，校验 {{validated}} 条",
   "migrations.20261110_migrate_sql_fulltext.prepare": "准备全文结构与索引",
   "migrations.20261110_migrate_sql_fulltext.scan": "回填历史分词索引",
-  "migrations.20261110_migrate_sql_fulltext.validation": "校验有效索引完整性"
+  "migrations.20261110_migrate_sql_fulltext.validation": "校验有效索引完整性",
+  "migrations.20261208_align_outlink_app_ownership.name": "对齐发布渠道与应用团队归属",
+  "migrations.20261208_align_outlink_app_ownership.description": "在启用应用团队作用域查询前，按关联应用的所属团队与负责人分批对齐历史跨团队写入的 Playground 与发布渠道归属，完整保留既有配置与 shareId，并安全处理目标团队已有记录。",
+  "migrations.20261208_align_outlink_app_ownership.result": "已扫描 {{scannedCount}} 条记录，对齐 {{alignedCount}} 条，去重 {{deduplicatedCount}} 条，跳过孤儿 {{orphanCount}} 条。",
+  "migrations.20261208_align_outlink_app_ownership.align": "对齐发布渠道归属",
+  "migrations.20261208_align_outlink_app_ownership.validation": "校验发布渠道归属一致性"
 }

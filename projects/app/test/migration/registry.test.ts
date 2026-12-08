@@ -29,11 +29,13 @@ describe('validateSystemMigrationRegistry', () => {
       '20261127_cleanup_agent_engine_config',
       '20261127_backfill_name_sort_key',
       '20261125_migrate_dataset_document_training',
-      '20261110_migrate_sql_fulltext'
+      '20261110_migrate_sql_fulltext',
+      '20261208_align_outlink_app_ownership'
     ]);
     const tasks: readonly SystemMigration[] = systemMigrations;
     expect(tasks.filter((task) => task.blockStartup).map(({ id }) => id)).toEqual([
-      '20261116_migrate_system_configs'
+      '20261116_migrate_system_configs',
+      '20261208_align_outlink_app_ownership'
     ]);
     expect(tasks.filter((task) => task.delay || task.resumable)).toEqual([]);
     expect(tasks.filter((task) => task.manual).map(({ id }) => id)).toEqual([
@@ -74,7 +76,8 @@ describe('validateSystemMigrationRegistry', () => {
       '20261127_cleanup_agent_engine_config',
       '20261127_backfill_name_sort_key',
       '20261125_migrate_dataset_document_training',
-      '20261110_migrate_sql_fulltext'
+      '20261110_migrate_sql_fulltext',
+      '20261208_align_outlink_app_ownership'
     ];
     expect(
       legacyMongoMigrationIds.every(
@@ -82,7 +85,10 @@ describe('validateSystemMigrationRegistry', () => {
       )
     ).toBe(true);
     const plan = createSystemMigrationPlan(tasks);
-    expect(plan.startupMigrations.map(({ id }) => id)).toEqual(['20261116_migrate_system_configs']);
+    expect(plan.startupMigrations.map(({ id }) => id)).toEqual([
+      '20261116_migrate_system_configs',
+      '20261208_align_outlink_app_ownership'
+    ]);
     expect(plan.backgroundMigrations.map(({ id }) => id)).toEqual([
       '20261120_migrate_model_pricing',
       '20261022_initialize_dataset_vector_indexes',
@@ -280,8 +286,8 @@ describe('validateSystemMigrationRegistry', () => {
     ]);
   });
 
-  it('appends SQL full-text migration as a manual task gated on cluster upgrade completion', () => {
-    const task = systemMigrations.at(-1);
+  it('registers SQL full-text migration as a manual task gated on cluster upgrade completion', () => {
+    const task = systemMigrations.find(({ id }) => id === '20261110_migrate_sql_fulltext');
     expect(task).toMatchObject({
       id: '20261110_migrate_sql_fulltext',
       version: '4.18.0',
@@ -292,6 +298,22 @@ describe('validateSystemMigrationRegistry', () => {
     expect(task).not.toHaveProperty('independent');
     expect(task).not.toHaveProperty('delay');
     expect(task?.progressSteps.map(({ key }) => key)).toEqual(['prepare', 'scan', 'validation']);
+  });
+
+  it('appends v4.18.1 outlink app ownership alignment as a startup-blocking legacy Mongo task', () => {
+    const task = systemMigrations.at(-1);
+    expect(task).toMatchObject({
+      id: '20261208_align_outlink_app_ownership',
+      version: '4.18.1',
+      requiresLegacyMongo: true,
+      blockStartup: true,
+      progressSteps: [{ key: 'align' }, { key: 'validation' }]
+    });
+    expect(task).not.toHaveProperty('dependsOn');
+    expect(task).not.toHaveProperty('independent');
+    expect(task).not.toHaveProperty('manual');
+    expect(task).not.toHaveProperty('delay');
+    expect(task).not.toHaveProperty('resumable');
   });
 
   it('rejects delayed manual execution', () => {

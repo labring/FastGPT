@@ -182,5 +182,10 @@
   "migrations.20261110_migrate_sql_fulltext.result": "已回填 {{scanned}} 筆，驗證 {{validated}} 筆",
   "migrations.20261110_migrate_sql_fulltext.prepare": "準備全文結構與索引",
   "migrations.20261110_migrate_sql_fulltext.scan": "回填歷史分詞索引",
-  "migrations.20261110_migrate_sql_fulltext.validation": "驗證有效索引完整性"
+  "migrations.20261110_migrate_sql_fulltext.validation": "驗證有效索引完整性",
+  "migrations.20261208_align_outlink_app_ownership.name": "對齊發佈管道與應用團隊歸屬",
+  "migrations.20261208_align_outlink_app_ownership.description": "在啟用應用團隊作用域查詢前，依關聯應用的所屬團隊與負責人分批對齊歷史跨團隊寫入的 Playground 與發佈管道歸屬，完整保留既有設定與 shareId，並安全處理目標團隊已有記錄。",
+  "migrations.20261208_align_outlink_app_ownership.result": "已掃描 {{scannedCount}} 筆記錄，對齊 {{alignedCount}} 筆，去重 {{deduplicatedCount}} 筆，略過孤兒 {{orphanCount}} 筆。",
+  "migrations.20261208_align_outlink_app_ownership.align": "對齊發佈管道歸屬",
+  "migrations.20261208_align_outlink_app_ownership.validation": "驗證發佈管道歸屬一致性"
 }

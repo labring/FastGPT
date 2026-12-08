@@ -15,6 +15,7 @@
 | `20261117_cleanup_legacy_sandbox_resources` | 手动触发 | 核验并清理历史 Sealos Devbox、旧持久卷与旧 `.zip` 遗留资源 |
 | `20261125_backfill_model_reasoning_effort_list` | 手动触发 | 按插件预设回填存量 LLM 缺失的可用思考等级（`reasoningEffortList`），保留已手工配置项 |
 | `20261127_cleanup_agent_engine_config` | 独立执行 | 清理实例功能配置（`feature`）中已下线的 `agentEngine` 覆盖项与默认值标记 |
+| `20261208_align_outlink_app_ownership` | 启动阻塞 | 在启用应用所属团队查询作用域前，将历史（如 v4.18.0 `root` 跨团队代管）写入登录团队的 `outlinks`（Playground 与发布渠道）原地对齐至关联 `apps.teamId` / `apps.tmbId`，保留原配置与 `shareId` 并处理既有目标记录 |
 
 ## 废弃 MongoDB 索引按版本清理约定
 

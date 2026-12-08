@@ -182,5 +182,10 @@
   "migrations.20261110_migrate_sql_fulltext.result": "Backfilled {{scanned}} records and validated {{validated}} records",
   "migrations.20261110_migrate_sql_fulltext.prepare": "Prepare full-text schema and index",
   "migrations.20261110_migrate_sql_fulltext.scan": "Backfill historical tokenized indexes",
-  "migrations.20261110_migrate_sql_fulltext.validation": "Verify active index coverage"
+  "migrations.20261110_migrate_sql_fulltext.validation": "Verify active index coverage",
+  "migrations.20261208_align_outlink_app_ownership.name": "Align publishing channel app ownership",
+  "migrations.20261208_align_outlink_app_ownership.description": "Before enabling app-team scoped queries, aligns legacy cross-team Playground and publishing channel records in batches to their owning app's team and member while preserving existing settings, share IDs, and existing target records.",
+  "migrations.20261208_align_outlink_app_ownership.result": "Scanned {{scannedCount}} records, aligned {{alignedCount}}, deduplicated {{deduplicatedCount}}, skipped {{orphanCount}} orphaned records.",
+  "migrations.20261208_align_outlink_app_ownership.align": "Align channel ownership",
+  "migrations.20261208_align_outlink_app_ownership.validation": "Verify channel ownership alignment"
 }
