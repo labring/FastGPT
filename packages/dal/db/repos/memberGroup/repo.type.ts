@@ -33,6 +33,14 @@ export const MemberGroupSummaryReadSchema = MemberGroupReadSchema.pick({
 });
 export type MemberGroupSummaryDTO = z.infer<typeof MemberGroupSummaryReadSchema>;
 
+/** 成员分组展示资料窄读模型（仅提取 `_id`/`name`/`avatar`，供用量筛选、协作者列表与审计等不消费 `updateTime` 的入口共享）。 */
+export const MemberGroupDisplayReadSchema = MemberGroupReadSchema.pick({
+  _id: true,
+  name: true,
+  avatar: true
+});
+export type MemberGroupDisplayDTO = z.infer<typeof MemberGroupDisplayReadSchema>;
+
 /** 局部更新前窄读模型（仅提取 S3 头像生命周期同步所需的 `_id` 与旧 `avatar`）。 */
 export const MemberGroupUpdateBeforeReadSchema = MemberGroupReadSchema.pick({
   _id: true,
@@ -61,10 +69,10 @@ export type UpdateMemberGroupWriteInput = z.input<typeof UpdateMemberGroupWriteS
 
 /** 团队成员分组公开仓储契约。 */
 export type MemberGroupRepository = {
-  /** 按主键查询完整成员分组（提供 `teamId` 时强制绑定租户隔离）。 */
-  findById: (
-    params: { id: string; teamId?: string } & DbReadOptions
-  ) => Promise<MemberGroupDTO | null>;
+  /** 按主键与团队查询成员分组展示资料（仅投影 `_id`/`name`/`avatar`，隔离历史损坏 `updateTime`）。 */
+  findDisplayById: (
+    params: { id: string; teamId: string } & DbReadOptions
+  ) => Promise<MemberGroupDisplayDTO | null>;
 
   /** 按主键查询成员分组身份摘要（仅投影 `_id`/`teamId`/`name`，隔离历史损坏 `updateTime`/`avatar`）。 */
   findSummaryById: (
@@ -98,17 +106,17 @@ export type MemberGroupRepository = {
     params: { teamId: string; groupIds: readonly string[] } & DbReadOptions
   ) => Promise<MemberGroupSummaryDTO[]>;
 
-  /** 按团队与分组 ID 列表分片回表完整成员分组（强制带 `teamId` 租户隔离）。 */
-  listByIds: (
+  /** 按团队与分组 ID 列表分片回表成员分组展示资料（仅投影 `_id`/`name`/`avatar`，隔离历史损坏 `updateTime`）。 */
+  listDisplaysByIds: (
     params: { teamId: string; groupIds: readonly string[] } & DbReadOptions
-  ) => Promise<MemberGroupDTO[]>;
+  ) => Promise<MemberGroupDisplayDTO[]>;
 
   /** 按团队列举成员分组身份摘要（仅投影 `_id`/`teamId`/`name`，供权限计算使用）。 */
   listSummariesByTeam: (
     params: { teamId: string } & DbReadOptions
   ) => Promise<MemberGroupSummaryDTO[]>;
 
-  /** 按团队列举成员分组，支持名称子串检索与条数上限，按 `{ updateTime: -1, _id: -1 }` 稳定排序。 */
+  /** 按团队列举完整成员分组（含 `updateTime`），支持名称子串检索与条数上限，按 `{ updateTime: -1, _id: -1 }` 稳定排序。 */
   listByTeam: (
     params: {
       teamId: string;
@@ -117,8 +125,8 @@ export type MemberGroupRepository = {
     } & DbReadOptions
   ) => Promise<MemberGroupDTO[]>;
 
-  /** 按团队分页检索成员分组（支持将本地化默认组名附加精确名称匹配），按 `{ _id: 1 }` 稳定排序。 */
-  findPageByTeam: (
+  /** 按团队分页检索成员分组展示资料（仅投影 `_id`/`name`/`avatar`，支持将本地化默认组名附加精确名称匹配），按 `{ _id: 1 }` 稳定排序。 */
+  findDisplayPageByTeam: (
     params: {
       teamId: string;
       searchKey?: string;
@@ -126,7 +134,7 @@ export type MemberGroupRepository = {
       offset?: number;
       limit?: number;
     } & DbReadOptions
-  ) => Promise<{ total: number; list: MemberGroupDTO[] }>;
+  ) => Promise<{ total: number; list: MemberGroupDisplayDTO[] }>;
 
   /** 创建成员分组，违反 `(teamId, name)` 唯一约束时映射为 `DbUniqueConflictError`。 */
   create: (

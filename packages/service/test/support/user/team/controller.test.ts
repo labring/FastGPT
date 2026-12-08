@@ -82,7 +82,7 @@ describe('createDefaultTeam', () => {
       MongoOrgModel.findOne({ teamId, path: '' }).lean()
     ]);
     const group = defaultGroupId
-      ? await injectRepo(MemberGroupRepoToken).findById({ id: defaultGroupId, teamId })
+      ? await injectRepo(MemberGroupRepoToken).findDisplayById({ id: defaultGroupId, teamId })
       : null;
     const permission = await MongoResourcePermission.findOne({
       teamId,

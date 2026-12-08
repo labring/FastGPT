@@ -15,6 +15,7 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   CreateMemberGroupWriteSchema,
+  MemberGroupDisplayReadSchema,
   MemberGroupIdReadSchema,
   MemberGroupReadSchema,
   MemberGroupSummaryReadSchema,
@@ -22,6 +23,7 @@ import {
   UpdateMemberGroupWriteSchema,
   type CreateMemberGroupWriteInput,
   type MemberGroupDTO,
+  type MemberGroupDisplayDTO,
   type MemberGroupRepository,
   type MemberGroupSummaryDTO,
   type MemberGroupUpdateBeforeDTO,
@@ -47,6 +49,12 @@ const MEMBER_GROUP_SUMMARY_PROJECTION = {
   name: 1
 } as const;
 
+const MEMBER_GROUP_DISPLAY_PROJECTION = {
+  _id: 1,
+  name: 1,
+  avatar: 1
+} as const;
+
 const MEMBER_GROUP_UPDATE_BEFORE_PROJECTION = {
   _id: 1,
   avatar: 1
@@ -65,23 +73,20 @@ export class MongoMemberGroupRepository
     });
   }
 
-  async findById({
+  async findDisplayById({
     id,
     teamId,
     tx,
     useReadReplica
-  }: { id: string; teamId?: string } & DbReadOptions): Promise<MemberGroupDTO | null> {
+  }: { id: string; teamId: string } & DbReadOptions): Promise<MemberGroupDisplayDTO | null> {
     const readOpts = this.readOpts({
       tx,
       useReadReplica,
       forcePrimary: useReadReplica === false
     });
     const groupOid = this.tryOid(id);
-    if (groupOid === null) {
-      return null;
-    }
-    const teamOid = teamId !== undefined ? this.tryOid(teamId) : undefined;
-    if (teamOid === null) {
+    const teamOid = this.tryOid(teamId);
+    if (groupOid === null || teamOid === null) {
       return null;
     }
 
@@ -89,13 +94,13 @@ export class MongoMemberGroupRepository
       .findOne(
         {
           _id: groupOid,
-          ...(teamOid !== undefined ? { teamId: teamOid } : {})
+          teamId: teamOid
         },
-        MEMBER_GROUP_PROJECTION,
+        MEMBER_GROUP_DISPLAY_PROJECTION,
         readOpts
       )
       .lean();
-    return this.parseNullable(doc);
+    return this.parseNullable(doc, MemberGroupDisplayReadSchema);
   }
 
   async findSummaryById({
@@ -308,12 +313,14 @@ export class MongoMemberGroupRepository
     });
   }
 
-  async listByIds({
+  async listDisplaysByIds({
     teamId,
     groupIds,
     tx,
     useReadReplica
-  }: { teamId: string; groupIds: readonly string[] } & DbReadOptions): Promise<MemberGroupDTO[]> {
+  }: { teamId: string; groupIds: readonly string[] } & DbReadOptions): Promise<
+    MemberGroupDisplayDTO[]
+  > {
     const readOpts = this.readOpts({
       tx,
       useReadReplica,
@@ -328,7 +335,8 @@ export class MongoMemberGroupRepository
     return this.findManyByInChunks({
       values: validObjectIds,
       buildFilter: (idFilter) => ({ _id: idFilter, teamId: teamOid }),
-      projection: MEMBER_GROUP_PROJECTION,
+      projection: MEMBER_GROUP_DISPLAY_PROJECTION,
+      readSchema: MemberGroupDisplayReadSchema,
       readOpts
     });
   }
@@ -396,7 +404,7 @@ export class MongoMemberGroupRepository
     return this.parseList(docs);
   }
 
-  async findPageByTeam({
+  async findDisplayPageByTeam({
     teamId,
     searchKey,
     includeExactNames,
@@ -410,7 +418,7 @@ export class MongoMemberGroupRepository
     includeExactNames?: readonly string[];
     offset?: number;
     limit?: number;
-  } & DbReadOptions): Promise<{ total: number; list: MemberGroupDTO[] }> {
+  } & DbReadOptions): Promise<{ total: number; list: MemberGroupDisplayDTO[] }> {
     const readOpts = this.readOpts({
       tx,
       useReadReplica,
@@ -432,7 +440,8 @@ export class MongoMemberGroupRepository
 
     return this.findOffsetPage({
       filter,
-      projection: MEMBER_GROUP_PROJECTION,
+      projection: MEMBER_GROUP_DISPLAY_PROJECTION,
+      readSchema: MemberGroupDisplayReadSchema,
       sort: { _id: 1 },
       offset,
       limit,

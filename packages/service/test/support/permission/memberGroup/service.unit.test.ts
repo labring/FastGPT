@@ -17,17 +17,17 @@ import { MemberGroupService } from '@fastgpt/service/support/permission/memberGr
 const createStubMemberGroupRepo = (
   overrides: Partial<MemberGroupRepository> = {}
 ): MemberGroupRepository => ({
-  findById: vi.fn(),
+  findDisplayById: vi.fn(),
   findSummaryById: vi.fn(),
   findIdByTeamAndName: vi.fn(),
   ensureDefaultGroup: vi.fn(),
   findTeamMemberGroupIds: vi.fn(),
   listIdsByTeam: vi.fn(),
   listSummariesByIds: vi.fn(),
-  listByIds: vi.fn(),
+  listDisplaysByIds: vi.fn(),
   listSummariesByTeam: vi.fn(),
   listByTeam: vi.fn(),
-  findPageByTeam: vi.fn(),
+  findDisplayPageByTeam: vi.fn(),
   create: vi.fn(),
   updateNonDefaultById: vi.fn(),
   updateDefaultGroupAvatar: vi.fn(),

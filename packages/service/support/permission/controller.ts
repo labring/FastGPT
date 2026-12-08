@@ -212,7 +212,7 @@ export const getClbsInfo = async ({
       ? MongoOrgModel.find({ _id: { $in: orgIds }, teamId }, '_id name avatar').lean()
       : [],
     groupIds.length > 0
-      ? injectRepo(MemberGroupRepoToken).listByIds({ teamId: String(teamId), groupIds })
+      ? injectRepo(MemberGroupRepoToken).listDisplaysByIds({ teamId: String(teamId), groupIds })
       : []
   ]);
 

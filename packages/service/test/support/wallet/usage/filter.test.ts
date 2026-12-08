@@ -30,7 +30,7 @@ import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema
 import { MongoOrgMemberModel } from '@fastgpt/service/support/permission/org/orgMemberSchema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { UsageSubjectFilterSchema } from '@fastgpt/global/support/wallet/usage/filter';
@@ -135,10 +135,10 @@ describe('usage department subtree selection', () => {
 describe('usage scope resolution', () => {
   it('short circuits self before any organizational lookup', async () => {
     const org = vi.spyOn(MongoOrgModel, 'find');
-    const listByIdsSpy = vi.fn<MemberGroupRepository['listByIds']>();
-    const findPageByTeamSpy = vi.fn<MemberGroupRepository['findPageByTeam']>();
-    memberGroupRepoOverrides.listByIds = listByIdsSpy;
-    memberGroupRepoOverrides.findPageByTeam = findPageByTeamSpy;
+    const listDisplaysByIdsSpy = vi.fn<MemberGroupRepository['listDisplaysByIds']>();
+    const findDisplayPageByTeamSpy = vi.fn<MemberGroupRepository['findDisplayPageByTeam']>();
+    memberGroupRepoOverrides.listDisplaysByIds = listDisplaysByIdsSpy;
+    memberGroupRepoOverrides.findDisplayPageByTeam = findDisplayPageByTeamSpy;
     try {
       const result = await resolveUsageScope({
         teamId: id(),
@@ -156,8 +156,8 @@ describe('usage scope resolution', () => {
         selectedItems: []
       });
       expect(org).not.toHaveBeenCalled();
-      expect(listByIdsSpy).not.toHaveBeenCalled();
-      expect(findPageByTeamSpy).not.toHaveBeenCalled();
+      expect(listDisplaysByIdsSpy).not.toHaveBeenCalled();
+      expect(findDisplayPageByTeamSpy).not.toHaveBeenCalled();
       expect(
         (await getUsageFilterOptions({ result, teamId: id(), offset: 0, pageSize: 10 })).options
       ).toEqual([]);
@@ -400,6 +400,66 @@ describe('usage scope resolution', () => {
     });
     expect(first.options).toMatchObject([{ id: String(groups[0]._id), isDefault: true }]);
     expect(first).toMatchObject({ total: 2, hasMore: true });
+  });
+
+  it('keeps legacy groups with corrupted updateTime selectable in usage scope and filter options', async () => {
+    const { base, teamId, members } = await fixture();
+    const legacyGroupId = new Types.ObjectId();
+    const legacyGroupHex = legacyGroupId.toHexString();
+    await connectionMongo.connection.collection('team_member_groups').insertOne({
+      _id: legacyGroupId,
+      teamId: new Types.ObjectId(teamId),
+      name: 'Legacy Bad Date Group',
+      avatar: '/imgs/legacy-usage-group.png',
+      updateTime: 'not-a-date'
+    });
+    await injectRepo(GroupMemberRepoToken).create({
+      data: {
+        groupId: legacyGroupHex,
+        tmbId: String(members[2]._id)
+      }
+    });
+
+    const scoped = await resolveUsageScope({
+      ...base,
+      subjectFilter: { type: 'group', ids: [legacyGroupHex] }
+    });
+    expect(scoped.scope).toEqual({
+      kind: 'members',
+      ids: [String(members[2]._id)]
+    });
+    expect(scoped.context).toMatchObject({
+      subjectFilter: { type: 'group', ids: [legacyGroupHex] },
+      notices: [],
+      selectionChanged: false,
+      resetPagination: false
+    });
+    expect(scoped.context.selectedItems).toMatchObject([
+      {
+        id: legacyGroupHex,
+        name: 'Legacy Bad Date Group',
+        avatar: '/imgs/legacy-usage-group.png',
+        isDefault: false
+      }
+    ]);
+
+    const options = await getUsageFilterOptions({
+      result: scoped,
+      teamId,
+      searchKey: 'Legacy Bad Date',
+      offset: 0,
+      pageSize: 10
+    });
+    expect(options.total).toBe(1);
+    expect(options.hasMore).toBe(false);
+    expect(options.options).toMatchObject([
+      {
+        id: legacyGroupHex,
+        name: 'Legacy Bad Date Group',
+        avatar: '/imgs/legacy-usage-group.png',
+        isDefault: false
+      }
+    ]);
   });
 });
 
