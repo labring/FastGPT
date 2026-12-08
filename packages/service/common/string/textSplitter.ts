@@ -1134,7 +1134,7 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
   }): string[] => {
     const isMarkdownStep = checkIsMarkdownSplit(step);
     const isCustomStep = checkIsCustomStep(step);
-    const forbidConcat = isCustomStep; // forbid=true时候，lastText肯定为空
+    const forbidConcat = isCustomStep; // forbid=true 时各段独立入块，lastText 始终为空
     let lastTextIsOverlap = false;
 
     // Over step
@@ -1170,8 +1170,6 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
       // Markdown 标题步骤属于容器级结构划分，必须优先于代码块/表格等叶子分支执行：
       // 先完成各级标题切分与 parentTitle 累积，再由最深标题层作为唯一出口拼回标题并控制 token 预算。
       if (isMarkdownStep) {
-        // 上层传入的未入块尾部已并入本段 newText，清空以免拼进后续每个章节并在收尾时再次入块。
-        lastText = '';
         const fullTitle = `${parentTitle}${item.title}`;
         const isDeepestMarkdownStep = step === markdownIndex + customRegLen;
         const remainingMaxChunks =
@@ -1308,6 +1306,13 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
         const lastChunk = innerChunks[innerChunks.length - 1];
 
         if (!lastChunk) continue;
+
+        // 自定义分隔符是硬边界：本段的递归结果全部入块，短尾块也不带入下一段，
+        // 否则它会与下一段正文合并，并被归到下一段的标题下。
+        if (forbidConcat) {
+          pushChunks(chunks, innerChunks, maxChunks);
+          continue;
+        }
 
         // last chunk is too small, concat it to lastText(next chunk start)
         if (countLength(lastChunk) < minChunkLen) {

@@ -1829,24 +1829,32 @@ it('Test splitText2Chunks - char hard split stops at the slice that reaches the 
   expect(chunks).toEqual([text.slice(0, 100), text.slice(85)]);
 });
 
-it('Test splitText2Chunks - custom separator tail is emitted once when the next segment is split', () => {
+it('Test splitText2Chunks - custom separator keeps each segment tail in its own segment', () => {
   const makeLines = (prefix: string) =>
     Array.from({ length: 27 }, (_, i) => `${prefix}第${i}行内容重复出现`);
   const firstLines = makeLines('甲');
   const secondLines = makeLines('乙');
-  const text = `${firstLines.join('\n')}====${secondLines.join('\n')}`;
 
-  const { chunks } = splitText2Chunks({
-    text,
-    chunkSize: 50,
-    maxSize: 150,
-    customReg: ['===='],
-    overlapRatio: 0
-  });
-  const outputLines = chunks.flatMap((chunk) => chunk.split('\n'));
+  for (const separator of ['====', '\n====\n# 乙账户\n']) {
+    for (const lengthUnit of ['char', 'token'] as const) {
+      const { chunks } = splitText2Chunks({
+        text: `${firstLines.join('\n')}${separator}${secondLines.join('\n')}`,
+        chunkSize: 50,
+        maxSize: 150,
+        customReg: ['===='],
+        overlapRatio: 0,
+        lengthUnit
+      });
+      const outputLines = chunks.flatMap((chunk) => chunk.split('\n'));
 
-  // 上一段未入块的尾部只能输出一次，且不能被拼进下一段的每个章节。
-  [...firstLines, ...secondLines].forEach((line) => {
-    expect(outputLines.filter((item) => item.includes(line))).toHaveLength(1);
-  });
+      // 每行只输出一次。
+      [...firstLines, ...secondLines].forEach((line) => {
+        expect(outputLines.filter((item) => item === line)).toHaveLength(1);
+      });
+      // 分隔符前一段的短尾块不能并入后一段，也不能挂到后一段的标题下。
+      chunks.forEach((chunk) => {
+        expect(chunk.includes('甲') && chunk.includes('乙')).toBe(false);
+      });
+    }
+  }
 });
