@@ -1,7 +1,8 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { Types, connectionLogMongo } from '@fastgpt/service/common/mongo';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { getChatSourceByPublishChannel } from '@fastgpt/global/core/chat/utils';
 import { ChatPublishSourceSchema } from '@fastgpt/global/core/chat/publishSource/type';
 import { ChatSourceSchema } from '@fastgpt/global/core/chat/schema';
@@ -78,10 +79,7 @@ export const backfillPublishSourceBatch = async ({
     )
   ];
   const channels = shareIds.length
-    ? await MongoOutLink.find(
-        { shareId: { $in: shareIds } },
-        '_id type shareId teamId appId'
-      ).lean()
+    ? await injectRepo(OutLinkRepoToken).findPublishSourceRefsByShareIds({ shareIds })
     : [];
   const channelsByShareId = new Map<string, typeof channels>();
   for (const channel of channels) {
@@ -101,7 +99,7 @@ export const backfillPublishSourceBatch = async ({
         if (candidates.length > 1) throw new Error('Legacy shareId matches multiple channels');
         const channel = candidates[0];
         if (channel) {
-          if (getChatSourceByPublishChannel(channel.type) !== record.source) {
+          if (!channel.type || getChatSourceByPublishChannel(channel.type) !== record.source) {
             throw new Error('Legacy channel type does not match the conversation');
           }
           return new Types.ObjectId(String(channel._id));

@@ -8,7 +8,8 @@ import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import {
   extendChatPublishSources,
   updateChatPublishSource
@@ -322,13 +323,15 @@ describe('extendChatPublishSources', () => {
         apps: [{ appId: scope.sourceId, toolName: 'probe', description: 'probe' }]
       }
     });
-    const share = await MongoOutLink.create({
-      teamId: scope.teamId,
-      tmbId: scope.tmbId,
-      appId: scope.sourceId,
-      type: 'share',
-      shareId: 'public',
-      name: '官网'
+    const share = await injectRepo(OutLinkRepoToken).create({
+      data: {
+        teamId: scope.teamId,
+        tmbId: scope.tmbId,
+        appId: scope.sourceId,
+        type: PublishChannelEnum.share,
+        shareId: 'public',
+        name: '官网'
+      }
     });
     const list = [
       { publishSource: { type: ChatSourceEnum.api, id: String(key._id) }, sourceName: '旧后台' },

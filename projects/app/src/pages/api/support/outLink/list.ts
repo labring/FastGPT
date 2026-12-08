@@ -1,4 +1,5 @@
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
@@ -26,21 +27,18 @@ export async function handler(req: ApiRequestProps): Promise<OutLinkListResponse
     req,
     querySchema: OutLinkListQuerySchema
   }).query;
-  await authApp({
+  const { teamId } = await authApp({
     req,
     authToken: true,
     appId,
     per: ManagePermissionVal
   });
 
-  const data = await MongoOutLink.find({
+  const result = await injectRepo(OutLinkRepoToken).listByTeamAppAndType({
+    teamId,
     appId,
-    type: type
-  }).sort({
-    _id: -1
+    type
   });
-
-  const result = data.map((item) => item.toObject());
   // 配置列表只返回已保存的偏好，套餐约束由聊天初始化时计算，不在读取时修改记录。
   return OutLinkListResponseSchema.parse(
     type === PublishChannelEnum.share

@@ -1,10 +1,13 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import type { OutLinkDTO } from '@fastgpt/dal/db/repos/outLink/repo.type';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { type AppWithPermissionType } from '@fastgpt/global/core/app/type';
 import {
   type OutlinkAppType,
   type OutLinkSchemaType,
   type ShareOutLinkSchemaType
 } from '@fastgpt/global/support/outLink/type';
-import { MongoOutLink } from '../../outLink/schema';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import { AuthUserTypeEnum, ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { authAppByTmbId } from '../app/auth';
@@ -29,19 +32,22 @@ export async function authOutLinkCrud({
 }): Promise<
   AuthResponseType & {
     app: AppWithPermissionType;
-    outLink: OutLinkSchemaType;
+    outLink: OutLinkDTO;
   }
 > {
   const result = await parseHeaderCert(props);
   const { tmbId, teamId } = result;
 
   const { app, outLink } = await (async () => {
-    const outLink = await MongoOutLink.findOne({ _id: outLinkId, teamId });
+    const outLink = await injectRepo(OutLinkRepoToken).findByIdInTeam({
+      id: outLinkId,
+      teamId
+    });
     if (!outLink) {
       return Promise.reject(OutLinkErrEnum.unExist);
     }
 
-    if (String(outLink.teamId) !== teamId) {
+    if (normalizeEntityId(outLink.teamId) !== normalizeEntityId(teamId)) {
       return Promise.reject(OutLinkErrEnum.unAuthLink);
     }
 
@@ -68,25 +74,27 @@ export async function authOutLinkCrud({
 }
 
 /* outLink exist and it app exist */
-export async function authOutLinkValid<T extends OutlinkAppType = any>({
-  shareId
-}: {
-  shareId?: string;
-}) {
+export async function authOutLinkValid({ shareId }: { shareId?: string }): Promise<{
+  appId: string;
+  outLinkConfig: ShareOutLinkSchemaType;
+}> {
   if (!shareId) {
     return Promise.reject(OutLinkErrEnum.linkUnInvalid);
   }
-  const storedOutLinkConfig = await MongoOutLink.findOne({
+  const storedOutLinkConfig = await injectRepo(OutLinkRepoToken).findByShareIdAndType({
     shareId,
     type: PublishChannelEnum.share
-  }).lean<OutLinkSchemaType<T>>();
+  });
 
   if (!storedOutLinkConfig) {
     return Promise.reject(OutLinkErrEnum.linkUnInvalid);
   }
-  const outLinkConfig = normalizeShareOutLinkAllowAnonymous(
-    storedOutLinkConfig
-  ) as ShareOutLinkSchemaType<T>;
+  const normalizedOutLink = normalizeShareOutLinkAllowAnonymous(storedOutLinkConfig);
+  const outLinkConfig: ShareOutLinkSchemaType = {
+    ...normalizedOutLink,
+    type: PublishChannelEnum.share,
+    app: undefined
+  };
 
   // 分享链接没有用户 Session，使用发布链接绑定的 tmb/team 校验账号可用性
   await assertCancellation({
@@ -115,10 +123,10 @@ export async function loadOutlinkProviderConfig<T extends OutlinkAppType>({
 }): Promise<OutLinkSchemaType<T>> {
   if (!shareId) return Promise.reject(OutLinkErrEnum.linkUnInvalid);
 
-  const outLinkConfig = await MongoOutLink.findOne({
+  const outLinkConfig = await injectRepo(OutLinkRepoToken).findByShareIdAndType({
     shareId,
     type: channel
-  }).lean<OutLinkSchemaType>();
+  });
   if (!outLinkConfig) return Promise.reject(OutLinkErrEnum.linkUnInvalid);
 
   const appResult = appSchema.safeParse(outLinkConfig.app);

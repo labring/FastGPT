@@ -1,11 +1,32 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import type { OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
+import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { getOutLinkCollection } from '@test/utils/outLinkFixture';
 import {
   backfillPublishSourceBatch,
   getPublishSourceMigrationModel
 } from '@/migration/tasks/4180/20261104_backfill_chat_publish_source/service';
+
+const outLinkRepoOverrides = vi.hoisted(() => ({}) as Partial<OutLinkRepository>);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  const { createDalRepoContainerMock } = await import('@fastgpt/service/test/utils/dalRepoMock');
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'OutLinkRepository',
+    overrides: outLinkRepoOverrides
+  });
+});
+
+afterEach(() => {
+  resetDalRepoOverrides(outLinkRepoOverrides);
+});
 
 const oid = () => new Types.ObjectId();
 const seed = async (overrides: Record<string, unknown> = {}) => {
@@ -55,7 +76,8 @@ describe('backfillPublishSourceBatch', () => {
         await collection.insertOne(record as any);
         records.push(record);
       }
-      const channels = vi.spyOn(MongoOutLink, 'find');
+      const channels = vi.fn<OutLinkRepository['findPublishSourceRefsByShareIds']>();
+      outLinkRepoOverrides.findPublishSourceRefsByShareIds = channels;
       try {
         for (let attempt = 0; attempt < 2; attempt++) {
           expect(
@@ -75,19 +97,21 @@ describe('backfillPublishSourceBatch', () => {
         }
         expect(channels).not.toHaveBeenCalled();
       } finally {
-        channels.mockRestore();
+        resetDalRepoOverrides(outLinkRepoOverrides);
       }
     }
   );
 
   it('旧资源类型不阻断来源回填，仅明确归属应用的记录恢复外链 ID，旧值保持不变', async () => {
-    const channel = await MongoOutLink.create({
-      teamId: oid(),
-      appId: oid(),
-      tmbId: oid(),
-      type: 'share',
-      shareId: 'legacy-source-type',
-      name: '历史入口'
+    const channel = await injectRepo(OutLinkRepoToken).create({
+      data: {
+        teamId: String(oid()),
+        appId: String(oid()),
+        tmbId: String(oid()),
+        type: PublishChannelEnum.share,
+        shareId: 'legacy-source-type',
+        name: '历史入口'
+      }
     });
     const sourceTypes = [
       undefined,
@@ -105,8 +129,8 @@ describe('backfillPublishSourceBatch', () => {
     const records = await Promise.all(
       sourceTypes.map((sourceType) =>
         seed({
-          teamId: channel.teamId,
-          appId: channel.appId,
+          teamId: new Types.ObjectId(channel.teamId),
+          appId: new Types.ObjectId(channel.appId),
           source: 'share',
           shareId: channel.shareId,
           ...(sourceType === undefined ? {} : { sourceType })
@@ -128,7 +152,7 @@ describe('backfillPublishSourceBatch', () => {
         publishSource: {
           type: 'share',
           ...(sourceTypes[index] === undefined || sourceTypes[index] === 'app'
-            ? { id: channel._id }
+            ? { id: new Types.ObjectId(channel._id) }
             : {})
         }
       });
@@ -193,19 +217,24 @@ describe('backfillPublishSourceBatch', () => {
     const record = await seed({ source: 'share', shareId: 'public' });
     const valid = await seed({ source: 'share', shareId: 'valid' });
     const base = {
-      teamId: record.teamId,
-      appId: record.appId,
-      tmbId: oid(),
+      teamId: String(record.teamId),
+      appId: String(record.appId),
+      tmbId: String(oid()),
       shareId: 'public',
       name: '入口'
     };
-    const channel = await MongoOutLink.create({ ...base, teamId: oid(), type: 'share' });
-    const validChannel = await MongoOutLink.create({
-      ...base,
-      teamId: valid.teamId,
-      appId: valid.appId,
-      shareId: 'valid',
-      type: 'share'
+    const outLinkRepo = injectRepo(OutLinkRepoToken);
+    const channel = await outLinkRepo.create({
+      data: { ...base, teamId: String(oid()), type: PublishChannelEnum.share }
+    });
+    const validChannel = await outLinkRepo.create({
+      data: {
+        ...base,
+        teamId: String(valid.teamId),
+        appId: String(valid.appId),
+        shareId: 'valid',
+        type: PublishChannelEnum.share
+      }
     });
     const run = () =>
       backfillPublishSourceBatch({
@@ -215,22 +244,25 @@ describe('backfillPublishSourceBatch', () => {
     expect((await run()).get(String(record._id))).toMatchObject({
       message: expect.stringContaining('another team')
     });
-    await MongoOutLink.updateOne(
-      { _id: channel._id },
+    await getOutLinkCollection().updateOne(
+      { _id: new Types.ObjectId(channel._id) },
       { $set: { teamId: record.teamId, appId: oid() } }
     );
     expect((await run()).get(String(record._id))).toMatchObject({
       message: expect.stringContaining('another team')
     });
-    await MongoOutLink.updateOne(
-      { _id: channel._id },
+    await getOutLinkCollection().updateOne(
+      { _id: new Types.ObjectId(channel._id) },
       { $set: { appId: record.appId, type: 'feishu' } }
     );
     expect((await run()).get(String(record._id))).toMatchObject({
       message: expect.stringContaining('type does not match')
     });
-    await MongoOutLink.updateOne({ _id: channel._id }, { $set: { type: 'share' } });
-    await MongoOutLink.create({ ...base, type: 'share' });
+    await getOutLinkCollection().updateOne(
+      { _id: new Types.ObjectId(channel._id) },
+      { $set: { type: 'share' } }
+    );
+    await outLinkRepo.create({ data: { ...base, type: PublishChannelEnum.share } });
     expect((await run()).get(String(record._id))).toMatchObject({
       message: expect.stringContaining('multiple channels')
     });
@@ -239,7 +271,7 @@ describe('backfillPublishSourceBatch', () => {
     ).toBeUndefined();
     expect((await MongoChat.collection.findOne({ _id: valid._id }))?.publishSource).toEqual({
       type: 'share',
-      id: validChannel._id
+      id: new Types.ObjectId(validChannel._id)
     });
   });
 
@@ -303,7 +335,8 @@ describe('backfillPublishSourceBatch', () => {
       publishSource: null
     };
     await getPublishSourceMigrationModel('chatLogs').insertOne(log as any);
-    const channels = vi.spyOn(MongoOutLink, 'find');
+    const channels = vi.fn<OutLinkRepository['findPublishSourceRefsByShareIds']>();
+    outLinkRepoOverrides.findPublishSourceRefsByShareIds = channels;
     const write = vi.spyOn(getPublishSourceMigrationModel('chatLogs'), 'bulkWrite');
     try {
       expect(
@@ -312,7 +345,7 @@ describe('backfillPublishSourceBatch', () => {
       expect(channels).not.toHaveBeenCalled();
       expect(write).toHaveBeenCalledTimes(1);
     } finally {
-      channels.mockRestore();
+      resetDalRepoOverrides(outLinkRepoOverrides);
       write.mockRestore();
     }
     expect(await getPublishSourceMigrationModel('chatLogs').findOne({ _id: log._id })).toEqual({

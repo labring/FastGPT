@@ -15,8 +15,9 @@ import { serviceSideProps } from '@/web/common/i18n/utils';
 import { LANG_KEY, SHARE_LANG_KEY } from '@fastgpt/web/i18n/utils';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { getInitOutLinkChatInfo } from '@/web/core/chat/api';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
-import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 
 import NextHead from '@/components/common/NextHead';
@@ -40,7 +41,6 @@ import ChatRecordContextProvider, {
 } from '@/web/core/chat/context/chatRecordContext';
 import { getDisplayHistoryTitle } from '@/web/core/chat/context/historyTitleUtils';
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
-import { type AppSchemaType } from '@fastgpt/global/core/app/type';
 import ChatQuoteList from '@/pageComponents/chat/ChatQuoteList';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { ChatTypeEnum } from '@/components/core/chat/ChatContainer/ChatBox/constants';
@@ -768,18 +768,22 @@ export async function getServerSideProps(context: any) {
   const authToken = context?.query?.authToken || '';
   const customUid = context?.query?.customUid || '';
 
-  const app = await (async () => {
+  const shareMeta = await (async () => {
     try {
-      return MongoOutLink.findOne(
-        {
-          shareId,
-          // 分享页只公开分享渠道，不能用其他渠道的 ID 读取应用信息。
-          type: PublishChannelEnum.share
-        },
-        'appId canDownloadSource showCite showFullText showRunningStatus showSkillReferences'
-      )
-        .populate<{ associatedApp: AppSchemaType }>('associatedApp', 'name avatar intro')
-        .lean();
+      // 分享页只公开分享渠道，不能用其他渠道的 ID 读取应用信息。
+      const outLink = await injectRepo(OutLinkRepoToken).findPublicShareMetaByShareId({ shareId });
+      if (!outLink) return undefined;
+
+      // 应用层按 (appId, teamId) 显式投影回表，彻底消除跨集合 .populate('associatedApp')。
+      const associatedApp = await MongoApp.findOne(
+        { _id: outLink.appId, teamId: outLink.teamId },
+        { name: 1, avatar: 1, intro: 1 }
+      ).lean();
+
+      return {
+        outLink,
+        associatedApp
+      };
     } catch (error) {
       logger.error('getServerSideProps failed', {
         error,
@@ -791,15 +795,15 @@ export async function getServerSideProps(context: any) {
 
   return {
     props: {
-      appId: app?.appId ? String(app?.appId) : '',
-      appName: app?.associatedApp?.name ?? 'AI',
-      appAvatar: app?.associatedApp?.avatar ?? '',
-      appIntro: app?.associatedApp?.intro ?? 'AI',
-      canDownloadSource: app?.canDownloadSource ?? false,
-      isShowCite: app?.showCite ?? false,
-      isShowFullText: app?.showFullText ?? false,
-      showRunningStatus: app?.showRunningStatus ?? false,
-      showSkillReferences: app?.showSkillReferences ?? false,
+      appId: shareMeta?.outLink.appId ?? '',
+      appName: shareMeta?.associatedApp?.name ?? 'AI',
+      appAvatar: shareMeta?.associatedApp?.avatar ?? '',
+      appIntro: shareMeta?.associatedApp?.intro ?? 'AI',
+      canDownloadSource: shareMeta?.outLink.canDownloadSource ?? false,
+      isShowCite: shareMeta?.outLink.showCite ?? false,
+      isShowFullText: shareMeta?.outLink.showFullText ?? false,
+      showRunningStatus: shareMeta?.outLink.showRunningStatus ?? false,
+      showSkillReferences: shareMeta?.outLink.showSkillReferences ?? false,
       shareId: shareId ?? '',
       authToken: authToken ?? '',
       customUid,

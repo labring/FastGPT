@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { OutLinkDTO, OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { FeishuAppSchema } from '@fastgpt/global/support/outLink/type';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
@@ -6,13 +7,23 @@ import {
   authOutLinkValid,
   loadOutlinkProviderConfig
 } from '@fastgpt/service/support/permission/publish/authLink';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { assertCancellation } from '@fastgpt/service/support/user/account/cancellation/guard';
 import { getUserIdByTmbId } from '@fastgpt/service/support/user/team/utils';
+import { resetDalRepoOverrides } from '../../../utils/dalRepoMock';
 
-vi.mock('@fastgpt/service/support/outLink/schema', () => ({
-  MongoOutLink: { findOne: vi.fn() }
-}));
+const outLinkRepoOverrides = vi.hoisted(() => ({}) as Partial<OutLinkRepository>);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('../../../utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'OutLinkRepository',
+    overrides: outLinkRepoOverrides
+  });
+});
 
 vi.mock('@fastgpt/service/support/user/account/cancellation/guard', () => ({
   assertCancellation: vi.fn()
@@ -22,12 +33,12 @@ vi.mock('@fastgpt/service/support/user/team/utils', () => ({
   getUserIdByTmbId: vi.fn()
 }));
 
-const config = {
-  _id: 'outlink-id',
+const config: OutLinkDTO = {
+  _id: '507f1f77bcf86cd799439011',
   shareId: 'share-id',
-  teamId: 'team-id',
-  tmbId: 'tmb-id',
-  appId: 'app-id',
+  teamId: '507f1f77bcf86cd799439012',
+  tmbId: '507f1f77bcf86cd799439013',
+  appId: '507f1f77bcf86cd799439014',
   name: 'Feishu',
   usagePoints: 0,
   lastTime: new Date('2026-07-23T00:00:00.000Z'),
@@ -45,19 +56,21 @@ const config = {
 };
 
 describe('authOutLinkValid', () => {
+  const findByShareIdAndType = vi.fn<OutLinkRepository['findByShareIdAndType']>();
+
   beforeEach(() => {
     vi.clearAllMocks();
+    resetDalRepoOverrides(outLinkRepoOverrides);
+    outLinkRepoOverrides.findByShareIdAndType = findByShareIdAndType;
     vi.mocked(getUserIdByTmbId).mockResolvedValue('user-id');
   });
 
   it('keeps legacy share links anonymously accessible', async () => {
-    vi.mocked(MongoOutLink.findOne).mockReturnValue({
-      lean: vi.fn().mockResolvedValue({ ...config, type: PublishChannelEnum.share })
-    } as any);
+    findByShareIdAndType.mockResolvedValue({ ...config, type: PublishChannelEnum.share });
 
     const result = await authOutLinkValid({ shareId: 'share-id' });
 
-    expect(MongoOutLink.findOne).toHaveBeenCalledWith({
+    expect(findByShareIdAndType).toHaveBeenCalledWith({
       shareId: 'share-id',
       type: PublishChannelEnum.share
     });
@@ -66,13 +79,11 @@ describe('authOutLinkValid', () => {
   });
 
   it('preserves an explicit login requirement', async () => {
-    vi.mocked(MongoOutLink.findOne).mockReturnValue({
-      lean: vi.fn().mockResolvedValue({
-        ...config,
-        type: PublishChannelEnum.share,
-        allowAnonymous: false
-      })
-    } as any);
+    findByShareIdAndType.mockResolvedValue({
+      ...config,
+      type: PublishChannelEnum.share,
+      allowAnonymous: false
+    });
 
     await expect(authOutLinkValid({ shareId: 'share-id' })).resolves.toMatchObject({
       outLinkConfig: { allowAnonymous: false }
@@ -81,11 +92,13 @@ describe('authOutLinkValid', () => {
 });
 
 describe('loadOutlinkProviderConfig', () => {
+  const findByShareIdAndType = vi.fn<OutLinkRepository['findByShareIdAndType']>();
+
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(MongoOutLink.findOne).mockReturnValue({
-      lean: vi.fn().mockResolvedValue(config)
-    } as any);
+    resetDalRepoOverrides(outLinkRepoOverrides);
+    outLinkRepoOverrides.findByShareIdAndType = findByShareIdAndType;
+    findByShareIdAndType.mockResolvedValue(config);
   });
 
   it('loads by shareId and channel and parses the app config', async () => {
@@ -102,16 +115,14 @@ describe('loadOutlinkProviderConfig', () => {
         appSecret: 'feishu-app-secret'
       }
     });
-    expect(MongoOutLink.findOne).toHaveBeenCalledWith({
+    expect(findByShareIdAndType).toHaveBeenCalledWith({
       shareId: 'share-id',
       type: PublishChannelEnum.feishu
     });
   });
 
   it('rejects a config from a different or missing channel', async () => {
-    vi.mocked(MongoOutLink.findOne).mockReturnValue({
-      lean: vi.fn().mockResolvedValue(null)
-    } as any);
+    findByShareIdAndType.mockResolvedValue(null);
 
     await expect(
       loadOutlinkProviderConfig({
@@ -123,9 +134,7 @@ describe('loadOutlinkProviderConfig', () => {
   });
 
   it('rejects an invalid app config', async () => {
-    vi.mocked(MongoOutLink.findOne).mockReturnValue({
-      lean: vi.fn().mockResolvedValue({ ...config, app: { appId: '' } })
-    } as any);
+    findByShareIdAndType.mockResolvedValue({ ...config, app: { appId: '' } });
 
     await expect(
       loadOutlinkProviderConfig({

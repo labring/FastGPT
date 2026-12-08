@@ -24,7 +24,7 @@ import {
 } from '../../../core/dataset/mongo/datasetTransfer';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { transferAppApiKeys } from '../../openapi/service';
-import { transferMemberOutLinks } from '../../outLink/mongo/outLinkTransfer';
+import { transferMemberOutLinks } from '../../outLink/service';
 import { memberGroupService } from '../../permission/memberGroup/service';
 import { clearMemberModelsCache } from '../../permission/model/cache';
 import { findMemberOrgIdsWithParents } from '../../permission/org/mongo/orgTransfer';

@@ -125,7 +125,7 @@ export type OutLinkSchemaType<T extends OutlinkAppType = undefined> = OutLinkBra
   appId: string;
   name: string;
   usagePoints: number;
-  lastTime: Date;
+  lastTime?: Date;
   type: PublishChannelEnum;
 
   // whether to show the quote

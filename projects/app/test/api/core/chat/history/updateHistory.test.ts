@@ -3,9 +3,10 @@ import type { UpdateHistoryBodyType } from '@fastgpt/global/openapi/core/chat/hi
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, beforeEach } from 'vitest';
@@ -260,14 +261,16 @@ describe('updateHistory api test', () => {
     const shareId = `share-update-history-${getNanoid()}`;
     const outLinkUid = `share-user-${getNanoid()}`;
 
-    const link = await MongoOutLink.create({
-      shareId,
-      teamId: testUser.teamId,
-      tmbId: testUser.tmbId,
-      appId,
-      type: PublishChannelEnum.share,
-      name: 'Share Link',
-      allowAnonymous: true
+    const link = await injectRepo(OutLinkRepoToken).create({
+      data: {
+        shareId,
+        teamId: String(testUser.teamId),
+        tmbId: String(testUser.tmbId),
+        appId,
+        type: PublishChannelEnum.share,
+        name: 'Share Link',
+        allowAnonymous: true
+      }
     });
     await MongoChat.updateOne(
       { appId, chatId },

@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { serviceSideProps } from '@/web/common/i18n/utils';
 import {
@@ -63,14 +64,16 @@ describe('getServerSideProps', () => {
     'does not expose application metadata or display flags for the %s channel',
     async (type) => {
       const shareId = type === PublishChannelEnum.playground ? `playground-${appId}` : `${type}-id`;
-      await MongoOutLink.create({
-        appId,
-        teamId,
-        tmbId,
-        shareId,
-        type,
-        name: 'Private channel',
-        ...displayFlags
+      await injectRepo(OutLinkRepoToken).create({
+        data: {
+          appId: String(appId),
+          teamId: String(teamId),
+          tmbId: String(tmbId),
+          shareId,
+          type,
+          name: 'Private channel',
+          ...displayFlags
+        }
       });
 
       const result = await getServerSideProps({ query: { shareId } });
@@ -83,14 +86,16 @@ describe('getServerSideProps', () => {
 
   it('preserves metadata and display flags for a public share link', async () => {
     const shareId = 'public-share';
-    await MongoOutLink.create({
-      appId,
-      teamId,
-      tmbId,
-      shareId,
-      type: PublishChannelEnum.share,
-      name: 'Public share',
-      ...displayFlags
+    await injectRepo(OutLinkRepoToken).create({
+      data: {
+        appId: String(appId),
+        teamId: String(teamId),
+        tmbId: String(tmbId),
+        shareId,
+        type: PublishChannelEnum.share,
+        name: 'Public share',
+        ...displayFlags
+      }
     });
     const context = { query: { shareId, authToken: 'token', customUid: 'custom-user' } };
 
@@ -129,18 +134,40 @@ describe('getServerSideProps', () => {
   );
 
   it('returns safe defaults when the linked application no longer exists', async () => {
-    await MongoOutLink.create({
-      appId: new ObjectId(),
-      teamId,
-      tmbId,
-      shareId: 'deleted-app',
-      type: PublishChannelEnum.share,
-      name: 'Deleted app'
+    await injectRepo(OutLinkRepoToken).create({
+      data: {
+        appId: String(new ObjectId()),
+        teamId: String(teamId),
+        tmbId: String(tmbId),
+        shareId: 'deleted-app',
+        type: PublishChannelEnum.share,
+        name: 'Deleted app'
+      }
     });
 
     const result = await getServerSideProps({ query: { shareId: 'deleted-app' } });
 
     expect(result.props).toMatchObject({ appName: 'AI', appAvatar: '', appIntro: 'AI' });
+  });
+
+  it('does not leak metadata when the linked application belongs to another team', async () => {
+    await injectRepo(OutLinkRepoToken).create({
+      data: {
+        appId: String(appId),
+        teamId: String(new ObjectId()),
+        tmbId: String(tmbId),
+        shareId: 'cross-team-share',
+        type: PublishChannelEnum.share,
+        name: 'Cross-team share',
+        ...displayFlags
+      }
+    });
+
+    const result = await getServerSideProps({ query: { shareId: 'cross-team-share' } });
+
+    expect(result.props).toMatchObject({ appName: 'AI', appAvatar: '', appIntro: 'AI' });
+    expect(JSON.stringify(result.props)).not.toContain(metadata.name);
+    expect(JSON.stringify(result.props)).not.toContain(metadata.intro);
   });
 });
 

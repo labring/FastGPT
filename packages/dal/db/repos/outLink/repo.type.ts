@@ -1,0 +1,365 @@
+import z from 'zod';
+import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import {
+  WechatConnectionErrorSchema,
+  type WechatConnectionErrorType
+} from '@fastgpt/global/support/outLink/type';
+import { PersistedDateSchema, nullishToDefault } from '../../parse';
+import type { DbReadOptions, DbWriteOptions } from '../../types';
+
+/** 发布渠道每分钟提问次数默认值（与存量 Schema 及 OpenAPI 契约保持一致）。 */
+export const OUT_LINK_DEFAULT_QPM = 1000;
+/** 发布渠道未设置积分上限时的默认哨兵值。 */
+export const OUT_LINK_DEFAULT_MAX_USAGE_POINTS = -1;
+/** 企微智能机器人长连接 `botId` 跨团队全局唯一约束标识（DB 无关）。 */
+export const OUT_LINK_WECOM_BOT_ID_UNIQUE_CONSTRAINT = 'outlinks_wecom_bot_id';
+
+/** 发布渠道访问限制读契约（宽容兼容历史缺失与 `null` 子字段）。 */
+export const OutLinkLimitReadSchema = z.object({
+  expiredTime: optionalNullToUndefined(PersistedDateSchema),
+  QPM: nullishToDefault(z.number(), OUT_LINK_DEFAULT_QPM),
+  maxUsagePoints: nullishToDefault(z.number(), OUT_LINK_DEFAULT_MAX_USAGE_POINTS),
+  hookUrl: optionalNullToUndefined(z.string())
+});
+export type OutLinkLimitDTO = z.infer<typeof OutLinkLimitReadSchema>;
+
+/**
+ * 发布渠道（OutLink）领域读模型契约：
+ * - 兼容历史记录缺失或为 `null` 的展示开关、`usagePoints`、`lastTime`、`limit` 与废弃字段；
+ * - 保留 `isShowBrand` 与 `allowAnonymous` 的 `undefined` 缺省语义，供品牌与历史免登录兼容规则精确判定；
+ * - `app` 保留开放字段供各渠道专用 Schema 在业务边界逐字段解析，避免历史异构/残缺凭据阻断整页列表或后台管理。
+ */
+export const OutLinkReadSchema = z.object({
+  _id: EntityIdSchema,
+  shareId: z.string().min(1),
+  teamId: EntityIdSchema,
+  tmbId: EntityIdSchema,
+  appId: EntityIdSchema,
+  type: z.enum(PublishChannelEnum),
+  name: nullishToDefault(z.string(), ''),
+  usagePoints: nullishToDefault(z.number(), 0),
+  lastTime: optionalNullToUndefined(PersistedDateSchema),
+  showRunningStatus: nullishToDefault(z.boolean(), false),
+  showSkillReferences: nullishToDefault(z.boolean(), false),
+  showCite: nullishToDefault(z.boolean(), false),
+  showFullText: nullishToDefault(z.boolean(), false),
+  canDownloadSource: nullishToDefault(z.boolean(), false),
+  showWholeResponse: nullishToDefault(z.boolean(), true),
+  isShowBrand: optionalNullToUndefined(z.boolean()),
+  allowAnonymous: optionalNullToUndefined(z.boolean()),
+  limit: optionalNullToUndefined(OutLinkLimitReadSchema),
+  app: optionalNullToUndefined(z.unknown()),
+  immediateResponse: optionalNullToUndefined(z.string()),
+  defaultResponse: optionalNullToUndefined(z.string()),
+  responseDetail: optionalNullToUndefined(z.boolean()),
+  showNodeStatus: optionalNullToUndefined(z.boolean()),
+  showRawSource: optionalNullToUndefined(z.boolean())
+});
+export type OutLinkDTO = z.infer<typeof OutLinkReadSchema>;
+
+/** 写后返回或在线轮询扫描使用的最小 `shareId` 窄投影读契约。 */
+export const OutLinkShareIdReadSchema = OutLinkReadSchema.pick({
+  shareId: true
+});
+export type OutLinkShareIdDTO = z.infer<typeof OutLinkShareIdReadSchema>;
+
+/** 公开分享页 SSR 渲染及应用元数据回表使用的窄读契约（不含第三方凭据与无关字段）。 */
+export const OutLinkPublicShareMetaReadSchema = OutLinkReadSchema.pick({
+  _id: true,
+  teamId: true,
+  appId: true,
+  canDownloadSource: true,
+  showCite: true,
+  showFullText: true,
+  showRunningStatus: true,
+  showSkillReferences: true
+});
+export type OutLinkPublicShareMetaDTO = z.infer<typeof OutLinkPublicShareMetaReadSchema>;
+
+/**
+ * Playground 展示配置窄读契约：
+ * 保留未持久化布尔字段为 `undefined`，避免被通用 `OutLinkReadSchema` 的 `false` 默认值覆盖
+ * Playground 自身的 `?? true` 展示语义。
+ */
+export const OutLinkPlaygroundConfigReadSchema = z.object({
+  showRunningStatus: optionalNullToUndefined(z.boolean()),
+  showSkillReferences: optionalNullToUndefined(z.boolean()),
+  showCite: optionalNullToUndefined(z.boolean()),
+  showFullText: optionalNullToUndefined(z.boolean()),
+  canDownloadSource: optionalNullToUndefined(z.boolean()),
+  showWholeResponse: optionalNullToUndefined(z.boolean())
+});
+export type OutLinkPlaygroundConfigDTO = z.infer<typeof OutLinkPlaygroundConfigReadSchema>;
+
+/** 按 ID 批量回填对话发布来源名称使用的窄读契约。 */
+export const OutLinkNameReadSchema = OutLinkReadSchema.pick({
+  _id: true,
+  name: true,
+  type: true
+});
+export type OutLinkNameDTO = z.infer<typeof OutLinkNameReadSchema>;
+
+/** 历史对话来源回填迁移按 `shareId` 核验归属与渠道类型使用的窄读契约。 */
+export const OutLinkPublishSourceRefReadSchema = OutLinkReadSchema.pick({
+  _id: true,
+  shareId: true,
+  teamId: true,
+  appId: true
+}).extend({
+  // 未知历史渠道类型降级为 undefined，由迁移层显式报类型不匹配而非静默跳行。
+  type: z.enum(PublishChannelEnum).optional().catch(undefined)
+});
+export type OutLinkPublishSourceRefDTO = z.infer<typeof OutLinkPublishSourceRefReadSchema>;
+
+/** 成员离职交接残余外链所有权时使用的窄读契约。 */
+export const OutLinkOwnerTransferCandidateReadSchema = OutLinkReadSchema.pick({
+  _id: true,
+  appId: true
+});
+export type OutLinkOwnerTransferCandidateDTO = z.infer<
+  typeof OutLinkOwnerTransferCandidateReadSchema
+>;
+
+/** 应用侧栏发布渠道按类型聚合计数读契约。 */
+export const OutLinkTypeCountReadSchema = z.object({
+  type: z.enum(PublishChannelEnum),
+  count: z.number().int().nonnegative()
+});
+export type OutLinkTypeCountDTO = z.infer<typeof OutLinkTypeCountReadSchema>;
+
+/**
+ * 在线微信轮询渠道窄读契约：
+ * `baseUrl` / `loginTime` / `bindingId` / `syncBuf` 均保持 `optionalNullToUndefined`，
+ * 使缺失/`null` 与空串 `''` 在读取与后续 CAS 过滤谓词间保持严格对称。
+ */
+export const OutLinkActiveWechatReadSchema = z.object({
+  _id: EntityIdSchema,
+  shareId: z.string().min(1),
+  app: z.object({
+    status: z.literal('online'),
+    token: z.string().min(1),
+    baseUrl: optionalNullToUndefined(z.string()),
+    loginTime: optionalNullToUndefined(z.string()),
+    bindingId: optionalNullToUndefined(z.string()),
+    syncBuf: optionalNullToUndefined(z.string())
+  })
+});
+export type OutLinkActiveWechatDTO = z.infer<typeof OutLinkActiveWechatReadSchema>;
+
+/** 微信轮询绑定快照校验入参（用于游标推进与异常降级 CAS 谓词）。 */
+export const OutLinkWechatBindingSchema = z.object({
+  token: z.string().min(1),
+  baseUrl: z.string().optional(),
+  loginTime: z.string().optional()
+});
+export type OutLinkWechatBindingInput = z.input<typeof OutLinkWechatBindingSchema>;
+
+/** 微信扫码确认绑定原子写入契约。 */
+export const ConfirmWechatBindingWriteSchema = z.object({
+  attemptId: z.string().min(1),
+  token: z.string().min(1),
+  baseUrl: z.string().min(1),
+  accountId: z.string().min(1),
+  userId: z.string().default(''),
+  loginTime: z.string().min(1)
+});
+export type ConfirmWechatBindingWriteInput = z.input<typeof ConfirmWechatBindingWriteSchema>;
+
+/** 微信扫码确认绑定 CAS 结果（未命中时回读实存绑定状态区分并发确认与过期会话）。 */
+export type ConfirmWechatBindingResult = 'confirmed' | 'already_confirmed' | 'expired';
+
+/** 发布渠道访问限制写契约。 */
+export const OutLinkLimitWriteSchema = z.object({
+  expiredTime: PersistedDateSchema.optional(),
+  QPM: z.number().optional(),
+  maxUsagePoints: z.number().optional(),
+  hookUrl: z.string().optional()
+});
+export type OutLinkLimitWriteInput = z.input<typeof OutLinkLimitWriteSchema>;
+
+/** 创建发布渠道写契约（保留 `isShowBrand` / `allowAnonymous` / `app` 的缺省语义，不强塞多余字段）。 */
+export const CreateOutLinkWriteSchema = z.object({
+  _id: EntityIdStringSchema.optional(),
+  shareId: z.string().min(1),
+  teamId: EntityIdStringSchema,
+  tmbId: EntityIdStringSchema,
+  appId: EntityIdStringSchema,
+  type: z.enum(PublishChannelEnum),
+  name: z.string().min(1),
+  usagePoints: z.number().default(0),
+  lastTime: PersistedDateSchema.optional(),
+  showRunningStatus: z.boolean().default(false),
+  showSkillReferences: z.boolean().default(false),
+  showCite: z.boolean().default(false),
+  showFullText: z.boolean().default(false),
+  canDownloadSource: z.boolean().default(false),
+  showWholeResponse: z.boolean().default(true),
+  isShowBrand: z.boolean().optional(),
+  allowAnonymous: z.boolean().optional(),
+  limit: OutLinkLimitWriteSchema.optional(),
+  app: z.record(z.string(), z.unknown()).optional(),
+  immediateResponse: z.string().optional(),
+  defaultResponse: z.string().optional()
+});
+export type CreateOutLinkWriteInput = z.input<typeof CreateOutLinkWriteSchema>;
+
+/** 局部更新发布渠道写契约（仅写入显式传入的字段，严禁以读默认值覆盖存量字段）。 */
+export const UpdateOutLinkWriteSchema = z
+  .object({
+    name: z.string().min(1).optional(),
+    showRunningStatus: z.boolean().optional(),
+    showSkillReferences: z.boolean().optional(),
+    showCite: z.boolean().optional(),
+    showFullText: z.boolean().optional(),
+    canDownloadSource: z.boolean().optional(),
+    isShowBrand: z.boolean().optional(),
+    allowAnonymous: z.boolean().optional(),
+    limit: OutLinkLimitWriteSchema.optional(),
+    app: z.record(z.string(), z.unknown()).optional()
+  })
+  .refine(
+    (data) =>
+      data.name !== undefined ||
+      data.showRunningStatus !== undefined ||
+      data.showSkillReferences !== undefined ||
+      data.showCite !== undefined ||
+      data.showFullText !== undefined ||
+      data.canDownloadSource !== undefined ||
+      data.isShowBrand !== undefined ||
+      data.allowAnonymous !== undefined ||
+      data.limit !== undefined ||
+      data.app !== undefined,
+    {
+      message: 'At least one updatable field must be provided'
+    }
+  );
+export type UpdateOutLinkWriteInput = z.input<typeof UpdateOutLinkWriteSchema>;
+
+/** Playground 展示配置 upsert 写契约。 */
+export const UpsertPlaygroundOutLinkWriteSchema = z.object({
+  teamId: EntityIdStringSchema,
+  tmbId: EntityIdStringSchema,
+  appId: EntityIdStringSchema,
+  showRunningStatus: z.boolean(),
+  showSkillReferences: z.boolean(),
+  showCite: z.boolean(),
+  showFullText: z.boolean(),
+  canDownloadSource: z.boolean(),
+  showWholeResponse: z.boolean()
+});
+export type UpsertPlaygroundOutLinkWriteInput = z.input<typeof UpsertPlaygroundOutLinkWriteSchema>;
+
+/** 微信异常降级原因写校验契约（复用全局受控枚举）。 */
+export const OutLinkWechatErrorWriteSchema = WechatConnectionErrorSchema;
+
+export type OutLinkRepository = {
+  findByIdInTeam: (
+    params: { id: string; teamId: string } & DbReadOptions
+  ) => Promise<OutLinkDTO | null>;
+  findByShareIdAndType: (
+    params: { shareId: string; type: PublishChannelEnum } & DbReadOptions
+  ) => Promise<OutLinkDTO | null>;
+  findPublicShareMetaByShareId: (
+    params: { shareId: string } & DbReadOptions
+  ) => Promise<OutLinkPublicShareMetaDTO | null>;
+  findHookUrlByShareId: (params: { shareId: string } & DbReadOptions) => Promise<string | null>;
+  findPlaygroundConfig: (
+    params: { teamId: string; appId: string } & DbReadOptions
+  ) => Promise<OutLinkPlaygroundConfigDTO | null>;
+  listByTeamAppAndType: (
+    params: { teamId: string; appId: string; type: PublishChannelEnum } & DbReadOptions
+  ) => Promise<OutLinkDTO[]>;
+  countByTeamAppAndTypes: (
+    params: {
+      teamId: string;
+      appId: string;
+      types: readonly PublishChannelEnum[];
+    } & DbReadOptions
+  ) => Promise<OutLinkTypeCountDTO[]>;
+  findNamesByTeamAppAndIds: (
+    params: { teamId: string; appId: string; ids: readonly string[] } & DbReadOptions
+  ) => Promise<OutLinkNameDTO[]>;
+  findPublishSourceRefsByShareIds: (
+    params: { shareIds: readonly string[] } & DbReadOptions
+  ) => Promise<OutLinkPublishSourceRefDTO[]>;
+  findOwnerTransferCandidates: (
+    params: { teamId: string; tmbId: string } & DbReadOptions
+  ) => Promise<OutLinkOwnerTransferCandidateDTO[]>;
+  create: (params: { data: CreateOutLinkWriteInput } & DbWriteOptions) => Promise<OutLinkDTO>;
+  updateById: (
+    params: {
+      id: string;
+      teamId: string;
+      data: UpdateOutLinkWriteInput;
+    } & DbWriteOptions
+  ) => Promise<OutLinkShareIdDTO | null>;
+  upsertPlaygroundConfig: (
+    params: { data: UpsertPlaygroundOutLinkWriteInput } & DbWriteOptions
+  ) => Promise<void>;
+  incrementUsagePointsByShareId: (
+    params: { shareId: string; delta: number; lastTime?: Date } & DbWriteOptions
+  ) => Promise<boolean>;
+  transferOwnerByApps: (
+    params: {
+      teamId: string;
+      fromTmbId: string;
+      toTmbId: string;
+      appIds: readonly string[];
+    } & DbWriteOptions
+  ) => Promise<number>;
+  transferOwnerByIds: (
+    params: {
+      teamId: string;
+      ids: readonly string[];
+      expectedTmbId: string;
+      nextTmbId: string;
+    } & DbWriteOptions
+  ) => Promise<number>;
+  deleteById: (params: { id: string; teamId: string } & DbWriteOptions) => Promise<number>;
+  deleteByTeam: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
+  deleteByTeamAndApps: (
+    params: { teamId: string; appIds: readonly string[] } & DbWriteOptions
+  ) => Promise<number>;
+  setWechatQrAttempt: (
+    params: { id: string; teamId: string; attemptId: string } & DbWriteOptions
+  ) => Promise<boolean>;
+  confirmWechatBinding: (
+    params: {
+      id: string;
+      teamId: string;
+      data: ConfirmWechatBindingWriteInput;
+    } & DbWriteOptions
+  ) => Promise<ConfirmWechatBindingResult>;
+  logoutWechatChannel: (
+    params: { id: string; teamId: string } & DbWriteOptions
+  ) => Promise<boolean>;
+  findActiveWechatByShareId: (
+    params: { shareId: string } & DbReadOptions
+  ) => Promise<OutLinkActiveWechatDTO | null>;
+  existsActiveWechatByShareId: (params: { shareId: string } & DbReadOptions) => Promise<boolean>;
+  listOnlineWechatShareIds: (params?: DbReadOptions) => Promise<string[]>;
+  existsWechatCursorBinding: (
+    params: {
+      shareId: string;
+      binding: OutLinkWechatBindingInput;
+      expectedSyncBuf?: string;
+    } & DbReadOptions
+  ) => Promise<boolean>;
+  advanceWechatSyncBuf: (
+    params: {
+      shareId: string;
+      binding: OutLinkWechatBindingInput;
+      expectedSyncBuf?: string;
+      nextSyncBuf: string;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+  markWechatPollingError: (
+    params: {
+      shareId: string;
+      binding: OutLinkWechatBindingInput;
+      lastError: WechatConnectionErrorType;
+    } & DbWriteOptions
+  ) => Promise<boolean>;
+};

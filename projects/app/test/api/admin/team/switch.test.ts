@@ -18,7 +18,7 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
@@ -193,13 +193,15 @@ describe('PUT /api/admin/team/switch', () => {
       vectorModel: 'text-embedding-3-small',
       agentModel: 'gpt-4o-mini'
     });
-    const tenantOutLink = await MongoOutLink.create({
-      shareId: 'share-tenant-1',
-      teamId: tenantTeam._id,
-      tmbId: tenantOwnerTmb._id,
-      appId: privateApp._id,
-      name: 'Tenant Share Link',
-      type: PublishChannelEnum.share
+    const tenantOutLink = await injectRepo(OutLinkRepoToken).create({
+      data: {
+        shareId: 'share-tenant-1',
+        teamId: String(tenantTeam._id),
+        tmbId: String(tenantOwnerTmb._id),
+        appId: String(privateApp._id),
+        name: 'Tenant Share Link',
+        type: PublishChannelEnum.share
+      }
     });
     const tenantMcp = await injectRepo(McpKeyRepoToken).create({
       data: {

@@ -1,7 +1,8 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import type { PlaygroundVisibilityConfigType } from '@fastgpt/global/support/outLink/type';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, it, expect, beforeAll, afterEach, afterAll } from 'vitest';
@@ -25,9 +26,9 @@ describe('Playground Visibility Config API', () => {
 
   afterEach(async () => {
     // Clean up any created OutLink configs
-    await MongoOutLink.deleteMany({
-      appId: testApp._id,
-      type: PublishChannelEnum.playground
+    await injectRepo(OutLinkRepoToken).deleteByTeamAndApps({
+      teamId: String(rootUser.teamId),
+      appIds: [String(testApp._id)]
     });
   });
 
@@ -64,19 +65,21 @@ describe('Playground Visibility Config API', () => {
 
   it('should return existing config values when config exists', async () => {
     // Create an existing config
-    await MongoOutLink.create({
-      shareId: `playground-${testApp._id}`,
-      teamId: rootUser.teamId,
-      tmbId: rootUser.tmbId,
-      appId: testApp._id,
-      name: 'Playground Chat',
-      type: PublishChannelEnum.playground,
-      showRunningStatus: false,
-      showCite: false,
-      showFullText: false,
-      canDownloadSource: false,
-      usagePoints: 0,
-      lastTime: new Date()
+    await injectRepo(OutLinkRepoToken).create({
+      data: {
+        shareId: `playground-${testApp._id}`,
+        teamId: String(rootUser.teamId),
+        tmbId: String(rootUser.tmbId),
+        appId: String(testApp._id),
+        name: 'Playground Chat',
+        type: PublishChannelEnum.playground,
+        showRunningStatus: false,
+        showCite: false,
+        showFullText: false,
+        canDownloadSource: false,
+        usagePoints: 0,
+        lastTime: new Date()
+      }
     });
 
     const res = await Call<PlaygroundVisibilityConfigType>(configApi.default, {
@@ -128,19 +131,21 @@ describe('Playground Visibility Config API', () => {
 
   it('should handle mixed config values correctly', async () => {
     // Create config with mixed true/false values
-    await MongoOutLink.create({
-      shareId: `playground-${testApp._id}`,
-      teamId: rootUser.teamId,
-      tmbId: rootUser.tmbId,
-      appId: testApp._id,
-      name: 'Playground Chat',
-      type: PublishChannelEnum.playground,
-      showRunningStatus: true,
-      showCite: false,
-      showFullText: true,
-      canDownloadSource: false,
-      usagePoints: 0,
-      lastTime: new Date()
+    await injectRepo(OutLinkRepoToken).create({
+      data: {
+        shareId: `playground-${testApp._id}`,
+        teamId: String(rootUser.teamId),
+        tmbId: String(rootUser.tmbId),
+        appId: String(testApp._id),
+        name: 'Playground Chat',
+        type: PublishChannelEnum.playground,
+        showRunningStatus: true,
+        showCite: false,
+        showFullText: true,
+        canDownloadSource: false,
+        usagePoints: 0,
+        lastTime: new Date()
+      }
     });
 
     const res = await Call<PlaygroundVisibilityConfigType>(configApi.default, {

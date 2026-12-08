@@ -1,7 +1,8 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import type { OutLinkCountResponseType } from '@fastgpt/global/openapi/support/outLink/api';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -28,13 +29,15 @@ describe('OutLink Count API', () => {
   });
 
   const createOutLink = (appId: string, type: PublishChannelEnum) =>
-    MongoOutLink.create({
-      shareId: `${appId}-${type}-${Math.random()}`,
-      teamId: rootUser.teamId,
-      tmbId: rootUser.tmbId,
-      appId,
-      name: `Test ${type}`,
-      type
+    injectRepo(OutLinkRepoToken).create({
+      data: {
+        shareId: `${appId}-${type}-${Math.random()}`,
+        teamId: String(rootUser.teamId),
+        tmbId: String(rootUser.tmbId),
+        appId: String(appId),
+        name: `Test ${type}`,
+        type
+      }
     });
 
   it('aggregates counted channels, fills missing values, excludes other types and isolates apps', async () => {
