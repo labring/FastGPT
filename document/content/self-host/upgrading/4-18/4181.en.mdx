@@ -1,0 +1,20 @@
+---
+title: V4.18.1
+description: FastGPT V4.18.1 release notes optimizing self-issued download short link reads in Base64 mode and fixing relative-path media handling when Base64 conversion is disabled.
+upgradeTags:
+  - In dev
+---
+
+## Upgrade guide
+
+### Configuration
+
+This update requires no new environment variables or app upgrade scripts.
+
+## ⚙️ Improvements
+
+1. Optimized multimodal media reads when Base64 conversion is enabled: with `multipleDataToBase64` turned on, chat images, audio, video, Dataset image search, and Commercial edition VLM image processing now verify self-issued download short links and read directly from object storage instead of fetching the public domain over HTTP. This avoids an extra network loopback and prevents SSRF checks from blocking private-network deployments or instances without a public domain.
+
+## 🐛 Bug fixes
+
+1. Fixed an issue where relative media paths starting with `/` still triggered server-side Base64 conversion in chat when `multipleDataToBase64` was disabled: Base64 conversion is now strictly gated by this setting, and relative paths that model providers cannot access are dropped directly to prevent large files from exhausting server memory or causing invalid-URL errors.
