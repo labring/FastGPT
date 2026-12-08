@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createNextHttpContext } from '../../../httpFixture';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 
 const envMock = vi.hoisted(() => ({
   NEXT_PUBLIC_BASE_URL: ''

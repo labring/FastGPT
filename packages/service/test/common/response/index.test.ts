@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { z } from 'zod';
 import { ApiRequestInputParseError } from '../../../common/zod/requestParseError';
 import { getOpenTelemetrySink } from '@fastgpt-sdk/otel/logger';
@@ -803,26 +804,25 @@ describe('SSE error response profiling', () => {
   });
 
   it('sets SSE headers before writing when headers have not been sent and skips them once sent', () => {
-    const unsent = {
-      headersSent: false,
-      setHeader: vi.fn(),
-      write: vi.fn(() => true)
-    };
-    sseErrRes(unsent as any, 'session_access_expired');
-    expect(unsent.setHeader).toHaveBeenCalledWith(
-      'Content-Type',
-      'text/event-stream;charset=utf-8'
-    );
-    expect(unsent.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-cache, no-transform');
-    expect(unsent.write).toHaveBeenCalledWith(expect.stringContaining('session_access_expired'));
+    const { res: unsent } = createNextHttpContext();
+    const unsentSetHeader = vi.spyOn(unsent, 'setHeader');
+    const unsentWrite = vi.spyOn(unsent, 'write').mockReturnValue(true);
 
-    const sent = {
-      headersSent: true,
-      setHeader: vi.fn(),
-      write: vi.fn(() => true)
-    };
-    sseErrRes(sent as any, 'session_access_expired');
-    expect(sent.setHeader).not.toHaveBeenCalled();
-    expect(sent.write).toHaveBeenCalledWith(expect.stringContaining('session_access_expired'));
+    sseErrRes(unsent, 'session_access_expired');
+    expect(unsentSetHeader).toHaveBeenCalledWith('Content-Type', 'text/event-stream;charset=utf-8');
+    expect(unsentSetHeader).toHaveBeenCalledWith('Cache-Control', 'no-cache, no-transform');
+    expect(unsent.getHeader('Content-Type')).toBe('text/event-stream;charset=utf-8');
+    expect(unsent.getHeader('Cache-Control')).toBe('no-cache, no-transform');
+    expect(unsentWrite).toHaveBeenCalledWith(expect.stringContaining('session_access_expired'));
+
+    const { res: sent } = createNextHttpContext();
+    sent.flushHeaders();
+    expect(sent.headersSent).toBe(true);
+    const sentSetHeader = vi.spyOn(sent, 'setHeader');
+    const sentWrite = vi.spyOn(sent, 'write').mockReturnValue(true);
+
+    sseErrRes(sent, 'session_access_expired');
+    expect(sentSetHeader).not.toHaveBeenCalled();
+    expect(sentWrite).toHaveBeenCalledWith(expect.stringContaining('session_access_expired'));
   });
 });
