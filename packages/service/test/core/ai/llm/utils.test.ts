@@ -817,6 +817,29 @@ describe('loadRequestMessages function tests', () => {
         abortSignal: expect.any(AbortSignal)
       });
       expect(mockAxiosGet).not.toHaveBeenCalled();
+
+      // 已知 contentLength 超过响应体上限时，直接销毁流并拒绝，不再消费流数据。
+      const oversizedStream = new Readable({ read() {} });
+      const destroySpy = vi.spyOn(oversizedStream, 'destroy');
+      mockOpenS3DownloadAliasByUrl.mockResolvedValueOnce({
+        stream: oversizedStream,
+        filename: 'large.mp3',
+        contentType: 'audio/mpeg',
+        contentLength:
+          (getTestInstanceConfig().resource.serviceAxiosMaxContentLength + 1) * 1024 * 1024
+      });
+      await expect(
+        loadRequestMessages({
+          messages: [
+            {
+              role: ChatCompletionRequestMessageRoleEnum.User,
+              content: [{ type: 'file_url', fileType: ChatFileTypeEnum.audio, url }]
+            }
+          ],
+          useAudio: true
+        })
+      ).rejects.toThrow('exceeds maximum allowed size');
+      expect(destroySpy).toHaveBeenCalled();
     });
 
     it.each(

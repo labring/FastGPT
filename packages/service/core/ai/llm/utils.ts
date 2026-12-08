@@ -296,15 +296,23 @@ export const loadRequestMessages = async ({
     // 本实例签发的下载短链直读存储，沿用网络通道的 10s 时限与共享 axios 响应体上限。
     const signal = AbortSignal.timeout(10000);
     const local = await openS3DownloadAliasByUrl({ url, abortSignal: signal });
-    const buffer = local
-      ? await readStreamToBuffer({
-          stream: local.stream,
-          maxBytes: getServiceAxiosMaxContentLength(),
-          signal
-        })
-      : Buffer.from(
+    const buffer = await (async () => {
+      if (!local) {
+        return Buffer.from(
           (await axios.get<ArrayBuffer>(url, { responseType: 'arraybuffer', timeout: 10000 })).data
         );
+      }
+      const maxBytes = getServiceAxiosMaxContentLength();
+      if (local.contentLength !== undefined && local.contentLength > maxBytes) {
+        local.stream.destroy();
+        throw new Error(`S3 object exceeds maximum allowed size (${maxBytes} bytes)`);
+      }
+      return readStreamToBuffer({
+        stream: local.stream,
+        maxBytes,
+        signal
+      });
+    })();
 
     return `data:;base64,${buffer.toString('base64')}`;
   };
