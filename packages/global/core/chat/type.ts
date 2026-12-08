@@ -298,7 +298,10 @@ export const AIChatItemValueSchema = z.object({
   skills: z.array(SkillModuleResponseItemSchema).nullish(),
   interactive: WorkflowInteractiveResponseTypeSchema.optional(),
   plan: AgentPlanReadSchema.nullish(),
-  planStatus: AgentPlanStatusSchema.nullish(),
+  planStatus: AgentPlanStatusSchema.nullish().meta({
+    deprecated: true,
+    description: '已弃用：旧版流式计划状态占位，当前仅通过 plan 事件下发完整计划'
+  }),
   agentPlanUpdate: AgentLoopPlanUpdateSchema.nullish(),
   agentAsk: AgentLoopAskSchema.nullish().meta({
     deprecated: true,

@@ -305,13 +305,6 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       });
     },
     onToolCall: ({ call }) => {
-      if (call.function.name === setPlanToolName || call.function.name === updatePlanToolName) {
-        emitAgentLoopEvent(runtime, {
-          type: 'plan_status',
-          status: call.function.name === setPlanToolName ? 'generating' : 'updating'
-        });
-      }
-
       if (controlToolNames.has(call.function.name)) return;
 
       emitAgentLoopEvent(runtime, { type: 'tool_call', call });

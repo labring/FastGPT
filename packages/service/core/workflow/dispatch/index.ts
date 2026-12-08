@@ -7,7 +7,10 @@ import { SpanStatusCode } from '@opentelemetry/api';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
-import { normalizeAIChatValue } from '@fastgpt/global/core/chat/adapt';
+import {
+  compactAssistantPlanSnapshots,
+  normalizeAIChatValue
+} from '@fastgpt/global/core/chat/adapt';
 import type { WorkflowDispatchProps } from '../types/runtime';
 import type {
   RuntimeNodeItemType,
@@ -575,7 +578,7 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
                 workflowInteractiveResponse: interactiveResult,
                 [DispatchNodeResponseKeyEnum.runTimes]: workflowQueue.workflowRunTimes,
                 [DispatchNodeResponseKeyEnum.assistantResponses]: normalizeAIChatValue(
-                  workflowQueue.chatAssistantResponse
+                  compactAssistantPlanSnapshots(workflowQueue.chatAssistantResponse)
                 ),
                 [DispatchNodeResponseKeyEnum.toolResponse]: workflowQueue.toolRunResponse,
                 [DispatchNodeResponseKeyEnum.newVariables]: variableContext.toStoreRecord(),

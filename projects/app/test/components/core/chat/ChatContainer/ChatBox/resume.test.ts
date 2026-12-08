@@ -55,7 +55,6 @@ describe('shouldCreateResumeAiPlaceholder', () => {
     expect(shouldCreateResumeAiPlaceholder(SseResponseEventEnum.toolResponse)).toBe(true);
     expect(shouldCreateResumeAiPlaceholder(SseResponseEventEnum.interactive)).toBe(true);
     expect(shouldCreateResumeAiPlaceholder(SseResponseEventEnum.plan)).toBe(true);
-    expect(shouldCreateResumeAiPlaceholder(SseResponseEventEnum.planStatus)).toBe(true);
     expect(shouldCreateResumeAiPlaceholder(SseResponseEventEnum.workflowBuilderVersion)).toBe(true);
     expect(shouldCreateResumeAiPlaceholder(SseResponseEventEnum.workflowDuration)).toBe(true);
     expect(shouldCreateResumeAiPlaceholder(AuxiliaryGenerationEventEnum.status)).toBe(true);
@@ -63,6 +62,7 @@ describe('shouldCreateResumeAiPlaceholder', () => {
 
   it('returns false for stream control events that do not create chat content', () => {
     expect(shouldCreateResumeAiPlaceholder(SseResponseEventEnum.error)).toBe(false);
+    expect(shouldCreateResumeAiPlaceholder(SseResponseEventEnum.planStatus)).toBe(false);
     expect(shouldCreateResumeAiPlaceholder(SseResponseEventEnum.updateVariables)).toBe(false);
   });
 });

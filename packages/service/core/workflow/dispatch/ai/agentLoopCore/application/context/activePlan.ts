@@ -18,8 +18,7 @@ export const readAgentLoopCoreActivePlan = ({
 
     for (let valueIndex = history.value.length - 1; valueIndex >= 0; valueIndex--) {
       const value = history.value[valueIndex];
-      if (value.displayOnly) continue;
-      if (!Object.prototype.hasOwnProperty.call(value, 'plan')) continue;
+      if (value.displayOnly || value.plan === undefined) continue;
       if (value.plan === null) return;
 
       const parsedPlan = AgentPlanReadSchema.safeParse(value.plan);

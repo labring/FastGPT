@@ -302,77 +302,54 @@ describe('createAgentLoopCoreEventDispatcher', () => {
     });
   });
 
-  it('starts a new SSE answer value after streamed child assistant responses', () => {
+  it('isolates SSE answer ids by llm_request_start across child responses and plan-only turns', () => {
     const workflowStreamResponse = vi.fn();
-    const eventStream = createAgentLoopCoreEventStream({
-      workflowStreamResponse,
-      getToolInfo: () => ({ name: 'Search' })
+    const dispatcher = createAgentLoopCoreEventDispatcher({
+      eventStream: createAgentLoopCoreEventStream({
+        workflowStreamResponse,
+        getToolInfo: () => ({ name: 'Search' })
+      })
     });
-    const dispatcher = createAgentLoopCoreEventDispatcher({ eventStream });
-    const call = createCall({ id: 'call_child' });
 
-    dispatcher.emitEvent({
-      type: 'llm_request_start',
-      requestIndex: 0,
-      modelName: 'GPT-4'
-    });
-    dispatcher.emitEvent({ type: 'answer_delta', text: 'child answer' });
+    dispatcher.emitEvent({ type: 'llm_request_start', requestIndex: 0, modelName: 'GPT-4' });
+    dispatcher.emitEvent({ type: 'reasoning_delta', text: 'first thinking' });
+    dispatcher.emitEvent({ type: 'answer_delta', text: 'first answer' });
     dispatcher.emitEvent({
       type: 'tool_run_end',
-      call,
+      call: createCall({ id: 'call_child' }),
       response: 'child result',
       seconds: 0.1,
       assistantResponses: [{ text: { content: 'child answer' } }]
     });
+    dispatcher.emitEvent({ type: 'answer_delta', text: 'same request tail' });
+
+    // 空请求与 plan_operation 不产生空白 answer 块
+    dispatcher.emitEvent({ type: 'llm_request_start', requestIndex: 1, modelName: 'GPT-4' });
     dispatcher.emitEvent({
-      type: 'llm_request_start',
-      requestIndex: 1,
-      modelName: 'GPT-4'
+      type: 'plan_operation',
+      operation: 'update_steps',
+      success: true,
+      message: 'plan updated',
+      plan: {
+        planId: 'plan_1',
+        name: 'Plan',
+        steps: [{ id: 'step_1', name: 'Step', status: 'in_progress' }]
+      }
     });
-    dispatcher.emitEvent({ type: 'answer_delta', text: 'parent answer' });
 
-    const answerEvents = workflowStreamResponse.mock.calls
-      .map(([event]) => event)
-      .filter((event) => event.event === SseResponseEventEnum.answer);
-
-    expect(answerEvents).toHaveLength(2);
-    expect(answerEvents[0]).not.toHaveProperty('id');
-    expect(answerEvents[1]).toEqual(
-      expect.objectContaining({
-        id: expect.stringMatching(/^answer-/),
-        event: SseResponseEventEnum.answer
-      })
-    );
-  });
-
-  it('keeps the same SSE answer value for a later model request without child assistant responses', () => {
-    const workflowStreamResponse = vi.fn();
-    const eventStream = createAgentLoopCoreEventStream({
-      workflowStreamResponse,
-      getToolInfo: () => ({ name: 'Search' })
-    });
-    const dispatcher = createAgentLoopCoreEventDispatcher({ eventStream });
-
-    dispatcher.emitEvent({
-      type: 'llm_request_start',
-      requestIndex: 0,
-      modelName: 'GPT-4'
-    });
-    dispatcher.emitEvent({ type: 'answer_delta', text: 'first answer' });
-    dispatcher.emitEvent({
-      type: 'llm_request_start',
-      requestIndex: 1,
-      modelName: 'GPT-4'
-    });
+    dispatcher.emitEvent({ type: 'llm_request_start', requestIndex: 2, modelName: 'GPT-4' });
+    dispatcher.emitEvent({ type: 'reasoning_delta', text: 'second thinking' });
     dispatcher.emitEvent({ type: 'answer_delta', text: 'second answer' });
 
-    const answerEvents = workflowStreamResponse.mock.calls
-      .map(([event]) => event)
-      .filter((event) => event.event === SseResponseEventEnum.answer);
+    const ids = workflowStreamResponse.mock.calls
+      .map(([e]) => e)
+      .filter((e) => e.event === SseResponseEventEnum.answer)
+      .map((e) => e.id as string);
 
-    expect(answerEvents).toHaveLength(2);
-    expect(answerEvents[0]).not.toHaveProperty('id');
-    expect(answerEvents[1]).not.toHaveProperty('id');
+    expect(ids).toEqual([ids[0], ids[0], ids[0], ids[3], ids[3]]);
+    expect(ids[0]).toMatch(/^answer-/);
+    expect(ids[3]).toMatch(/^answer-/);
+    expect(ids[3]).not.toBe(ids[0]);
   });
 
   it('streams a complete plan only for successful plan operations', () => {
@@ -386,13 +363,7 @@ describe('createAgentLoopCoreEventDispatcher', () => {
       planId: 'plan_1',
       name: 'Implementation plan',
       description: null,
-      steps: [
-        {
-          id: 'step_1',
-          name: 'Implement event merge',
-          status: 'in_progress' as const
-        }
-      ]
+      steps: [{ id: 'step_1', name: 'Implement event merge', status: 'in_progress' as const }]
     };
 
     dispatcher.emitEvent({
@@ -411,7 +382,7 @@ describe('createAgentLoopCoreEventDispatcher', () => {
 
     expect(workflowStreamResponse).toHaveBeenCalledTimes(1);
     expect(workflowStreamResponse).toHaveBeenCalledWith({
-      id: 'agent-plan-stream',
+      id: 'plan_1',
       event: SseResponseEventEnum.plan,
       data: { plan }
     });

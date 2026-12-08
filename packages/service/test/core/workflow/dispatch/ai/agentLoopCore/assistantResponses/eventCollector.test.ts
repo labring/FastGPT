@@ -1,7 +1,17 @@
 import { createAgentLoopCoreAssistantEventCollector } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/adapter/assistantResponses/eventCollector';
 import { describe, expect, it } from 'vitest';
 import { WORKFLOW_BUILDER_PREVIEW_TOOL_NAME } from '@fastgpt/global/core/workflow/builder/constants';
-import { AIChatItemValueSchema } from '@fastgpt/global/core/chat/type';
+import { compactAssistantPlanSnapshots, chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
+import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  AIChatItemValueSchema,
+  type AIChatItemValueItemType
+} from '@fastgpt/global/core/chat/type';
+import {
+  appendWorkflowInteractiveValue,
+  getLastInteractiveValue
+} from '@fastgpt/global/core/workflow/runtime/utils';
+import { readAgentLoopCoreActivePlan } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/application/context/activePlan';
 
 const call = (id: string, name = 'search', args = '{}') => ({
   id,
@@ -238,6 +248,109 @@ describe('createAgentLoopCoreAssistantEventCollector', () => {
       if (!success) expect(collector.assistantResponses[0]).not.toHaveProperty('plan');
     }
   );
+
+  it('preserves multiple plans, tool replay order, and trailing ask interactive within one llm_request_end', () => {
+    const planB = { ...plan, planId: 'plan-b', name: 'Plan B' };
+    const planBUpdated = { ...planB, name: 'Plan B v2' };
+    const planADone = { ...plan, steps: [{ id: 'step', name: 'Build', status: 'done' as const }] };
+    const askArgs = JSON.stringify({
+      reason: 'Confirm',
+      blockerType: 'ambiguous_goal',
+      questions: [
+        {
+          question: 'Proceed?',
+          options: [
+            { summary: 'Yes', value: 'Yes' },
+            { summary: 'No', value: 'No' }
+          ]
+        }
+      ]
+    });
+    const collectWithAsk = (
+      askId: string,
+      ops: Array<
+        ['set_plan' | 'update_steps', string, NonNullable<AIChatItemValueItemType['plan']>]
+      >
+    ) => {
+      const collector = createAgentLoopCoreAssistantEventCollector();
+      const toolCalls = [
+        ...new Map(ops.map(([, id]) => [id, call(id, 'set_plan')])).values(),
+        call(askId, 'ask_user', askArgs)
+      ];
+      collector.emitEvent({ ...end(askId, toolCalls), responseId: `resp-${askId}` });
+      for (const [operation, id, nextPlan] of ops) {
+        collector.emitEvent({
+          type: 'plan_operation',
+          operation,
+          id,
+          params: '{}',
+          success: true,
+          message: 'ok',
+          plan: nextPlan
+        });
+      }
+      const ask = { type: 'agentAsk' as const, params: { toolCallId: askId, arguments: askArgs } };
+      collector.emitEvent({
+        type: 'tool_interactive',
+        call: call(askId, 'ask_user', askArgs),
+        interactive: ask
+      });
+      appendWorkflowInteractiveValue({
+        values: collector.assistantResponses,
+        interactive: { ...ask, entryNodeIds: ['agent'], memoryEdges: [], nodeOutputs: [] }
+      });
+      const compacted = compactAssistantPlanSnapshots(collector.assistantResponses);
+      expect(getLastInteractiveValue([{ obj: ChatRoleEnum.AI, value: compacted }])).toMatchObject({
+        type: 'agentAsk',
+        params: { toolCallId: askId }
+      });
+      return compacted;
+    };
+
+    const twoPlans = collectWithAsk('ask1', [
+      ['set_plan', 'c1', plan],
+      ['set_plan', 'c2', planB],
+      ['update_steps', 'c2', planBUpdated]
+    ]);
+    expect(twoPlans).toMatchObject([
+      { plan },
+      {
+        modelResponseId: 'resp-ask1',
+        toolCallIds: ['c1', 'c2', 'ask1'],
+        plan: planBUpdated,
+        interactive: { type: 'agentAsk', params: { toolCallId: 'ask1' } }
+      }
+    ]);
+    expect(
+      readAgentLoopCoreActivePlan({ histories: [{ obj: ChatRoleEnum.AI, value: twoPlans }] })
+    ).toEqual(planBUpdated);
+    expect(
+      chats2GPTMessages({
+        messages: [
+          { obj: ChatRoleEnum.AI, value: twoPlans },
+          { obj: ChatRoleEnum.Human, value: [{ text: { content: 'Yes' } }] }
+        ],
+        reserveId: false,
+        reserveTool: true
+      }).map((m) => m.role)
+    ).toEqual(['assistant', 'tool', 'tool', 'tool']);
+
+    // 交错更新 A 完成并伴随 ask_user：隐藏恢复哨兵置于交互项之前，交互入口与恢复语义同时保真
+    const interleaved = collectWithAsk('ask2', [
+      ['set_plan', 'c1', plan],
+      ['set_plan', 'c2', planB],
+      ['update_steps', 'c3', planADone]
+    ]);
+    expect(interleaved).toMatchObject([
+      { plan: planADone },
+      { plan: planB },
+      { plan: planADone, hideInUI: true },
+      { modelResponseId: 'resp-ask2', toolCallIds: ['c1', 'c2', 'c3', 'ask2'] }
+    ]);
+    expect(
+      readAgentLoopCoreActivePlan({ histories: [{ obj: ChatRoleEnum.AI, value: interleaved }] })
+    ).toBeUndefined();
+  });
 
   it('marks child display separately, ignores duplicate end events and starts a new parent response', () => {
     const collector = createAgentLoopCoreAssistantEventCollector();
