@@ -114,6 +114,7 @@ describe('ERROR_RESPONSE HTTP status contract', () => {
     [UserErrEnum.notUser, 503000, 404],
     [UserErrEnum.account_psw_error, 503002, 401],
     [UserErrEnum.unAuthSso, 503003, 401],
+    [UserErrEnum.verifiedAccountMismatch, 503017, 403],
     [ChatErrEnum.chatIsGenerating, 504001, 409],
     [DatasetErrEnum.dataNotIndexed, 501016, 409],
     [EnterpriseAuthErrEnum.taskExpired, 500042, 410],

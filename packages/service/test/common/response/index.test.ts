@@ -324,6 +324,7 @@ describe('jsonRes HTTP status mapping', () => {
     [UserErrEnum.verifyCodeTooFrequently, 429],
     [UserErrEnum.captchaRenderQueueFull, 429],
     [UserErrEnum.captchaRenderQueueTimeout, 503],
+    [UserErrEnum.verifiedAccountMismatch, 403],
     [SandboxErrEnum.agentSandboxInitializing, 409],
     [SandboxErrEnum.agentSandboxLimitReached, 409],
     [SandboxErrEnum.agentSandboxTeamLimitReached, 409],
@@ -343,6 +344,35 @@ describe('jsonRes HTTP status mapping', () => {
         statusText: errorKey,
         message: ERROR_RESPONSE[errorKey].message,
         errorType: 'UserError'
+      })
+    );
+  });
+
+  it('logs verifiedAccountMismatch at info level and responds with HTTP 403', () => {
+    logger.info.mockClear();
+    logger.error.mockClear();
+    const res = createResponse();
+
+    jsonRes(res, {
+      code: 500,
+      url: '/api/support/user/account/password/authorization',
+      error: new UserError(UserErrEnum.verifiedAccountMismatch)
+    });
+
+    expect(logger.info).toHaveBeenCalledWith(
+      'API response error',
+      expect.objectContaining({
+        url: '/api/support/user/account/password/authorization',
+        code: 503017,
+        statusText: UserErrEnum.verifiedAccountMismatch
+      })
+    );
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 503017,
+        statusText: UserErrEnum.verifiedAccountMismatch
       })
     );
   });
