@@ -3,7 +3,10 @@ import { EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import type { WechatConnectionErrorType } from '@fastgpt/global/support/outLink/type';
+import {
+  WechatConnectionErrorSchema,
+  type WechatConnectionErrorType
+} from '@fastgpt/global/support/outLink/type';
 import { DbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter, normalizeMongoNumericFields } from '../../../mongo/query';
@@ -26,7 +29,6 @@ import {
   OutLinkShareIdReadSchema,
   OutLinkTypeCountReadSchema,
   OutLinkWechatBindingSchema,
-  OutLinkWechatErrorWriteSchema,
   UpdateOutLinkWriteSchema,
   UpsertPlaygroundOutLinkWriteSchema,
   type ConfirmWechatBindingResult,
@@ -1035,7 +1037,7 @@ export class MongoOutLinkRepository
   } & DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const parsedBinding = OutLinkWechatBindingSchema.parse(binding);
-    const validLastError = OutLinkWechatErrorWriteSchema.parse(lastError);
+    const validLastError = WechatConnectionErrorSchema.parse(lastError);
     if (shareId.length === 0) {
       return false;
     }

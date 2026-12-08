@@ -2,10 +2,7 @@ import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import {
-  WechatConnectionErrorSchema,
-  type WechatConnectionErrorType
-} from '@fastgpt/global/support/outLink/type';
+import type { WechatConnectionErrorType } from '@fastgpt/global/support/outLink/type';
 import { PersistedDateSchema, nullishToDefault } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
@@ -250,9 +247,6 @@ export const UpsertPlaygroundOutLinkWriteSchema = z.object({
   showWholeResponse: z.boolean()
 });
 export type UpsertPlaygroundOutLinkWriteInput = z.input<typeof UpsertPlaygroundOutLinkWriteSchema>;
-
-/** 微信异常降级原因写校验契约（复用全局受控枚举）。 */
-export const OutLinkWechatErrorWriteSchema = WechatConnectionErrorSchema;
 
 export type OutLinkRepository = {
   findByIdInTeam: (

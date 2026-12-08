@@ -2,6 +2,7 @@ import { mongo, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { WechatConnectionErrorSchema } from '@fastgpt/global/support/outLink/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
@@ -11,7 +12,6 @@ import {
   OUT_LINK_DEFAULT_MAX_USAGE_POINTS,
   OUT_LINK_DEFAULT_QPM,
   OUT_LINK_WECOM_BOT_ID_UNIQUE_CONSTRAINT,
-  OutLinkWechatErrorWriteSchema,
   type OutLinkRepository
 } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -1193,7 +1193,7 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
         ).toBe(false);
 
         // 5. markWechatPollingError：校验绑定快照与枚举
-        expect(OutLinkWechatErrorWriteSchema.safeParse('unknown_error').success).toBe(false);
+        expect(WechatConnectionErrorSchema.safeParse('unknown_error').success).toBe(false);
         expect(
           await repo.markWechatPollingError({
             shareId: 'wechat-cas-1',
