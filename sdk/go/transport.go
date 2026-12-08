@@ -704,7 +704,7 @@ func (c *Client) prepareRequest(
 		}, nil
 	}
 
-	remaining := make(map[string]any, len(fields)+len(fixedFields))
+	remaining := make(map[string]any, len(fields))
 	for k, v := range fields {
 		if !consumedKeys[k] {
 			remaining[k] = v
