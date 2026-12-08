@@ -961,10 +961,18 @@ describe('runWorkflow node response persistence', () => {
     expect(interactive).toEqual(
       expect.objectContaining({
         type: 'userSelect',
-        entryNodeIds: ['select_node'],
-        nodeResponseId: expect.any(String)
+        sourceNodeId: 'select_node',
+        interruptId: expect.any(String),
+        continuationMode: 'submit',
+        status: 'pending'
       })
     );
+    expect(result.workflowSuspendResult?.pendingInterrupts).toEqual([
+      expect.objectContaining({
+        sourceNodeId: 'select_node',
+        scopePath: 'root/select_node'
+      })
+    ]);
     const rows = await findChatItemResponseDocs({
       appId,
       chatId,
@@ -973,26 +981,28 @@ describe('runWorkflow node response persistence', () => {
     expect(rows).toHaveLength(0);
   });
 
-  it('keeps nested interactive nodeResponseIds scoped to their own layer', async () => {
+  it('bubbles nested child interrupts flatly to root without wrapping', async () => {
     const originalToolCallDispatch = callbackMap[FlowNodeTypeEnum.toolCall];
-    const childNodeResponseId = 'child_select_response';
+    const childInterrupt = {
+      interruptId: 'int_child_select',
+      scopePath: 'root/tool_call_node/call_search/select_node',
+      rootEntryNodeId: 'tool_call_node',
+      sourceNodeId: 'select_node',
+      priority: 1 as const,
+      continuationMode: 'submit' as const,
+      parentToolCallId: 'call_search',
+      prompt: {
+        type: 'userSelect' as const,
+        params: {
+          description: 'Choose one',
+          userSelectOptions: []
+        }
+      }
+    };
     callbackMap[FlowNodeTypeEnum.toolCall] = vi.fn(async () => ({
       [DispatchNodeResponseKeyEnum.interactive]: {
-        type: 'toolChildrenInteractive',
-        params: {
-          childrenResponse: {
-            type: 'userSelect',
-            nodeResponseId: childNodeResponseId,
-            entryNodeIds: ['select_node'],
-            memoryEdges: [],
-            nodeOutputs: [],
-            params: {
-              description: 'Choose one',
-              userSelectOptions: []
-            }
-          },
-          toolCallId: 'call_search'
-        }
+        type: 'suspended' as const,
+        pendingInterrupts: [childInterrupt]
       },
       [DispatchNodeResponseKeyEnum.nodeResponse]: {
         totalPoints: 0
@@ -1064,17 +1074,15 @@ describe('runWorkflow node response persistence', () => {
       const interactive = result.workflowInteractiveResponse;
       expect(interactive).toEqual(
         expect.objectContaining({
-          type: 'toolChildrenInteractive',
-          entryNodeIds: ['tool_call_node'],
-          nodeResponseId: expect.any(String),
-          params: expect.objectContaining({
-            childrenResponse: expect.objectContaining({
-              nodeResponseId: childNodeResponseId
-            })
-          })
+          type: 'userSelect',
+          interruptId: 'int_child_select',
+          sourceNodeId: 'select_node',
+          parentToolCallId: 'call_search',
+          continuationMode: 'submit',
+          status: 'pending'
         })
       );
-      expect(interactive?.nodeResponseId).not.toBe(childNodeResponseId);
+      expect(result.workflowSuspendResult?.pendingInterrupts).toEqual([childInterrupt]);
     } finally {
       callbackMap[FlowNodeTypeEnum.toolCall] = originalToolCallDispatch;
     }

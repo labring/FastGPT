@@ -9,7 +9,10 @@ import {
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { buildAgentLoopCoreRequestMessages } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/application/context/messages';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
-import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
+import type { PendingInterruptEntry } from '@fastgpt/global/core/workflow/checkpoint/type';
+import { workflowCheckpointService } from '@fastgpt/service/core/workflow/checkpoint/service';
+import { WorkflowCheckpointRepoToken } from '@fastgpt/dal/db/repos/workflowCheckpoint/repo';
 import { serviceEnv } from '@fastgpt/service/env';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
@@ -1097,12 +1100,67 @@ describe('pushChatRecords', () => {
   });
 
   describe('updateInteractiveChat function', () => {
-    it('preserves root canonical memories while cleaning legacy child memories on submit', async () => {
+    const createCheckpointAndInterrupt = async ({
+      chatId = 'test-chat-id',
+      aiChatItemDataId,
+      interruptId = 'int-1',
+      prompt,
+      continuationMode = prompt.type === 'agentAsk' || prompt.type === 'workflowBuilderPreview'
+        ? 'query'
+        : 'submit',
+      parentToolCallId
+    }: {
+      chatId?: string;
+      aiChatItemDataId: string;
+      interruptId?: string;
+      prompt: PendingInterruptEntry['prompt'];
+      continuationMode?: 'submit' | 'query';
+      parentToolCallId?: string;
+    }) => {
+      const answeringInterrupt: PendingInterruptEntry = {
+        interruptId,
+        scopePath: 'root',
+        continuationMode,
+        priority: prompt.type === 'paymentPause' ? 0 : 1,
+        rootEntryNodeId: 'node_1',
+        sourceNodeId: 'node_1',
+        ...(parentToolCallId ? { parentToolCallId } : {}),
+        prompt
+      };
+      const activeCheckpoint = await workflowCheckpointService.saveSuspendedCheckpoint({
+        teamId: testTeamId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId,
+        aiChatItemDataId,
+        scopes: {},
+        pendingInterrupts: [answeringInterrupt]
+      });
+      const card: ClientInteractiveCard = {
+        ...prompt,
+        interruptId,
+        continuationMode,
+        status: 'pending',
+        sourceNodeId: 'node_1',
+        ...(parentToolCallId ? { parentToolCallId } : {})
+      };
+      return { activeCheckpoint, answeringInterrupt, card };
+    };
+
+    it('preserves root canonical memories while cleaning legacy child memories on submit and physically deletes checkpoint', async () => {
       const rootKey = `app:${testAppId}:extract_1`;
       const recursiveKey = `node:reenter/app:${testAppId}:extract_1`;
       const legacyChildKey = 'app:child-app:extract_1';
       const scopedChildKey = 'node:child/app:child-app:extract_1';
       const rootMemory = { city: 'root-city' };
+      const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
+        aiChatItemDataId: 'memory-submit',
+        interruptId: 'int-mem-1',
+        prompt: {
+          type: 'userSelect',
+          params: { description: '', userSelectOptions: [{ key: 'continue', value: 'Continue' }] }
+        }
+      });
       await MongoChatItem.create({
         chatId: 'test-chat-id',
         teamId: testTeamId,
@@ -1116,14 +1174,7 @@ describe('pushChatRecords', () => {
           [legacyChildKey]: { stale: true },
           'agentLoopMemory-child_agent': { providerState: { old: true } }
         },
-        value: [
-          {
-            interactive: {
-              type: 'userSelect',
-              params: { userSelectedVal: undefined, options: ['Continue'] }
-            }
-          }
-        ]
+        value: [{ interactive: card }]
       });
       const props = createMockProps(
         {
@@ -1142,13 +1193,8 @@ describe('pushChatRecords', () => {
       );
       await updateInteractiveChat({
         ...props,
-        interactive: {
-          type: 'userSelect',
-          entryNodeIds: [],
-          memoryEdges: [],
-          nodeOutputs: [],
-          params: { description: '', userSelectOptions: [{ key: 'continue', value: 'Continue' }] }
-        }
+        activeCheckpoint,
+        answeringInterrupt
       });
 
       const saved = await MongoChatItem.findOne({
@@ -1162,6 +1208,23 @@ describe('pushChatRecords', () => {
         [recursiveKey]: { city: 'recursive-city' },
         [scopedChildKey]: { updated: true }
       });
+      // submit 完成后必须立即物理删除断点，DB 零残留
+      expect(
+        await workflowCheckpointService.findActiveByChat({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: testAppId,
+          chatId: props.chatId
+        })
+      ).toBeNull();
+      expect(
+        await injectRepo(WorkflowCheckpointRepoToken).findLatestConsumedByAnsweredDataIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: testAppId,
+          chatId: props.chatId,
+          answeredByDataIds: ['memory-submit'],
+          now: new Date()
+        })
+      ).toBeNull();
     });
 
     it('increments active app_chat_logs bucket metrics on interactive continuation without creating a new bucket', async () => {
@@ -1186,6 +1249,16 @@ describe('pushChatRecords', () => {
       );
       await pushChatRecords(baseProps);
 
+      const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
+        chatId,
+        aiChatItemDataId: 'interactive-log-submit',
+        interruptId: 'int-log-1',
+        prompt: {
+          type: 'userSelect',
+          params: { description: '', userSelectOptions: [{ key: 'continue', value: 'Continue' }] }
+        }
+      });
+
       await MongoChatItem.create({
         chatId,
         teamId: testTeamId,
@@ -1194,14 +1267,7 @@ describe('pushChatRecords', () => {
         appId: testAppId,
         obj: ChatRoleEnum.AI,
         dataId: 'interactive-log-submit',
-        value: [
-          {
-            interactive: {
-              type: 'userSelect',
-              params: { userSelectedVal: undefined, options: ['Continue'] }
-            }
-          }
-        ]
+        value: [{ interactive: card }]
       });
 
       await updateInteractiveChat({
@@ -1226,13 +1292,8 @@ describe('pushChatRecords', () => {
           },
           { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
         ),
-        interactive: {
-          type: 'userSelect',
-          entryNodeIds: [],
-          memoryEdges: [],
-          nodeOutputs: [],
-          params: { description: '', userSelectOptions: [{ key: 'continue', value: 'Continue' }] }
-        }
+        activeCheckpoint,
+        answeringInterrupt
       });
 
       const buckets = await findAppChatLogDocs({ appId: testAppId, chatId });
@@ -1250,16 +1311,13 @@ describe('pushChatRecords', () => {
     it.each(['agentAsk', 'workflowBuilderPreview'] as const)(
       'does not persist or reject an ephemeral %s reply',
       async (type) => {
-        const interactive: WorkflowInteractiveResponseType = {
-          type,
-          entryNodeIds: [],
-          memoryEdges: [],
-          nodeOutputs: [],
-          params: {
-            toolCallId: 'interactive-call',
-            arguments: JSON.stringify(
-              type === 'agentAsk'
-                ? {
+        const prompt: PendingInterruptEntry['prompt'] =
+          type === 'agentAsk'
+            ? {
+                type: 'agentAsk',
+                params: {
+                  toolCallId: 'interactive-call',
+                  arguments: JSON.stringify({
                     reason: '',
                     blockerType: 'user_choice',
                     questions: [
@@ -1271,229 +1329,108 @@ describe('pushChatRecords', () => {
                         ]
                       }
                     ]
-                  }
-                : {
+                  })
+                }
+              }
+            : {
+                type: 'workflowBuilderPreview',
+                params: {
+                  toolCallId: 'interactive-call',
+                  arguments: JSON.stringify({
                     title: 'Confirm?',
                     mermaid: 'flowchart LR; A --> B',
                     sections: [{ title: 'Goal', content: 'Build' }]
-                  }
-            )
-          }
-        };
+                  })
+                }
+              };
+        const { activeCheckpoint, answeringInterrupt } = await createCheckpointAndInterrupt({
+          chatId: 'NO_RECORD_HISTORIES',
+          aiChatItemDataId: 'ephemeral-ai',
+          interruptId: 'interactive-call',
+          prompt
+        });
         const props = createMockProps(
           { chatId: 'NO_RECORD_HISTORIES' },
           { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
         );
         await expect(
-          updateInteractiveChat({ ...props, interactive, shouldFinalizePreparedRound: false })
+          updateInteractiveChat({
+            ...props,
+            activeCheckpoint,
+            answeringInterrupt,
+            shouldFinalizePreparedRound: false
+          })
         ).resolves.toBeUndefined();
         expect(await MongoChatItem.countDocuments({ appId: testAppId })).toBe(0);
       }
     );
 
-    it('should skip update if chatId is empty', async () => {
-      const props = createMockProps(
-        { chatId: '' },
-        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
-      );
-      const interactive = {
-        type: 'userSelect' as const,
-        params: {
-          description: '',
-          userSelectOptions: [
-            { key: 'opt1', value: 'Option 1' },
-            { key: 'opt2', value: 'Option 2' }
-          ],
-          userSelectedVal: undefined
-        },
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: []
-      };
-      await updateInteractiveChat({ interactive, ...props });
-
-      const chatItems = await MongoChatItem.find({ appId: testAppId });
-      expect(chatItems).toHaveLength(0);
-    });
-
-    it('should skip update if no AI chat item found', async () => {
-      const props = createMockProps({}, { appId: testAppId, teamId: testTeamId, tmbId: testTmbId });
-      const interactive = {
-        type: 'userSelect' as const,
-        params: {
-          description: '',
-          userSelectOptions: [
-            { key: 'opt1', value: 'Option 1' },
-            { key: 'opt2', value: 'Option 2' }
-          ],
-          userSelectedVal: undefined
-        },
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: []
-      };
-      await updateInteractiveChat({ interactive, ...props });
-
-      const chat = await MongoChat.findOne({ appId: testAppId, chatId: props.chatId });
-      expect(chat).toBeNull();
-    });
-
-    it('should skip update if chat item is not from AI', async () => {
-      // Create a human chat item
-      await MongoChatItem.create({
+    it.each([
+      { label: 'chatId is empty', chatId: '', aiChatItemDataId: 'ai-empty', seedHuman: false },
+      {
+        label: 'no AI chat item exists',
         chatId: 'test-chat-id',
-        teamId: testTeamId,
-        tmbId: testTmbId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        obj: ChatRoleEnum.Human,
-        value: [
-          {
-            text: { content: 'Hello' }
-          }
-        ]
-      });
-
-      const props = createMockProps({}, { appId: testAppId, teamId: testTeamId, tmbId: testTmbId });
-      const interactive = {
-        type: 'userSelect' as const,
-        params: {
-          description: '',
-          userSelectOptions: [
-            { key: 'opt1', value: 'Option 1' },
-            { key: 'opt2', value: 'Option 2' }
-          ],
-          userSelectedVal: undefined
-        },
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: []
-      };
-      await updateInteractiveChat({ interactive, ...props });
-
-      // Should not create a chat record
-      const chat = await MongoChat.findOne({ appId: testAppId, chatId: props.chatId });
-      expect(chat).toBeNull();
-    });
-
-    it('should skip update if no interactive value found', async () => {
-      // Create an AI chat item without interactive
-      await MongoChatItem.create({
+        aiChatItemDataId: 'missing-ai',
+        seedHuman: false
+      },
+      {
+        label: 'target chat item is not AI',
         chatId: 'test-chat-id',
-        teamId: testTeamId,
-        tmbId: testTmbId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        obj: ChatRoleEnum.AI,
-        value: [
-          {
-            text: { content: 'Hello' }
-          }
-        ]
-      });
-
-      const props = createMockProps({}, { appId: testAppId, teamId: testTeamId, tmbId: testTmbId });
-      const interactive = {
-        type: 'userSelect' as const,
-        params: {
-          description: '',
-          userSelectOptions: [
-            { key: 'opt1', value: 'Option 1' },
-            { key: 'opt2', value: 'Option 2' }
-          ],
-          userSelectedVal: undefined
-        },
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: []
-      };
-      await updateInteractiveChat({ interactive, ...props });
-
-      // Should not create a chat record
-      const chat = await MongoChat.findOne({ appId: testAppId, chatId: props.chatId });
-      expect(chat).toBeNull();
-    });
-
-    it('should update userSelect interactive value', async () => {
-      // Create an AI chat item with userSelect interactive
-      await MongoChatItem.create({
-        chatId: 'test-chat-id',
-        teamId: testTeamId,
-        tmbId: testTmbId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        obj: ChatRoleEnum.AI,
-        dataId: 'data-id-1',
-        value: [
-          {
-            interactive: {
-              type: 'userSelect',
-              params: {
-                userSelectedVal: undefined,
-                options: ['Option 1', 'Option 2']
-              }
-            }
-          }
-        ]
-      });
-
-      const props = createMockProps(
-        {
+        aiChatItemDataId: 'human-only',
+        seedHuman: true
+      }
+    ])('should skip update when $label', async ({ chatId, aiChatItemDataId, seedHuman }) => {
+      if (seedHuman) {
+        await MongoChatItem.create({
+          chatId,
+          teamId: testTeamId,
+          tmbId: testTmbId,
+          sourceType: ChatSourceTypeEnum.app,
           appId: testAppId,
-          userContent: {
-            obj: ChatRoleEnum.Human,
-            value: [
-              {
-                text: { content: 'Option 1' }
-              }
-            ]
-          },
-          aiContent: {
-            obj: ChatRoleEnum.AI,
-            value: []
-          }
-        },
+          dataId: aiChatItemDataId,
+          obj: ChatRoleEnum.Human,
+          value: [{ text: { content: 'Hello' } }]
+        });
+      }
+      const props = createMockProps(
+        { chatId },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
-
-      const interactive = {
-        type: 'userSelect' as const,
-        params: {
-          description: '',
-          userSelectOptions: [
-            { key: 'opt1', value: 'Option 1' },
-            { key: 'opt2', value: 'Option 2' }
-          ],
-          userSelectedVal: undefined
-        },
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: []
-      };
-
-      await updateInteractiveChat({ interactive, ...props });
-
-      const chatItem = await MongoChatItem.findOne({
-        appId: testAppId,
-        chatId: props.chatId,
-        obj: ChatRoleEnum.AI
-      });
-      if (chatItem) {
-        if (chatItem.obj === ChatRoleEnum.AI) {
-          const lastValue = chatItem.value[chatItem.value.length - 1];
-          if (lastValue.interactive?.type === 'userSelect') {
-            expect(lastValue.interactive?.params.userSelectedVal).toBe('Option 1');
-          } else {
-            throw new Error('chatItem does not have userSelect interactive');
+      const { activeCheckpoint, answeringInterrupt } = await createCheckpointAndInterrupt({
+        chatId: chatId || 'placeholder-chat',
+        aiChatItemDataId,
+        prompt: {
+          type: 'userSelect',
+          params: {
+            description: '',
+            userSelectOptions: [
+              { key: 'opt1', value: 'Option 1' },
+              { key: 'opt2', value: 'Option 2' }
+            ]
           }
-        } else {
-          throw new Error('chatItem does not have value');
         }
-      }
+      });
+
+      await updateInteractiveChat({ activeCheckpoint, answeringInterrupt, ...props });
+
+      expect(await MongoChat.findOne({ appId: testAppId, chatId: props.chatId })).toBeNull();
     });
 
-    it('should update userInput interactive value', async () => {
-      // Create an AI chat item with userInput interactive
+    it('should update userSelect interactive value by interruptId, merge AI values, accumulate duration, and leave zero runtime fields', async () => {
+      const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
+        aiChatItemDataId: 'data-id-1',
+        interruptId: 'int-select-1',
+        prompt: {
+          type: 'userSelect',
+          params: {
+            description: '',
+            userSelectOptions: [
+              { key: 'opt1', value: 'Option 1' },
+              { key: 'opt2', value: 'Option 2' }
+            ]
+          }
+        }
+      });
       await MongoChatItem.create({
         chatId: 'test-chat-id',
         teamId: testTeamId,
@@ -1502,88 +1439,79 @@ describe('pushChatRecords', () => {
         appId: testAppId,
         obj: ChatRoleEnum.AI,
         dataId: 'data-id-1',
-        value: [
-          {
-            interactive: {
-              type: 'userInput',
-              params: {
-                submitted: false,
-                inputForm: [
-                  {
-                    key: 'username',
-                    type: 'input',
-                    label: 'Username',
-                    value: undefined
-                  }
-                ]
-              }
-            }
-          }
-        ]
+        durationSeconds: 1.5,
+        value: [{ text: { content: 'First response' } }, { interactive: card }]
       });
 
       const props = createMockProps(
         {
+          durationSeconds: 2.3,
           userContent: {
             obj: ChatRoleEnum.Human,
-            value: [
-              {
-                text: { content: JSON.stringify({ username: 'john_doe' }) }
-              }
-            ]
+            value: [{ text: { content: 'Option 1' } }]
           },
           aiContent: {
             obj: ChatRoleEnum.AI,
-            value: []
+            value: [{ text: { content: 'Second response' } }]
           }
         },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      const interactive = {
-        type: 'userInput' as const,
-        params: {
-          description: '',
-          submitted: false,
-          inputForm: [
-            {
-              key: 'username',
-              type: FlowNodeInputTypeEnum.input,
-              label: 'Username',
-              value: undefined,
-              valueType: WorkflowIOValueTypeEnum.string,
-              required: false
-            }
-          ]
-        },
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: []
-      };
-
-      await updateInteractiveChat({ interactive, ...props });
+      await updateInteractiveChat({ activeCheckpoint, answeringInterrupt, ...props });
 
       const chatItem = await MongoChatItem.findOne({
         appId: testAppId,
         chatId: props.chatId,
-        obj: ChatRoleEnum.AI
-      });
-      if (chatItem) {
-        if (chatItem.obj === ChatRoleEnum.AI) {
-          const lastValue = chatItem.value[chatItem.value.length - 1];
-          if (lastValue.interactive?.type === 'userInput') {
-            expect(lastValue.interactive?.params.submitted).toBe(true);
-            expect(lastValue.interactive?.params.inputForm[0].value).toBe('john_doe');
-          } else {
-            throw new Error('chatItem does not have userInput interactive');
-          }
-        } else {
-          throw new Error('chatItem does not have value');
-        }
+        obj: ChatRoleEnum.AI,
+        dataId: 'data-id-1'
+      }).lean();
+      if (!chatItem || chatItem.obj !== ChatRoleEnum.AI) {
+        throw new Error('chatItem does not have AI value');
       }
+      const updatedCard = chatItem.value[1].interactive;
+      if (updatedCard?.type !== 'userSelect') {
+        throw new Error('chatItem does not have userSelect interactive');
+      }
+      expect(updatedCard.status).toBe('submitted');
+      expect(updatedCard.params.userSelectedVal).toBe('Option 1');
+      expect(chatItem.durationSeconds).toBe(3.8);
+      expect(chatItem.value.at(-1)?.text?.content).toBe('Second response');
+      expect(JSON.stringify(updatedCard)).not.toContain('entryNodeIds');
+      expect(JSON.stringify(updatedCard)).not.toContain('memoryEdges');
+      expect(JSON.stringify(updatedCard)).not.toContain('nodeOutputs');
     });
 
-    it('should sanitize fileSelect form value before storing interactive history', async () => {
+    it('should update userInput interactive value and sanitize fileSelect values before storing', async () => {
+      const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
+        aiChatItemDataId: 'data-id-1',
+        interruptId: 'int-input-1',
+        prompt: {
+          type: 'userInput',
+          params: {
+            description: '',
+            submitted: false,
+            inputForm: [
+              {
+                key: 'username',
+                type: FlowNodeInputTypeEnum.input,
+                label: 'Username',
+                value: undefined,
+                valueType: WorkflowIOValueTypeEnum.string,
+                required: false
+              },
+              {
+                key: 'upload',
+                type: FlowNodeInputTypeEnum.fileSelect,
+                label: 'Upload',
+                value: [],
+                valueType: WorkflowIOValueTypeEnum.arrayString,
+                required: false
+              }
+            ]
+          }
+        }
+      });
       await MongoChatItem.create({
         chatId: 'test-chat-id',
         teamId: testTeamId,
@@ -1592,24 +1520,7 @@ describe('pushChatRecords', () => {
         appId: testAppId,
         obj: ChatRoleEnum.AI,
         dataId: 'data-id-1',
-        value: [
-          {
-            interactive: {
-              type: 'userInput',
-              params: {
-                submitted: false,
-                inputForm: [
-                  {
-                    key: 'upload',
-                    type: FlowNodeInputTypeEnum.fileSelect,
-                    label: 'Upload',
-                    value: []
-                  }
-                ]
-              }
-            }
-          }
-        ]
+        value: [{ interactive: card }]
       });
 
       const props = createMockProps(
@@ -1620,6 +1531,7 @@ describe('pushChatRecords', () => {
               {
                 text: {
                   content: JSON.stringify({
+                    username: 'john_doe',
                     upload: [
                       {
                         id: 'runtime-id',
@@ -1658,45 +1570,24 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      const interactive = {
-        type: 'userInput' as const,
-        params: {
-          description: '',
-          submitted: false,
-          inputForm: [
-            {
-              key: 'upload',
-              type: FlowNodeInputTypeEnum.fileSelect,
-              label: 'Upload',
-              value: [],
-              valueType: WorkflowIOValueTypeEnum.arrayString,
-              required: false
-            }
-          ]
-        },
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: []
-      };
-
-      await updateInteractiveChat({ interactive, ...props });
+      await updateInteractiveChat({ activeCheckpoint, answeringInterrupt, ...props });
 
       const chatItem = await MongoChatItem.findOne({
         appId: testAppId,
         chatId: props.chatId,
         obj: ChatRoleEnum.AI
       });
-
       if (chatItem?.obj !== ChatRoleEnum.AI) {
         throw new Error('chatItem does not have AI interactive value');
       }
-
       const lastValue = chatItem.value[chatItem.value.length - 1];
       if (lastValue.interactive?.type !== 'userInput') {
         throw new Error('chatItem does not have userInput interactive');
       }
-
-      expect(lastValue.interactive.params.inputForm[0].value).toEqual([
+      expect(lastValue.interactive.status).toBe('submitted');
+      expect(lastValue.interactive.params.submitted).toBe(true);
+      expect(lastValue.interactive.params.inputForm[0].value).toBe('john_doe');
+      expect(lastValue.interactive.params.inputForm[1].value).toEqual([
         {
           key: 'chat/files/invoice.png',
           name: 'invoice.png',
@@ -1711,6 +1602,30 @@ describe('pushChatRecords', () => {
     });
 
     it('should require a prepared round for agentAsk new records', async () => {
+      const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
+        aiChatItemDataId: 'plan-ask-data-id',
+        interruptId: 'call_ask_agent',
+        prompt: {
+          type: 'agentAsk',
+          params: {
+            toolCallId: 'call_ask_agent',
+            arguments: JSON.stringify({
+              reason: '需要用户明确任务目标',
+              blockerType: 'user_choice',
+              questions: [
+                {
+                  question: '请补充目标',
+                  options: [
+                    { summary: '继续研究 Rust', value: '继续研究 Rust' },
+                    { summary: '改为研究 Go', value: '改为研究 Go' },
+                    { summary: '先给出学习路线', value: '先给出学习路线' }
+                  ]
+                }
+              ]
+            })
+          }
+        }
+      });
       await MongoChatItem.create({
         chatId: 'test-chat-id',
         teamId: testTeamId,
@@ -1719,87 +1634,31 @@ describe('pushChatRecords', () => {
         appId: testAppId,
         obj: ChatRoleEnum.AI,
         dataId: 'plan-ask-data-id',
-        value: [
-          {
-            interactive: {
-              type: 'agentAsk' as const,
-
-              params: {
-                toolCallId: 'call_ask_agent',
-                arguments: JSON.stringify({
-                  reason: '需要用户明确任务目标',
-                  blockerType: 'user_choice',
-                  questions: [
-                    {
-                      question: '请补充目标',
-                      options: [
-                        { summary: '继续研究 Rust', value: '继续研究 Rust' },
-                        { summary: '改为研究 Go', value: '改为研究 Go' },
-                        { summary: '先给出学习路线', value: '先给出学习路线' }
-                      ]
-                    }
-                  ]
-                })
-              }
-            }
-          }
-        ]
+        value: [{ interactive: card }]
       });
 
       const props = createMockProps(
         {
           userContent: {
             obj: ChatRoleEnum.Human,
-            value: [
-              {
-                text: { content: '深入了解 Rust 系统编程方向' }
-              }
-            ]
+            value: [{ text: { content: '深入了解 Rust 系统编程方向' } }]
           }
         },
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      const interactive: WorkflowInteractiveResponseType = {
-        type: 'agentAsk',
-
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: [],
-        params: {
-          toolCallId: 'call_ask_agent',
-          arguments: JSON.stringify({
-            reason: '需要用户明确任务目标',
-            blockerType: 'user_choice',
-            questions: [
-              {
-                question: '请补充目标',
-                options: [
-                  { summary: '继续研究 Rust', value: '继续研究 Rust' },
-                  { summary: '改为研究 Go', value: '改为研究 Go' },
-                  { summary: '先给出学习路线', value: '先给出学习路线' }
-                ]
-              }
-            ]
-          })
-        }
-      };
-
-      await expect(updateInteractiveChat({ interactive, ...props })).rejects.toThrow(
-        'Prepared chat round is required for interactive query'
-      );
+      await expect(
+        updateInteractiveChat({ activeCheckpoint, answeringInterrupt, ...props })
+      ).rejects.toThrow('Prepared chat round is required for interactive query');
     });
 
     it.each(['agentAsk', 'confirm', 'revise', 'cancel'] as const)(
-      'saves %s as a normal structured user round without rewriting the original AI',
+      'saves %s as a normal structured user round without rewriting the original AI and marks checkpoint consumed',
       async (action) => {
-        const runtime = { entryNodeIds: [], memoryEdges: [], nodeOutputs: [] };
-        const interactive: WorkflowInteractiveResponseType =
+        const prompt: PendingInterruptEntry['prompt'] =
           action === 'agentAsk'
             ? {
-                ...runtime,
                 type: 'agentAsk',
-
                 params: {
                   toolCallId: 'ask-1',
                   arguments: JSON.stringify({
@@ -1818,9 +1677,7 @@ describe('pushChatRecords', () => {
                 }
               }
             : {
-                ...runtime,
                 type: 'workflowBuilderPreview',
-
                 params: {
                   toolCallId: 'preview-1',
                   arguments: JSON.stringify({
@@ -1835,8 +1692,13 @@ describe('pushChatRecords', () => {
                   })
                 }
               };
+        const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
+          aiChatItemDataId: 'previous-ai',
+          interruptId: prompt.params.toolCallId,
+          prompt
+        });
         const select = {
-          type: interactive.type,
+          type: prompt.type,
           questions: [
             {
               question: action === 'agentAsk' ? '方向？' : '确认方案？',
@@ -1872,18 +1734,23 @@ describe('pushChatRecords', () => {
           ...source,
           obj: ChatRoleEnum.AI,
           dataId: 'previous-ai',
-          value: [{ interactive }]
+          value: [{ interactive: card }]
         });
         const original = structuredClone(previous.toObject().value);
         const prepared = await preChatRound({
           ...props,
           userContent: props.userContent,
           responseChatItemId: 'new-round',
-          interactive
+          interruptId: prompt.params.toolCallId
         });
         try {
           expect(prepared.shouldFinalizePreparedRound).toBe(true);
-          await updateInteractiveChat({ ...props, interactive, shouldFinalizePreparedRound: true });
+          await updateInteractiveChat({
+            ...props,
+            activeCheckpoint: prepared.activeCheckpoint ?? activeCheckpoint,
+            answeringInterrupt: prepared.answeringInterrupt ?? answeringInterrupt,
+            shouldFinalizePreparedRound: true
+          });
           const records = await MongoChatItem.find({ ...source, deleteTime: null })
             .sort({ _id: 1 })
             .lean();
@@ -1896,6 +1763,27 @@ describe('pushChatRecords', () => {
           expect(records[1].value).toEqual([{ select }]);
           expect(records[1].dataId).toBe('new-round');
           expect(records[2].value[0].text?.content).toBe('Continued');
+
+          // query 完成后断点转为 consumed（保留 24h 支持删回复重开）
+          expect(
+            await workflowCheckpointService.findActiveByChat({
+              sourceType: ChatSourceTypeEnum.app,
+              sourceId: testAppId,
+              chatId: props.chatId
+            })
+          ).toBeNull();
+          const storedCheckpoint = await injectRepo(
+            WorkflowCheckpointRepoToken
+          ).findLatestConsumedByAnsweredDataIds({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: testAppId,
+            chatId: props.chatId,
+            answeredByDataIds: ['new-round'],
+            now: new Date()
+          });
+          expect(storedCheckpoint?._id).toBe(activeCheckpoint._id);
+          expect(storedCheckpoint?.status).toBe('consumed');
+          expect(storedCheckpoint?.answeredByDataId).toBe('new-round');
         } finally {
           await prepared.releaseGenerationLease?.();
         }
@@ -1930,22 +1818,15 @@ describe('pushChatRecords', () => {
       });
 
     it('should merge child interactive tool response and co-located plan:null into existing values', async () => {
-      const interactive = {
-        type: 'toolChildrenInteractive' as const,
-        params: {
-          childrenResponse: {
-            type: 'userSelect' as const,
-            params: { description: '请选择', userSelectOptions: [{ key: 'A', value: 'Option A' }] },
-            entryNodeIds: [],
-            memoryEdges: [],
-            nodeOutputs: []
-          },
-          toolCallId: 'call_select_1'
-        },
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: []
-      };
+      const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
+        aiChatItemDataId: 'tool-child-data-id',
+        interruptId: 'int-tool-child-1',
+        parentToolCallId: 'call_select_1',
+        prompt: {
+          type: 'userSelect',
+          params: { description: '请选择', userSelectOptions: [{ key: 'A', value: 'Option A' }] }
+        }
+      });
       await createAiChatItem('test-chat-id', 'tool-child-data-id', [
         {
           id: 'call_select_1',
@@ -1954,11 +1835,12 @@ describe('pushChatRecords', () => {
           ]
         },
         { plan: mkPlan('plan_1', 'in_progress') },
-        { interactive }
+        { interactive: card }
       ]);
 
       await updateInteractiveChat({
-        interactive,
+        activeCheckpoint,
+        answeringInterrupt,
         ...createMockProps(
           {
             userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'A' } }] },
@@ -1997,6 +1879,12 @@ describe('pushChatRecords', () => {
         response: 'A'
       });
       expect(chatItem.value[1].plan).toMatchObject({ planId: 'plan_1' });
+      expect(chatItem.value[2].interactive).toMatchObject({
+        type: 'userSelect',
+        status: 'submitted',
+        parentToolCallId: 'call_select_1',
+        params: { userSelectedVal: 'A' }
+      });
       expect(chatItem.value[3]).toEqual({ id: 'call_select_1', plan: null });
       expect(chatItem.value[4].text?.content).toBe('已继续执行');
     });
@@ -2008,23 +1896,26 @@ describe('pushChatRecords', () => {
         mkPlan('plan_1', 'done'),
         mkPlan('plan_2', 'in_progress')
       ];
-      const interactive = {
-        type: 'userSelect' as const,
-        params: { description: 'Confirm?', userSelectOptions: [{ key: 'yes', value: 'Yes' }] },
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: []
-      };
+      const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
+        chatId,
+        aiChatItemDataId: 'plan-compact-data-id',
+        interruptId: 'int-plan-compact',
+        prompt: {
+          type: 'userSelect',
+          params: { description: 'Confirm?', userSelectOptions: [{ key: 'yes', value: 'Yes' }] }
+        }
+      });
       await createAiChatItem(chatId, 'plan-compact-data-id', [
         { plan: displayOnlyPlan, displayOnly: true },
         { id: 'call_empty', tools: [mkTool('call_empty', 'pending')] },
         { id: 'call_mixed', tools: [mkTool('call_mixed', 'pending')] },
         { plan: mkPlan('plan_1', 'in_progress') },
-        { interactive }
+        { interactive: card }
       ]);
 
       await updateInteractiveChat({
-        interactive,
+        activeCheckpoint,
+        answeringInterrupt,
         ...createMockProps(
           {
             chatId,
@@ -2084,182 +1975,320 @@ describe('pushChatRecords', () => {
       expect(updated.value[7].plan).toEqual(plan2);
     });
 
-    it('should remove paymentPause interactive value', async () => {
-      // Create an AI chat item with paymentPause interactive
-      await MongoChatItem.create({
-        chatId: 'test-chat-id',
-        teamId: testTeamId,
-        tmbId: testTmbId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        obj: ChatRoleEnum.AI,
-        dataId: 'data-id-1',
-        value: [
+    it.each([
+      {
+        label: 'single-element value',
+        initialValue: (card: ClientInteractiveCard) => [{ interactive: card }]
+      },
+      {
+        label: 'multi-element value',
+        initialValue: (card: ClientInteractiveCard) => [
+          { text: { content: 'Prior text' } },
+          { interactive: card }
+        ]
+      }
+    ])(
+      'cleanly removes paymentPause interactive card on $label without crashing or corrupting siblings',
+      async ({ initialValue }) => {
+        const chatId = `payment-pause-${Math.random().toString(36).slice(2, 8)}`;
+        const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
+          chatId,
+          aiChatItemDataId: 'payment-ai-1',
+          interruptId: 'int-payment-1',
+          prompt: {
+            type: 'paymentPause',
+            params: { description: 'Payment required', continue: false }
+          }
+        });
+        await createAiChatItem(chatId, 'payment-ai-1', initialValue(card));
+
+        const props = createMockProps(
           {
-            text: { content: 'Payment required' }
+            chatId,
+            aiContent: {
+              obj: ChatRoleEnum.AI,
+              value: [{ text: { content: 'Resumed after top-up' } }]
+            }
           },
-          {
-            interactive: {
-              type: 'paymentPause',
-              params: {}
-            }
-          }
-        ]
-      });
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        );
 
-      const props = createMockProps({}, { appId: testAppId, teamId: testTeamId, tmbId: testTmbId });
+        await updateInteractiveChat({ activeCheckpoint, answeringInterrupt, ...props });
 
-      const interactive = {
-        type: 'paymentPause' as const,
+        const chatItem = await MongoChatItem.findOne({
+          appId: testAppId,
+          chatId,
+          obj: ChatRoleEnum.AI,
+          dataId: 'payment-ai-1'
+        }).lean();
+        if (!chatItem || chatItem.obj !== ChatRoleEnum.AI) {
+          throw new Error('Expected AI chatItem');
+        }
+        expect(chatItem.value.some((v) => v.interactive !== undefined)).toBe(false);
+        expect(chatItem.value.at(-1)?.text?.content).toBe('Resumed after top-up');
+        expect(
+          await workflowCheckpointService.findActiveByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: testAppId,
+            chatId
+          })
+        ).toBeNull();
+      }
+    );
+
+    it('keeps ChatItem KB-sized across 10 loop userInput turns and deletes checkpoint upon completion', async () => {
+      const chatId = 'ten-turn-loop-chat';
+      const dataId = 'ten-turn-ai';
+      const makeInputPrompt = (turn: number): PendingInterruptEntry['prompt'] => ({
+        type: 'userInput',
         params: {
-          description: 'Payment required',
-          continue: false
-        },
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: []
-      };
-
-      await updateInteractiveChat({ interactive, ...props });
-
-      const chatItem = await MongoChatItem.findOne({
-        appId: testAppId,
-        chatId: props.chatId,
-        obj: ChatRoleEnum.AI
-      });
-      // PaymentPause is removed, and AI response is appended
-      expect(chatItem?.value.length).toBeGreaterThan(0);
-    });
-
-    it('should merge AI response values', async () => {
-      // Create an AI chat item with interactive
-      await MongoChatItem.create({
-        chatId: 'test-chat-id',
-        teamId: testTeamId,
-        tmbId: testTmbId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        obj: ChatRoleEnum.AI,
-        dataId: 'data-id-1',
-        value: [
-          {
-            text: { content: 'First response' }
-          },
-          {
-            interactive: {
-              type: 'userSelect',
-              params: {
-                description: '',
-                userSelectOptions: [
-                  { key: 'a', value: 'A' },
-                  { key: 'b', value: 'B' }
-                ]
-              }
+          description: `Step ${turn}`,
+          submitted: false,
+          inputForm: [
+            {
+              key: 'field',
+              type: FlowNodeInputTypeEnum.input,
+              label: `Field ${turn}`,
+              value: undefined,
+              valueType: WorkflowIOValueTypeEnum.string,
+              required: true
             }
-          }
-        ]
-      });
-
-      const props = createMockProps(
-        {
-          aiContent: {
-            obj: ChatRoleEnum.AI,
-            value: [
-              {
-                text: { content: 'Second response' }
-              }
-            ]
-          }
-        },
-        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
-      );
-
-      const interactive = {
-        type: 'userSelect' as const,
-        params: {
-          description: '',
-          userSelectOptions: [
-            { key: 'a', value: 'A' },
-            { key: 'b', value: 'B' }
           ]
-        },
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: []
-      };
-
-      await updateInteractiveChat({ interactive, ...props });
-
-      const chatItem = await MongoChatItem.findOne({
-        appId: testAppId,
-        chatId: props.chatId,
-        obj: ChatRoleEnum.AI
+        }
       });
-      // Original has 2 values (text + interactive), AI adds 1 more (text)
-      expect(chatItem?.value.length).toBeGreaterThanOrEqual(3);
-      expect(chatItem?.value[chatItem.value.length - 1].text?.content).toBe('Second response');
-    });
 
-    it('should accumulate duration seconds', async () => {
-      // Create an AI chat item
-      await MongoChatItem.create({
-        chatId: 'test-chat-id',
-        teamId: testTeamId,
-        tmbId: testTmbId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        obj: ChatRoleEnum.AI,
-        dataId: 'data-id-1',
-        durationSeconds: 1.5,
-        value: [
-          {
-            interactive: {
-              type: 'userSelect',
-              params: { options: ['A', 'B'] }
+      const first = await createCheckpointAndInterrupt({
+        chatId,
+        aiChatItemDataId: dataId,
+        interruptId: 'loop-int-1',
+        prompt: makeInputPrompt(1)
+      });
+      await createAiChatItem(chatId, dataId, [{ interactive: first.card }]);
+
+      let currentCheckpoint = first.activeCheckpoint;
+      let currentInterrupt = first.answeringInterrupt;
+
+      for (let turn = 1; turn <= 10; turn += 1) {
+        const isLast = turn === 10;
+        const nextPrompt = !isLast ? makeInputPrompt(turn + 1) : undefined;
+        const nextInterrupt: PendingInterruptEntry | undefined = nextPrompt
+          ? {
+              interruptId: `loop-int-${turn + 1}`,
+              scopePath: 'root/loop_1/body',
+              continuationMode: 'submit',
+              priority: 1,
+              rootEntryNodeId: 'loop_1',
+              sourceNodeId: 'form_node',
+              prompt: nextPrompt
             }
-          }
-        ]
-      });
+          : undefined;
+        const nextCard: ClientInteractiveCard | undefined =
+          nextPrompt && nextInterrupt
+            ? {
+                ...nextPrompt,
+                interruptId: nextInterrupt.interruptId,
+                continuationMode: 'submit',
+                status: 'pending',
+                sourceNodeId: 'form_node'
+              }
+            : undefined;
 
-      const props = createMockProps(
-        {
-          durationSeconds: 2.3
-        },
-        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
-      );
+        await updateInteractiveChat({
+          ...createMockProps(
+            {
+              chatId,
+              userContent: {
+                obj: ChatRoleEnum.Human,
+                value: [{ text: { content: JSON.stringify({ field: `val-${turn}` }) } }]
+              },
+              aiContent: {
+                obj: ChatRoleEnum.AI,
+                value: nextCard ? [{ interactive: nextCard }] : [{ text: { content: 'All done' } }]
+              },
+              ...(nextInterrupt && nextCard
+                ? {
+                    workflowSuspendResult: {
+                      pendingInterrupts: [nextInterrupt],
+                      clientCard: nextCard,
+                      scopes: { 'root/loop_1': { nodeState: { iteration: turn } } }
+                    }
+                  }
+                : {})
+            },
+            { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+          ),
+          activeCheckpoint: currentCheckpoint,
+          answeringInterrupt: currentInterrupt
+        });
 
-      const interactive = {
-        type: 'userSelect' as const,
-        params: {
-          description: '',
-          userSelectOptions: [
-            { key: 'a', value: 'A' },
-            { key: 'b', value: 'B' }
-          ]
-        },
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: []
-      };
-
-      await updateInteractiveChat({ interactive, ...props });
-
-      const chatItem = await MongoChatItem.findOne({
-        appId: testAppId,
-        chatId: props.chatId,
-        obj: ChatRoleEnum.AI
-      });
-      if (chatItem) {
-        if (chatItem.obj === ChatRoleEnum.AI) {
-          expect(chatItem?.durationSeconds).toBe(3.8);
-        } else {
-          throw new Error('chatItem does not have durationSeconds');
+        if (!isLast) {
+          const refreshed = await workflowCheckpointService.findActiveByChat({
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: testAppId,
+            chatId
+          });
+          expect(refreshed).not.toBeNull();
+          currentCheckpoint = refreshed!;
+          currentInterrupt = refreshed!.pendingInterrupts[0];
         }
       }
+
+      // 10 轮完成后：断点彻底物理删除，单条 ChatItem 文档体积控制在几 KB 内且零运行态字段
+      expect(
+        await workflowCheckpointService.findActiveByChat({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: testAppId,
+          chatId
+        })
+      ).toBeNull();
+      const finalAi = await MongoChatItem.findOne({ appId: testAppId, chatId, dataId }).lean();
+      if (!finalAi || finalAi.obj !== ChatRoleEnum.AI) throw new Error('Expected final AI');
+      const serialized = JSON.stringify(finalAi.value);
+      expect(serialized.length).toBeLessThan(8 * 1024);
+      expect(serialized).not.toContain('entryNodeIds');
+      expect(serialized).not.toContain('memoryEdges');
+      expect(serialized).not.toContain('nodeOutputs');
+      expect(serialized).not.toContain('loopHistory');
+      expect(finalAi.value).toHaveLength(11);
+    });
+
+    it('refreshes aiChatItemDataId when a query resume suspends into a subsequent submit pause', async () => {
+      const chatId = 'mixed-query-to-submit-chat';
+      const askPrompt: PendingInterruptEntry['prompt'] = {
+        type: 'agentAsk',
+        params: {
+          toolCallId: 'ask-mixed-1',
+          arguments: JSON.stringify({
+            reason: '',
+            blockerType: 'user_choice',
+            questions: [
+              {
+                question: 'Proceed?',
+                options: [
+                  { summary: 'Yes', value: 'yes' },
+                  { summary: 'No', value: 'no' }
+                ]
+              }
+            ]
+          })
+        }
+      };
+      const { activeCheckpoint, answeringInterrupt } = await createCheckpointAndInterrupt({
+        chatId,
+        aiChatItemDataId: 'ai-turn-1',
+        interruptId: 'ask-mixed-1',
+        prompt: askPrompt
+      });
+      const baseProps = createMockProps(
+        {
+          chatId,
+          userContent: { obj: ChatRoleEnum.Human, value: [{ text: { content: 'yes' } }] },
+          aiContent: { obj: ChatRoleEnum.AI, dataId: 'ai-turn-2', value: [] }
+        },
+        { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+      );
+      const prepared = await preChatRound({
+        ...baseProps,
+        responseChatItemId: 'ai-turn-2',
+        interruptId: 'ask-mixed-1'
+      });
+      const submitInterrupt: PendingInterruptEntry = {
+        interruptId: 'select-mixed-2',
+        scopePath: 'root',
+        continuationMode: 'submit',
+        priority: 1,
+        rootEntryNodeId: 'select_2',
+        sourceNodeId: 'select_2',
+        prompt: {
+          type: 'userSelect',
+          params: { description: 'Confirm', userSelectOptions: [{ key: 'ok', value: 'OK' }] }
+        }
+      };
+      try {
+        await updateInteractiveChat({
+          ...baseProps,
+          activeCheckpoint: prepared.activeCheckpoint ?? activeCheckpoint,
+          answeringInterrupt: prepared.answeringInterrupt ?? answeringInterrupt,
+          shouldFinalizePreparedRound: true,
+          workflowSuspendResult: {
+            pendingInterrupts: [submitInterrupt],
+            clientCard: {
+              ...submitInterrupt.prompt,
+              interruptId: submitInterrupt.interruptId,
+              continuationMode: 'submit',
+              status: 'pending'
+            },
+            scopes: {}
+          }
+        });
+      } finally {
+        await prepared.releaseGenerationLease?.();
+      }
+
+      const nextActive = await workflowCheckpointService.findActiveByChat({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: testAppId,
+        chatId
+      });
+      expect(nextActive?.aiChatItemDataId).toBe('ai-turn-2');
+      expect(nextActive?.pendingInterrupts[0]?.interruptId).toBe('select-mixed-2');
+    });
+
+    it('immediately deletes active checkpoint when stopped=true during resume', async () => {
+      const chatId = 'stopped-resume-chat';
+      const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
+        chatId,
+        aiChatItemDataId: 'ai-stop-1',
+        interruptId: 'int-stop-1',
+        prompt: {
+          type: 'userSelect',
+          params: { description: 'Pick', userSelectOptions: [{ key: 'a', value: 'A' }] }
+        }
+      });
+      await createAiChatItem(chatId, 'ai-stop-1', [{ interactive: card }]);
+
+      await updateInteractiveChat({
+        ...createMockProps(
+          { chatId, stopped: true },
+          { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+        ),
+        activeCheckpoint,
+        answeringInterrupt
+      });
+
+      expect(
+        await workflowCheckpointService.findActiveByChat({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: testAppId,
+          chatId
+        })
+      ).toBeNull();
+      expect(
+        await injectRepo(WorkflowCheckpointRepoToken).findLatestConsumedByAnsweredDataIds({
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: testAppId,
+          chatId,
+          answeredByDataIds: ['ai-stop-1'],
+          now: new Date()
+        })
+      ).toBeNull();
     });
 
     it('should update interactive chat with node responses already owned by the existing AI item', async () => {
-      // Create an AI chat item
+      const { activeCheckpoint, answeringInterrupt, card } = await createCheckpointAndInterrupt({
+        aiChatItemDataId: 'data-id-1',
+        interruptId: 'int-node-resp-1',
+        prompt: {
+          type: 'userSelect',
+          params: {
+            description: '',
+            userSelectOptions: [
+              { key: 'a', value: 'A' },
+              { key: 'b', value: 'B' }
+            ]
+          }
+        }
+      });
       await MongoChatItem.create({
         chatId: 'test-chat-id',
         teamId: testTeamId,
@@ -2268,20 +2297,7 @@ describe('pushChatRecords', () => {
         appId: testAppId,
         obj: ChatRoleEnum.AI,
         dataId: 'data-id-1',
-        value: [
-          {
-            interactive: {
-              type: 'userSelect',
-              params: {
-                description: '',
-                userSelectOptions: [
-                  { key: 'a', value: 'A' },
-                  { key: 'b', value: 'B' }
-                ]
-              }
-            }
-          }
-        ]
+        value: [{ interactive: card }]
       });
 
       // Create an existing response
@@ -2349,21 +2365,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      const interactive = {
-        type: 'userSelect' as const,
-        params: {
-          description: '',
-          userSelectOptions: [
-            { key: 'a', value: 'A' },
-            { key: 'b', value: 'B' }
-          ]
-        },
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: []
-      };
-
-      await updateInteractiveChat({ interactive, ...props });
+      await updateInteractiveChat({ activeCheckpoint, answeringInterrupt, ...props });
 
       const responses = await findChatItemResponseDocs(
         {

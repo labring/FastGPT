@@ -202,7 +202,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
     markToolResultModerated(toolResult);
   };
 
-  const result = await runAgentLoop({
+  const result = await runAgentLoop<TChildrenResponse>({
     maxRunAgentTimes: runtime.maxRunAgentTimes ?? 100,
     lang: runtime.lang,
     completionPolicy: runtime.completionPolicy,

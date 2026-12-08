@@ -7,6 +7,7 @@ import type { WorkflowResourceContext } from '@fastgpt/global/core/workflow/runt
 import type { WorkflowVariableStateLike } from './variables';
 import type { WorkflowNodeResponseContext } from './nodeResponse';
 import type { WorkflowMemoryContext } from './memory';
+import type { WorkflowCheckpointContext } from '../../checkpoint/type';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
 import {
   createStopChildSchedulerTracker,
@@ -57,6 +58,8 @@ type WorkflowContextData = {
   memoryContext: WorkflowMemoryContext;
   /** 本次流程已初始化的响应 Scope；无输出时也必须提供 summary-only Context。 */
   nodeResponseSink: WorkflowNodeResponseContext;
+  /** 当前作用域的扁平断点运行期上下文（严禁携带数据库事务句柄）。 */
+  checkpointContext?: WorkflowCheckpointContext;
   resourceContext?: WorkflowResourceContext;
   sandboxContext?: WorkflowSandboxContext;
 };
@@ -133,6 +136,7 @@ export const getWorkflowContext = (): ContextType => {
 // 简化 context 导出
 export const getWorkflowFileContext = () => WorkflowContext.getStore()?.fileContext;
 export const getWorkflowResourceContext = () => WorkflowContext.getStore()?.resourceContext;
+export const getWorkflowCheckpointContext = () => WorkflowContext.getStore()?.checkpointContext;
 
 /** 统一判断当前（或指定）工作流作用域是否已触发主动停止。 */
 export const isWorkflowStopping = (context = WorkflowContext.getStore()): boolean =>

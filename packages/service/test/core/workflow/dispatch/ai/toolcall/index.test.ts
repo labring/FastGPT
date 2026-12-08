@@ -192,7 +192,8 @@ describe('dispatchRunTools', () => {
       exec: vi.fn()
     });
     runToolCallMock.mockResolvedValue({
-      toolWorkflowInteractiveResponse: undefined,
+      toolWorkflowPendingInterrupts: undefined,
+      pausedToolCallId: undefined,
       toolRunTimes: 0,
       workflowRuntimeSummary: createWorkflowRuntimeSummary(),
       runTimes: 0,
@@ -215,10 +216,22 @@ describe('dispatchRunTools', () => {
     {
       name: 'interactive pause',
       runtimeResult: {
-        toolWorkflowInteractiveResponse: {
-          type: 'toolChildrenInteractive',
-          params: { toolCallId: 'tool_1' }
-        }
+        pausedToolCallId: 'tool_1',
+        toolWorkflowPendingInterrupts: [
+          {
+            interruptId: 'int_tool_1',
+            scopePath: 'root/tool_call_1/tool_1/child_select',
+            rootEntryNodeId: 'tool_call_1',
+            sourceNodeId: 'child_select',
+            priority: 1 as const,
+            continuationMode: 'submit' as const,
+            parentToolCallId: 'tool_1',
+            prompt: {
+              type: 'userSelect' as const,
+              params: { description: 'Choose', userSelectOptions: [] }
+            }
+          }
+        ]
       }
     }
   ])(
@@ -277,7 +290,8 @@ describe('dispatchRunTools', () => {
 
   it('preserves user config classification from runToolCall', async () => {
     runToolCallMock.mockResolvedValueOnce({
-      toolWorkflowInteractiveResponse: undefined,
+      toolWorkflowPendingInterrupts: undefined,
+      pausedToolCallId: undefined,
       toolRunTimes: 4,
       toolCallInputTokens: 0,
       toolCallOutputTokens: 0,

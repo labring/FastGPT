@@ -1,15 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
-import {
-  AgentAskInteractiveSchema,
-  AgentLoopAskSchema,
-  AgentPlanReadSchema
-} from '@fastgpt/global/core/ai/agent/type';
-import {
-  extractDeepestInteractive,
-  isAgentAskInteractive
-} from '@fastgpt/global/core/workflow/runtime/utils';
-import { normalizeUserInputFormItem } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
+import { AgentLoopAskSchema, AgentPlanReadSchema } from '@fastgpt/global/core/ai/agent/type';
 import { AdminFbkSchema, type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import z from 'zod';
 import { MongoChatItem } from './chatItemSchema';
@@ -25,6 +16,7 @@ import {
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { buildChatSourceAggregateMatch, buildChatSourceQuery } from './source';
 import { UserChatSelectSchema } from '@fastgpt/global/core/chat/input/type';
+import { normalizeChatItemsInteractive } from './interactiveCard';
 
 const logger = getLogger(LogCategories.MODULE.CHAT.HISTORY);
 // 仅持久化历史允许无效交互回复降级为未识别，新请求仍使用严格的 UserChatSelectSchema。
@@ -160,25 +152,6 @@ export async function getChatItems({
         }
         if (value.agentAsk && !AgentLoopAskSchema.safeParse(value.agentAsk).success)
           value.agentAsk = undefined;
-        if (value.interactive) {
-          const interactive = extractDeepestInteractive(value.interactive);
-          if (
-            isAgentAskInteractive(interactive) &&
-            !AgentAskInteractiveSchema.safeParse(interactive).success
-          ) {
-            value.interactive = undefined;
-          } else if (
-            interactive?.type === 'userInput' &&
-            Array.isArray(interactive.params?.inputForm)
-          ) {
-            // 读边界补齐历史 userInput 表单项缺失或非法的 valueType 与空数值限制（含嵌套 childrenResponse），不写回数据库。
-            interactive.params.inputForm = interactive.params.inputForm.map((formItem: any) =>
-              formItem && typeof formItem === 'object'
-                ? normalizeUserInputFormItem(formItem)
-                : formItem
-            );
-          }
-        }
         if (!value.plan) return;
 
         const parsedPlan = AgentPlanReadSchema.safeParse(value.plan);
@@ -442,9 +415,14 @@ export async function getChatItems({
   })();
 
   normalizePersistedAgentData(histories);
+  // 统一在历史读边界将新旧格式 interactive 投影为扁平 ClientInteractiveCard（彻底剥离运行态字段）。
+  const normalizedHistories = normalizeChatItemsInteractive({
+    histories,
+    hasMoreNext
+  });
 
-  if (shouldReadNodeResponse !== 'none' && histories.length > 0) {
-    const chatItemDataIds = histories
+  if (shouldReadNodeResponse !== 'none' && normalizedHistories.length > 0) {
+    const chatItemDataIds = normalizedHistories
       .filter((item) => item.obj === ChatRoleEnum.AI)
       .map((item) => item.dataId);
 
@@ -470,7 +448,7 @@ export async function getChatItems({
         });
         const previewResponsesMap = groupByChatItemDataId(rows);
 
-        histories.forEach((item) => {
+        normalizedHistories.forEach((item) => {
           if (item.obj !== ChatRoleEnum.AI) return;
 
           item.responseData = previewResponsesMap
@@ -487,7 +465,7 @@ export async function getChatItems({
         });
         const fullResponsesMap = groupByChatItemDataId(rows);
 
-        histories.forEach((item) => {
+        normalizedHistories.forEach((item) => {
           if (item.obj !== ChatRoleEnum.AI) return;
 
           item.responseData = composeChatItemResponseData({
@@ -498,7 +476,7 @@ export async function getChatItems({
     }
   }
 
-  return { histories, total, hasMorePrev, hasMoreNext };
+  return { histories: normalizedHistories, total, hasMorePrev, hasMoreNext };
 }
 
 /**

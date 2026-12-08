@@ -1,4 +1,3 @@
-import { createWorkflowToolInteractive } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/adapter/interactive/child';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockCreateLLMResponseQueue, text, toolCall } from './_mocks/llmQueue';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
@@ -20,7 +19,9 @@ import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { formatAgentAskAnswers } from '@fastgpt/global/core/ai/agent/utils';
 import { readAgentLoopCoreActivePlan } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/application/context/activePlan';
-import { appendWorkflowInteractiveValue } from '@fastgpt/global/core/workflow/runtime/utils';
+import { attachClientInteractiveCard } from '@fastgpt/global/core/workflow/runtime/utils';
+import { getInteractiveContinuationMode } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
+import type { ClientInteractiveCard } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import { WORKFLOW_BUILDER_PREVIEW_TOOL_NAME } from '@fastgpt/global/core/workflow/builder/constants';
 import { getWorkflowBuilderPreviewToolResponse } from '@fastgpt/global/core/workflow/builder/utils';
 
@@ -292,14 +293,14 @@ describe('FastAgent ChatItem replay', () => {
     });
     if (!summary.interactive) throw new Error('Expected Preview interactive');
     const values = result.assistantResponses;
-    appendWorkflowInteractiveValue({
-      values,
-      interactive: { ...summary.interactive, entryNodeIds: [], memoryEdges: [], nodeOutputs: [] }
-    });
-    appendWorkflowInteractiveValue({
-      values,
-      interactive: { ...summary.interactive, entryNodeIds: [], memoryEdges: [], nodeOutputs: [] }
-    });
+    const previewCard: ClientInteractiveCard = {
+      ...summary.interactive,
+      interruptId: preview.params.toolCallId,
+      continuationMode: getInteractiveContinuationMode(preview.type),
+      status: 'pending'
+    };
+    attachClientInteractiveCard(values, previewCard);
+    attachClientInteractiveCard(values, previewCard);
     expect(values).toHaveLength(1);
     expect(values[0]).not.toHaveProperty('tools');
     expect(values[0].hideInUI).toBe(false);
@@ -384,8 +385,12 @@ describe('FastAgent ChatItem replay', () => {
   });
 
   it('restores the actual parent result after two child pauses without duplicating its tool call', async () => {
-    const child = {
-      type: 'agentAsk' as const,
+    const child: ClientInteractiveCard = {
+      type: 'agentAsk',
+      interruptId: 'child-ask',
+      continuationMode: 'query',
+      status: 'pending',
+      parentToolCallId: 'parent-call',
       params: {
         toolCallId: 'child-ask',
         arguments: JSON.stringify({
@@ -393,10 +398,7 @@ describe('FastAgent ChatItem replay', () => {
           blockerType: ask.blockerType,
           questions: ask.questions
         })
-      },
-      entryNodeIds: [],
-      memoryEdges: [],
-      nodeOutputs: []
+      }
     };
     const initial: ChatItemMiniType = {
       obj: ChatRoleEnum.Human,
@@ -408,64 +410,43 @@ describe('FastAgent ChatItem replay', () => {
       runtime: runtime({
         executeTool: async () => ({
           response: 'Waiting for child',
-          interactive: createWorkflowToolInteractive({
-            interactive: child,
-            toolCallId: 'parent-call'
-          }),
+          interactive: child,
           assistantMessages: [],
           usages: []
         })
       })
     });
-    appendWorkflowInteractiveValue({
-      values: first.assistantResponses,
-      interactive: {
-        type: 'toolChildrenInteractive',
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: [],
-        params: { childrenResponse: child, toolCallId: 'parent-call' }
-      }
-    });
-    const nextChild = { ...child, params: { ...child.params, toolCallId: 'next-child-ask' } };
+    attachClientInteractiveCard(first.assistantResponses, child);
+    const nextChild: ClientInteractiveCard = {
+      ...child,
+      interruptId: 'next-child-ask',
+      params: { ...child.params, toolCallId: 'next-child-ask' }
+    };
     const middle = await runAgentLoopCoreWithSummary({
       input: {
         messages: first.completeMessages,
         childrenInteractiveParams: {
-          childrenResponse: child,
           toolCallId: 'parent-call'
         }
       },
       runtime: runtime({
         executeInteractiveTool: async () => ({
           response: 'Waiting for next child',
-          interactive: createWorkflowToolInteractive({
-            interactive: nextChild,
-            toolCallId: 'parent-call'
-          }),
+          interactive: nextChild,
           assistantMessages: [],
           usages: []
         })
       })
     });
     expect(middle.summary.status).toBe('interactive');
-    expect(middle.summary.interactive?.type).toBe('toolChildrenInteractive');
+    expect(middle.summary.pause?.toolCallId).toBe('parent-call');
     expect(mocks.llm).toHaveBeenCalledTimes(1);
-    appendWorkflowInteractiveValue({
-      values: middle.result.assistantResponses,
-      interactive: {
-        ...middle.summary.interactive!,
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: []
-      }
-    });
+    attachClientInteractiveCard(middle.result.assistantResponses, nextChild);
     mockCreateLLMResponseQueue(mocks.llm, [text({ content: 'Parent finished' })]);
     const second = await runAgentLoopCore({
       input: {
         messages: middle.result.completeMessages,
         childrenInteractiveParams: {
-          childrenResponse: nextChild,
           toolCallId: 'parent-call'
         }
       },

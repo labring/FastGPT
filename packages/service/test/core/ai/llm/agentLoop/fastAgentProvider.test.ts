@@ -749,9 +749,6 @@ describe('runFastAgentLoop', () => {
           }
         ],
         childrenInteractiveParams: {
-          childrenResponse: {
-            type: 'userSelect'
-          },
           toolCallId: 'call_interactive'
         }
       },
@@ -836,9 +833,6 @@ describe('runFastAgentLoop', () => {
           }
         ],
         childrenInteractiveParams: {
-          childrenResponse: {
-            type: 'userSelect'
-          },
           toolCallId: 'call_interactive'
         }
       },
@@ -910,7 +904,6 @@ describe('runFastAgentLoop', () => {
           }
         ],
         childrenInteractiveParams: {
-          childrenResponse: { type: 'userSelect' },
           toolCallId: 'call_interactive_error'
         }
       },

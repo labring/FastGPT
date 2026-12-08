@@ -1,8 +1,9 @@
+import z from 'zod';
+import { ChatItemMiniSchema, type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import type { DispatchNodeResultType } from '../../../types/runtime';
-
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   assertSandboxAvailable,
   resolveAppSandboxAvailability
@@ -21,14 +22,9 @@ import {
   runWithContext
 } from '../../context';
 import { loadWorkflowModelResource } from '../../../resource/service';
-import {
-  getAgentLoopHistories,
-  getNodeErrResponse,
-  removeUnfinishedInteractiveHistories
-} from '../../utils';
+import { getAgentLoopHistories, getNodeErrResponse } from '../../utils';
 import { getDispatchModerationContext } from '../../utils/runtime';
 import { buildAgentLoopCoreRequestMessages } from '../agentLoopCore/application/context/messages';
-import { createAgentLoopCoreChildInteractiveParams } from '../agentLoopCore/adapter/interactive/child';
 import { createAgentLoopCoreToolCallNodeResponse } from '../agentLoopCore/adapter/nodeResponse/toolCallNodeResponse';
 import { getAgentLoopCorePersistedTextOutput } from '../agentLoopCore/application/output/assistantResponses';
 import { ensureWorkflowSandboxReadyForUse } from '../sandbox';
@@ -43,18 +39,22 @@ type Response = DispatchNodeResultType<{
   [NodeOutputKeyEnum.answerText]: string;
 }>;
 
+const ToolCallCheckpointStateSchema = z.object({
+  transcript: z.array(ChatItemMiniSchema),
+  toolCallId: z.string().min(1),
+  childMemories: z.record(z.string(), z.any()).optional()
+});
+
 /**
- * 执行 ToolCall 节点，并返回可供后续模型恢复的完整聊天记录。
- * assistantResponses 会直接落库，必须保留本轮模型使用的工具结果，不做额外的展示裁剪。
+ * 执行 ToolCall 节点，并在 checkpoint nodeState 中持久化独立 transcript（解决 isResponseAnswerText=false 与子应用内恢复丢失上下文）。
  */
 export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<Response> => {
   const {
-    node: { nodeId, isEntry, inputs },
+    node: { nodeId, inputs },
     runtimeNodes,
     runtimeEdges,
     histories,
     chatConfig,
-    lastInteractive,
     runningAppInfo,
     runningUserInfo,
     responseChatItemId,
@@ -73,6 +73,11 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
       sandboxEntrypoint
     }
   } = props;
+
+  const workflowContext = getWorkflowContext();
+  const checkpointContext = workflowContext.checkpointContext;
+  const restoredState = checkpointContext?.readNodeState(ToolCallCheckpointStateSchema);
+  const isInteractiveResume = Boolean(restoredState);
 
   const sandboxContext = getWorkflowSandboxContext({
     sourceType: runningAppInfo.sourceType,
@@ -103,7 +108,7 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
     const useVision = aiChatVision && toolModel.config.vision;
     const useAudio = aiChatAudio && toolModel.config.audio;
     const useVideo = aiChatVideo && toolModel.config.video;
-    const chatHistories = getAgentLoopHistories(history, histories);
+    const chatHistories = restoredState?.transcript ?? getAgentLoopHistories(history, histories);
     const fileUrlInput = inputs.find((item) => item.key === NodeInputKeyEnum.fileUrlList);
     const parseHistoryFiles = !!fileUrlInput?.value?.length;
     const fileLinks = parseHistoryFiles ? rawFileLinks : undefined;
@@ -122,9 +127,6 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
       runtimeEdges
     });
 
-    // 交互恢复入口会由子工具继续接管，父 ToolCall 节点本轮不再作为入口节点。
-    props.node.isEntry = false;
-
     const { messages, currentInputFiles } = await useToolMessages({
       defaultSystemPrompt: toolModel.config.defaultSystemChatPrompt,
       systemPrompt,
@@ -133,8 +135,7 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
       userChatInput,
       fileLinks,
       parseHistoryFiles,
-      lastInteractive,
-      isEntry,
+      isInteractiveResume,
       chatConfig,
       useSandbox
     });
@@ -145,10 +146,9 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
     });
 
     // 锚点 2：对发给 AI 的本轮初始上下文（跳过历史消息）进行一次统一拦截，违规直接节点报错
-    const workflowContext = getWorkflowContext();
     const contextCheck = await checkModelContextModeration({
       messages: adaptMessages,
-      includeLastUserMessage: !(!!lastInteractive && !!isEntry),
+      includeLastUserMessage: !isInteractiveResume,
       context: getDispatchModerationContext(props),
       signal: workflowContext.stopSignal
     });
@@ -156,6 +156,7 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
       return {};
     }
     if (contextCheck.isBlocked) {
+      checkpointContext?.clearScope();
       return getNodeErrResponse({
         error: contextCheck.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE
       });
@@ -209,11 +210,15 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
     const toolCallMemoryContext = getWorkflowContext().memoryContext.fork(`node:${nodeId}`, {
       history,
       histories: chatHistories,
-      hasInteractiveResume: !!lastInteractive
+      hasInteractiveResume: isInteractiveResume
     });
+    if (restoredState?.childMemories) {
+      toolCallMemoryContext.merge(restoredState.childMemories);
+    }
 
     const {
-      toolWorkflowInteractiveResponse,
+      pausedToolCallId,
+      toolWorkflowPendingInterrupts,
       toolRunTimes: runTimes,
       toolCallInputTokens,
       toolCallOutputTokens,
@@ -240,9 +245,11 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
           toolNodes,
           toolModel,
           messages: adaptMessages,
-          childrenInteractiveParams: createAgentLoopCoreChildInteractiveParams({
-            lastInteractive
-          })
+          childrenInteractiveParams: restoredState
+            ? {
+                toolCallId: restoredState.toolCallId
+              }
+            : undefined
         })
       );
     })();
@@ -265,11 +272,10 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
       firstTokenTime
     });
 
-    const rewrittenHistories = lastInteractive
-      ? removeUnfinishedInteractiveHistories(histories)
-      : undefined;
-
     if (error) {
+      if (!isWorkflowStopping(workflowContext)) {
+        checkpointContext?.clearScope();
+      }
       return {
         ...getNodeErrResponse({
           error,
@@ -277,16 +283,26 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
           [DispatchNodeResponseKeyEnum.runTimes]: runTimes,
           [DispatchNodeResponseKeyEnum.memories]: systemMemories
         }),
-        ...(rewrittenHistories
-          ? { [DispatchNodeResponseKeyEnum.rewriteHistories]: rewrittenHistories }
-          : {}),
         [DispatchNodeResponseKeyEnum.assistantResponses]: isResponseAnswerText
           ? assistantResponses
           : undefined
       };
     }
 
-    if (toolWorkflowInteractiveResponse) {
+    if (toolWorkflowPendingInterrupts?.length && pausedToolCallId) {
+      const nextTranscript: ChatItemMiniType[] = [
+        ...messages,
+        {
+          dataId: responseChatItemId,
+          obj: ChatRoleEnum.AI,
+          value: assistantResponses
+        }
+      ];
+      checkpointContext?.writeNodeState({
+        transcript: nextTranscript,
+        toolCallId: pausedToolCallId,
+        ...(systemMemories ? { childMemories: systemMemories } : {})
+      });
       return {
         [DispatchNodeResponseKeyEnum.runTimes]: runTimes,
         [DispatchNodeResponseKeyEnum.assistantResponses]: isResponseAnswerText
@@ -294,8 +310,15 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
           : undefined,
         [DispatchNodeResponseKeyEnum.memories]: systemMemories,
         [DispatchNodeResponseKeyEnum.nodeResponse]: nodeResponse,
-        [DispatchNodeResponseKeyEnum.interactive]: toolWorkflowInteractiveResponse
+        [DispatchNodeResponseKeyEnum.interactive]: {
+          type: 'suspended',
+          pendingInterrupts: toolWorkflowPendingInterrupts
+        }
       };
+    }
+
+    if (!isWorkflowStopping(workflowContext)) {
+      checkpointContext?.clearScope();
     }
 
     const answerText = getAgentLoopCorePersistedTextOutput(assistantResponses);
@@ -310,13 +333,12 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
         ? assistantResponses
         : undefined,
       [DispatchNodeResponseKeyEnum.memories]: systemMemories,
-      ...(rewrittenHistories
-        ? { [DispatchNodeResponseKeyEnum.rewriteHistories]: rewrittenHistories }
-        : {}),
-      [DispatchNodeResponseKeyEnum.nodeResponse]: nodeResponse,
-      [DispatchNodeResponseKeyEnum.interactive]: toolWorkflowInteractiveResponse
+      [DispatchNodeResponseKeyEnum.nodeResponse]: nodeResponse
     };
   } catch (error) {
+    if (!isWorkflowStopping(workflowContext)) {
+      checkpointContext?.clearScope();
+    }
     return getNodeErrResponse({ error });
   }
 };

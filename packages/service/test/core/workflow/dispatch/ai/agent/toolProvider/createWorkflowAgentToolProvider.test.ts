@@ -159,14 +159,7 @@ describe('createWorkflowAgentToolProvider', () => {
                   function: { name: 'search', arguments: '{}' }
                 },
                 messages: [],
-                toolCallId: 'call',
-                childrenResponse: {
-                  type: 'userSelect' as const,
-                  params: { description: '', userSelectOptions: [] },
-                  entryNodeIds: ['select'],
-                  memoryEdges: [],
-                  nodeOutputs: []
-                }
+                toolCallId: 'call'
               };
               return method === 'executeTool'
                 ? provider.executeTool(params)
@@ -282,22 +275,25 @@ describe('createWorkflowAgentToolProvider', () => {
   });
 
   it('resumes an interactive workflow tool with the original call data', async () => {
-    const nextInteractive = {
-      type: 'userInput',
-      entryNodeIds: ['input_2']
+    const nextInterrupt = {
+      interruptId: 'int_input_2',
+      scopePath: 'root/agent/call_search/child',
+      sourceNodeId: 'input_2',
+      priority: 1 as const,
+      continuationMode: 'submit' as const,
+      prompt: {
+        type: 'userInput' as const,
+        params: { description: '', inputForm: [] }
+      }
     };
     const executeToolMock = vi.fn().mockResolvedValue({
       response: 'waiting again',
-      interactive: nextInteractive
+      interactive: [nextInterrupt]
     });
     const provider = createWorkflowAgentToolProvider({
       context: createContext(),
       executeToolFactory: vi.fn(() => executeToolMock) as any
     });
-    const previousInteractive = {
-      type: 'userSelect',
-      entryNodeIds: ['select_1']
-    };
 
     await expect(
       provider.executeInteractiveTool?.({
@@ -310,24 +306,21 @@ describe('createWorkflowAgentToolProvider', () => {
           }
         } as any,
         messages: [{ role: 'user', content: 'search FastGPT' }],
-        childrenResponse: previousInteractive as any,
         toolCallId: 'call_search'
       })
     ).resolves.toEqual({
       response: 'waiting again',
-      interactive: {
-        type: 'toolChildrenInteractive',
-        entryNodeIds: [],
-        memoryEdges: [],
-        nodeOutputs: [],
-        params: { childrenResponse: nextInteractive, toolCallId: 'call_search' }
-      }
+      interactive: [
+        {
+          ...nextInterrupt,
+          parentToolCallId: 'call_search'
+        }
+      ]
     });
     expect(executeToolMock).toHaveBeenCalledWith({
       callId: 'call_search',
       toolId: 'search',
-      args: '{"q":"FastGPT"}',
-      lastInteractive: previousInteractive
+      args: '{"q":"FastGPT"}'
     });
   });
 
