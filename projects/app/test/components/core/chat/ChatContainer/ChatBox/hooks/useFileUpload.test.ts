@@ -8,7 +8,10 @@ import type {
   ChatBoxInputFormType,
   UserInputFileItemType
 } from '@/components/core/chat/ChatContainer/ChatBox/type';
-import { getFileUploadId } from '@/components/core/chat/ChatContainer/ChatBox/utils/uploadTask';
+import {
+  ensureFileUploadId,
+  getFileUploadId
+} from '@/components/core/chat/ChatContainer/ChatBox/utils/uploadTask';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { FileUploadLimitsType } from '@fastgpt/global/common/file/limit';
 import type { S3FileUploaderParams } from '@fastgpt/web/common/file/uploader/types';
@@ -444,7 +447,7 @@ describe('useFileUpload', () => {
     expect(mocks.toast).toHaveBeenCalledOnce();
   });
 
-  it('removes historical default files without uploadId even after useFieldArray rewrites id and sorts previews', async () => {
+  it('removes normalized historical attachments even after useFieldArray rewrites id and sorts previews', async () => {
     const historicalImage: UserInputFileItemType = {
       id: 'https://example.com/photo.png',
       type: 'image',
@@ -456,6 +459,7 @@ describe('useFileUpload', () => {
     };
     const historicalAudio: UserInputFileItemType = {
       id: 'https://example.com/audio.mp3',
+      uploadId: '',
       type: 'file',
       name: 'audio.mp3',
       icon: 'file/fill/audio',
@@ -464,11 +468,13 @@ describe('useFileUpload', () => {
       status: 1
     };
 
-    await render({ defaultFiles: [historicalImage, historicalAudio] });
+    await render({
+      defaultFiles: [historicalImage, historicalAudio].map(ensureFileUploadId)
+    });
 
     // sortFileList puts non-image files before images, while useFieldArray rewrites `.id`.
     expect(result.fileList.map((file) => file.name)).toEqual(['audio.mp3', 'photo.png']);
-    expect(getFileUploadId(result.fileList[0])).not.toBe(historicalAudio.id);
+    expect(getFileUploadId(result.fileList[0])).not.toBe(result.fileList[0].id);
 
     await act(async () => result.cancelUploadFile(getFileUploadId(result.fileList[0])));
     expect(form.getValues('files').map((file) => file.name)).toEqual(['photo.png']);
@@ -477,6 +483,33 @@ describe('useFileUpload', () => {
     await act(async () => result.cancelUploadFile(getFileUploadId(result.fileList[0])));
     expect(form.getValues('files')).toEqual([]);
     expect(result.fileList).toEqual([]);
+  });
+
+  it('preserves a duplicate normalized historical attachment when canceling the first item twice before re-render', async () => {
+    const duplicateBase: UserInputFileItemType = {
+      id: 'https://example.com/same.pdf',
+      type: 'file',
+      name: 'same.pdf',
+      icon: 'file/fill/pdf',
+      url: 'https://example.com/same.pdf',
+      key: 'chat/same.pdf',
+      status: 1
+    };
+
+    await render({
+      defaultFiles: [duplicateBase, { ...duplicateBase, uploadId: '' }].map(ensureFileUploadId)
+    });
+
+    const [firstUploadId, secondUploadId] = result.fileList.map(getFileUploadId);
+    expect(firstUploadId).not.toBe(secondUploadId);
+
+    await act(async () => {
+      result.cancelUploadFile(firstUploadId);
+      result.cancelUploadFile(firstUploadId);
+    });
+
+    expect(form.getValues('files')).toHaveLength(1);
+    expect(getFileUploadId(form.getValues('files')[0])).toBe(secondUploadId);
   });
 
   it('does not remove another file when canceling the same uploadId twice before re-render', async () => {

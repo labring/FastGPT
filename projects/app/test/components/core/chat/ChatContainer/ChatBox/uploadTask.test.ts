@@ -44,8 +44,9 @@ describe('getFileUploadId', () => {
     expect(getFileUploadId(files[0])).toBe('upload-id-1');
   });
 
-  it('falls back to id for legacy files', () => {
+  it('falls back to id for legacy files or empty uploadId', () => {
     expect(getFileUploadId(files[1])).toBe('field-id-2');
+    expect(getFileUploadId({ id: 'field-id-empty', uploadId: '' })).toBe('field-id-empty');
   });
 });
 

@@ -36,7 +36,7 @@ export const ensureFileUploadId = <T extends UploadFileIdentity>(
  * 历史消息里的文件可能没有 `uploadId`，需要 fallback 到既有 `id`，避免编辑历史消息时
  * 旧数据结构无法删除或定位。
  */
-export const getFileUploadId = (file: UploadFileIdentity) => file.uploadId ?? file.id;
+export const getFileUploadId = (file: UploadFileIdentity) => file.uploadId || file.id;
 
 /**
  * 按上传任务 ID 从当前文件列表中定位真实 field array index。
