@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
 import {
@@ -7,7 +7,10 @@ import {
   getChildrenResponses,
   getChildrenTotalPoints,
   getNodeResponseIdentityKey,
-  mergeNodeResponseDataByIdAndParent
+  mergeNodeResponseDataByIdAndParent,
+  normalizeNodeResponseChildren,
+  stripNodeResponseChildTotalPoints,
+  type MergedSparseNodeResponseItem
 } from '@fastgpt/global/core/chat/utils/mergeNode';
 
 const createNodeResponse = (
@@ -844,5 +847,159 @@ describe('mergeNodeResponseDataByIdAndParent', () => {
     expect(result[0].childTotalPoints).toBeUndefined();
     expect(result[0].childrenResponses?.[0].childTotalPoints).toBeUndefined();
     expect(result[1].childTotalPoints).toBeUndefined();
+  });
+
+  it('preserves existing display fields when merging sparse historical increments and nested child increments', () => {
+    const result = mergeNodeResponseDataByIdAndParent([
+      {
+        id: 'ds-node',
+        nodeId: 'node-ds-1',
+        moduleName: '知识库检索',
+        moduleType: FlowNodeTypeEnum.datasetSearchNode,
+        runningTime: 1.2,
+        quoteList: [
+          {
+            id: 'q-1',
+            datasetId: 'ds-1',
+            collectionId: 'col-1',
+            sourceId: 'src-1',
+            sourceName: 'guide.md',
+            chunkIndex: 0,
+            score: 0.9
+          }
+        ],
+        childrenResponses: [
+          {
+            id: 'child-ds',
+            nodeId: 'child-node-1',
+            moduleName: '子检索',
+            moduleType: FlowNodeTypeEnum.datasetSearchNode,
+            runningTime: 0.4
+          }
+        ]
+      },
+      {
+        id: 'ds-node',
+        nodeId: undefined,
+        moduleType: undefined,
+        runningTime: 0.5,
+        childrenResponses: [
+          {
+            id: 'child-ds',
+            runningTime: 0.3
+          }
+        ]
+      }
+    ]);
+
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      id: 'ds-node',
+      nodeId: 'node-ds-1',
+      moduleName: '知识库检索',
+      moduleType: FlowNodeTypeEnum.datasetSearchNode,
+      runningTime: 1.7,
+      quoteList: [
+        expect.objectContaining({
+          id: 'q-1',
+          score: 0.9
+        })
+      ],
+      childrenResponses: [
+        expect.objectContaining({
+          id: 'child-ds',
+          nodeId: 'child-node-1',
+          moduleName: '子检索',
+          moduleType: FlowNodeTypeEnum.datasetSearchNode,
+          runningTime: 0.7
+        })
+      ]
+    });
+  });
+
+  it('returns the actual merged sparse shape without claiming literal runningTime or stripped childTotalPoints survive', () => {
+    const sparseIncrements = [
+      {
+        id: 'sparse-agent',
+        runningTime: 1 as const,
+        tokens: 10 as const,
+        childTotalPoints: 2,
+        llmRequestIds: ['req-1'],
+        compressTextAgent: {
+          inputTokens: 4,
+          outputTokens: 2,
+          totalPoints: 0.1
+        },
+        childrenResponses: [
+          {
+            id: 'sparse-child',
+            runningTime: 1 as const,
+            childTotalPoints: 3
+          }
+        ]
+      },
+      {
+        id: 'sparse-agent',
+        runningTime: 1 as const,
+        tokens: 15 as const,
+        llmRequestIds: ['req-1', 'req-2'],
+        compressTextAgent: {
+          inputTokens: 6,
+          outputTokens: 3,
+          cacheReadTokens: 2,
+          totalPoints: 0.2
+        },
+        childrenResponses: [
+          {
+            id: 'sparse-child',
+            runningTime: 1 as const
+          }
+        ]
+      }
+    ];
+
+    const merged = mergeNodeResponseDataByIdAndParent(sparseIncrements);
+
+    expectTypeOf(merged).toEqualTypeOf<MergedSparseNodeResponseItem[]>();
+    expectTypeOf(merged[0].runningTime).toEqualTypeOf<number | undefined>();
+    expectTypeOf(merged[0].childTotalPoints).toEqualTypeOf<undefined>();
+
+    // @ts-expect-error merged runningTime is accumulated as number | undefined, never literal 1
+    const narrowRunningTime: 1 = merged[0].runningTime;
+    // @ts-expect-error childTotalPoints is stripped recursively from merged sparse output
+    const survivingChildPoints: number = merged[0].childTotalPoints;
+    void narrowRunningTime;
+    void survivingChildPoints;
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0].runningTime).toBe(2);
+    expect(merged[0].tokens).toBe(25);
+    expect(Object.hasOwn(merged[0], 'childTotalPoints')).toBe(false);
+    expect(merged[0].llmRequestIds).toEqual(['req-1', 'req-2']);
+    expect(merged[0].compressTextAgent).toEqual({
+      inputTokens: 10,
+      outputTokens: 5,
+      cacheReadTokens: 2,
+      totalPoints: expect.closeTo(0.3)
+    });
+    expect(merged[0].childrenResponses).toHaveLength(1);
+    expect(merged[0].childrenResponses?.[0].runningTime).toBe(2);
+    expect(Object.hasOwn(merged[0].childrenResponses![0], 'childTotalPoints')).toBe(false);
+
+    // 实时完整响应入口继续保持 ChatHistoryItemResType 约束，无需调用方二次强转。
+    const fullMerged = mergeNodeResponseDataByIdAndParent([
+      createNodeResponse({ id: 'rt-1', runningTime: 1 }),
+      createNodeResponse({ id: 'rt-1', runningTime: 1 })
+    ]);
+    expectTypeOf(fullMerged).toEqualTypeOf<ChatHistoryItemResType[]>();
+    expectTypeOf(
+      normalizeNodeResponseChildren(createNodeResponse({ id: 'rt-1' }))
+    ).toEqualTypeOf<ChatHistoryItemResType>();
+    expectTypeOf(
+      stripNodeResponseChildTotalPoints(createNodeResponse({ id: 'rt-1' }))
+    ).toEqualTypeOf<ChatHistoryItemResType>();
+    expectTypeOf(appendNodeResponseByParent([], createNodeResponse({ id: 'rt-1' }))).toEqualTypeOf<
+      ChatHistoryItemResType[]
+    >();
   });
 });

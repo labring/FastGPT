@@ -546,12 +546,7 @@ describe('stream resume api', () => {
       field:
         'obj value adminFeedback userGoodFeedback userBadFeedback time hideInUI durationSeconds errorMsg customFeedbacks isFeedbackRead deleteTime',
       limit: 10,
-      nodeResponseMode: 'preview',
-      nodeResponsePreviewProjection: expect.objectContaining({
-        chatItemDataId: 1,
-        'data.id': 1,
-        'data.errorText': 1
-      })
+      nodeResponseMode: 'preview'
     });
     expect(addPreviewUrlToChatItems).toHaveBeenCalled();
     expect(redis.call).not.toHaveBeenCalled();

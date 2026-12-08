@@ -9,7 +9,12 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
-import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
+import {
+  countChatItemResponseDocs,
+  findChatItemResponseDocs,
+  insertChatItemResponseDocs,
+  updateChatItemResponseDocs
+} from '@test/utils/chatItemResponseFixture';
 import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
@@ -74,17 +79,20 @@ const createChatTree = async ({
     obj: ChatRoleEnum.AI,
     value: [{ text: { content: 'answer' } }]
   });
-  await MongoChatItemResponse.create({
-    ...fields,
-    chatItemDataId: 'item',
-    data: { nodeId: 'node-1' }
-  });
+  await insertChatItemResponseDocs([
+    {
+      ...fields,
+      chatItemDataId: 'item',
+      data: { nodeId: 'node-1' }
+    }
+  ]);
   if (legacy) {
-    await Promise.all(
-      [MongoChat, MongoChatItem, MongoChatItemResponse].map((model) =>
+    await Promise.all([
+      ...[MongoChat, MongoChatItem].map((model) =>
         model.updateMany({ appId: sourceId, chatId }, { $unset: { sourceType: '' } })
-      )
-    );
+      ),
+      updateChatItemResponseDocs({ appId: sourceId, chatId }, { $unset: { sourceType: '' } })
+    ]);
   }
 };
 
@@ -147,7 +155,7 @@ describe('deleteAppDataProcessor', () => {
       const remaining = await Promise.all([
         MongoChat.find({}, 'chatId').lean(),
         MongoChatItem.find({}, 'chatId').lean(),
-        MongoChatItemResponse.find({}, 'chatId').lean()
+        findChatItemResponseDocs({})
       ]);
       for (const items of remaining)
         expect(items.map((item) => item.chatId).sort()).toEqual([
@@ -217,7 +225,7 @@ describe('deleteAppDataProcessor', () => {
       expect(mocks.scheduleChatFilesDeletionByPrefix).toHaveBeenCalledTimes(firstAttemptCalls + 3);
       expect(await MongoChat.countDocuments({ appId: sourceId })).toBe(0);
       expect(await MongoChatItem.countDocuments({ appId: sourceId })).toBe(0);
-      expect(await MongoChatItemResponse.countDocuments({ appId: sourceId })).toBe(0);
+      expect(await countChatItemResponseDocs({ appId: sourceId })).toBe(0);
     }
   );
 });

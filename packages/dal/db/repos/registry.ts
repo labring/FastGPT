@@ -10,6 +10,7 @@ import { appTemplateMongoCollection } from './appTemplate/mongo/schema';
 import { appTemplateTypeMongoCollection } from './appTemplateType/mongo/schema';
 import { chatFavouriteAppMongoCollection } from './chatFavouriteApp/mongo/schema';
 import { chatInputGuideMongoCollection } from './chatInputGuide/mongo/schema';
+import { chatItemResponseMongoCollection } from './chatItemResponse/mongo/schema';
 import { chatSettingMongoCollection } from './chatSetting/mongo/schema';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
@@ -62,6 +63,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   appTemplateTypeMongoCollection,
   chatFavouriteAppMongoCollection,
   chatInputGuideMongoCollection,
+  chatItemResponseMongoCollection,
   chatSettingMongoCollection,
   countLimitMongoCollection,
   datasetCollectionTagMongoCollection,
