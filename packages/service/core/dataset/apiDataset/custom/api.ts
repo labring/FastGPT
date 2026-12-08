@@ -40,24 +40,8 @@ type ApiFileRawItem = {
   createTime?: unknown;
 };
 
-/** 自定义接口文件列表分页大小；服务端未实现分页时一次返回完整数组，等价于旧协议。 */
-const API_FILE_LIST_PAGE_SIZE = 1000;
-/** 分页页数上限，防止服务端 total 或分页实现异常导致无限请求。 */
-const API_FILE_LIST_MAX_PAGES = 1000;
-
-/** 只保证外壳是对象且 list 是数组；元素是否合法由 isApiFileItem 逐项判定。 */
-type APIFileListPage = {
-  list: unknown[];
-  total?: unknown;
-};
-
-const isApiFileListPage = (data: unknown): data is APIFileListPage => {
-  if (typeof data !== 'object' || data === null || Array.isArray(data)) return false;
-  return 'list' in data && Array.isArray(data.list);
-};
-
 /**
- * 文件条目类型守卫：分页与最终归一化共用，未知 type 直接拒绝。
+ * 文件条目类型守卫：列表归一化前逐项校验，未知 type 直接拒绝。
  * 非 file/folder 的节点没有本地记录，其子树会因父记录不存在被整棵跳过，不能放行进建树。
  * 时间字段不在守卫内校验：缺时间/非法时间由归一化阶段按「无时间」处理。
  */
@@ -73,25 +57,6 @@ const isApiFileItem = (value: unknown): value is ApiFileRawItem => {
     (item.parentId === undefined || item.parentId === null || typeof item.parentId === 'string') &&
     (item.hasChild === undefined || typeof item.hasChild === 'boolean')
   );
-};
-
-/**
- * 解析声明了 total 的页：只接受非负安全整数。
- * 字段存在但非法（负数/小数/错误类型）返回 'invalid'，调用方必须中止本轮，
- * 不能降级成"未声明 total"——否则异常响应可能被当成完整列表，缺项会被同步侧当作删除。
- */
-const readPageTotal = (total: unknown): number | undefined | 'invalid' => {
-  if (total === undefined) return undefined;
-  return typeof total === 'number' && Number.isSafeInteger(total) && total >= 0 ? total : 'invalid';
-};
-
-/** 严格校验入参白名单的老服务端会用 400/422 拒绝未知分页字段。 */
-const isPaginationParamRejected = (error: unknown) => {
-  if (typeof error !== 'object' || error === null) return false;
-  const response = (error as { response?: unknown }).response;
-  if (typeof response !== 'object' || response === null) return false;
-  const status = (response as { status?: unknown }).status;
-  return status === 400 || status === 422;
 };
 
 export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerType }) => {
@@ -199,101 +164,20 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
     searchKey?: string;
     parentId?: ParentIdType;
   }) => {
-    const requestPage = (pageNum?: number) =>
-      request<unknown>(
-        `/v1/file/list`,
-        {
-          searchKey,
-          parentId: parentId || apiServer.basePath,
-          pageNum,
-          pageSize: pageNum === undefined ? undefined : API_FILE_LIST_PAGE_SIZE
-        },
-        'POST'
-      );
+    // 一次请求返回该目录的完整列表：分页在多页读取期间可能不一致，缺项会被同步侧当作删除
+    const files = await request<unknown>(
+      `/v1/file/list`,
+      {
+        searchKey,
+        parentId: parentId || apiServer.basePath
+      },
+      'POST'
+    );
+    if (!Array.isArray(files)) return Promise.reject('Invalid file list format');
 
-    /**
-     * 分页结果必须是完整子列表：远端缺项会在同步侧被当成删除。
-     * 因此短页未收满 total、空页、重复 id、超过页数上限或中途协议变化一律 reject，
-     * 让本轮同步在写库前中止，绝不静默截断。
-     * total 以首页声明为准：后续页必须返回相同 total，缺失或变化都视为协议中途变化。
-     */
-    const collectPagedFiles = async (firstPage: APIFileListPage) => {
-      const files: ApiFileRawItem[] = [];
-      const seenIds = new Set<string>();
-      let page = firstPage;
-      // 分页对象必须声明有效 total：缺失时无法判断列表是否完整，
-      // 服务端按自身页大小截断时缺项会被同步侧当成删除，因此拒绝本轮而不是当作完整列表
-      const firstTotal = readPageTotal(firstPage.total);
-      if (firstTotal === 'invalid' || firstTotal === undefined) {
-        return Promise.reject('Invalid paginated file list: invalid total');
-      }
-      const expectedTotal = firstTotal;
-
-      for (let pageNum = 1; ; pageNum += 1) {
-        const pageTotal = readPageTotal(page.total);
-        if (pageTotal === 'invalid') {
-          return Promise.reject('Invalid paginated file list: invalid total');
-        }
-        // 后续页丢失或改写 total 都可能提前结束，缺项会被同步侧当作删除
-        if (pageTotal !== expectedTotal) {
-          return Promise.reject('Invalid paginated file list: total changed');
-        }
-
-        for (const file of page.list) {
-          if (!isApiFileItem(file)) {
-            return Promise.reject('Invalid file data format');
-          }
-          if (seenIds.has(file.id)) {
-            return Promise.reject('Invalid paginated file list: repeated file id');
-          }
-          seenIds.add(file.id);
-          files.push(file);
-        }
-
-        // 累计数量超过声明值同样说明服务端分页实现异常
-        if (files.length > expectedTotal) {
-          return Promise.reject('Invalid paginated file list: total exceeded');
-        }
-        if (files.length === expectedTotal) return files;
-        // 声明了 total 却提前空页：服务端数据不完整，缺项会被同步侧当作删除
-        if (page.list.length === 0) {
-          return Promise.reject('Invalid paginated file list: total not reached');
-        }
-        // total 已声明时短页可能是服务端自有页大小上限，继续拉取
-        if (pageNum >= API_FILE_LIST_MAX_PAGES) {
-          return Promise.reject('Invalid paginated file list: too many pages');
-        }
-
-        const next = await requestPage(pageNum + 1);
-        if (!isApiFileListPage(next)) {
-          return Promise.reject('Invalid paginated file list: page format changed');
-        }
-        page = next;
-      }
-    };
-
-    let firstPage: unknown;
-    try {
-      firstPage = await requestPage(1);
-    } catch (error) {
-      // 老服务端不认识分页字段且严格校验入参时可直接拒绝首页；回退一次无分页请求，按完整数组处理。
-      if (!isPaginationParamRejected(error)) return Promise.reject(error);
-      firstPage = await requestPage();
-    }
-
-    let rawFiles: unknown[];
-    if (Array.isArray(firstPage)) {
-      // 老服务端忽略未知字段仍返回完整数组：语义与旧协议一致，元素在下方统一收窄
-      rawFiles = firstPage;
-    } else if (isApiFileListPage(firstPage)) {
-      rawFiles = await collectPagedFiles(firstPage);
-    } else {
-      return Promise.reject('Invalid file list format');
-    }
-
-    // 数组与分页共用同一次归一化：先用元素守卫收窄，再剔除非法时间，避免守卫声称未校验的字段
+    // 先用元素守卫收窄，再剔除非法时间，避免守卫声称未校验的字段
     const formattedFiles: APIFileItemType[] = [];
-    for (const file of rawFiles) {
+    for (const file of files) {
       if (!isApiFileItem(file)) {
         return Promise.reject('Invalid file data format');
       }

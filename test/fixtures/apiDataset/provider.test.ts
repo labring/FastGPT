@@ -30,7 +30,7 @@ const custom = () =>
 const payload = (value: unknown) => {
   const unwrap = (input: unknown) => {
     if (typeof input !== 'object' || input === null) throw new Error('Expected response envelope');
-    return (input as { data?: unknown }).data;
+    return 'data' in input ? input.data : undefined;
   };
   return unwrap(unwrap(value));
 };
@@ -162,56 +162,6 @@ describe('createProviderFixture', () => {
     );
   });
 
-  it('custom 携带 pageNum 时按页返回 list/total，缺省时返回完整数组', async () => {
-    const fixture = createProviderFixture({
-      provider: 'custom',
-      pageSize: 2,
-      nodes: generateRemoteTree({ folderCounts: [], filesPerLeaf: 5 })
-    });
-    const list = (data: Record<string, unknown>) =>
-      fixture.respond(
-        request({
-          url: '/v1/file/list',
-          data: JSON.stringify({ parentId: fixture.id('root'), ...data })
-        })
-      );
-    const asPage = (value: unknown) => {
-      if (
-        typeof value !== 'object' ||
-        value === null ||
-        !Array.isArray((value as { list?: unknown }).list)
-      ) {
-        throw new Error('Expected paginated file list');
-      }
-      return value as { total?: unknown; list: unknown[] };
-    };
-    const first = asPage(payload(await list({ pageNum: 1, pageSize: 1000 })));
-    const third = asPage(payload(await list({ pageNum: 3, pageSize: 1000 })));
-    expect(first).toMatchObject({ total: 5 });
-    expect(first.list).toHaveLength(2);
-    expect(third.list).toHaveLength(1);
-    expect(fixture.calls.map(({ page }) => page)).toEqual(['1', '3']);
-    const legacy = payload(await list({}));
-    expect(Array.isArray(legacy)).toBe(true);
-    expect(legacy).toHaveLength(5);
-  });
-
-  it('严格分页模式拒绝分页参数，模拟老服务端 400', async () => {
-    const fixture = createProviderFixture({
-      provider: 'custom',
-      strictPagination: true,
-      nodes: generateRemoteTree({ folderCounts: [], filesPerLeaf: 1 })
-    });
-    await expect(
-      fixture.respond(
-        request({
-          url: '/v1/file/list',
-          data: JSON.stringify({ parentId: fixture.id('root'), pageNum: 1, pageSize: 1000 })
-        })
-      )
-    ).rejects.toMatchObject({ response: { status: 400 } });
-  });
-
   it('custom updateTime 缺省由正文派生，改正文即改时间，显式值优先', async () => {
     const fixture = custom();
     const explicit = new Date('2025-06-01T00:00:00Z');
@@ -224,7 +174,8 @@ describe('createProviderFixture', () => {
       return new Map(
         rows.map((item: unknown) => {
           if (typeof item !== 'object' || item === null) throw new Error('Unexpected file item');
-          const { id, updateTime } = item as { id?: unknown; updateTime?: unknown };
+          const id = 'id' in item ? item.id : undefined;
+          const updateTime = 'updateTime' in item ? item.updateTime : undefined;
           if (typeof id !== 'string') throw new Error('Unexpected file item');
           const timestamp =
             updateTime instanceof Date

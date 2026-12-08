@@ -82,9 +82,7 @@ describe('listFiles', () => {
       method: 'POST',
       data: {
         parentId: parentId ?? 'base',
-        searchKey: 'query',
-        pageNum: 1,
-        pageSize: 1000
+        searchKey: 'query'
       },
       params: undefined
     });
@@ -111,7 +109,7 @@ describe('listFiles', () => {
         custom: i
       }))
     );
-    expect(mocks.request.mock.calls[0][0].data).toEqual({ pageNum: 1, pageSize: 1000 });
+    expect(mocks.request.mock.calls[0][0].data).toEqual({});
   });
   it('updateTime/createTime 字符串归一化为 Date，缺失字段保持缺失', async () => {
     mocks.request.mockResolvedValueOnce(
@@ -186,183 +184,6 @@ describe('listFiles', () => {
   ])('转换请求异常 %#', async (error, expected) => {
     mocks.request.mockRejectedValueOnce(error);
     await expect(provider().listFiles({})).rejects.toEqual(expected);
-  });
-});
-
-describe('listFiles pagination', () => {
-  const item = (id: string) => ({ id, name: `N-${id}`, type: 'file' as const });
-  const fullPage = (prefix: string) =>
-    Array.from({ length: 1000 }, (_, i) => item(`${prefix}${i}`));
-
-  it('存在 total 时逐页拉全，pageNum 从 1 递增', async () => {
-    mocks.request
-      .mockResolvedValueOnce(ok({ list: fullPage('a'), total: 1002 }))
-      .mockResolvedValueOnce(ok({ list: [item('b0'), item('b1')], total: 1002 }));
-    const files = await provider().listFiles({});
-    expect(files).toHaveLength(1002);
-    expect(mocks.request).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({ data: expect.objectContaining({ pageNum: 2, pageSize: 1000 }) })
-    );
-  });
-
-  it.each([
-    ['短页', [ok({ list: [item('a0')] })]],
-    ['空页', [ok({ list: fullPage('a') }), ok({ list: [] })]],
-    ['null', [ok({ list: [item('a0')], total: null })]]
-  ])('分页对象缺少有效 total（%s）直接 reject，不当作完整列表', async (_, responses) => {
-    for (const response of responses) mocks.request.mockResolvedValueOnce(response);
-    await expect(provider().listFiles({})).rejects.toBe(
-      'Invalid paginated file list: invalid total'
-    );
-  });
-
-  it('数组响应视为完整列表，只请求一次', async () => {
-    mocks.request.mockResolvedValueOnce(ok([item('a0'), item('a1')]));
-    await expect(provider().listFiles({})).resolves.toHaveLength(2);
-    expect(mocks.request).toHaveBeenCalledTimes(1);
-  });
-
-  it('total 已声明时短页继续拉取（服务端自有页大小上限）', async () => {
-    mocks.request
-      .mockResolvedValueOnce(ok({ list: [item('a0'), item('a1')], total: 3 }))
-      .mockResolvedValueOnce(ok({ list: [item('b0')], total: 3 }));
-    const files = await provider().listFiles({});
-    expect(files.map((file) => file.id)).toEqual(['a0', 'a1', 'b0']);
-    expect(mocks.request).toHaveBeenCalledTimes(2);
-  });
-
-  it.each([
-    [
-      '空页未收满 total',
-      'total not reached',
-      [ok({ list: fullPage('a'), total: 1001 }), ok({ list: [], total: 1001 })]
-    ],
-    ['重复 id', 'repeated file id', [ok({ list: [item('a0'), item('a0')], total: 2 })]],
-    [
-      '重复页',
-      'repeated file id',
-      [ok({ list: fullPage('a'), total: 2000 }), ok({ list: fullPage('a'), total: 2000 })]
-    ],
-    [
-      '中途变回数组',
-      'page format changed',
-      [ok({ list: fullPage('a'), total: 1001 }), ok([item('a0')])]
-    ]
-  ])('分页异常 %s 直接 reject', async (_, message, responses) => {
-    for (const response of responses) mocks.request.mockResolvedValueOnce(response);
-    await expect(provider().listFiles({})).rejects.toBe(`Invalid paginated file list: ${message}`);
-  });
-
-  it.each([
-    [{ id: 'a', name: 'A', type: 'link' }],
-    [{ id: 'a', name: 'A', type: 'file', parentId: 1 }],
-    [{ id: 'a', name: 'A', type: 'file', hasChild: 'yes' }],
-    [null],
-    [42],
-    ['not-an-object']
-  ])('分页元素类型非法 %# 在分页边界拒绝', async (bad) => {
-    mocks.request.mockResolvedValueOnce(ok({ list: [bad], total: 1 }));
-    await expect(provider().listFiles({})).rejects.toBe('Invalid file data format');
-  });
-
-  it.each([
-    ['缺失', undefined],
-    ['负数', -1],
-    ['小数', 1.5],
-    ['字符串', '3'],
-    ['null', null],
-    ['NaN', NaN]
-  ])('声明了非法 total（%s）直接 reject，不降级为完整列表', async (_, total) => {
-    mocks.request.mockResolvedValueOnce(ok({ list: [], total }));
-    await expect(provider().listFiles({})).rejects.toBe(
-      'Invalid paginated file list: invalid total'
-    );
-  });
-
-  it('后续页声明非法 total 同样 reject', async () => {
-    mocks.request
-      .mockResolvedValueOnce(ok({ list: fullPage('a'), total: 1001 }))
-      .mockResolvedValueOnce(ok({ list: [item('b0')], total: -1 }));
-    await expect(provider().listFiles({})).rejects.toBe(
-      'Invalid paginated file list: invalid total'
-    );
-  });
-
-  it.each([
-    ['缺失', undefined],
-    ['变小', 1010]
-  ])('后续页 total %s 视为协议中途变化 reject，不按短页提前结束', async (_, nextTotal) => {
-    mocks.request
-      .mockResolvedValueOnce(ok({ list: fullPage('a'), total: 2000 }))
-      .mockResolvedValueOnce(ok({ list: fullPage('b'), total: nextTotal }));
-    await expect(provider().listFiles({})).rejects.toBe(
-      'Invalid paginated file list: total changed'
-    );
-  });
-
-  it('累计数量超过首页 total 时 reject', async () => {
-    mocks.request
-      .mockResolvedValueOnce(ok({ list: fullPage('a'), total: 1500 }))
-      .mockResolvedValueOnce(ok({ list: fullPage('b'), total: 1500 }));
-    await expect(provider().listFiles({})).rejects.toBe(
-      'Invalid paginated file list: total exceeded'
-    );
-  });
-
-  it('total 为 0 且空列表时视为完整空列表', async () => {
-    mocks.request.mockResolvedValueOnce(ok({ list: [], total: 0 }));
-    await expect(provider().listFiles({})).resolves.toEqual([]);
-    expect(mocks.request).toHaveBeenCalledTimes(1);
-  });
-
-  it('超过页数上限 reject', async () => {
-    mocks.request.mockImplementation(async (request: any) => {
-      const pageNum = request.data.pageNum;
-      return ok({
-        list: Array.from({ length: 1000 }, (_, i) => item(`p${pageNum}-${i}`)),
-        total: 10_000_000
-      });
-    });
-    await expect(provider().listFiles({})).rejects.toBe(
-      'Invalid paginated file list: too many pages'
-    );
-    expect(mocks.request).toHaveBeenCalledTimes(1000);
-  });
-
-  it.each([400, 422])('首页被 %s 拒绝时回退一次无分页请求', async (status) => {
-    mocks.request
-      .mockRejectedValueOnce({ response: { status } })
-      .mockResolvedValueOnce(ok([item('a0')]));
-    await expect(provider().listFiles({})).resolves.toHaveLength(1);
-    expect(mocks.request.mock.calls[0][0].data).toEqual({ pageNum: 1, pageSize: 1000 });
-    expect(mocks.request.mock.calls[1][0].data).toEqual({});
-  });
-
-  it.each([500, 401])('HTTP %s 不重试', async (status) => {
-    mocks.request.mockRejectedValueOnce({ response: { status } });
-    await expect(provider().listFiles({})).rejects.toEqual({ response: { status } });
-    expect(mocks.request).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(['failed', 42, null, { code: 'ECONNRESET' }, { response: 'not-object' }])(
-    '非 400/422 的错误 %# 不误判为分页入参被拒',
-    async (error) => {
-      mocks.request.mockRejectedValueOnce(error);
-      const expected =
-        error === null
-          ? { message: '未知错误' }
-          : typeof error === 'string'
-            ? { message: error }
-            : error;
-      await expect(provider().listFiles({})).rejects.toEqual(expected);
-      expect(mocks.request).toHaveBeenCalledTimes(1);
-    }
-  );
-
-  it('非数组且非分页对象的响应报格式错误', async () => {
-    mocks.request.mockResolvedValueOnce(ok({ total: 1 }));
-    await expect(provider().listFiles({})).rejects.toBe('Invalid file list format');
   });
 });
 
