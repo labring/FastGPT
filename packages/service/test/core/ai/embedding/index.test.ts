@@ -1105,5 +1105,38 @@ describe('getVectors function test', () => {
       warnSpy.mockRestore();
       errorSpy.mockRestore();
     });
+
+    it('should still log error for invalid_argument / invalidRequest instead of downgrading to warn', async () => {
+      const logger = getLogger(LogCategories.MODULE.AI.EMBEDDING);
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+
+      const invalidArgErr = Object.assign(new Error('400 inner error'), {
+        status: 400,
+        code: 'invalid_argument',
+        type: 'invalid_request_error'
+      });
+      mockCreate.mockRejectedValue(invalidArgErr);
+
+      const err = await getVectors({
+        model: buildModel(),
+        inputs: [imageInput('https://example.com/bad-arg.png')]
+      }).catch((e) => e);
+
+      expect(err).toBeInstanceOf(EmbeddingRequestError);
+      expect(err).toMatchObject({
+        category: 'invalidRequest',
+        message: ModelErrEnum.invalidRequest,
+        retryable: false
+      });
+      expect(errorSpy).toHaveBeenCalledWith(
+        'Embedding request failed',
+        expect.objectContaining({ errorCode: ModelErrEnum.invalidRequest, retryable: false })
+      );
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    });
   });
 });

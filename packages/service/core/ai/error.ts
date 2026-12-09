@@ -136,16 +136,16 @@ export const isModelRequestError = (error: unknown): error is ModelRequestErrorS
 };
 
 /**
- * 属于上游确定性输入拒绝（内容风控、多模态图片/拉取失败、输入超限或参数错误等）的错误分类。
- * 结合 `!classification.retryable` 共同判定：可重试瞬时故障（如拉图 5xx/超时）不落入此集合，仍保留 error 告警。
+ * 属于上游确定性用户输入拒绝（内容风控、无效图片、永久拉图失败、输入超限）的错误分类。
+ * 结合 `!classification.retryable` 共同判定：可重试瞬时故障（如拉图 5xx/超时）以及
+ * 参数校验/请求构造错误（`invalidRequest`，含 `invalid_argument`）均不落入此集合，仍保留 error 告警。
  */
 const UPSTREAM_FIXED_MODEL_ERROR_CATEGORIES: ReadonlySet<ModelUpstreamErrorCategory> =
   new Set<ModelUpstreamErrorCategory>([
     'contentModeration',
     'invalidImage',
     'imageDownloadFailed',
-    'inputTooLong',
-    'invalidRequest'
+    'inputTooLong'
   ]);
 
 export const isFixedUpstreamModelError = (

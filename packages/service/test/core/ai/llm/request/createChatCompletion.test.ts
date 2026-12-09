@@ -534,14 +534,6 @@ describe('createChatCompletion', () => {
       expectedCode: ModelErrEnum.invalidImage
     },
     {
-      name: 'VLM invalid_argument inner error',
-      status: 400,
-      code: 'invalid_argument',
-      type: 'invalid_request_error',
-      message: '400 inner error',
-      expectedCode: ModelErrEnum.invalidRequest
-    },
-    {
       name: 'input token limit exceeded',
       status: 400,
       code: 'invalid_argument',
@@ -617,6 +609,26 @@ describe('createChatCompletion', () => {
     await expect(
       createChatCompletion({ modelData: createModel(), body: createBody() })
     ).rejects.toBe(transientDownloadError);
+
+    expect(mockLogger.error).toHaveBeenCalledExactlyOnceWith(
+      'LLM response error',
+      expect.anything()
+    );
+    expect(mockLogger.warn).not.toHaveBeenCalled();
+  });
+
+  it('should keep invalid_argument / invalidRequest as an error instead of downgrading to warn', async () => {
+    const invalidArgumentError = Object.assign(new Error('400 inner error'), {
+      status: 400,
+      code: 'invalid_argument',
+      type: 'invalid_request_error'
+    });
+    const create = vi.fn().mockRejectedValue(invalidArgumentError);
+    mockApi({ create });
+
+    await expect(
+      createChatCompletion({ modelData: createModel(), body: createBody() })
+    ).rejects.toBe(invalidArgumentError);
 
     expect(mockLogger.error).toHaveBeenCalledExactlyOnceWith(
       'LLM response error',

@@ -774,7 +774,7 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
       }
     );
 
-    it('rejects retryable transient imageDownloadFailed in isFixedUpstreamModelError and validates structural guards strictly', () => {
+    it('rejects retryable transient imageDownloadFailed and invalidRequest in isFixedUpstreamModelError and validates structural guards strictly', () => {
       const transientDownload = classifyModelUpstreamError(
         makeApiError({
           status: 400,
@@ -785,6 +785,17 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
       );
       expect(transientDownload.retryable).toBe(true);
       expect(isFixedUpstreamModelError(transientDownload)).toBe(false);
+
+      const invalidArgument = classifyModelUpstreamError(
+        makeApiError({
+          status: 400,
+          code: 'invalid_argument',
+          type: 'invalid_request_error',
+          message: 'inner error'
+        })
+      );
+      expect(invalidArgument.category).toBe('invalidRequest');
+      expect(isFixedUpstreamModelError(invalidArgument)).toBe(false);
 
       expect(
         isModelRequestError({
