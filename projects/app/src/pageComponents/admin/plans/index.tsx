@@ -10,7 +10,11 @@ import AdminCompositeSearch, {
 } from '@/components/admin/CompositeSearch';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
 import { getPlans } from '@/web/admin/wallet/plan/api';
-import { SubTypeEnum, StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
+import {
+  SubTypeEnum,
+  type StandardSubLevelEnum,
+  standardSubLevelMap
+} from '@fastgpt/global/support/wallet/sub/constants';
 import PlanAddModal from './components/PlanAddModal';
 import PlanEditModal from './components/PlanEditModal';
 import BoxPageRoot from '@/components/admin/BoxContainer/PageRoot';
@@ -54,31 +58,6 @@ const PlanTable = () => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const { searchField, inputValue, isInvalid, searchParams, onFieldChange, onInputChange } =
     useAdminCompositeSearch({ options: planSearchOptions });
-  const standardSubLevelMap = {
-    [StandardSubLevelEnum.free]: {
-      label: t('admin:free_short')
-    },
-    [StandardSubLevelEnum.custom]: {
-      label: t('admin:custom_short')
-    },
-    [StandardSubLevelEnum.basic]: {
-      label: t('admin:basic_short')
-    },
-    [StandardSubLevelEnum.advanced]: {
-      label: t('admin:advanced_short')
-    },
-
-    // deprecated
-    [StandardSubLevelEnum.experience]: {
-      label: t('admin:experience_short')
-    },
-    [StandardSubLevelEnum.team]: {
-      label: t('admin:team')
-    },
-    [StandardSubLevelEnum.enterprise]: {
-      label: t('admin:enterprise_short')
-    }
-  };
 
   const {
     data: plans,
@@ -160,9 +139,9 @@ const PlanTable = () => {
                 <Td>{item.userName}</Td>
                 <Td>
                   {item.type === SubTypeEnum.standard
-                    ? `${standardSubLevelMap[item.level]?.label}版`
+                    ? t(standardSubLevelMap[item.level]?.label)
                     : item.type === SubTypeEnum.extraDatasetSize
-                      ? '额外知识库'
+                      ? t('common:support.wallet.subscription.Extra dataset size')
                       : t('admin:ai_points_package')}
                 </Td>
                 <Td>

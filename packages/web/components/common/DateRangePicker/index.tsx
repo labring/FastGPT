@@ -13,7 +13,7 @@ import {
 import { addDays, format } from 'date-fns';
 import { DayPicker } from 'react-day-picker';
 import 'react-day-picker/dist/style.css';
-import { zhCN } from 'date-fns/locale/zh-CN';
+import { getDatePickerLocale } from '../DateTimePicker/locale';
 import { useTranslation } from 'next-i18next';
 import MyIcon from '../Icon';
 import PhoneDrawer from '../PhoneDrawer';
@@ -43,7 +43,7 @@ const DateRangePicker = ({
   /** null 允许选择所有历史日期；未来日期始终禁用。 */
   historyLimitDays?: number | null;
 } & BoxProps) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { isPc } = useSystem();
   const [range, setRange] = useState<DateRangeType>(defaultDate);
   const [showSelected, setShowSelected] = useState(false);
@@ -95,7 +95,7 @@ const DateRangePicker = ({
       }}
     >
       <DayPicker
-        locale={zhCN}
+        locale={getDatePickerLocale(i18n?.language)}
         id="test"
         mode="range"
         fixedWeeks
