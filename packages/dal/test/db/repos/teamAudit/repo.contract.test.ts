@@ -16,6 +16,7 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   AdminAuditEventEnum,
   AuditEventEnum,
+  SYSTEM_ADMIN_AUDIT_TEAM_ID,
   TeamAuditEventList
 } from '@fastgpt/global/support/user/audit/constants';
 import {
@@ -578,6 +579,66 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
 
         expect(await repo.findAdminPage({ tmbIds: [] })).toEqual({ total: 0, list: [] });
         expect(await repo.findAdminPage({ events: [] })).toEqual({ total: 0, list: [] });
+      });
+
+      it('isolates ADMIN_EXPORT_AUDIT_LOGS under SYSTEM_ADMIN_AUDIT_TEAM_ID from legacy V4.18.0 and current team queries', async () => {
+        const customerTeamId = createEntityId();
+        const rootTmbId = createEntityId();
+        const ts = new Date('2026-05-03T12:00:00.000Z');
+        const dateStart = new Date('2026-05-03T00:00:00.000Z');
+        const dateEnd = new Date('2026-05-03T23:59:59.999Z');
+
+        const exported = await repo.create({
+          data: {
+            teamId: SYSTEM_ADMIN_AUDIT_TEAM_ID,
+            tmbId: rootTmbId,
+            timestamp: ts,
+            event: AdminAuditEventEnum.ADMIN_EXPORT_AUDIT_LOGS,
+            metadata: { total: '12', events: 'all', tmbIds: 'all' }
+          }
+        });
+
+        // 模拟已发布 V4.18.0 团队审计读过滤（$nin 不包含新事件 ADMIN_EXPORT_AUDIT_LOGS）
+        const v4180AdminEvents = Object.values(AdminAuditEventEnum).filter(
+          (event) => event !== AdminAuditEventEnum.ADMIN_EXPORT_AUDIT_LOGS
+        );
+        const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+          teamAuditMongoCollection
+        );
+        const legacyTeamDocs = await model
+          .find({
+            teamId: new Types.ObjectId(customerTeamId),
+            timestamp: { $gte: dateStart, $lte: dateEnd },
+            event: { $nin: v4180AdminEvents },
+            tmbId: { $exists: true, $ne: null }
+          })
+          .lean();
+        expect(legacyTeamDocs).toEqual([]);
+
+        // 当前版本团队查询同样不可见
+        const teamPage = await repo.findTeamPage({ teamId: customerTeamId, dateStart, dateEnd });
+        expect(teamPage).toEqual({ total: 0, list: [] });
+
+        // 管理员列表与导出路径均正常读取
+        const adminPage = await repo.findAdminPage({
+          dateStart,
+          dateEnd,
+          tmbIds: [rootTmbId],
+          events: [AdminAuditEventEnum.ADMIN_EXPORT_AUDIT_LOGS]
+        });
+        expect(adminPage.total).toBe(1);
+        expect(adminPage.list[0]?._id).toBe(exported._id);
+        expect(adminPage.list[0]?.teamId).toBe(SYSTEM_ADMIN_AUDIT_TEAM_ID);
+
+        const adminIds = await repo.findAdminLogIds({
+          dateStart,
+          dateEnd,
+          tmbIds: [rootTmbId]
+        });
+        expect(adminIds).toEqual([exported._id]);
+        const byIds = await repo.findAdminLogsByIds({ ids: adminIds });
+        expect(byIds).toHaveLength(1);
+        expect(byIds[0]?.event).toBe(AdminAuditEventEnum.ADMIN_EXPORT_AUDIT_LOGS);
       });
 
       it('queries team logs, counts, snapshots IDs, and loads ordered batches consistently', async () => {

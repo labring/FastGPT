@@ -90,7 +90,7 @@ export const TeamAuditArchiveReadSchema = z
   .transform(omitUndefinedOptionalFields);
 export type TeamAuditArchiveDTO = z.infer<typeof TeamAuditArchiveReadSchema>;
 
-/** 系统管理员操作日志读契约（强约束存在操作人成员 ID 与管理员事件枚举，投影不含 resources）。 */
+/** 系统管理员操作日志读契约（强约束存在操作人成员 ID 与管理员事件枚举，兼容可选资源快照）。 */
 export const AdminAuditLogReadSchema = z
   .object({
     _id: EntityIdSchema,
@@ -99,11 +99,13 @@ export const AdminAuditLogReadSchema = z
     scope: optionalNullToUndefined(TeamAuditScopeSchema),
     timestamp: PersistedDateSchema,
     event: AdminAuditEventSchema,
+    resources: StoredAuditResourcesReadSchema,
     metadata: nullishToDefault(z.record(z.string(), z.unknown()), () => ({}))
   })
-  .transform(({ scope, ...rest }) => ({
+  .transform(({ scope, resources, ...rest }) => ({
     ...rest,
-    ...(scope !== undefined ? { scope } : {})
+    ...(scope !== undefined ? { scope } : {}),
+    ...(resources !== undefined ? { resources } : {})
   }));
 export type AdminAuditLogDTO = z.infer<typeof AdminAuditLogReadSchema>;
 
@@ -147,6 +149,14 @@ export type TeamAuditFilterParams = {
   events?: readonly TeamAuditEvent[];
 };
 
+/** 管理员审计列表与导出共用的筛选参数。 */
+export type AdminAuditFilterParams = {
+  dateStart?: Date;
+  dateEnd?: Date;
+  tmbIds?: readonly string[];
+  events?: readonly AdminAuditEventEnum[];
+};
+
 export type TeamAuditRepository = {
   create: (params: { data: CreateTeamAuditWriteInput } & DbWriteOptions) => Promise<TeamAuditDTO>;
   insertMany: (
@@ -154,13 +164,22 @@ export type TeamAuditRepository = {
   ) => Promise<void>;
   deleteByTeam: (params: { teamId: string } & DbWriteOptions) => Promise<number>;
   findAdminPage: (
-    params: {
-      tmbIds?: readonly string[];
-      events?: readonly AdminAuditEventEnum[];
+    params: AdminAuditFilterParams & {
       offset?: number;
       limit?: number;
     } & DbReadOptions
   ) => Promise<{ total: number; list: AdminAuditLogDTO[] }>;
+  countAdminLogs: (params: AdminAuditFilterParams & DbReadOptions) => Promise<number>;
+  findAdminLogIds: (
+    params: AdminAuditFilterParams & {
+      limit?: number;
+    } & DbReadOptions
+  ) => Promise<string[]>;
+  findAdminLogsByIds: (
+    params: {
+      ids: readonly string[];
+    } & DbReadOptions
+  ) => Promise<AdminAuditLogDTO[]>;
   findTeamPage: (
     params: TeamAuditFilterParams & {
       offset?: number;

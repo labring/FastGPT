@@ -259,14 +259,20 @@ async function handler(
       : {})
   });
 
-  // 只在提交后记录操作者，不记录可能包含密钥的配置；审计失败不影响已提交的保存。
+  // 只在提交后记录操作者与变更配置域名称，不记录任何配置值或密钥；审计失败不影响已提交的保存。
+  const changedDomains = Array.from(
+    new Set([...items.map((item) => item.domain), ...(subPlans !== undefined ? ['subPlans'] : [])])
+  );
   void Promise.resolve()
     .then(() =>
       addAuditLog({
         tmbId: auth.tmbId,
         teamId: auth.teamId,
         event: AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG,
-        params: { name: 'root' }
+        params: {
+          name: 'root',
+          ...(changedDomains.length > 0 ? { domains: changedDomains } : {})
+        }
       })
     )
     .catch((error) => logger.error('Failed to add system config audit log', { error }));

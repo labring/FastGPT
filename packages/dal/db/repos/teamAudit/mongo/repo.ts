@@ -34,6 +34,7 @@ import {
   TeamAuditArchiveCursorSchema,
   TeamAuditArchiveReadSchema,
   TeamAuditReadSchema,
+  type AdminAuditFilterParams,
   type AdminAuditLogDTO,
   type CreateTeamAuditWriteInput,
   type TeamAuditArchiveCursor,
@@ -67,16 +68,6 @@ const TEAM_AUDIT_PROJECTION = {
   timestamp: 1,
   event: 1,
   resources: 1,
-  metadata: 1
-} as const;
-
-const ADMIN_AUDIT_PROJECTION = {
-  _id: 1,
-  teamId: 1,
-  tmbId: 1,
-  scope: 1,
-  timestamp: 1,
-  event: 1,
   metadata: 1
 } as const;
 
@@ -298,53 +289,184 @@ export class MongoTeamAuditRepository
     return this.deleteManyCount({ teamId: teamOid }, txOpts);
   }
 
-  async findAdminPage({
+  private buildAdminFilter({
+    dateStart,
+    dateEnd,
     tmbIds,
-    events,
-    offset,
-    limit,
-    tx,
-    useReadReplica
-  }: {
-    tmbIds?: readonly string[];
-    events?: readonly AdminAuditEventEnum[];
-    offset?: number;
-    limit?: number;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }): Promise<{ total: number; list: AdminAuditLogDTO[] }> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
+    events
+  }: AdminAuditFilterParams): FilterQuery<TeamAuditMongoDoc> | null {
+    const validDateStart =
+      dateStart !== undefined ? PersistedDateSchema.parse(dateStart) : undefined;
+    const validDateEnd = dateEnd !== undefined ? PersistedDateSchema.parse(dateEnd) : undefined;
+    if (
+      validDateStart !== undefined &&
+      validDateEnd !== undefined &&
+      validDateStart.getTime() > validDateEnd.getTime()
+    ) {
+      return null;
+    }
 
     const validEvents =
       events !== undefined
         ? dedupeNonEmptyStrings(events).filter((event) => ADMIN_AUDIT_EVENT_SET.has(event))
         : [...ADMIN_AUDIT_EVENT_VALUES];
     if (validEvents.length === 0) {
-      return { total: 0, list: [] };
+      return null;
     }
 
     const validTmbOids = tmbIds !== undefined ? this.validUniqueOids(tmbIds) : undefined;
     if (validTmbOids !== undefined && validTmbOids.length === 0) {
-      return { total: 0, list: [] };
+      return null;
     }
 
-    const filter: FilterQuery<TeamAuditMongoDoc> = {
+    const timestampFilter =
+      validDateStart !== undefined || validDateEnd !== undefined
+        ? {
+            ...(validDateStart !== undefined ? { $gte: validDateStart } : {}),
+            ...(validDateEnd !== undefined ? { $lte: validDateEnd } : {})
+          }
+        : undefined;
+
+    return {
+      ...(timestampFilter !== undefined ? { timestamp: timestampFilter } : {}),
       tmbId:
         validTmbOids !== undefined ? buildEqOrInFilter(validTmbOids) : { $exists: true, $ne: null },
       event: buildEqOrInFilter(validEvents)
     };
+  }
 
+  async findAdminPage({
+    dateStart,
+    dateEnd,
+    tmbIds,
+    events,
+    offset,
+    limit,
+    tx,
+    useReadReplica
+  }: AdminAuditFilterParams & {
+    offset?: number;
+    limit?: number;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<{ total: number; list: AdminAuditLogDTO[] }> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const filter = this.buildAdminFilter({ dateStart, dateEnd, tmbIds, events });
+    if (filter === null) {
+      return { total: 0, list: [] };
+    }
+
+    const hasDateFilter = dateStart !== undefined || dateEnd !== undefined;
     return this.findOffsetPage({
       filter,
-      projection: ADMIN_AUDIT_PROJECTION,
-      sort: { _id: -1 },
+      projection: TEAM_AUDIT_PROJECTION,
+      // 未按时间范围过滤时保持 {_id: -1} 以命中 event_1__id_-1 索引；带时间范围时按 timestamp 倒序对齐团队审计。
+      sort: hasDateFilter ? { timestamp: -1, _id: -1 } : { _id: -1 },
       offset,
       limit,
       defaultLimit: DEFAULT_TEAM_AUDIT_PAGE_LIMIT,
       maxLimit: MAX_TEAM_AUDIT_PAGE_LIMIT,
+      ...(hasDateFilter ? { allowDiskUse: true } : {}),
       readSchema: AdminAuditLogReadSchema,
       readOpts
     });
+  }
+
+  async countAdminLogs({
+    dateStart,
+    dateEnd,
+    tmbIds,
+    events,
+    tx,
+    useReadReplica
+  }: AdminAuditFilterParams & {
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<number> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const filter = this.buildAdminFilter({ dateStart, dateEnd, tmbIds, events });
+    if (filter === null) {
+      return 0;
+    }
+
+    return this.model.countDocuments(filter, readOpts);
+  }
+
+  async findAdminLogIds({
+    dateStart,
+    dateEnd,
+    tmbIds,
+    events,
+    limit,
+    tx,
+    useReadReplica
+  }: AdminAuditFilterParams & {
+    limit?: number;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<string[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const filter = this.buildAdminFilter({ dateStart, dateEnd, tmbIds, events });
+    if (filter === null) {
+      return [];
+    }
+
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: MAX_TEAM_AUDIT_EXPORT_ID_LIMIT,
+      maxLimit: MAX_TEAM_AUDIT_EXPORT_ID_LIMIT
+    });
+
+    const docs = await this.model
+      .find(filter, { _id: 1 }, { ...readOpts, sort: { timestamp: -1, _id: -1 }, limit: safeLimit })
+      .allowDiskUse(true)
+      .lean();
+
+    return docs.map((doc) => EntityIdSchema.parse(doc._id));
+  }
+
+  async findAdminLogsByIds({
+    ids,
+    tx,
+    useReadReplica
+  }: {
+    ids: readonly string[];
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<AdminAuditLogDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    if (ids.length > MAX_TEAM_AUDIT_IDS_BATCH_LIMIT) {
+      throw new RangeError(
+        `findAdminLogsByIds ids length ${ids.length} exceeds limit ${MAX_TEAM_AUDIT_IDS_BATCH_LIMIT}`
+      );
+    }
+
+    const uniqueIds = toUniqueEntityIds(ids);
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+
+    const docs = await this.model
+      .find(
+        {
+          _id: buildEqOrInFilter(uniqueIds.map((id) => this.oid(id))),
+          tmbId: { $exists: true, $ne: null },
+          event: { $in: [...ADMIN_AUDIT_EVENT_VALUES] }
+        },
+        TEAM_AUDIT_PROJECTION,
+        readOpts
+      )
+      .lean();
+
+    const parsed = docs.map((doc) => this.parseRow(doc, AdminAuditLogReadSchema));
+    const byId = new Map(parsed.map((item) => [item._id, item]));
+    const ordered: AdminAuditLogDTO[] = [];
+    for (const id of uniqueIds) {
+      const item = byId.get(id);
+      if (item !== undefined) {
+        ordered.push(item);
+      }
+    }
+    return ordered;
   }
 
   async findTeamPage({

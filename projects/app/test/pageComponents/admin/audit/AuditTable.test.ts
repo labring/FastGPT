@@ -6,10 +6,18 @@ import type { MultiSelectFilterProps } from '@fastgpt/web/components/common/TagF
 
 const mocks = vi.hoisted(() => ({
   getTeamMembers: vi.fn(),
-  auditParams: {} as { tmbIds?: string[] }
+  downloadFetch: vi.fn(),
+  total: 0,
+  auditParams: {} as { dateStart?: string; dateEnd?: string; tmbIds?: string[]; events?: string[] }
 }));
 
-vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('next-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, params?: Record<string, unknown>) =>
+      params ? `${key}:${JSON.stringify(params)}` : key,
+    i18n: { language: 'zh-CN' }
+  })
+}));
 vi.mock('@/web/support/user/team/api', () => ({ getTeamMembers: mocks.getTeamMembers }));
 vi.mock('@/web/support/user/useUserStore', () => ({ useUserStore: () => ({}) }));
 vi.mock('@/web/admin/system/audit/api', () => ({ getOperationLogs: vi.fn() }));
@@ -17,7 +25,7 @@ vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: vi.fn(
 vi.mock('@fastgpt/web/hooks/usePagination', () => ({
   usePagination: (_api: unknown, options: { params: typeof mocks.auditParams }) => {
     mocks.auditParams = options.params;
-    return { data: [], isLoading: false, Pagination: () => null, total: 0, pageSize: 20 };
+    return { data: [], isLoading: false, Pagination: () => null, total: mocks.total, pageSize: 20 };
   }
 }));
 
@@ -37,7 +45,7 @@ vi.mock('@chakra-ui/react', () => {
     );
   });
   return Object.fromEntries(
-    ['Box', 'Flex', 'Table', 'Thead', 'Tbody', 'Tr', 'Th', 'Td', 'FormLabel'].map((name) => [
+    ['Box', 'Button', 'Flex', 'Table', 'Thead', 'Tbody', 'Tr', 'Th', 'Td'].map((name) => [
       name,
       Box
     ])
@@ -57,10 +65,51 @@ vi.mock('@/components/admin/BoxContainer/PageRoot', async () => {
 });
 vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/UserBox', () => ({ default: () => null }));
-vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({ default: () => null }));
-vi.mock('@/pageComponents/admin/audit/processors', () => ({ specialProcessors: {} }));
-vi.mock('@/pageComponents/admin/audit/commonProcessor', () => ({
-  defaultMetadataProcessor: vi.fn()
+vi.mock('@fastgpt/web/components/common/DateRangePicker', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/EmptyTip', () => ({
+  default: ({ text }: { text?: React.ReactNode }) => React.createElement('div', null, text)
+}));
+vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
+  default: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement(React.Fragment, null, children)
+}));
+vi.mock('@fastgpt/web/components/common/MyPopover/PopoverConfirm', () => ({
+  default: ({
+    Trigger,
+    content,
+    onConfirm
+  }: {
+    Trigger: React.ReactElement<{ onClick?: () => void }>;
+    content: string;
+    onConfirm: () => Promise<unknown> | unknown;
+  }) => {
+    const [open, setOpen] = React.useState(false);
+    return React.createElement(
+      React.Fragment,
+      null,
+      React.cloneElement(Trigger, { onClick: () => setOpen(true) }),
+      open
+        ? React.createElement(
+            'div',
+            { 'data-testid': 'export-confirm-popover' },
+            React.createElement('span', { 'data-testid': 'export-confirm-content' }, content),
+            React.createElement(
+              'button',
+              {
+                'data-testid': 'export-confirm-submit',
+                onClick: () => void Promise.resolve(onConfirm()).then(() => setOpen(false))
+              },
+              'common:Confirm'
+            )
+          )
+        : null
+    );
+  }
+}));
+vi.mock('@/web/common/system/utils', () => ({ downloadFetch: mocks.downloadFetch }));
+vi.mock('@/components/support/user/audit/AuditResourceLink', () => ({
+  default: ({ resource }: { resource: { name: string } }) =>
+    React.createElement('span', null, resource.name)
 }));
 vi.mock('@fastgpt/web/components/common/TagFilter', async () => {
   const utils = await import('@fastgpt/web/components/common/TagFilter/multiSelectFilterUtils');
@@ -93,7 +142,7 @@ vi.mock('@fastgpt/web/components/common/TagFilter', async () => {
           readOnly: !onSearchChange
         }),
         React.createElement(
-          ListContainer ?? 'div',
+          (ListContainer ?? 'div') as React.ElementType,
           { 'data-testid': `${title}-members` },
           options.map((option) =>
             React.createElement(
@@ -140,6 +189,8 @@ describe('AuditTable member pagination', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(1000);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(200);
+    mocks.total = 0;
+    mocks.downloadFetch.mockReset().mockResolvedValue(undefined);
     mocks.getTeamMembers.mockReset().mockImplementation(async (params) => {
       const filtered = members.filter(
         (member) =>
@@ -329,5 +380,51 @@ describe('AuditTable member pagination', () => {
     expect(
       host.querySelectorAll('[data-filter="admin:operator"] button[data-member]')
     ).toHaveLength(20);
+  });
+
+  it('uses default 7-day range and hides legacy events from the operation type filter', async () => {
+    await act(async () => root.render(React.createElement(AuditTable)));
+    expect(mocks.auditParams.dateStart).toBeTruthy();
+    expect(mocks.auditParams.dateEnd).toBeTruthy();
+    const diffDays = Math.round(
+      (new Date(mocks.auditParams.dateEnd!).getTime() -
+        new Date(mocks.auditParams.dateStart!).getTime()) /
+        (24 * 60 * 60 * 1000)
+    );
+    expect(diffDays).toBe(7);
+
+    const eventButtons = Array.from(
+      host.querySelectorAll<HTMLButtonElement>(
+        '[data-filter="admin:operation_type"] button[data-member]'
+      )
+    ).map((btn) => btn.getAttribute('data-member'));
+    expect(eventButtons).toContain('ADMIN_SWITCH_TEAM');
+    expect(eventButtons).toContain('ADMIN_EXPORT_AUDIT_LOGS');
+    expect(eventButtons).not.toContain('ADMIN_LOGIN');
+    expect(eventButtons).not.toContain('ADMIN_UPDATE_TEAM');
+    expect(eventButtons).not.toContain('ADMIN_DELETE_PLUGIN');
+  });
+
+  it('requires PopoverConfirm with total count before exporting admin audit logs', async () => {
+    mocks.total = 65;
+    await act(async () => root.render(React.createElement(AuditTable)));
+
+    const exportTrigger = Array.from(host.querySelectorAll('div')).find(
+      (el) => el.textContent === 'common:Export'
+    )!;
+    await act(async () => exportTrigger.click());
+    expect(mocks.downloadFetch).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="export-confirm-content"]')?.textContent).toBe(
+      'account_team:audit_export_confirm_tip:{"total":65}'
+    );
+
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>('[data-testid="export-confirm-submit"]')!.click()
+    );
+    expect(mocks.downloadFetch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: '/api/proApi/admin/system/audit/export'
+      })
+    );
   });
 });
