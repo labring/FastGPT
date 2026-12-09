@@ -28,20 +28,24 @@ export const updateWorkflowToolInputByVariables = (
               };
             }
 
+            const inputValue = variables[input.key];
             const parseValue = (() => {
               try {
                 if (input.renderTypeList.includes(FlowNodeInputTypeEnum.password)) {
-                  return anyValueDecrypt(variables[input.key]);
+                  return anyValueDecrypt(inputValue);
                 }
+                // 仅兼容历史表单传入的 JSON 文本，已解码的工具入参直接保留。
                 if (
+                  typeof inputValue !== 'string' ||
                   input.valueType === WorkflowIOValueTypeEnum.string ||
                   input.valueType === WorkflowIOValueTypeEnum.number ||
                   input.valueType === WorkflowIOValueTypeEnum.boolean
-                )
-                  return variables[input.key];
-                return JSON.parse(variables[input.key]);
+                ) {
+                  return inputValue;
+                }
+                return JSON.parse(inputValue);
               } catch {
-                return variables[input.key];
+                return inputValue;
               }
             })();
 

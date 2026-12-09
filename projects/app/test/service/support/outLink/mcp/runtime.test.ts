@@ -20,6 +20,7 @@ import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants'
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import { OutLinkLimitError } from '@fastgpt/global/support/outLink/error';
+import { OutLinkPath } from '@fastgpt/global/openapi/support/outLink';
 
 // SDK 协议测试使用真实的 NextAPI 包装器和 HTTP 响应出口。
 vi.unmock('@fastgpt/service/common/http/entry');
@@ -306,8 +307,10 @@ describe('OutLink single-app MCP runtime', () => {
     );
   });
 
-  it('uses the workflow tool option list for array item constraints', async () => {
-    mocks.findActiveTeamApp.mockResolvedValue({ ...mockApp, type: AppTypeEnum.workflowTool });
+  it('keeps workflow tool selections as strings from the published contract to dispatch', async () => {
+    const workflowTool = { ...mockApp, type: AppTypeEnum.workflowTool };
+    mocks.findActiveTeamApp.mockResolvedValue(workflowTool);
+    mocks.authAppByTmbId.mockResolvedValue({ app: workflowTool });
     mocks.getAppLatestVersion.mockResolvedValue({
       ...publishedVersion,
       nodes: [
@@ -320,7 +323,7 @@ describe('OutLink single-app MCP runtime', () => {
               label: 'Colors',
               renderTypeList: [FlowNodeInputTypeEnum.multipleSelect],
               valueType: WorkflowIOValueTypeEnum.arrayString,
-              list: [{ value: 'red', label: 'Red' }]
+              list: [{ value: '1', label: 'First' }]
             }
           ],
           outputs: []
@@ -330,8 +333,24 @@ describe('OutLink single-app MCP runtime', () => {
 
     const [tool] = await getOutLinkMcpTools(mockOutLink.shareId);
     expect(tool.inputSchema.properties).toMatchObject({
-      colors: { type: 'array', items: { type: 'string', enum: ['red'] } }
+      colors: { type: 'array', items: { type: 'string', enum: ['1'] } }
     });
+
+    await callOutLinkMcpTool({
+      shareId: mockOutLink.shareId,
+      toolName: mockOutLink.app.toolName,
+      inputs: { colors: ['1'] }
+    });
+
+    expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runtimeNodes: [
+          expect.objectContaining({
+            inputs: [expect.objectContaining({ key: 'colors', value: ['1'] })]
+          })
+        ]
+      })
+    );
   });
 
   it.each(['canSelectAudio', 'canSelectVideo', 'canSelectCustomFileExtension'] as const)(
@@ -509,6 +528,46 @@ describe('OutLink single-app MCP runtime', () => {
     afterAll(async () => {
       await Promise.all([closeServer(appServer), closeServer(sseServer)]);
     });
+
+    it.each([
+      {
+        status: 400,
+        accept: 'application/json, text/event-stream',
+        contentType: 'application/json',
+        body: {}
+      },
+      {
+        status: 406,
+        accept: 'application/json',
+        contentType: 'application/json',
+        body: { jsonrpc: '2.0', id: 1, method: 'tools/list' }
+      },
+      {
+        status: 415,
+        accept: 'application/json, text/event-stream',
+        contentType: 'text/plain',
+        body: { jsonrpc: '2.0', id: 1, method: 'tools/list' }
+      }
+    ])(
+      'documents the Streamable HTTP $status response',
+      async ({ status, accept, contentType, body }) => {
+        const response = await fetch(
+          new URL(`/api/mcp/outLink/${mockOutLink.shareId}/mcp`, mocks.backend.origin),
+          {
+            method: 'POST',
+            headers: { accept, 'content-type': contentType },
+            body: JSON.stringify(body)
+          }
+        );
+        expect(response.status).toBe(status);
+        expect(await response.json()).toMatchObject({
+          jsonrpc: '2.0',
+          error: { code: expect.any(Number) }
+        });
+        const documentedResponses = OutLinkPath['/mcp/outLink/{shareId}/mcp'].post?.responses;
+        expect(documentedResponses).toHaveProperty(String(status));
+      }
+    );
 
     it.each(['streamable', 'sse'])(
       'lists and calls tools with safe errors over %s',
