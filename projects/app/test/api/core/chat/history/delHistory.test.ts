@@ -14,7 +14,7 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 
 describe('delHistory api test', () => {
@@ -165,7 +165,7 @@ describe('delHistory api test', () => {
   });
 
   it('should soft delete skill edit history and its checkpoint by skillId with write permission', async () => {
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Delete Skill History',
       source: AgentSkillSourceEnum.personal,
       teamId: testUser.teamId,
@@ -229,7 +229,7 @@ describe('delHistory api test', () => {
 
   it('should reject read-only skill collaborator when deleting skill edit history', async () => {
     const readonlyUser = await getUser(`readonly-del-history-${getNanoid(6)}`, testUser.teamId);
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Readonly Delete Skill History',
       source: AgentSkillSourceEnum.personal,
       teamId: testUser.teamId,

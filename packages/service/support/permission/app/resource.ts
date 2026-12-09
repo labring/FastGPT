@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 
@@ -8,12 +10,12 @@ import type { TeamTmbItemType } from '@fastgpt/global/support/user/team/type';
 
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { Types, type ClientSession } from '../../../common/mongo';
+import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
 import type { ModelHandle } from '../../../core/ai/model/catalog/handle';
 import { getTeamModelHandle } from '../../../core/ai/model/catalog/service';
 import { getAppResourceKey, mergeAppResources } from '../../../core/app/resource/utils';
 import { MongoApp } from '../../../core/app/schema';
 import { MongoDataset } from '../../../core/dataset/schema';
-import { MongoAgentSkills } from '../../../core/ai/skill/model/schema';
 
 import { getTmbInfoByTmbId } from '../../user/team/controller';
 import { authDatasetByTmbId } from '../dataset/auth';
@@ -101,24 +103,20 @@ export const getAppResourcesOutsideTeam = async ({
         .session(session ?? null)
         .lean()
     : [];
-  const skills = skillIds.length
-    ? await MongoAgentSkills.find(
-        {
-          _id: { $in: skillIds },
-          deleteTime: null,
-          $or: [{ teamId }, { source: AgentSkillSourceEnum.system }]
-        },
-        '_id'
-      )
-        .session(session ?? null)
-        .lean()
+  const activeSkillIds = skillIds.length
+    ? await injectRepo(AgentSkillRepoToken).findActiveIdsByIds({
+        ids: skillIds,
+        teamId,
+        allowSystem: true,
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      })
     : [];
   const handle = normalized.some(({ type }) => type === 'model')
     ? (modelHandle ?? (await getTeamModelHandle({ teamId })))
     : undefined;
   const allowedApps = new Set(apps.map(({ _id }) => String(_id)));
   const allowedDatasets = new Set(datasets.map(({ _id }) => String(_id)));
-  const allowedSkills = new Set(skills.map(({ _id }) => String(_id)));
+  const allowedSkills = new Set(activeSkillIds);
   const allowedModels = new Set(
     handle
       ?.getAllModels()

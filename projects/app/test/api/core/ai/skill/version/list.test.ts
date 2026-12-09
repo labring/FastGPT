@@ -3,7 +3,7 @@ import handler from '@/pages/api/core/ai/skill/version/list';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDoc, updateOneAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { getRootUser, getUser } from '@test/datas/users';
@@ -13,7 +13,7 @@ describe('skill version list', () => {
   it('should return the publisher avatar', async () => {
     const root = await getRootUser();
     const publisher = await getUser(`skill-version-publisher-${Date.now()}`, root.teamId);
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Version list skill',
       source: AgentSkillSourceEnum.personal,
       teamId: root.teamId,
@@ -46,7 +46,7 @@ describe('skill version list', () => {
 
   it('supports isCurrent filtering, descending createdAt/_id order, and empty currentVersionId short-circuit', async () => {
     const root = await getRootUser();
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Version filter skill',
       source: AgentSkillSourceEnum.personal,
       teamId: root.teamId,
@@ -102,7 +102,10 @@ describe('skill version list', () => {
       }
     });
 
-    await MongoAgentSkills.updateOne({ _id: skillId }, { $set: { currentVersionId: v2Id } });
+    await updateOneAgentSkillDoc({
+      filter: { _id: skillId },
+      update: { $set: { currentVersionId: v2Id } }
+    });
 
     const allRes = await Call(handler, {
       auth: root,

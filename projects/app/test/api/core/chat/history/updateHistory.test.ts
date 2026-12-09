@@ -17,7 +17,7 @@ import {
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 
 describe('updateHistory api test', () => {
@@ -210,7 +210,7 @@ describe('updateHistory api test', () => {
 
   it('should reject a read-only skill collaborator updating skill edit history', async () => {
     const readonlyUser = await getUser(`readonly-skill-history-${getNanoid(6)}`, testUser.teamId);
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Readonly Update Skill History',
       source: AgentSkillSourceEnum.personal,
       teamId: testUser.teamId,

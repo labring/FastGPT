@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
@@ -6,11 +8,12 @@ import { isModelConfigError } from '@fastgpt/global/common/error/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import type { AppResourceType, AppSchemaType } from '@fastgpt/global/core/app/type';
 import type { WorkflowResourceContext } from '@fastgpt/global/core/workflow/runtime/type';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
-import mongoose, { Types } from '../../../common/mongo';
+import mongoose from '../../../common/mongo';
 import { authAppByTmbId } from '../../../support/permission/app/auth';
 import { authDatasetByTmbId } from '../../../support/permission/dataset/auth';
 import { assertAuthModels, getAuthorizedModelIds } from '../../../support/permission/model/auth';
@@ -18,7 +21,6 @@ import { authSkillByTmbId } from '../../../support/permission/skill/auth';
 import { getTmbInfoByTmbId } from '../../../support/user/team/controller';
 import type { ModelHandle } from '../../ai/model/catalog/handle';
 import { getTeamModelHandle } from '../../ai/model/catalog/service';
-import { MongoAgentSkills } from '../../ai/skill/model/schema';
 import { MongoApp } from '../../app/schema';
 import { getAppVersionById } from '../../app/version/controller';
 import { MongoDataset } from '../../dataset/schema';
@@ -289,19 +291,16 @@ export const loadWorkflowSkillResources = async ({
   const resolved = await Promise.all(
     uniqueIds.map(async (skillId) => {
       const fromSnapshot = hasWorkflowResource({ context, type: 'skill', id: skillId });
-      if (!Types.ObjectId.isValid(skillId)) {
+      if (!isValidEntityId(skillId)) {
         if (fromSnapshot) throw SkillErrEnum.unExist;
         return null;
       }
 
       if (fromSnapshot) {
-        const skill = await MongoAgentSkills.findOne({
-          _id: skillId,
-          deleteTime: null,
-          ...(context?.teamId
-            ? { $or: [{ teamId: context.teamId }, { source: AgentSkillSourceEnum.system }] }
-            : {})
-        }).lean();
+        const skill = await injectRepo(AgentSkillRepoToken).findActiveById({
+          id: skillId,
+          ...(context?.teamId ? { teamId: context.teamId, allowSystem: true } : {})
+        });
         if (!skill) throw SkillErrEnum.unExist;
         return skill;
       }

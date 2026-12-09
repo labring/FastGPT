@@ -1,11 +1,12 @@
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
+import { authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { markSkillSubtreeDeleted } from '@fastgpt/service/core/ai/skill/manage';
 import { findSkillAndAllChildren } from '@fastgpt/service/core/ai/skill/manage/folder';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { addAgentSkillDeleteJob } from '@fastgpt/service/core/ai/skill/delete';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { addAuditLog, getI18nSkillType } from '@fastgpt/service/support/user/audit/util';
 import { buildSkillAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -21,7 +22,7 @@ export const deleteSkill = async ({
   req: ApiRequestProps;
   skillId: string;
 }): Promise<string[]> => {
-  const { teamId, tmbId, skill } = await authSkill({
+  const { teamId, tmbId, skill } = await authSkillNode({
     req,
     skillId,
     per: OwnerPermissionVal,
@@ -31,9 +32,11 @@ export const deleteSkill = async ({
   let deletedIds = [skillId];
   if (skill.type === AgentSkillTypeEnum.folder) {
     const children = await findSkillAndAllChildren({ teamId, skillId, fields: '_id' });
-    deletedIds = children.map((item) => String(item._id));
+    deletedIds = children.map((item) => item._id);
   }
-  await mongoSessionRun(async (session) => markSkillSubtreeDeleted(skillId, session));
+  await runInTransaction((tx) => markSkillSubtreeDeleted(skillId, tx), {
+    repos: [AgentSkillRepoToken]
+  });
   await addAgentSkillDeleteJob({ teamId, skillId });
   addAuditLog({
     tmbId,

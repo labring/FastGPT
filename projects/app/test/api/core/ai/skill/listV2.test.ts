@@ -30,7 +30,11 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { Types } from '@fastgpt/service/common/mongo';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import {
+  countAgentSkillDocs,
+  insertAgentSkillDoc,
+  insertAgentSkillDocs
+} from '@test/utils/agentSkillFixture';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import {
@@ -47,7 +51,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
     'withAppCount=false skips reference queries in %s mode',
     async (mode) => {
       const user = await getUser(`skill-count-${getNanoid(6)}`);
-      const skill = await MongoAgentSkills.create({
+      const skill = await insertAgentSkillDoc({
         name: 'Selectable skill',
         type: AgentSkillTypeEnum.skill,
         source: AgentSkillSourceEnum.personal,
@@ -80,7 +84,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
   it('文件夹和 Skill 统一按修改时间混排', async () => {
     const owner = await getUser(`agent-skill-sort-owner-${getNanoid(6)}`);
 
-    await MongoAgentSkills.create([
+    await insertAgentSkillDocs([
       {
         name: 'Older folder',
         type: AgentSkillTypeEnum.folder,
@@ -120,9 +124,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
       private: true,
       appCount: 0
     });
-    expect(
-      await MongoAgentSkills.countDocuments({ teamId: owner.teamId, avatar: { $exists: true } })
-    ).toBe(0);
+    expect(await countAgentSkillDocs({ teamId: owner.teamId, avatar: { $exists: true } })).toBe(0);
     expect(result.data.list.map((item) => item.name)).toEqual([
       'Newest folder',
       'Newer skill',
@@ -139,7 +141,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
     const owner = await getUser(`agent-skill-filter-owner-${getNanoid(6)}`);
     const member = await getUser(`agent-skill-filter-member-${getNanoid(6)}`, owner.teamId);
 
-    const [olderSkill, newerSkill] = await MongoAgentSkills.create([
+    const [olderSkill, newerSkill] = await insertAgentSkillDocs([
       {
         name: 'Older member skill',
         type: AgentSkillTypeEnum.skill,
@@ -195,7 +197,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
 
   it('V2 returns a paginated result', async () => {
     const user = await getUser(`agent-skill-list-v2-${getNanoid(6)}`);
-    await MongoAgentSkills.create(
+    await insertAgentSkillDocs(
       [3, 2, 1].map((index) => ({
         name: `Paged Skill ${index}`,
         type: AgentSkillTypeEnum.skill,
@@ -223,7 +225,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
     const appId = new Types.ObjectId();
     const publishedVersionId = new Types.ObjectId();
 
-    await MongoAgentSkills.create([
+    await insertAgentSkillDocs([
       {
         _id: folderId,
         name: 'Skill folder',
@@ -286,7 +288,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
     const owner = await getUser(`agent-skill-list-owner-${getNanoid(6)}`);
     const member = await getUser(`agent-skill-list-member-${getNanoid(6)}`, owner.teamId);
 
-    const [ownedSkill, protectedSkill] = await MongoAgentSkills.create([
+    const [ownedSkill, protectedSkill] = await insertAgentSkillDocs([
       {
         name: 'Owned Skill',
         type: AgentSkillTypeEnum.skill,
@@ -335,14 +337,14 @@ describe('POST /api/core/ai/skill/listV2', () => {
     const owner = await getUser(`agent-skill-list-inherit-owner-${getNanoid(6)}`);
     const member = await getUser(`agent-skill-list-inherit-member-${getNanoid(6)}`, owner.teamId);
 
-    const folder = await MongoAgentSkills.create({
+    const folder = await insertAgentSkillDoc({
       name: 'Shared Folder',
       type: AgentSkillTypeEnum.folder,
       source: AgentSkillSourceEnum.personal,
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const inheritedSkill = await MongoAgentSkills.create({
+    const inheritedSkill = await insertAgentSkillDoc({
       name: 'Inherited Skill',
       type: AgentSkillTypeEnum.skill,
       source: AgentSkillSourceEnum.personal,
@@ -391,7 +393,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
   it('appCount 基于已发布版本的 resources，草稿保存不影响统计', async () => {
     const user = await getUser(`agent-skill-list-published-refs-${getNanoid(6)}`);
 
-    const [publishedSkill, draftSkill] = await MongoAgentSkills.create([
+    const [publishedSkill, draftSkill] = await insertAgentSkillDocs([
       {
         name: 'Published Skill',
         type: AgentSkillTypeEnum.skill,
@@ -587,14 +589,14 @@ describe('POST /api/core/ai/skill/listV2', () => {
   it('lists navigable folders and limits a search to the current folder subtree', async () => {
     const owner = await getUser(`agent-skill-navigation-owner-${getNanoid(6)}`);
     const member = await getUser(`agent-skill-navigation-member-${getNanoid(6)}`, owner.teamId);
-    const rootFolder = await MongoAgentSkills.create({
+    const rootFolder = await insertAgentSkillDoc({
       name: 'Accessible tree',
       type: AgentSkillTypeEnum.folder,
       source: AgentSkillSourceEnum.personal,
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const childFolder = await MongoAgentSkills.create({
+    const childFolder = await insertAgentSkillDoc({
       name: 'Nested folder',
       type: AgentSkillTypeEnum.folder,
       source: AgentSkillSourceEnum.personal,
@@ -602,21 +604,21 @@ describe('POST /api/core/ai/skill/listV2', () => {
       tmbId: owner.tmbId,
       parentId: rootFolder._id
     });
-    const otherFolder = await MongoAgentSkills.create({
+    const otherFolder = await insertAgentSkillDoc({
       name: 'Other tree',
       type: AgentSkillTypeEnum.folder,
       source: AgentSkillSourceEnum.personal,
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const hiddenFolder = await MongoAgentSkills.create({
+    const hiddenFolder = await insertAgentSkillDoc({
       name: 'Hidden empty',
       type: AgentSkillTypeEnum.folder,
       source: AgentSkillSourceEnum.personal,
       teamId: owner.teamId,
       tmbId: owner.tmbId
     });
-    const [nestedSkill, unrelatedSkill] = await MongoAgentSkills.create([
+    const [nestedSkill, unrelatedSkill] = await insertAgentSkillDocs([
       {
         name: 'Shared needle',
         type: AgentSkillTypeEnum.skill,
@@ -744,7 +746,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
   it('普通查询默认返回 20 条，按 ID 跨目录返回全部匹配项并排除已删除资源', async () => {
     const user = await getUser(`skill-v2-ids-${getNanoid(6)}`);
     const parentId = new Types.ObjectId();
-    const skills = await MongoAgentSkills.create(
+    const skills = await insertAgentSkillDocs(
       Array.from({ length: 51 }, (_, index) => ({
         name: `Selected Skill ${index}`,
         type: AgentSkillTypeEnum.skill,
@@ -754,7 +756,7 @@ describe('POST /api/core/ai/skill/listV2', () => {
         parentId: index % 2 ? parentId : null
       }))
     );
-    const deleted = await MongoAgentSkills.create({
+    const deleted = await insertAgentSkillDoc({
       name: 'Deleted',
       type: AgentSkillTypeEnum.skill,
       source: AgentSkillSourceEnum.personal,

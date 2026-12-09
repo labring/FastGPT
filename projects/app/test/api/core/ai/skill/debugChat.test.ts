@@ -31,7 +31,7 @@ import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
 import { getSandboxInstanceCollection } from '@test/utils/sandboxInstanceFixture';
 import { buildDebugRuntimeNodes } from '@fastgpt/service/core/ai/skill/debugChat';
 import { getEditDebugSandboxId } from '@fastgpt/service/core/ai/skill/edit/config';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getUser } from '@test/datas/users';
 import { setModelTestMap, setModelTestSnapshot } from '@test/modelCache';
@@ -437,7 +437,7 @@ describe('debugChat handler — parameter validation', () => {
       tmbId: testUser.tmbId
     });
 
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Test Debug Skill',
       source: AgentSkillSourceEnum.personal,
       teamId: testUser.teamId,

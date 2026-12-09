@@ -19,7 +19,7 @@ import { describe, expect, it, beforeEach } from 'vitest';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/constant';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
@@ -575,7 +575,7 @@ describe('getHistories api test', () => {
   });
 
   it.each([false, true])('lists Skill histories (mixed=%s)', async (mixedTargets) => {
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'History Skill',
       source: AgentSkillSourceEnum.personal,
       teamId: testUser.teamId,

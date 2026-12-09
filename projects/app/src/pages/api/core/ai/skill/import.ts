@@ -1,6 +1,6 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
-import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
+import { authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { TeamSkillCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { importSkill, updateParentFoldersUpdateTime } from '@fastgpt/service/core/ai/skill/manage';
@@ -36,7 +36,7 @@ async function handler(
 
   // 在消费请求头大小或读取文件流前完成权限校验，避免未授权请求探测容量上限或占用对象存储上传带宽。
   const { teamId, tmbId } = query.parentId
-    ? await authSkill({
+    ? await authSkillNode({
         req,
         authToken: true,
         authApiKey: true,

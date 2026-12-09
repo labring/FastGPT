@@ -3,7 +3,7 @@ import { PassThrough } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import JSZip from 'jszip';
 import handler from '@/pages/api/core/ai/skill/export';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { deleteAgentSkillDocs, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { getRootUser } from '@test/datas/users';
 import { jsonRes } from '@fastgpt/service/common/response';
@@ -89,7 +89,7 @@ describe('GET /api/core/ai/skill/export', () => {
   afterEach(async () => {
     if (createdSkillIds.length === 0) return;
 
-    await MongoAgentSkills.deleteMany({ _id: { $in: createdSkillIds } });
+    await deleteAgentSkillDocs({ _id: { $in: createdSkillIds } });
     createdSkillIds.length = 0;
   });
 
@@ -100,7 +100,7 @@ describe('GET /api/core/ai/skill/export', () => {
     user: Awaited<ReturnType<typeof getRootUser>>;
     name: string;
   }) => {
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       type: AgentSkillTypeEnum.skill,
       source: AgentSkillSourceEnum.personal,
       name,

@@ -4,7 +4,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import {
   loadWorkflowSkillResources,
   loadWorkflowAppResource,
@@ -609,7 +609,7 @@ describe('loadWorkflowSkillResources', () => {
   it('uses member permission for new Skills and keeps snapshot authorization for existing Skills', async () => {
     const owner = await getUser(`skill-resource-owner-${getNanoid(6)}`);
     const member = await getUser(`skill-resource-member-${getNanoid(6)}`, owner.teamId);
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Private Skill',
       source: AgentSkillSourceEnum.personal,
       description: '',

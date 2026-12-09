@@ -44,8 +44,13 @@ import {
 } from '@fastgpt/service/core/ai/sandbox/application/runtime/skill/core';
 import * as pvcResizeService from '@fastgpt/service/core/ai/sandbox/application/pvcResize/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import {
+  insertAgentSkillDoc,
+  insertAgentSkillDocs,
+  updateOneAgentSkillDoc
+} from '@test/utils/agentSkillFixture';
 import { uploadSkillPackage } from '@fastgpt/service/core/ai/skill/package/storage';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { Types } from '@fastgpt/service/common/mongo';
@@ -102,7 +107,7 @@ describe('runtime skill deploy and scan integration', () => {
     const user = await getUser(`runtime-skill-scan-${getNanoid(6)}`);
     const { teamId, tmbId } = user;
 
-    const [skill1, skill2] = await MongoAgentSkills.create([
+    const [skill1, skill2] = await insertAgentSkillDocs([
       {
         name: 'Skill',
         description: '',
@@ -173,14 +178,14 @@ describe('runtime skill deploy and scan integration', () => {
       })
     ]);
     await Promise.all([
-      MongoAgentSkills.updateOne(
-        { _id: skill1._id },
-        { $set: { currentVersionId: skill1VersionId } }
-      ),
-      MongoAgentSkills.updateOne(
-        { _id: skill2._id },
-        { $set: { currentVersionId: skill2VersionId } }
-      )
+      updateOneAgentSkillDoc({
+        filter: { _id: skill1._id },
+        update: { $set: { currentVersionId: skill1VersionId } }
+      }),
+      updateOneAgentSkillDoc({
+        filter: { _id: skill2._id },
+        update: { $set: { currentVersionId: skill2VersionId } }
+      })
     ]);
 
     const contentByPath = new Map([
@@ -258,10 +263,11 @@ description: Zeta skill
     const deployedSkillVersions = await injectAgentSkillFilesToSandbox({
       sandbox: sandbox as any,
       workDirectory: '/workspace',
-      skills: await MongoAgentSkills.find({
-        _id: { $in: [String(skill1._id), String(skill2._id)] },
-        deleteTime: null
-      }).lean()
+      skills: (
+        await injectRepo(AgentSkillRepoToken).listActive({
+          ids: [String(skill1._id), String(skill2._id)]
+        })
+      ).list
     });
     const result = await getAgentSkillInfos({
       sandbox: sandbox as any,
@@ -353,7 +359,7 @@ describe('injectAgentSkillFilesToSandbox', () => {
       injectAgentSkillFilesToSandbox({
         sandbox: sandbox as any,
         workDirectory: '/workspace',
-        skills: await MongoAgentSkills.find({ _id: { $in: [] }, deleteTime: null }).lean()
+        skills: (await injectRepo(AgentSkillRepoToken).listActive({ ids: [] })).list
       })
     ).rejects.toThrow('list failed');
 
@@ -367,7 +373,7 @@ describe('injectAgentSkillFilesToSandbox', () => {
     const user = await getUser(`runtime-skill-current-version-${getNanoid(6)}`);
     const { teamId, tmbId } = user;
 
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'MultiActive',
       description: '',
       teamId,
@@ -416,10 +422,10 @@ describe('injectAgentSkillFilesToSandbox', () => {
         }
       })
     ]);
-    await MongoAgentSkills.updateOne(
-      { _id: skill._id },
-      { $set: { currentVersionId: latestVersionId } }
-    );
+    await updateOneAgentSkillDoc({
+      filter: { _id: skill._id },
+      update: { $set: { currentVersionId: latestVersionId } }
+    });
 
     const oldTargetDir = `/workspace/projects/${String(oldVersionId)}`;
     const latestTargetDir = `/workspace/projects/${String(latestVersionId)}`;
@@ -458,10 +464,11 @@ description: Latest current skill
     const deployedSkillVersions = await injectAgentSkillFilesToSandbox({
       sandbox: sandbox as any,
       workDirectory: '/workspace',
-      skills: await MongoAgentSkills.find({
-        _id: { $in: [String(skill._id)] },
-        deleteTime: null
-      }).lean()
+      skills: (
+        await injectRepo(AgentSkillRepoToken).listActive({
+          ids: [String(skill._id)]
+        })
+      ).list
     });
     const result = await getAgentSkillInfos({
       sandbox: sandbox as any,
@@ -496,11 +503,9 @@ description: Latest current skill
   it('injects an authorized global system skill', async () => {
     const user = await getUser(`runtime-system-skill-${getNanoid(6)}`);
     const { teamId, tmbId } = user;
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'GlobalSystemSkill',
       description: '',
-      teamId: null,
-      tmbId: null,
       source: AgentSkillSourceEnum.system
     });
     const versionId = new Types.ObjectId();
@@ -522,7 +527,10 @@ description: Latest current skill
         storageKey: storage.key
       }
     });
-    await MongoAgentSkills.updateOne({ _id: skill._id }, { $set: { currentVersionId: versionId } });
+    await updateOneAgentSkillDoc({
+      filter: { _id: skill._id },
+      update: { $set: { currentVersionId: versionId } }
+    });
 
     const targetDir = `/workspace/projects/${String(versionId)}`;
     const sandbox = {
@@ -535,10 +543,11 @@ description: Latest current skill
     const staticVersions = await injectAgentSkillFilesToSandbox({
       sandbox: sandbox as any,
       workDirectory: '/workspace',
-      skills: await MongoAgentSkills.find({
-        _id: { $in: [String(skill._id)] },
-        deleteTime: null
-      }).lean()
+      skills: (
+        await injectRepo(AgentSkillRepoToken).listActive({
+          ids: [String(skill._id)]
+        })
+      ).list
     });
 
     expect(staticVersions).toEqual([
@@ -558,7 +567,7 @@ description: Latest current skill
     const user = await getUser(`runtime-skill-cached-${getNanoid(6)}`);
     const { teamId, tmbId } = user;
 
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'CachedVersion',
       description: '',
       teamId,
@@ -586,10 +595,10 @@ description: Latest current skill
         storageKey: storage.key
       }
     });
-    await MongoAgentSkills.updateOne(
-      { _id: skill._id },
-      { $set: { currentVersionId: currentVersionId } }
-    );
+    await updateOneAgentSkillDoc({
+      filter: { _id: skill._id },
+      update: { $set: { currentVersionId: currentVersionId } }
+    });
 
     const currentTargetDir = `/workspace/projects/${String(currentVersionId)}`;
     const staleTargetDir = `/workspace/projects/${String(staleVersionId)}`;
@@ -603,10 +612,11 @@ description: Latest current skill
     const deployedSkillVersions = await injectAgentSkillFilesToSandbox({
       sandbox: sandbox as any,
       workDirectory: '/workspace',
-      skills: await MongoAgentSkills.find({
-        _id: { $in: [String(skill._id)] },
-        deleteTime: null
-      }).lean()
+      skills: (
+        await injectRepo(AgentSkillRepoToken).listActive({
+          ids: [String(skill._id)]
+        })
+      ).list
     });
 
     expect(deployedSkillVersions).toEqual([
@@ -635,7 +645,7 @@ description: Latest current skill
 
   it('clears the previous entrypoint marker when reinstalling a missing skill version directory', async () => {
     const { teamId, tmbId } = await getUser(`runtime-skill-rebuild-${getNanoid(6)}`);
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Rebuilt',
       teamId,
       tmbId,
@@ -657,8 +667,15 @@ description: Latest current skill
         storageKey: storage.key
       }
     });
-    await MongoAgentSkills.updateOne({ _id: skill._id }, { $set: { currentVersionId: versionId } });
-    const skills = await MongoAgentSkills.find({ _id: skill._id }).lean();
+    await updateOneAgentSkillDoc({
+      filter: { _id: skill._id },
+      update: { $set: { currentVersionId: versionId } }
+    });
+    const skills = (
+      await injectRepo(AgentSkillRepoToken).listActive({
+        ids: [String(skill._id)]
+      })
+    ).list;
 
     let state = { values: { skillEntrypoints: [String(versionId), 'another-version'] } };
     const sandbox = {
@@ -691,7 +708,7 @@ description: Latest current skill
     const user = await getUser(`runtime-skill-write-fail-${getNanoid(6)}`);
     const { teamId, tmbId } = user;
 
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Broken',
       description: '',
       teamId,
@@ -718,10 +735,10 @@ description: Latest current skill
         storageKey: skillStorage.key
       }
     });
-    await MongoAgentSkills.updateOne(
-      { _id: skill._id },
-      { $set: { currentVersionId: skillVersionId } }
-    );
+    await updateOneAgentSkillDoc({
+      filter: { _id: skill._id },
+      update: { $set: { currentVersionId: skillVersionId } }
+    });
 
     const writeError = new Error('write failed');
     const sandbox = {
@@ -740,10 +757,11 @@ description: Latest current skill
       injectAgentSkillFilesToSandbox({
         sandbox: sandbox as any,
         workDirectory: '/workspace',
-        skills: await MongoAgentSkills.find({
-          _id: { $in: [String(skill._id)] },
-          deleteTime: null
-        }).lean()
+        skills: (
+          await injectRepo(AgentSkillRepoToken).listActive({
+            ids: [String(skill._id)]
+          })
+        ).list
       })
     ).rejects.toThrow('Failed to write extracted skill file: write failed');
     expect(sandbox.deleteDirectories).toHaveBeenCalledWith([
@@ -767,15 +785,16 @@ description: Latest current skill
     const resultNoSkills = await injectAgentSkillFilesToSandbox({
       sandbox: sandbox as any,
       workDirectory: '/workspace',
-      skills: await MongoAgentSkills.find({
-        _id: { $in: [new Types.ObjectId().toHexString()] },
-        deleteTime: null
-      }).lean()
+      skills: (
+        await injectRepo(AgentSkillRepoToken).listActive({
+          ids: [new Types.ObjectId().toHexString()]
+        })
+      ).list
     });
     expect(resultNoSkills).toEqual([]);
 
     // 2. Test when skill exists but has no current version (deployableSkills.length === 0)
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'NoVersionSkill',
       description: '',
       teamId,
@@ -785,10 +804,11 @@ description: Latest current skill
     const resultNoVersion = await injectAgentSkillFilesToSandbox({
       sandbox: sandbox as any,
       workDirectory: '/workspace',
-      skills: await MongoAgentSkills.find({
-        _id: { $in: [String(skill._id)] },
-        deleteTime: null
-      }).lean()
+      skills: (
+        await injectRepo(AgentSkillRepoToken).listActive({
+          ids: [String(skill._id)]
+        })
+      ).list
     });
     expect(resultNoVersion).toEqual([]);
   });
@@ -983,7 +1003,7 @@ describe('getAgentSkillInfos recursive scan', () => {
     const user = await getUser(`runtime-skill-enospc-${getNanoid(6)}`);
     const { teamId, tmbId } = user;
     const versionId = new Types.ObjectId();
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'LargeSkill',
       description: '',
       teamId,
@@ -1037,7 +1057,16 @@ describe('getAgentSkillInfos recursive scan', () => {
       await injectAgentSkillFilesToSandbox({
         sandbox: sandbox as any,
         workDirectory: '/workspace',
-        skills: [skill.toObject()]
+        skills: [
+          {
+            _id: String(skill._id),
+            name: skill.name,
+            description: skill.description,
+            avatar: skill.avatar,
+            source: AgentSkillSourceEnum.personal,
+            currentVersionId: String(versionId)
+          }
+        ]
       });
       expect(retrySpy).toHaveBeenCalledTimes(1);
       expect(events).toEqual(['extract-1-enospc', 'resize', 'cleanup', 'extract-2-ok']);

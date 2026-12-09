@@ -10,9 +10,13 @@ import {
   WritePermissionVal
 } from '@fastgpt/global/support/permission/constant';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import {
+  findAgentSkillById,
+  insertAgentSkillDocs,
+  updateOneAgentSkillDoc
+} from '@test/utils/agentSkillFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
-import { getUser } from '@test/datas/users';
+import { getRootUser, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 
 describe('skill/version/switch', () => {
@@ -27,7 +31,7 @@ describe('skill/version/switch', () => {
     owner = await getUser(`skill-switch-owner-${getNanoid(6)}`);
     writer = await getUser(`skill-switch-writer-${getNanoid(6)}`, owner.teamId);
 
-    const [writableSkill, otherSkill] = await MongoAgentSkills.create([
+    const [writableSkill, otherSkill] = await insertAgentSkillDocs([
       {
         name: 'Switchable Skill',
         source: AgentSkillSourceEnum.personal,
@@ -85,15 +89,15 @@ describe('skill/version/switch', () => {
     v2Id = v2._id;
     otherSkillVersionId = otherVersion._id;
 
-    await MongoAgentSkills.updateOne(
-      { _id: writableSkillId },
-      {
+    await updateOneAgentSkillDoc({
+      filter: { _id: writableSkillId },
+      update: {
         $set: {
           currentVersionId: v2Id,
           currentRuntimeSkills: v2.runtimeSkills
         }
       }
-    );
+    });
   });
 
   it('switches currentVersionId and currentRuntimeSkills to target version', async () => {
@@ -107,7 +111,7 @@ describe('skill/version/switch', () => {
 
     expect(res.code).toBe(200);
 
-    const skill = await MongoAgentSkills.findById(writableSkillId).lean();
+    const skill = await findAgentSkillById(writableSkillId);
     expect(String(skill?.currentVersionId)).toBe(v1Id);
     expect(skill?.currentRuntimeSkills).toEqual([
       { name: 'alpha', description: 'Alpha skill', path: 'skills/alpha/SKILL.md' }
@@ -128,7 +132,26 @@ describe('skill/version/switch', () => {
       expect(res.error).toBe(SkillErrEnum.invalidSkillId);
     }
 
-    const skill = await MongoAgentSkills.findById(writableSkillId).lean();
+    const skill = await findAgentSkillById(writableSkillId);
     expect(String(skill?.currentVersionId)).toBe(v2Id);
+  });
+
+  it('allows system root from another team to switch version on a foreign team skill', async () => {
+    const root = await getRootUser();
+
+    const res = await Call(handler, {
+      auth: root,
+      body: {
+        skillId: writableSkillId,
+        versionId: v1Id
+      }
+    });
+
+    expect(res.code).toBe(200);
+    const skill = await findAgentSkillById(writableSkillId);
+    expect(String(skill?.currentVersionId)).toBe(v1Id);
+    expect(skill?.currentRuntimeSkills).toEqual([
+      { name: 'alpha', description: 'Alpha skill', path: 'skills/alpha/SKILL.md' }
+    ]);
   });
 });

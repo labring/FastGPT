@@ -1,32 +1,33 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { Processor } from '@fastgpt/dal/redis/bullmq';
-import type { AgentSkillDeleteJobData } from './index';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
-import type { AgentSkillSchemaType } from '@fastgpt/global/core/ai/skill/type';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { removeImageByPath } from '../../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../../common/logger';
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
-import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import {
   bridgeClientSessionToDbSession,
   mongoSessionRun
 } from '../../../../common/mongo/sessionRun';
 import { getSkillPackagePrefix } from '../../../../common/s3/sources/skill';
 import { scheduleS3Deletion } from '../../../../common/s3/utils';
-import { MongoAgentSkills } from '../model/schema';
-import { findSkillAndAllChildren } from '../manage/folder';
 import { deleteChatResourcesBySource } from '../../../chat/delete';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { deleteSkillEditSandboxes } from '../../sandbox/interface/resource/sourceCleanup';
+import type { AgentSkillDeleteJobData } from './index';
 
 const logger = getLogger(LogCategories.MODULE.AGENT_SKILLS.CREATION);
 
-const deleteSkillExternalData = async ({ skills }: { skills: AgentSkillSchemaType[] }) => {
+type DeleteTargetSkill = Pick<AgentSkillDTO, '_id' | 'type' | 'avatar'>;
+
+const deleteSkillExternalData = async ({ skills }: { skills: DeleteTargetSkill[] }) => {
   const nonFolderSkillIds = skills
     .filter((skill) => skill.type !== AgentSkillTypeEnum.folder)
-    .map((skill) => String(skill._id));
+    .map((skill) => skill._id);
 
   if (nonFolderSkillIds.length > 0) {
     await deleteSkillEditSandboxes(nonFolderSkillIds);
@@ -46,8 +47,8 @@ const deleteSkillExternalData = async ({ skills }: { skills: AgentSkillSchemaTyp
 /**
  * 真正执行 Skill 删除清理。
  *
- * API 只负责把 Mongo 主记录和版本记录标记为删除；这里再清理 S3、头像、沙箱、权限和硬删除
- * Mongo 记录。这样 Mongo 事务失败时不会提前删除外部资源，S3 失败时也可以由队列重试。
+ * API 只负责把主记录标记为删除；这里再清理 S3、头像、沙箱、权限并硬删除主记录与版本记录。
+ * 这样业务删除事务失败时不会提前删除外部资源，S3 失败时也可以由队列重试。
  */
 export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = async (job) => {
   const { teamId, skillId } = job.data;
@@ -56,42 +57,36 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
   logger.info('Agent skill delete started', { teamId, skillId });
 
   try {
-    let skills: AgentSkillSchemaType[];
-    try {
-      skills = await findSkillAndAllChildren({
-        teamId,
-        skillId,
-        includeDeleted: true
-      });
-    } catch (error) {
-      logger.warn('Agent skill not found for deletion', { teamId, skillId, error });
-      return;
-    }
+    const skillRepo = injectRepo(AgentSkillRepoToken);
+    // 后台清理仅消费 _id/type/avatar，隔离 name 等无关历史脏字段；
+    // 真实空结果才视为目标不存在并正常返回，读取/校验异常交回外层 catch 触发队列重试，避免误把损坏当完成。
+    const skills = await skillRepo.findSubtree({
+      teamId,
+      skillId,
+      fields: ['_id', 'type', 'avatar'],
+      includeDeleted: true
+    });
 
     if (skills.length === 0) {
       logger.warn('Agent skill not found for deletion', { teamId, skillId });
       return;
     }
 
-    const skillIds = skills.map((skill) => String(skill._id));
+    const skillIds = skills.map((skill) => skill._id);
 
     // 安全检查：后台任务只应该清理已经被 API 标记为 deleteTime 的记录。
-    const markedForDelete = await MongoAgentSkills.find(
-      {
-        _id: { $in: skillIds },
-        teamId,
-        deleteTime: { $ne: null }
-      },
-      { _id: 1 }
-    ).lean();
+    const markedForDeleteIds = await skillRepo.findDeletedIdsByIds({
+      ids: skillIds,
+      teamId
+    });
 
-    if (markedForDelete.length !== skills.length) {
+    if (markedForDeleteIds.length !== skills.length) {
       logger.warn('Agent skill delete safety check mismatch', {
         teamId,
         skillId,
-        markedCount: markedForDelete.length,
+        markedCount: markedForDeleteIds.length,
         totalCount: skills.length,
-        markedSkillIds: markedForDelete.map((skill) => String(skill._id)),
+        markedSkillIds: markedForDeleteIds,
         totalSkillIds: skillIds
       });
       throw new Error('Agent skill delete safety check mismatch');
@@ -106,7 +101,7 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
       for (const skill of skills) {
         await removeImageByPath(skill.avatar, session);
         if (skill.type !== AgentSkillTypeEnum.folder) {
-          skillPackagePrefixes.push(getSkillPackagePrefix({ teamId, skillId: String(skill._id) }));
+          skillPackagePrefixes.push(getSkillPackagePrefix({ teamId, skillId: skill._id }));
         }
       }
       if (skillPackagePrefixes.length > 0) {
@@ -126,17 +121,15 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
       await injectRepo(ResourcePermissionRepoToken).deleteByResources({
         teamId: String(teamId),
         resourceType: PerResourceTypeEnum.agentSkill,
-        resourceIds: skillIds.map(String),
+        resourceIds: skillIds,
         tx
       });
 
-      await MongoAgentSkills.deleteMany(
-        {
-          _id: { $in: skillIds },
-          teamId
-        },
-        { session }
-      );
+      await skillRepo.deleteByIds({
+        ids: skillIds,
+        teamId,
+        tx
+      });
     });
 
     logger.info('Agent skill delete completed', {

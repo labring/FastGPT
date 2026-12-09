@@ -23,7 +23,7 @@ import {
 import { sumPer } from '@fastgpt/global/support/permission/utils';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { findAgentSkillById, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -183,7 +183,7 @@ describe('transferTeamMemberResources', () => {
       seed.col(leaving.tmbId, disabledDs._id, 'Disabled Col'),
       seed.col(leaving.tmbId, managedDs._id, 'Managed Col')
     ]);
-    const ownedSkill = await MongoAgentSkills.create({
+    const ownedSkill = await insertAgentSkillDoc({
       teamId,
       tmbId: leaving.tmbId,
       name: 'Leaving Skill',
@@ -338,7 +338,7 @@ describe('transferTeamMemberResources', () => {
     expect(await ownerOf(MongoDatasetCollection, enabledCol._id)).toBe(target.tmbId);
     expect(await ownerOf(MongoDatasetCollection, disabledCol._id)).toBe(target.tmbId);
     expect(await ownerOf(MongoDatasetCollection, managedCol._id)).toBe(leaving.tmbId);
-    expect(await ownerOf(MongoAgentSkills, ownedSkill._id)).toBe(target.tmbId);
+    expect(String((await findAgentSkillById(ownedSkill._id))?.tmbId)).toBe(target.tmbId);
 
     const openApiRepo = injectRepo(OpenApiRepoToken);
     const personalAfter = await openApiRepo.findById({ id: personalKey._id });

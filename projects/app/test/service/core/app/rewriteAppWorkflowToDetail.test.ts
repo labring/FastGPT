@@ -1,7 +1,7 @@
 import { serializeAgentTool } from '@fastgpt/global/core/app/formEdit/utils';
 import { getModelTestDefaults } from '@test/modelCache';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDocs } from '@test/utils/agentSkillFixture';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { DatasetTypeEnum, DatasetTypeMap } from '@fastgpt/global/core/dataset/constants';
@@ -1354,7 +1354,7 @@ describe('rewriteAppWorkflowToDetail - agent skills', () => {
 
   it('在 app detail 改写阶段标记已删除 Skill，并刷新可用 Skill 的快照信息', async () => {
     const user = await getUser(`agent-skill-detail-${getNanoid(6)}`);
-    const [activeSkill, deletedSkill] = await MongoAgentSkills.create([
+    const [activeSkill, deletedSkill] = await insertAgentSkillDocs([
       {
         name: 'Current Skill Name',
         description: 'Current skill description',

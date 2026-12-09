@@ -26,7 +26,8 @@ import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
@@ -109,13 +110,13 @@ describe('resource snapshots stay within their team', () => {
       teamId: otherTeamId,
       tmbId
     });
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Foreign Skill',
       source: AgentSkillSourceEnum.personal,
       teamId: otherTeamId,
       tmbId
     });
-    const systemSkill = await MongoAgentSkills.create({
+    const systemSkill = await insertAgentSkillDoc({
       name: 'System Skill',
       source: AgentSkillSourceEnum.system,
       tmbId
@@ -197,6 +198,73 @@ describe('resource snapshots stay within their team', () => {
     await expect(
       resolveAppResourcesByPermission({ ...args, teamId: otherTeamId, blockOnUnauthorized: true })
     ).resolves.toEqual(resources);
+  });
+
+  it('preserves existing skill snapshots during publish and draft save even when unrelated skill fields are corrupted', async () => {
+    const teamSkillId = new Types.ObjectId();
+    const systemSkillId = new Types.ObjectId();
+    const foreignSkillId = new Types.ObjectId();
+
+    await connectionMongo.connection.db!.collection('agent_skills').insertMany([
+      {
+        _id: teamSkillId,
+        source: AgentSkillSourceEnum.personal,
+        name: 12345,
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        deleteTime: null
+      },
+      {
+        _id: systemSkillId,
+        source: AgentSkillSourceEnum.system,
+        name: 67890,
+        deleteTime: null
+      },
+      {
+        _id: foreignSkillId,
+        source: AgentSkillSourceEnum.personal,
+        name: 11111,
+        teamId: new Types.ObjectId(otherTeamId),
+        tmbId: new Types.ObjectId(tmbId),
+        deleteTime: null
+      }
+    ]);
+
+    const allowedSnapshot = [
+      { type: 'skill' as const, id: teamSkillId.toHexString() },
+      { type: 'skill' as const, id: systemSkillId.toHexString() }
+    ];
+    const foreignSnapshot = [{ type: 'skill' as const, id: foreignSkillId.toHexString() }];
+
+    await expect(
+      getAppResourcesOutsideTeam({
+        resources: allowedSnapshot,
+        teamId
+      })
+    ).resolves.toEqual([]);
+
+    await expect(
+      getAppResourcesOutsideTeam({
+        resources: [...allowedSnapshot, ...foreignSnapshot],
+        teamId
+      })
+    ).resolves.toEqual([
+      {
+        resource: foreignSnapshot[0],
+        error: SkillErrEnum.unAuthSkill
+      }
+    ]);
+
+    // 发布（blockOnUnauthorized: true）与保存草稿（blockOnUnauthorized: false）均保留已有权限快照中的有效归属技能，不被异常 name 剔除或误报 unAuthSkill。
+    mocks.getAppDraftVersion.mockResolvedValue({ resources: allowedSnapshot });
+    const baseArgs = { appId: 'app-skill-snapshot', teamId, tmbId, extracted: allowedSnapshot };
+    await expect(
+      resolveAppResourcesByPermission({ ...baseArgs, blockOnUnauthorized: true })
+    ).resolves.toEqual(allowedSnapshot);
+    await expect(
+      resolveAppResourcesByPermission({ ...baseArgs, blockOnUnauthorized: false })
+    ).resolves.toEqual(allowedSnapshot);
+    expect(mocks.authSkillByTmbId).not.toHaveBeenCalled();
   });
 });
 

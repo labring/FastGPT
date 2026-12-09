@@ -40,7 +40,11 @@ import skillPath from '@/pages/api/core/ai/skill/folder/path';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import {
+  countAgentSkillDocs,
+  getAgentSkillCollection,
+  updateOneAgentSkillDoc
+} from '@test/utils/agentSkillFixture';
 import {
   countResourcePermissionDocs,
   findResourcePermissionDocs
@@ -267,9 +271,31 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       await connectionMongo.disconnect();
     });
 
+    type FamilyStore = {
+      findOne: (filter: Record<string, unknown>) => Promise<Record<string, any> | null>;
+      insertOne: (doc: Record<string, any>) => Promise<unknown>;
+      countDocuments: (filter: Record<string, unknown>) => Promise<number>;
+      updateOne: (
+        filter: Record<string, unknown>,
+        update: Record<string, unknown>
+      ) => Promise<unknown>;
+    };
+    const modelStore = (model: Model<any>): FamilyStore => ({
+      findOne: (filter) => model.collection.findOne(filter),
+      insertOne: (doc) => model.collection.insertOne(doc),
+      countDocuments: (filter) => model.countDocuments(filter),
+      updateOne: (filter, update) => model.updateOne(filter, update)
+    });
+    const skillStore: FamilyStore = {
+      findOne: (filter) => getAgentSkillCollection().findOne(filter),
+      insertOne: (doc) => getAgentSkillCollection().insertOne(doc as any),
+      countDocuments: (filter) => countAgentSkillDocs(filter),
+      updateOne: (filter, update) => updateOneAgentSkillDoc({ filter, update })
+    };
+
     type Family = {
       label: string;
-      model: Model<any>;
+      store: FamilyStore;
       resourceType: PerResourceTypeEnum;
       folderType: string;
       leafType: string;
@@ -284,7 +310,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
     const families: Family[] = [
       {
         label: 'app',
-        model: MongoApp,
+        store: modelStore(MongoApp),
         resourceType: PerResourceTypeEnum.app,
         folderType: 'folder',
         leafType: 'simple',
@@ -298,7 +324,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       },
       {
         label: 'tool',
-        model: MongoApp,
+        store: modelStore(MongoApp),
         resourceType: PerResourceTypeEnum.app,
         folderType: 'toolFolder',
         leafType: 'plugin',
@@ -312,7 +338,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       },
       {
         label: 'dataset',
-        model: MongoDataset,
+        store: modelStore(MongoDataset),
         resourceType: PerResourceTypeEnum.dataset,
         folderType: 'folder',
         leafType: 'dataset',
@@ -325,7 +351,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       },
       {
         label: 'collection',
-        model: MongoDatasetCollection,
+        store: modelStore(MongoDatasetCollection),
         resourceType: PerResourceTypeEnum.collection,
         folderType: 'folder',
         leafType: 'virtual',
@@ -339,7 +365,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       },
       {
         label: 'skill',
-        model: MongoAgentSkills,
+        store: skillStore,
         resourceType: PerResourceTypeEnum.agentSkill,
         folderType: 'folder',
         leafType: 'skill',
@@ -386,18 +412,21 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       });
       // App/Dataset 专用目录接口成功不返回 ID，按本次唯一名称检查持久化结果。
       if (response.code === 200 && response.data === null) {
-        response.data = String((await family.model.collection.findOne({ name: createdName }))?._id);
+        response.data = String((await family.store.findOne({ name: createdName }))?._id);
       }
       // Skill 创建只负责入队；层级移动夹具显式设为 ready，不验证异步生成 worker。
       if (response.code === 200 && family.label === 'skill' && !folder) {
-        await MongoAgentSkills.updateOne({ _id: response.data }, { creationStatus: 'ready' });
+        await updateOneAgentSkillDoc({
+          filter: { _id: response.data },
+          update: { creationStatus: 'ready' }
+        });
       }
       return response;
     };
 
     /** 从底层集合读取已提交结果，不复用被测 API 的返回值作为持久化证明。 */
     const readDoc = (family: Family, id: string) =>
-      family.model.collection.findOne({ _id: new Types.ObjectId(id) });
+      family.store.findOne({ _id: new Types.ObjectId(id) });
 
     const idOf = (response: Envelope) => {
       expect(response.code, response.message).toBe(200);
@@ -438,10 +467,10 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
       parentId: string | null;
       extra?: Record<string, unknown>;
     }) => {
-      const doc = await family.model.collection.findOne({ _id: new Types.ObjectId(sourceId) });
+      const doc = await family.store.findOne({ _id: new Types.ObjectId(sourceId) });
       if (!doc) throw new Error('Missing fixture');
       const _id = new Types.ObjectId();
-      await family.model.collection.insertOne({
+      await family.store.insertOne({
         ...doc,
         _id,
         name: name(),
@@ -517,7 +546,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
         it('allows four folder levels and a leaf at level four; rejects dedicated and generic level five', async () => {
           const ids = await chain({ family, depth: 4 });
           idOf(await create({ family, parentId: ids[3] }));
-          const count = await family.model.countDocuments({ teamId: owner.teamId });
+          const count = await family.store.countDocuments({ teamId: owner.teamId });
           rejected(
             await create({ family, folder: true, parentId: ids[3] }),
             CommonErrEnum.folderDepthLimit
@@ -527,7 +556,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
               await create({ family, folder: true, parentId: ids[3], generic: true }),
               CommonErrEnum.folderDepthLimit
             );
-          expect(await family.model.countDocuments({ teamId: owner.teamId })).toBe(count);
+          expect(await family.store.countDocuments({ teamId: owner.teamId })).toBe(count);
         });
 
         it('validates whole moved subtree depth and persists accepted moves', async () => {
@@ -586,7 +615,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
           });
           const cycleA = await clone({ family, sourceId: folder, parentId: null });
           const cycleB = await clone({ family, sourceId: folder, parentId: cycleA });
-          await family.model.updateOne({ _id: cycleA }, { parentId: cycleB });
+          await family.store.updateOne({ _id: cycleA }, { parentId: cycleB });
           const foreignAncestor = await clone({
             family,
             sourceId: folder,
@@ -598,10 +627,10 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
           });
           const escaped = await clone({ family, sourceId: folder, parentId: foreignAncestor });
           for (const parentId of [wrong, missing, cycleA, escaped]) {
-            const count = await family.model.countDocuments({ teamId: owner.teamId });
+            const count = await family.store.countDocuments({ teamId: owner.teamId });
             rejected(await create({ family, parentId }));
             rejected(await move({ family, id: folder, parentId }));
-            expect(await family.model.countDocuments({ teamId: owner.teamId })).toBe(count);
+            expect(await family.store.countDocuments({ teamId: owner.teamId })).toBe(count);
           }
           expect((await readDoc(family, folder))?.parentId).toBeFalsy();
         });
@@ -617,7 +646,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
           rejected(await create({ family, parentId: root, actor: reader }));
           expect((await share({ family, id: independent, includeReader: false })).code).toBe(200);
           // 独立态边界通过真实 Mongo 修改构造；协作者更新仍走生产 Pro HTTP。
-          await family.model.updateOne({ _id: independent }, { inheritPermission: false });
+          await family.store.updateOne({ _id: independent }, { inheritPermission: false });
           if (family.label === 'collection') {
             const datasetRead = await share({ family: families[2], id: datasetId });
             expect(datasetRead.code, datasetRead.message).toBe(200);
@@ -656,7 +685,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
           const child = idOf(await create({ family, folder: true, parentId: source }));
           const leaf = idOf(await create({ family, parentId: child }));
           const independent = idOf(await create({ family, folder: true, parentId: child }));
-          await family.model.updateOne({ _id: independent }, { inheritPermission: false });
+          await family.store.updateOne({ _id: independent }, { inheritPermission: false });
           const ownAclBefore = await findResourcePermissionDocs(
             {
               resourceType: family.resourceType,
@@ -723,7 +752,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
 
         it('bounds cyclic reads and prevents foreign-team direct access', async () => {
           const ids = await chain({ family, depth: 2 });
-          await family.model.updateOne({ _id: ids[0] }, { parentId: ids[1] });
+          await family.store.updateOne({ _id: ids[0] }, { parentId: ids[1] });
           const result = await read({ family, id: ids[1] });
           expect(result.code, result.message).toBe(200);
           if (family.path) {

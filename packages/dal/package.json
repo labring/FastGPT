@@ -52,6 +52,8 @@
     "./db/repos/registry": "./db/repos/registry.ts",
     "./db/repos/accountCancellation/repo": "./db/repos/accountCancellation/repo.ts",
     "./db/repos/accountCancellation/repo.type": "./db/repos/accountCancellation/repo.type.ts",
+    "./db/repos/agentSkill/repo": "./db/repos/agentSkill/repo.ts",
+    "./db/repos/agentSkill/repo.type": "./db/repos/agentSkill/repo.type.ts",
     "./db/repos/agentSkillsVersion/repo": "./db/repos/agentSkillsVersion/repo.ts",
     "./db/repos/agentSkillsVersion/repo.type": "./db/repos/agentSkillsVersion/repo.type.ts",
     "./db/repos/appChatLog/repo": "./db/repos/appChatLog/repo.ts",

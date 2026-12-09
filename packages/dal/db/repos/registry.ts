@@ -1,5 +1,6 @@
 import type { MongoCollectionDefinition } from '../mongo/collection';
 import { accountCancellationMongoCollection } from './accountCancellation/mongo/schema';
+import { agentSkillMongoCollection } from './agentSkill/mongo/schema';
 import { agentSkillsVersionMongoCollection } from './agentSkillsVersion/mongo/schema';
 import { appChatLogMongoCollection } from './appChatLog/mongo/schema';
 import { appLogKeysMongoCollection } from './appLogKeys/mongo/schema';
@@ -61,6 +62,7 @@ import { workflowCheckpointMongoCollection } from './workflowCheckpoint/mongo/sc
 /** 开源主仓已迁入 `@fastgpt/dal` 的全部 MongoDB 集合声明注册表（供后台异步只增索引同步使用）。 */
 export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[] = [
   accountCancellationMongoCollection,
+  agentSkillMongoCollection,
   agentSkillsVersionMongoCollection,
   appChatLogMongoCollection,
   appLogKeysMongoCollection,
