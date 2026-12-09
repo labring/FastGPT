@@ -42,15 +42,8 @@ const installCookieDocument = () => {
       const [pair, ...attributes] = value.split(';').map((item) => item.trim());
       const [key, cookieValue] = pair.split('=');
       const maxAge = attributes.find((item) => item.toLowerCase().startsWith('max-age='));
-      const expires = attributes.find((item) => item.toLowerCase().startsWith('expires='));
-      if (
-        maxAge?.split('=')[1] === '0' ||
-        (expires && Date.parse(expires.slice('expires='.length)) <= 0)
-      ) {
-        values.delete(key);
-      } else {
-        values.set(key, cookieValue);
-      }
+      if (maxAge?.split('=')[1] === '0') values.delete(key);
+      else values.set(key, cookieValue);
     }
   };
   vi.stubGlobal('document', cookieDocument);
@@ -236,98 +229,5 @@ describe('language storage capability and persistence', () => {
     vi.stubGlobal('localStorage', storage);
 
     expect(getPersistedLang()).toBe(LangEnum.zh_Hant);
-  });
-
-  it('clears the localStorage mirror when rolling back an initially empty Cookie snapshot', () => {
-    installCookieDocument();
-    const storage = createLocalStorage();
-    vi.stubGlobal('localStorage', storage);
-    vi.stubGlobal('navigator', { language: 'en-US' });
-
-    const key = 'cookie-empty-rollback';
-    const snapshot = snapshotLanguagePreference(key, 'cookie');
-    persistLanguagePreference({ value: LangEnum.zh_CN, key, kind: 'cookie' });
-    expect(getPersistedLang(key)).toBe(LangEnum.zh_CN);
-
-    restoreLanguagePreference(snapshot, key);
-    expect(readLanguagePreference(key, 'cookie')).toBeUndefined();
-    expect(getLangFromLocalStorage(key)).toBeUndefined();
-    expect(getPersistedLang(key)).toBeUndefined();
-    expect(getClientLanguagePreference(key)).toBe(LangEnum.en);
-  });
-
-  it('restores the previous localStorage mirror when rolling back an initially empty Cookie snapshot', () => {
-    installCookieDocument();
-    const storage = createLocalStorage();
-    const key = 'cookie-empty-with-mirror-rollback';
-    storage.setItem(key, LangEnum.zh_Hant);
-    vi.stubGlobal('localStorage', storage);
-
-    const snapshot = snapshotLanguagePreference(key, 'cookie');
-    persistLanguagePreference({ value: LangEnum.zh_CN, key, kind: 'cookie' });
-    expect(getLangFromLocalStorage(key)).toBe(LangEnum.zh_CN);
-
-    restoreLanguagePreference(snapshot, key);
-    expect(readLanguagePreference(key, 'cookie')).toBeUndefined();
-    expect(getLangFromLocalStorage(key)).toBe(LangEnum.zh_Hant);
-    expect(getPersistedLang(key)).toBe(LangEnum.zh_Hant);
-  });
-
-  it('restores Cookie, localStorage mirror, and memory independently when their original values differed', () => {
-    const cookieDocument = installCookieDocument();
-    const storage = createLocalStorage();
-    const key = 'cookie-distinct-stores-rollback';
-    cookieDocument.cookie = `${key}=${LangEnum.en}; path=/`;
-    storage.setItem(key, LangEnum.zh_Hant);
-    vi.stubGlobal('localStorage', storage);
-
-    const snapshot = snapshotLanguagePreference(key, 'cookie');
-    persistLanguagePreference({ value: LangEnum.zh_CN, key, kind: 'cookie' });
-    expect(readLanguagePreference(key, 'cookie')).toBe(LangEnum.zh_CN);
-    expect(getLangFromLocalStorage(key)).toBe(LangEnum.zh_CN);
-    expect(readLanguagePreference(key, 'memory')).toBe(LangEnum.zh_CN);
-
-    restoreLanguagePreference(snapshot, { key, expectedValue: LangEnum.zh_CN });
-    expect(readLanguagePreference(key, 'cookie')).toBe(LangEnum.en);
-    expect(getLangFromLocalStorage(key)).toBe(LangEnum.zh_Hant);
-    expect(readLanguagePreference(key, 'memory')).toBeUndefined();
-  });
-
-  it('restores localStorage and memory independently when their original values differed', () => {
-    const storage = createLocalStorage();
-    const key = 'local-storage-distinct-memory-rollback';
-    storage.setItem(key, LangEnum.en);
-    vi.stubGlobal('localStorage', storage);
-    persistLanguagePreference({ value: LangEnum.zh_Hant, key, kind: 'memory' });
-
-    const snapshot = snapshotLanguagePreference(key, 'localStorage');
-    persistLanguagePreference({ value: LangEnum.zh_CN, key, kind: 'localStorage' });
-    expect(readLanguagePreference(key, 'localStorage')).toBe(LangEnum.zh_CN);
-    expect(readLanguagePreference(key, 'memory')).toBe(LangEnum.zh_CN);
-
-    restoreLanguagePreference(snapshot, { key, expectedValue: LangEnum.zh_CN });
-    expect(readLanguagePreference(key, 'localStorage')).toBe(LangEnum.en);
-    expect(readLanguagePreference(key, 'memory')).toBe(LangEnum.zh_Hant);
-  });
-
-  it('skips rolling back shared stores overwritten by another tab when expectedValue does not match', () => {
-    const cookieDocument = installCookieDocument();
-    const storage = createLocalStorage();
-    const key = 'cross-tab-conditional-rollback';
-    storage.setItem(key, LangEnum.en);
-    vi.stubGlobal('localStorage', storage);
-
-    const snapshot = snapshotLanguagePreference(key, 'cookie');
-    persistLanguagePreference({ value: LangEnum.zh_CN, key, kind: 'cookie' });
-
-    // 模拟另一个同源标签页更新了共享 Cookie 和 localStorage，但当前标签页内存仍停留在本次写入值。
-    cookieDocument.cookie = `${key}=${LangEnum.ko_KR}; path=/`;
-    storage.setItem(key, LangEnum.ko_KR);
-
-    restoreLanguagePreference(snapshot, { key, expectedValue: LangEnum.zh_CN });
-    expect(readLanguagePreference(key, 'cookie')).toBe(LangEnum.ko_KR);
-    expect(getLangFromLocalStorage(key)).toBe(LangEnum.ko_KR);
-    expect(getPersistedLang(key)).toBe(LangEnum.ko_KR);
-    expect(readLanguagePreference(key, 'memory')).toBeUndefined();
   });
 });

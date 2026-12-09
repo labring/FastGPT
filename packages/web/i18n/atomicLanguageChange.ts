@@ -2,15 +2,7 @@ import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type { I18nNsType } from './i18next';
 import { I18N_NAMESPACES } from './constants';
 import { loadLanguageBundleWithRetry } from './resourceLoaders';
-import {
-  getLanguageStorageKind,
-  getLangMapping,
-  getRequiredI18nLanguages,
-  persistLanguagePreference,
-  restoreLanguagePreference,
-  snapshotLanguagePreference,
-  type LanguageStorageKind
-} from './utils';
+import { getLangMapping, getRequiredI18nLanguages, persistLanguagePreference } from './utils';
 
 type I18nLike = {
   language?: string;
@@ -37,10 +29,6 @@ type StagedResource = {
   resource: Record<string, unknown>;
   existed: boolean;
   previousResource?: Record<string, unknown>;
-};
-
-type LanguagePreferenceSnapshot = ReturnType<typeof snapshotLanguagePreference> & {
-  key: string;
 };
 
 export type AtomicLanguageChangeOptions = {
@@ -111,14 +99,6 @@ const restoreLanguage = async (i18n: I18nLike, language: localeType) => {
   }
 };
 
-const restorePreference = (snapshot: LanguagePreferenceSnapshot, expectedValue: localeType) => {
-  try {
-    restoreLanguagePreference(snapshot, { key: snapshot.key, expectedValue });
-  } catch {
-    // Storage rollback is best effort; memory state and i18next still roll back below.
-  }
-};
-
 const runAtomicLanguageChange = async ({
   i18n,
   language: rawLanguage,
@@ -139,7 +119,6 @@ const runAtomicLanguageChange = async ({
     }
   };
   let stagedResources: StagedResource[] = [];
-  let storageSnapshot: LanguagePreferenceSnapshot | undefined;
   let previousLanguage: localeType | undefined;
 
   try {
@@ -150,15 +129,10 @@ const runAtomicLanguageChange = async ({
       throw new Error(`Language resources are incomplete: ${language}`);
     }
 
-    // 2. Snapshot & persist before notify：资源预检通过后、首次写入前再捕获快照，
-    // 避免异步加载失败时用过期快照覆盖其他标签页已保存的偏好；
-    // 先提交权威存储再同步进入 changeLanguage，消除 languageChanged 触发同步渲染时的撕裂窗口。
-    const storageKind: LanguageStorageKind = getLanguageStorageKind(storageKey);
-    storageSnapshot = {
-      ...snapshotLanguagePreference(storageKey, storageKind),
-      key: storageKey
-    };
-    persistLanguagePreference({ value: language, key: storageKey, kind: storageKind });
+    // 2. Persist before notify：预检通过后写入偏好，再同步进入 changeLanguage，
+    // 消除 languageChanged 触发同步渲染时的存储/内存撕裂窗口；
+    // 此时资源已就绪，不考虑后续切换失败时的存储回滚。
+    persistLanguagePreference({ value: language, key: storageKey });
 
     // 3. Switch & verify：切换 i18next 并确认无 failedLoading、当前语言与资源链完整。
     previousLanguage = getLangMapping(i18n.language || language);
@@ -175,11 +149,8 @@ const runAtomicLanguageChange = async ({
     }
   } catch (error) {
     i18n.off('failedLoading', onFailedLoading);
-    // 回滚与提交对称：仅在实际尝试写入后再按本次写入值回滚权威存储，再回退 i18next，
-    // 避免资源加载失败或跨标签页并发写入时覆写其他标签页已保存的偏好。
-    if (storageSnapshot) {
-      restorePreference(storageSnapshot, language);
-    }
+    // 加载/预检失败时尚未写入存储；预检通过后写入偏好，不考虑后续切换失败时的存储回滚，
+    // 仅回退已进入切换的 i18next 语言并清理本次暂存资源。
     if (previousLanguage) {
       await restoreLanguage(i18n, previousLanguage);
     }
@@ -189,7 +160,8 @@ const runAtomicLanguageChange = async ({
 };
 
 /**
- * 以串行队列执行语言切换：资源、i18next 当前语言和权威存储要么一起成功，要么恢复旧状态。
+ * 以串行队列执行语言切换：资源加载并预检通过后先写入语言偏好，再切换 i18next 当前语言；
+ * 不考虑写入偏好后切换失败时的存储回滚，失败时回退 i18next 语言并清理本次暂存资源。
  */
 export const changeLanguageAtomically = (options: AtomicLanguageChangeOptions) => {
   const next = languageChangeQueue.then(() => runAtomicLanguageChange(options));
