@@ -1,18 +1,31 @@
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
 import type { OutLinkDTO, OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handler } from '@/pages/api/support/outLink/create';
-import { serviceEnv } from '@fastgpt/service/env';
 import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 
+const brandingEnv = vi.hoisted(() => ({ enabled: false }));
 const mocks = vi.hoisted(() => ({
   authApp: vi.fn(),
   createOutLink: vi.fn<OutLinkRepository['create']>(),
   outLinkRepoOverrides: {} as Partial<OutLinkRepository>
 }));
+
+vi.mock('@fastgpt/service/env', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/env')>();
+  return {
+    ...actual,
+    serviceEnv: {
+      ...actual.serviceEnv,
+      get SHOW_OUTLINK_BRAND() {
+        return brandingEnv.enabled;
+      }
+    }
+  };
+});
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
@@ -40,7 +53,6 @@ vi.mock('@/service/middleware/entry', () => ({ NextAPI: (fn: unknown) => fn }));
 
 const TEAM_ID = '507f1f77bcf86cd799439011';
 const APP_ID = '68ad85a7463006c963799a05';
-const initialEnabled = serviceEnv.SHOW_OUTLINK_BRAND;
 
 const invokeCreate = (body: Record<string, unknown>) =>
   handler(
@@ -53,6 +65,7 @@ const invokeCreate = (body: Record<string, unknown>) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  brandingEnv.enabled = false;
   resetDalRepoOverrides(mocks.outLinkRepoOverrides);
   mocks.outLinkRepoOverrides.create = mocks.createOutLink;
   mocks.authApp.mockResolvedValue({
@@ -83,15 +96,12 @@ beforeEach(() => {
   } satisfies OutLinkDTO);
   vi.mocked(getTeamCanHideShareBrand).mockResolvedValue(false);
 });
-afterEach(() => {
-  serviceEnv.SHOW_OUTLINK_BRAND = initialEnabled;
-});
 
 describe('create outlink branding', () => {
   it.each([undefined, false, true])(
     'resets client or copied brand value %s to true when team cannot hide brand',
     async (isShowBrand) => {
-      serviceEnv.SHOW_OUTLINK_BRAND = true;
+      brandingEnv.enabled = true;
       await invokeCreate({
         appId: APP_ID,
         name: 'copied link',
@@ -107,7 +117,7 @@ describe('create outlink branding', () => {
   it.each([undefined, false, true])(
     'defaults isShowBrand to false regardless of client value %s when team can hide brand',
     async (isShowBrand) => {
-      serviceEnv.SHOW_OUTLINK_BRAND = true;
+      brandingEnv.enabled = true;
       vi.mocked(getTeamCanHideShareBrand).mockResolvedValueOnce(true);
       await invokeCreate({
         appId: APP_ID,
@@ -122,7 +132,7 @@ describe('create outlink branding', () => {
     }
   );
   it('falls back to isShowBrand true when entitlement lookup fails', async () => {
-    serviceEnv.SHOW_OUTLINK_BRAND = true;
+    brandingEnv.enabled = true;
     vi.mocked(getTeamCanHideShareBrand).mockRejectedValueOnce(new Error('entitlement unavailable'));
     await invokeCreate({
       appId: APP_ID,
@@ -137,7 +147,7 @@ describe('create outlink branding', () => {
   it.each([PublishChannelEnum.share, PublishChannelEnum.feishu])(
     'does not write a brand field when disabled: %s',
     async (type) => {
-      serviceEnv.SHOW_OUTLINK_BRAND = false;
+      brandingEnv.enabled = false;
       await invokeCreate({ appId: APP_ID, name: 'link', type, isShowBrand: true });
       expect(getTeamCanHideShareBrand).not.toHaveBeenCalled();
       expect(mocks.createOutLink.mock.calls[0]?.[0].data).not.toHaveProperty('isShowBrand');
@@ -156,7 +166,7 @@ describe('create outlink branding', () => {
   });
 
   it('never adds branding to other channels even when enabled', async () => {
-    serviceEnv.SHOW_OUTLINK_BRAND = true;
+    brandingEnv.enabled = true;
     await invokeCreate({
       appId: APP_ID,
       name: 'bot',
@@ -170,7 +180,7 @@ describe('create outlink branding', () => {
   it('forwards explicit app: null and scopes cross-team root creation to app owning team', async () => {
     const foreignTeamId = '507f1f77bcf86cd799439021';
     const foreignTmbId = '507f1f77bcf86cd799439022';
-    serviceEnv.SHOW_OUTLINK_BRAND = true;
+    brandingEnv.enabled = true;
     mocks.authApp.mockResolvedValueOnce({
       teamId: TEAM_ID,
       tmbId: '507f1f77bcf86cd799439012',
