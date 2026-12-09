@@ -7,7 +7,7 @@ import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
   callMcpServerTool,
-  pluginNodes2InputSchema,
+  pluginInputs2InputSchema,
   workflow2InputSchema
 } from '@/service/support/mcp/utils';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -132,25 +132,18 @@ afterEach(() => {
 });
 
 describe('toolList', () => {
-  describe('pluginNodes2InputSchema', () => {
-    it('should generate input schema for plugin nodes', () => {
-      const nodes = [
+  describe('pluginInputs2InputSchema', () => {
+    it('generates the input schema for a plugin parameter', () => {
+      const schema = pluginInputs2InputSchema([
         {
-          flowNodeType: FlowNodeTypeEnum.pluginInput,
-          inputs: [
-            {
-              key: 'test',
-              label: 'test',
-              renderTypeList: [],
-              valueType: WorkflowIOValueTypeEnum.string,
-              description: 'test desc',
-              required: true
-            }
-          ]
+          key: 'test',
+          label: 'test',
+          renderTypeList: [],
+          valueType: WorkflowIOValueTypeEnum.string,
+          description: 'test desc',
+          required: true
         }
-      ];
-
-      const schema = pluginNodes2InputSchema(nodes);
+      ]);
 
       expect(schema).toEqual({
         type: 'object',
@@ -360,17 +353,12 @@ describe('callMcpServerTool', () => {
       authProxy: false,
       apps: []
     });
-    vi.mocked(assertCancellation).mockRejectedValue(
-      new Error('MCP team member is no longer active')
-    );
+    vi.mocked(teamMemberRepoOverrides.findActiveOrPendingLeaveUserId!).mockResolvedValueOnce(null);
 
     await expect(
       callMcpServerTool({ key: 'mcp-key', toolName: 'missing-tool', inputs: {} })
-    ).rejects.toThrow('MCP team member is no longer active');
-    expect(assertCancellation).toHaveBeenCalledWith({
-      teamId: 'team-id',
-      userId: 'user-id'
-    });
+    ).rejects.toBe(ERROR_ENUM.unAuthorization);
+    expect(assertCancellation).not.toHaveBeenCalled();
   });
 
   it('checks account usability with the resolved MCP auth context', async () => {

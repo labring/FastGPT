@@ -1,4 +1,4 @@
-import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
+import z from 'zod';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppRepoToken } from '@fastgpt/dal/db/repos/app/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
@@ -57,22 +57,23 @@ import {
   assertTeamFrequencyLimit
 } from '@fastgpt/service/common/api/frequencyLimit';
 
-const assertMcpTeamUsable = async (mcp: { teamId: string; tmbId: string }) => {
+/** 校验团队与凭据发布者的状态，供两个 MCP 发布渠道共用。 */
+export const assertMcpTeamUsable = async ({ teamId, tmbId }: { teamId: string; tmbId: string }) => {
   // 发布者在 active 与非停用转入的 pendingLeave 暂存期间保持 MCP 服务可用；
   // 手动停用（含停用后转入 pendingLeave）与正式离职（leave，且事务内已删除 MCP 凭证）期间统一拒绝（含 tools/list 与 authProxy 代理调用）；
   // 同步投影 userId 供注销检查复用，省去一次查询。
   const [team, publisher] = await Promise.all([
-    injectRepo(TeamRepoToken).existsActiveById({ id: String(mcp.teamId) }),
+    injectRepo(TeamRepoToken).existsActiveById({ id: teamId }),
     injectRepo(TeamMemberRepoToken).findActiveOrPendingLeaveUserId({
-      id: String(mcp.tmbId),
-      teamId: String(mcp.teamId)
+      id: tmbId,
+      teamId
     })
   ]);
   if (!team || !publisher) {
     return Promise.reject(ERROR_ENUM.unAuthorization);
   }
   await assertCancellation({
-    teamId: mcp.teamId,
+    teamId,
     userId: publisher.userId
   });
 };
@@ -85,26 +86,24 @@ const stringifyMcpPluginOutput = (pluginOutput: unknown) => {
   return JSON.stringify(pluginOutput);
 };
 
-export const pluginNodes2InputSchema = (
-  nodes: { flowNodeType: FlowNodeTypeEnum; inputs: FlowNodeInputItemType[] }[]
-) => {
-  const pluginInput = nodes.find((node) => node.flowNodeType === FlowNodeTypeEnum.pluginInput);
-
+/** 将工作流工具的可发布参数转成 MCP 工具契约。 */
+export const pluginInputs2InputSchema = (inputs: FlowNodeInputItemType[]) => {
   const schema: Tool['inputSchema'] = {
     type: 'object',
     properties: {},
     required: []
   };
 
-  pluginInput?.inputs.forEach((input) => {
+  inputs.forEach((input) => {
     const jsonSchema = input.valueType
       ? valueTypeJsonSchemaMap[input.valueType] || toolValueTypeList[0].jsonSchema
       : toolValueTypeList[0].jsonSchema;
 
+    const enumValues = input.enum?.split('\n').filter(Boolean);
     schema.properties![input.key] = {
       ...jsonSchema,
       description: input.description,
-      enum: input.enum?.split('\n').filter(Boolean) || undefined
+      ...(enumValues?.length ? { enum: enumValues } : {})
     };
 
     if (input.required) {
@@ -145,10 +144,11 @@ export const workflow2InputSchema = (chatConfig?: {
       ? valueTypeJsonSchemaMap[item.valueType] || toolValueTypeList[0].jsonSchema
       : toolValueTypeList[0].jsonSchema;
 
+    const enumValues = item.enums?.map(({ value }) => value);
     schema.properties![item.key] = {
       ...jsonSchema,
       description: item.description,
-      enum: item.enums?.map((enumItem) => enumItem.value) || undefined
+      ...(enumValues?.length ? { enum: enumValues } : {})
     };
 
     if (item.required) {
@@ -200,20 +200,251 @@ export const getMcpServerTools = async (key: string): Promise<Tool[]> => {
     const app = appList[index];
     const mcpApp = callableApps.find((mcpApp) => String(mcpApp.appId) === String(app._id))!;
 
-    const isPlugin = !!version.nodes.find(
+    const pluginInput = version.nodes.find(
       (node) => node.flowNodeType === FlowNodeTypeEnum.pluginInput
     );
 
     return {
       name: mcpApp.toolName,
       description: mcpApp.description,
-      inputSchema: isPlugin
-        ? pluginNodes2InputSchema(version.nodes)
+      inputSchema: pluginInput
+        ? pluginInputs2InputSchema(pluginInput.inputs)
         : workflow2InputSchema(version.chatConfig)
     };
   });
 
   return tools;
+};
+
+// 工作台历史调用允许省略问题，例如只传文件。应用内发布先按实际工具契约校验必填字段。
+const McpChatArgumentsSchema = z
+  .object({
+    question: z.string().optional(),
+    fileUrlList: z.array(z.string()).optional()
+  })
+  .catchall(z.unknown());
+
+export const getMcpAppVersion = (app: AppEntityType) =>
+  profileStage({ event: 'app.version', params: { appId: String(app._id) } }, () =>
+    getAppLatestVersion(app._id, app)
+  );
+
+/** 使用已经鉴权的身份及已选定的正式版本执行一次独立 MCP 会话。 */
+export const runMcpApp = async ({
+  app,
+  version,
+  inputs,
+  effectiveTmbId,
+  publishSource,
+  sourceName,
+  showCite = false
+}: {
+  app: AppEntityType;
+  version: Awaited<ReturnType<typeof getAppLatestVersion>>;
+  inputs: Record<string, unknown>;
+  effectiveTmbId: string;
+  publishSource: { type: ChatSourceEnum.mcp | ChatSourceEnum.mcpPublish; id: string };
+  sourceName: string;
+  showCite?: boolean;
+}): Promise<{ text: string; totalPoints?: number }> => {
+  const isPlugin = app.type === AppTypeEnum.workflowTool;
+  const pluginFixedTitle = isPlugin ? 'Mcp call' : undefined;
+
+  const { versionId, nodes, edges, chatConfig, resources } = version;
+  const { type: source } = publishSource;
+
+  setProfileMeta({
+    appId: String(app._id),
+    isPlugin,
+    nodeCount: nodes.length
+  });
+
+  const { userQuestion, entryVariables } = (() => {
+    if (isPlugin) {
+      return {
+        userQuestion: serverGetWorkflowToolRunUserQuery({
+          pluginInputs: getWorkflowToolInputsFromStoreNodes(nodes),
+          variables: inputs
+        }),
+        entryVariables: inputs
+      };
+    }
+    const { question, fileUrlList = [], ...entryVariables } = McpChatArgumentsSchema.parse(inputs);
+    const userQuestion: UserChatItemType = {
+      obj: ChatRoleEnum.Human,
+      value: [
+        ...fileUrlList.map((url) => ({ file: { type: ChatFileTypeEnum.unknown, name: url, url } })),
+        ...(question === undefined ? [] : [{ text: { content: question } }])
+      ]
+    };
+    return { userQuestion, entryVariables };
+  })();
+
+  const entryNodes = storeNodes2RuntimeNodes(nodes, getWorkflowEntryNodeIds(nodes));
+  const runtimeNodes = isPlugin
+    ? updateWorkflowToolInputByVariables(entryNodes, inputs)
+    : entryNodes;
+
+  const chatId = getNanoid();
+  const responseChatItemId = getNanoid(24);
+  const chatSource = {
+    sourceType: ChatSourceTypeEnum.app,
+    sourceId: String(app._id)
+  };
+  const {
+    query: workflowQuery,
+    maxFileAmount,
+    maxBytesPerFile
+  } = await profileStage({ event: 'file.limit' }, () =>
+    prepareWorkflowFileQuery({
+      teamId: String(app.teamId),
+      chatConfig,
+      query: userQuestion.value
+    })
+  );
+  const workflowUserQuestion: UserChatItemType = {
+    ...userQuestion,
+    value: workflowQuery
+  };
+  const preparedRound = await profileStage({ event: 'chat.prepare' }, () =>
+    preChatRound({
+      ...chatSource,
+      chatId,
+      teamId: String(app.teamId),
+      tmbId: effectiveTmbId,
+      source,
+      publishSource,
+      sourceName,
+      userContent: workflowUserQuestion,
+      variables: entryVariables,
+      responseChatItemId,
+      fixedTitle: pluginFixedTitle,
+      resolveInteractiveCheckpoint: false
+    })
+  );
+  if (preparedRound.stopped) {
+    return { text: '' };
+  }
+  let chatRoundFinalized = false;
+
+  try {
+    // 保持在 dispatchWorkFlow 参数求值时的原始顺序：先读运行成员，再构建资源快照。
+    const runningUserInfo = await profileStage({ event: 'runningUser.read' }, async () => ({
+      ...(await getRunningUserInfoByTmbId(effectiveTmbId)),
+      hasVerifiedMember: source === ChatSourceEnum.mcp
+    }));
+    const resourceContext = createWorkflowResourceContext({
+      resources,
+      teamId: app.teamId
+    });
+
+    const {
+      flowUsages,
+      assistantResponses,
+      newVariables,
+      durationSeconds,
+      system_memories,
+      workflowRuntimeSummary
+    } = await profileStage(
+      { event: 'workflow.dispatch', params: { nodeCount: runtimeNodes.length } },
+      () =>
+        dispatchWorkFlow({
+          chatId: preparedRound.chatId,
+          mode: 'chat',
+          usageSource:
+            source === ChatSourceEnum.mcp ? UsageSourceEnum.mcp : UsageSourceEnum.mcpPublish,
+          runningAppInfo: {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: String(app._id),
+            name: app.name,
+            teamId: String(app.teamId),
+            tmbId: String(app.tmbId)
+          },
+          runningUserInfo,
+          uid: effectiveTmbId,
+          runtimeNodes,
+          runtimeEdges: storeEdges2RuntimeEdges(edges),
+          resourceContext,
+          variables: isPlugin ? {} : entryVariables,
+          responseChatItemId: preparedRound.responseChatItemId,
+          query: removeEmptyUserInput(workflowQuery),
+          maxFileAmount,
+          maxBytesPerFile,
+          chatConfig,
+          histories: [],
+          stream: false,
+          nodeResponseWriteConfig: {
+            persistToDb: true,
+            retainInMemory: false
+          }
+        })
+    );
+
+    // dispatchWorkFlow 正常返回但工作流内部存在未捕获错误时，本次调用仍应视为失败，
+    // 避免失败请求进入成功分位数；响应与落库行为保持不变。
+    if (workflowRuntimeSummary?.errorCount || workflowRuntimeSummary?.errorText) {
+      markProfileError(workflowRuntimeSummary.errorText || 'Workflow run failed');
+    }
+
+    // Save chat
+    const aiResponse: AIChatItemType & { dataId?: string } = {
+      dataId: preparedRound.responseChatItemId,
+      obj: ChatRoleEnum.AI,
+      value: assistantResponses,
+      memories: system_memories
+    };
+    const saveParams: SaveChatProps = {
+      ...chatSource,
+      chatId: preparedRound.chatId,
+      versionId,
+      teamId: String(app.teamId),
+      tmbId: effectiveTmbId,
+      nodes,
+      appChatConfig: chatConfig,
+      variables: newVariables,
+      source,
+      publishSource: preparedRound.publishSource,
+      sourceName,
+      userContent: workflowUserQuestion,
+      aiContent: aiResponse,
+      durationSeconds,
+      workflowRuntimeSummary
+    };
+    await profileStage({ event: 'chat.finalize' }, () => finalizeChatRound(saveParams));
+    chatRoundFinalized = true;
+
+    // Get MCP response type
+    const responseContent = (() => {
+      if (isPlugin) {
+        const { pluginOutput } = getWorkflowRuntimeSummary({ workflowRuntimeSummary });
+        return stringifyMcpPluginOutput(pluginOutput);
+      }
+
+      return assistantResponses
+        .map((item) => item?.text?.content)
+        .filter(Boolean)
+        .join('\n');
+    })();
+
+    return {
+      text: removeDatasetCiteText(responseContent.trim(), showCite),
+      ...(source === ChatSourceEnum.mcpPublish
+        ? { totalPoints: flowUsages.reduce((sum, item) => sum + (item.totalPoints ?? 0), 0) }
+        : {})
+    };
+  } catch (error) {
+    if (!chatRoundFinalized && preparedRound.shouldPersistChatRound) {
+      await failChatRound({
+        ...chatSource,
+        chatId: preparedRound.chatId,
+        responseChatItemId: preparedRound.responseChatItemId,
+        error
+      });
+    }
+    throw error;
+  } finally {
+    await preparedRound?.releaseGenerationLease?.();
+  }
 };
 
 /**
@@ -224,232 +455,6 @@ export const getMcpServerTools = async (key: string): Promise<Tool[]> => {
  */
 export const callMcpServerTool = async ({ key, toolName, inputs, authProxy }: toolCallProps) => {
   setProfileMeta({ toolName });
-  const dispatchApp = async ({
-    app,
-    variables,
-    effectiveTmbId,
-    publishSource,
-    sourceName
-  }: {
-    app: AppEntityType;
-    variables: Record<string, any>;
-    effectiveTmbId: string;
-    publishSource: ChatPublishSourceType;
-    sourceName: string;
-  }) => {
-    const isPlugin = app.type === AppTypeEnum.workflowTool;
-    const pluginFixedTitle = isPlugin ? 'Mcp call' : undefined;
-
-    // Get app latest version
-    const { versionId, nodes, edges, chatConfig, resources } = await profileStage(
-      { event: 'app.version', params: { appId: String(app._id) } },
-      () => getAppLatestVersion(app._id, app)
-    );
-
-    setProfileMeta({
-      appId: String(app._id),
-      isPlugin,
-      nodeCount: nodes.length
-    });
-
-    const userQuestion: UserChatItemType = (() => {
-      if (isPlugin) {
-        return serverGetWorkflowToolRunUserQuery({
-          pluginInputs: getWorkflowToolInputsFromStoreNodes(nodes),
-          variables
-        });
-      }
-      return {
-        obj: ChatRoleEnum.Human,
-        value: [
-          ...(variables.fileUrlList || []).map((url: string) => ({
-            file: {
-              type: ChatFileTypeEnum.unknown,
-              name: url,
-              url: url
-            }
-          })),
-          {
-            text: {
-              content: variables.question
-            }
-          }
-        ]
-      };
-    })();
-
-    let runtimeNodes = storeNodes2RuntimeNodes(nodes, getWorkflowEntryNodeIds(nodes));
-    const entryVariables = { ...variables };
-    if (isPlugin) {
-      // Assign values to runtimeNodes using variables
-      runtimeNodes = updateWorkflowToolInputByVariables(runtimeNodes, variables);
-      // Plugin runtime does not need global variables(It has been injected into the pluginInputNode)
-      variables = {};
-    } else {
-      delete variables.question;
-      delete variables.fileUrlList;
-      delete entryVariables.question;
-      delete entryVariables.fileUrlList;
-    }
-
-    const chatId = getNanoid();
-    const responseChatItemId = getNanoid(24);
-    const chatSource = {
-      sourceType: ChatSourceTypeEnum.app,
-      sourceId: String(app._id)
-    };
-    const {
-      query: workflowQuery,
-      maxFileAmount,
-      maxBytesPerFile
-    } = await profileStage({ event: 'file.limit' }, () =>
-      prepareWorkflowFileQuery({
-        teamId: String(app.teamId),
-        chatConfig,
-        query: userQuestion.value
-      })
-    );
-    const workflowUserQuestion: UserChatItemType = {
-      ...userQuestion,
-      value: workflowQuery
-    };
-    const preparedRound = await profileStage({ event: 'chat.prepare' }, () =>
-      preChatRound({
-        ...chatSource,
-        chatId,
-        teamId: String(app.teamId),
-        tmbId: effectiveTmbId,
-        source: ChatSourceEnum.mcp,
-        publishSource,
-        sourceName,
-        userContent: workflowUserQuestion,
-        variables: entryVariables,
-        responseChatItemId,
-        fixedTitle: pluginFixedTitle,
-        resolveInteractiveCheckpoint: false
-      })
-    );
-    if (preparedRound.stopped) {
-      return '';
-    }
-    let chatRoundFinalized = false;
-
-    try {
-      // 保持在 dispatchWorkFlow 参数求值时的原始顺序：先读运行成员，再构建资源快照。
-      const runningUserInfo = await profileStage({ event: 'runningUser.read' }, async () => ({
-        ...(await getRunningUserInfoByTmbId(effectiveTmbId)),
-        hasVerifiedMember: true
-      }));
-      const resourceContext = createWorkflowResourceContext({
-        resources,
-        teamId: app.teamId
-      });
-
-      const {
-        assistantResponses,
-        newVariables,
-        durationSeconds,
-        system_memories,
-        workflowRuntimeSummary
-      } = await profileStage(
-        { event: 'workflow.dispatch', params: { nodeCount: runtimeNodes.length } },
-        () =>
-          dispatchWorkFlow({
-            chatId: preparedRound.chatId,
-            mode: 'chat',
-            usageSource: UsageSourceEnum.mcp,
-            runningAppInfo: {
-              sourceType: ChatSourceTypeEnum.app,
-              sourceId: String(app._id),
-              name: app.name,
-              teamId: String(app.teamId),
-              tmbId: String(app.tmbId)
-            },
-            runningUserInfo,
-            uid: effectiveTmbId,
-            runtimeNodes,
-            runtimeEdges: storeEdges2RuntimeEdges(edges),
-            resourceContext,
-            variables,
-            responseChatItemId: preparedRound.responseChatItemId,
-            query: removeEmptyUserInput(workflowQuery),
-            maxFileAmount,
-            maxBytesPerFile,
-            chatConfig,
-            histories: [],
-            stream: false,
-            nodeResponseWriteConfig: {
-              persistToDb: true,
-              retainInMemory: false
-            }
-          })
-      );
-
-      // dispatchWorkFlow 正常返回但工作流内部存在未捕获错误时，本次调用仍应视为失败，
-      // 避免失败请求进入成功分位数；响应与落库行为保持不变。
-      if (workflowRuntimeSummary?.errorCount || workflowRuntimeSummary?.errorText) {
-        markProfileError(workflowRuntimeSummary.errorText || 'Workflow run failed');
-      }
-
-      // Save chat
-      const aiResponse: AIChatItemType & { dataId?: string } = {
-        dataId: preparedRound.responseChatItemId,
-        obj: ChatRoleEnum.AI,
-        value: assistantResponses,
-        memories: system_memories
-      };
-      const saveParams: SaveChatProps = {
-        ...chatSource,
-        chatId: preparedRound.chatId,
-        versionId,
-        teamId: String(app.teamId),
-        tmbId: effectiveTmbId,
-        nodes,
-        appChatConfig: chatConfig,
-        variables: newVariables,
-        source: ChatSourceEnum.mcp,
-        publishSource: preparedRound.publishSource,
-        sourceName,
-        userContent: workflowUserQuestion,
-        aiContent: aiResponse,
-        durationSeconds,
-        workflowRuntimeSummary
-      };
-      await profileStage({ event: 'chat.finalize' }, () => finalizeChatRound(saveParams));
-      chatRoundFinalized = true;
-
-      // Get MCP response type
-      let responseContent = (() => {
-        if (isPlugin) {
-          const { pluginOutput } = getWorkflowRuntimeSummary({ workflowRuntimeSummary });
-          return stringifyMcpPluginOutput(pluginOutput);
-        }
-
-        return assistantResponses
-          .map((item) => item?.text?.content)
-          .filter(Boolean)
-          .join('\n');
-      })();
-
-      // Format response content
-      responseContent = removeDatasetCiteText(responseContent.trim(), false);
-
-      return responseContent;
-    } catch (error) {
-      if (!chatRoundFinalized && preparedRound.shouldPersistChatRound) {
-        await failChatRound({
-          ...chatSource,
-          chatId: preparedRound.chatId,
-          responseChatItemId: preparedRound.responseChatItemId,
-          error
-        });
-      }
-      throw error;
-    } finally {
-      await preparedRound?.releaseGenerationLease?.();
-    }
-  };
-
   const mcp = await profileStage({ event: 'mcpKey.read' }, () =>
     injectRepo(McpKeyRepoToken).findByKey({ key })
   );
@@ -509,11 +514,13 @@ export const callMcpServerTool = async ({ key, toolName, inputs, authProxy }: to
     })
   );
 
-  return await dispatchApp({
+  const { text } = await runMcpApp({
     app,
-    variables: inputs,
+    version: await getMcpAppVersion(app),
+    inputs,
     effectiveTmbId,
     publishSource: { type: ChatSourceEnum.mcp, id: String(mcp._id) },
     sourceName: mcp.name
   });
+  return text;
 };

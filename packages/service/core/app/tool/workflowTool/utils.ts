@@ -76,7 +76,7 @@ export const serverGetWorkflowToolRunUserQuery = ({
       .filter((input) => !input.renderTypeList.includes(FlowNodeInputTypeEnum.hidden))
       .map((input) => {
         const { key } = input;
-        let value = variables?.hasOwnProperty(key) ? variables[key] : input.defaultValue;
+        let value = Object.hasOwn(variables, key) ? variables[key] : input.defaultValue;
 
         if (input.renderTypeList.includes(FlowNodeInputTypeEnum.password)) {
           value = encryptSecretValue(value);

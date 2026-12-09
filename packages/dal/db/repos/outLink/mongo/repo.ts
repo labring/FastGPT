@@ -1,3 +1,4 @@
+import type { FilterQuery, UpdateQuery } from 'mongoose';
 import z from 'zod';
 import { EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
@@ -10,6 +11,7 @@ import {
 import { DbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter, normalizeMongoNumericFields } from '../../../mongo/query';
+import type { MongoTxOpts } from '../../../mongo/session';
 import { dedupeNonEmptyStrings, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
@@ -29,6 +31,7 @@ import {
   OutLinkShareIdReadSchema,
   OutLinkTypeCountReadSchema,
   OutLinkWechatBindingSchema,
+  UpdateMcpOutLinkWriteSchema,
   UpdateOutLinkWriteSchema,
   UpsertPlaygroundOutLinkWriteSchema,
   type ConfirmWechatBindingResult,
@@ -46,6 +49,7 @@ import {
   type OutLinkShareIdDTO,
   type OutLinkTypeCountDTO,
   type OutLinkWechatBindingInput,
+  type UpdateMcpOutLinkWriteInput,
   type UpdateOutLinkWriteInput,
   type UpsertPlaygroundOutLinkWriteInput
 } from '../repo.type';
@@ -542,18 +546,70 @@ export class MongoOutLinkRepository
       $set.app = parsed.app;
     }
 
+    return this.updateAndReadShareId({
+      filter: { _id: idOid, teamId: teamOid },
+      update: { $set },
+      txOpts
+    });
+  }
+
+  async updateMcpById({
+    id,
+    teamId,
+    data,
+    tx
+  }: {
+    id: string;
+    teamId: string;
+    data: UpdateMcpOutLinkWriteInput;
+  } & DbWriteOptions): Promise<OutLinkShareIdDTO | null> {
+    const txOpts = this.txOpts(tx);
+    const parsed = UpdateMcpOutLinkWriteSchema.parse(data);
+    const idOid = this.tryOid(id);
+    const teamOid = this.tryOid(teamId);
+    if (idOid === null || teamOid === null) return null;
+
+    const filter = { _id: idOid, teamId: teamOid, type: PublishChannelEnum.mcp };
+    const $set = Object.fromEntries(
+      Object.entries({
+        name: parsed.name,
+        'app.toolName': parsed.app?.toolName,
+        'app.description': parsed.app?.description,
+        'limit.expiredTime': parsed.limit?.expiredTime ?? undefined,
+        'limit.QPM': parsed.limit?.QPM,
+        'limit.maxUsagePoints': parsed.limit?.maxUsagePoints
+      }).filter(([, value]) => value !== undefined)
+    );
+    const clearExpiry = parsed.limit?.expiredTime === null;
+    if (Object.keys($set).length === 0 && !clearExpiry) {
+      const current = await this.model.findOne(filter, { shareId: 1 }, txOpts).lean();
+      return this.parseNullable(current, OutLinkShareIdReadSchema);
+    }
+
+    return this.updateAndReadShareId({
+      filter,
+      update: clearExpiry ? { $set, $unset: { 'limit.expiredTime': 1 } } : { $set },
+      txOpts
+    });
+  }
+
+  private async updateAndReadShareId({
+    filter,
+    update,
+    txOpts
+  }: {
+    filter: FilterQuery<OutLinkMongoDoc>;
+    update: UpdateQuery<OutLinkMongoDoc>;
+    txOpts: MongoTxOpts;
+  }): Promise<OutLinkShareIdDTO | null> {
     try {
       const updated = await this.withUniqueConflict(() =>
         this.model
-          .findOneAndUpdate(
-            { _id: idOid, teamId: teamOid },
-            { $set },
-            {
-              ...txOpts,
-              projection: { _id: 1, shareId: 1 },
-              returnDocument: 'after'
-            }
-          )
+          .findOneAndUpdate(filter, update, {
+            ...txOpts,
+            projection: { _id: 1, shareId: 1 },
+            returnDocument: 'after'
+          })
           .lean()
       );
       return this.parseNullable(updated, OutLinkShareIdReadSchema);
