@@ -144,6 +144,10 @@ import {
   formatCollectionParamsByDataset
 } from '@fastgpt/service/core/dataset/collection/controller';
 import { chunkAutoChunkSize } from '@fastgpt/global/core/dataset/training/utils';
+import {
+  API_FILE_UPDATE_TIME_METADATA_KEY,
+  API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY
+} from '@fastgpt/service/core/dataset/apiDataset/utils';
 import { DatasetCollectionSchema } from '@fastgpt/global/core/dataset/type';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { createCollectionPermissionsBatch } from '@fastgpt/service/support/permission/collection/controller';
@@ -189,7 +193,8 @@ const mockFindLanded = (landed: Array<{ _id: Types.ObjectId }>) => {
 };
 
 /** T2-10 用的最小 dataset / 文件入参（模型解析走真实实现，故只给必要字段） */
-const makeDataset = () => ({ _id: datasetId, teamId, agentModel: 'a', embeddingModel: 'e' }) as any;
+const makeDataset = (overrides: Record<string, unknown> = {}) =>
+  ({ _id: datasetId, teamId, agentModel: 'a', embeddingModel: 'e', ...overrides }) as any;
 const makeFile = (
   apiFileId: string
 ): Parameters<typeof createApiFileCollectionsBatch>[0]['files'][number] => ({
@@ -876,6 +881,51 @@ describe('createApiFileCollectionsBatch', () => {
     ]);
     // 继承态：合并父级快照
     expect(collaboratorsOf(docs[1]._id)).toHaveLength(2);
+  });
+
+  it('批量落库按 dataset 补来源：调用方只给时间、或带着旧来源', async () => {
+    await createApiFileCollectionsBatch({
+      dataset: makeDataset({ apiDatasetServer: { apiServer: { baseUrl: 'https://api.example.com' } } }),
+      files: [
+        { ...makeFile('a'), metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: 123, other: 'keep' } },
+        {
+          ...makeFile('b'),
+          metadata: {
+            [API_FILE_UPDATE_TIME_METADATA_KEY]: 456,
+            [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://old.example.com|'
+          }
+        }
+      ],
+      createCollectionParams: collectionParams,
+      session: {} as ClientSession
+    });
+
+    const [docs] = mockInsertMany.mock.calls[0];
+    expect(docs[0].metadata).toEqual({
+      other: 'keep',
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: 123,
+      [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://api.example.com|'
+    });
+    expect(docs[1].metadata).toEqual({
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: 456,
+      [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://api.example.com|'
+    });
+  });
+
+  it('非自定义 provider 落库时剔除时间标记', async () => {
+    await createApiFileCollectionsBatch({
+      dataset: makeDataset(),
+      files: [
+        {
+          ...makeFile('a'),
+          metadata: { [API_FILE_UPDATE_TIME_METADATA_KEY]: 123, other: 'keep' }
+        }
+      ],
+      createCollectionParams: collectionParams,
+      session: {} as ClientSession
+    });
+
+    expect(mockInsertMany.mock.calls[0][0][0].metadata).toEqual({ other: 'keep' });
   });
 });
 

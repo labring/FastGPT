@@ -46,11 +46,22 @@ type FileListItem = {
   parentId: string | null;
   name: string;
   type: 'file' | 'folder';
-  updateTime: Date;
-  createTime: Date;
+  updateTime?: Date; // Optional remote modification time; when missing or invalid, sync falls back to per-file content comparison
+  createTime?: Date; // Optional
   hasChild?: boolean; // Optional, whether it has child nodes, defaults to true for folder type
 };
 ```
+
+<Alert icon=" " context="success">
+
+- Each request must return the **complete array of direct children** for the given directory. Sync treats missing entries as deletions, so do not truncate or omit items.
+- `id` only needs to be unique and stable within the configured `baseURL` + `basePath`. `Authorization` is used for authentication only and must not change which file an `id` refers to; if different tokens select different file spaces, configure them as separate knowledge bases.
+- `updateTime` is the modification time of the file's **current version** (not the time it was synced or pushed). The list and detail endpoints must return the same value for the same version, and it **must change when the content changes**. FastGPT cannot detect content changes that keep the same time.
+- Time format: an ISO 8601 string or an integer millisecond timestamp. Strings should include `Z` or a timezone offset (e.g. `2024-11-26T03:05:24.759Z`); without an offset, server local time is assumed. Precision is milliseconds: when the seconds fraction has more than 3 digits, the remaining digits must be zero. `03:05:24.759000Z` is valid, while `03:05:24.7591Z` is treated as not provided.
+- `null`, booleans, invalid strings, and similar values are treated as no `updateTime`: FastGPT falls back to per-file content comparison. The result stays correct, but more requests are made.
+- Changing `baseURL` / `basePath` in the knowledge base configuration is treated as switching the source: previously recorded times become invalid and trigger a one-time full content comparison.
+
+</Alert>
 
 ### 1. Get File Tree
 
@@ -61,6 +72,7 @@ type FileListItem = {
 
 - `parentId`: Optional parent ID. When omitted or `null`, the configured `basePath` is used as the root directory.
 - `searchKey`: Optional search keyword.
+- `data` must be the complete array of child nodes for this directory; nodes missing from it are deleted during sync.
 
 </Alert>
 
@@ -211,7 +223,7 @@ curl --location --request GET '{{baseURL}}/v1/file/detail?id=xx' \
 - `name`: File name.
 - `parentId`: Parent ID; `null` indicates the root directory.
 - `type`: `file` or `folder`.
-- `updateTime`: Last update time.
+- `updateTime`: Modification time of the file's current version (must match the list endpoint); used to decide whether the content must be re-fetched.
 - `createTime`: Creation time.
 
 </Alert>

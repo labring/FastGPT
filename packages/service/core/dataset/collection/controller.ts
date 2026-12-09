@@ -30,6 +30,7 @@ import { rawText2Chunks, type DatasetImportTable } from '../read';
 import { datasetQaTrainingService } from '../training/qaService';
 import { MongoDatasetCollection } from './schema';
 import { createOrGetCollectionTags, getTrainingModeByCollection } from './utils';
+import { normalizeApiFileUpdateTimeMetadata } from '../apiDataset/utils';
 
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { retryFn } from '@fastgpt/global/common/system/utils';
@@ -958,7 +959,8 @@ export const createApiFileCollectionsBatch = async ({
         apiFileParentId: file.apiFileParentId,
         inheritPermission: file.inheritPermission,
         permissionSourceCollectionId: file.permissionSourceCollectionId,
-        metadata: file.metadata,
+        // 时间标记与来源指纹成对落库：调用方（含 pro 每日同步）可能只传时间，由这里按本批 dataset 补齐
+        metadata: normalizeApiFileUpdateTimeMetadata(file.metadata, dataset.apiDatasetServer),
         trainingType,
         chunkSize: formatCreateCollectionParams.chunkSize,
         indexSize: formatCreateCollectionParams.indexSize,

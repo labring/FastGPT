@@ -3,6 +3,11 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { Types } from '../../../common/mongo';
 import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
 import { MongoDatasetCollection } from './schema';
+import {
+  API_FILE_UPDATE_TIME_METADATA_KEY,
+  API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY,
+  type ApiFileUpdateTimeMetadata
+} from '../apiDataset/utils';
 import { UserError } from '@fastgpt/global/common/error/utils';
 
 /**
@@ -111,4 +116,46 @@ export const readChunkImagePrefixIdForRebuild = async ({
   const collection = await query.lean();
   if (!collection) throw new UserError('Collection no longer exists');
   return collection.chunkImagePrefixId;
+};
+
+/**
+ * 同步收敛时更新单个 collection 的名称与已确认的远端标记。
+ * 用 updateOne 而非 save，避免并发覆盖其它字段；条件固定 `_id + teamId + datasetId`，
+ * 防止跨团队/跨库误写。两者都没有可写值时不发空更新。
+ */
+export const updateApiFileCollectionSyncMetadata = async ({
+  collectionId,
+  teamId,
+  datasetId,
+  name,
+  apiFileUpdateTime,
+  tx
+}: {
+  collectionId: string;
+  teamId: string;
+  datasetId: string;
+  name?: string;
+  /** 远端时间与来源指纹成对写入：只有时间没有来源的标记不可信，不允许出现中间态。 */
+  apiFileUpdateTime?: ApiFileUpdateTimeMetadata;
+  /** 调用方事务：需要和名称/时间同批提交时传入；独立写调用可省略。 */
+  tx?: DbSession;
+}) => {
+  const $set: Record<string, unknown> = {};
+  if (name !== undefined) $set.name = name;
+  if (apiFileUpdateTime !== undefined) {
+    $set[`metadata.${API_FILE_UPDATE_TIME_METADATA_KEY}`] = apiFileUpdateTime.updateTimeMs;
+    $set[`metadata.${API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY}`] = apiFileUpdateTime.sourceKey;
+  }
+  if (Object.keys($set).length === 0) return;
+
+  const session = bridgeDbSessionToClientSession(tx);
+  await MongoDatasetCollection.updateOne(
+    {
+      _id: new Types.ObjectId(collectionId),
+      teamId: new Types.ObjectId(teamId),
+      datasetId: new Types.ObjectId(datasetId)
+    },
+    { $set },
+    session ? { session } : undefined
+  );
 };

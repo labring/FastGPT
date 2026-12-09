@@ -3,6 +3,7 @@ import { Types } from '@fastgpt/service/common/mongo';
 
 const {
   mockListFiles,
+  mockGetFileDetail,
   mockCreateApiFileCollectionsBatch,
   mockBulkInsertFolderCollections,
   mockBulkMoveCollectionsParent,
@@ -17,6 +18,7 @@ const {
   mockLoggerError
 } = vi.hoisted(() => ({
   mockListFiles: vi.fn(),
+  mockGetFileDetail: vi.fn(),
   mockCreateApiFileCollectionsBatch: vi.fn(),
   mockBulkInsertFolderCollections: vi.fn(),
   mockBulkMoveCollectionsParent: vi.fn(),
@@ -73,7 +75,8 @@ vi.mock('@fastgpt/service/core/dataset/collection/schema', () => ({
 
 vi.mock('@fastgpt/service/core/dataset/apiDataset', () => ({
   getApiDatasetRequest: vi.fn(async () => ({
-    listFiles: mockListFiles
+    listFiles: mockListFiles,
+    getFileDetail: mockGetFileDetail
   }))
 }));
 
@@ -99,6 +102,10 @@ vi.mock('@fastgpt/service/core/dataset/training/runtime', () => ({
 
 import { createApiDatasetCollection } from '@fastgpt/service/core/dataset/apiDataset/service';
 import { getApiDatasetRequest } from '@fastgpt/service/core/dataset/apiDataset';
+import {
+  API_FILE_UPDATE_TIME_METADATA_KEY,
+  API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY
+} from '@fastgpt/service/core/dataset/apiDataset/utils';
 
 /** 本地 collection 使用真实 ObjectId；别名只用于表达测试中的树关系。 */
 const localIds = new Map<string, string>();
@@ -162,6 +169,8 @@ const correctionUpdates = () =>
 beforeEach(() => {
   vi.clearAllMocks();
   mockListFiles.mockResolvedValue([]);
+  // 默认详情不可用：只有显式设置的用例才补时间，其余退回正文 MD5
+  mockGetFileDetail.mockResolvedValue({ success: false });
   mockCollectionFind.mockReturnValue({ lean: vi.fn().mockResolvedValue([]) });
   mockBulkInsertFolderCollections.mockImplementation(async ({ docs }: any) => ({
     successApiFileIds: docs.map((d: any) => d.apiFileId),
@@ -279,6 +288,77 @@ describe('createApiDatasetCollection', () => {
     // 无 server 父级 → null → 落库时归一为缺字段；'KB_SELECTED' 不参与落位
     expect(createdFileParams()[0].parentId).toBeUndefined();
     expect(createdFileParams()[0].apiFileParentId).toBeUndefined();
+  });
+
+  it('自定义 API 导入的正文时间取服务端根列表，客户端时间不落库', async () => {
+    const serverTime = new Date('2026-01-02T03:04:05.000Z');
+    const clientTime = new Date('2020-01-01T00:00:00.000Z');
+    mockListFiles.mockImplementation(async ({ parentId }: any) =>
+      parentId === undefined ? [{ ...apiFile('f1', 'file'), updateTime: serverTime }] : []
+    );
+
+    await call({
+      apiFiles: [{ ...apiFile('f1', 'file'), updateTime: clientTime }],
+      dataset: createDataset({ apiServer: { baseUrl: 'https://api.example.com' } })
+    });
+
+    // 客户端时间决定下一轮是否跳过正文，必须以服务端根列表为准
+    expect(createdBatchFiles()[0].metadata).toEqual({
+      relatedImgId: 'f1',
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: serverTime.getTime(),
+      [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://api.example.com|'
+    });
+    // 根列表已命中，不再补查详情
+    expect(mockGetFileDetail).not.toHaveBeenCalled();
+  });
+
+  it('根列表未命中时补查详情，单文件（嵌套）导入落库详情时间', async () => {
+    const detailTime = new Date('2026-02-03T04:05:06.000Z');
+    const clientTime = new Date('2020-01-01T00:00:00.000Z');
+    mockListFiles.mockResolvedValue([]);
+    mockGetFileDetail.mockResolvedValue({
+      success: true,
+      data: { ...apiFile('nested', 'file'), updateTime: detailTime }
+    });
+
+    await call({
+      apiFiles: [{ ...apiFile('nested', 'file'), updateTime: clientTime }],
+      dataset: createDataset({ apiServer: { baseUrl: 'https://api.example.com' } })
+    });
+
+    expect(mockGetFileDetail).toHaveBeenCalledWith({ apiFileId: 'nested' });
+    expect(createdBatchFiles()[0].metadata).toEqual({
+      relatedImgId: 'nested',
+      [API_FILE_UPDATE_TIME_METADATA_KEY]: detailTime.getTime(),
+      [API_FILE_UPDATE_TIME_SOURCE_METADATA_KEY]: 'https://api.example.com|'
+    });
+  });
+
+  it.each([
+    ['详情请求失败', () => mockGetFileDetail.mockRejectedValue(new Error('detail failed'))],
+    ['详情成功但没有可用时间', () => mockGetFileDetail.mockResolvedValue({ success: true, data: {} })]
+  ])('根列表未命中且%s时剥离客户端时间', async (_, setup) => {
+    mockListFiles.mockResolvedValue([]);
+    setup();
+
+    await call({
+      apiFiles: [{ ...apiFile('nested', 'file'), updateTime: new Date('2026-02-03T04:05:06.000Z') }],
+      dataset: createDataset({ apiServer: { baseUrl: 'https://api.example.com' } })
+    });
+
+    expect(createdBatchFiles()[0].metadata).toEqual({ relatedImgId: 'nested' });
+  });
+
+  it('根列表取时间失败时剥离客户端时间，退回正文 MD5', async () => {
+    mockListFiles.mockRejectedValue(new Error('root list failed'));
+
+    await call({
+      apiFiles: [{ ...apiFile('f1', 'file'), updateTime: new Date('2026-01-02T03:04:05.000Z') }],
+      dataset: createDataset({ apiServer: { baseUrl: 'https://api.example.com' } })
+    });
+
+    // 时间查询失败不阻断导入；没有可信时间就不写元数据，下一轮走正文校验
+    expect(createdBatchFiles()[0].metadata).toEqual({ relatedImgId: 'f1' });
   });
 
   it('渐进导入收敛：后导入祖先时校正已有子树', async () => {

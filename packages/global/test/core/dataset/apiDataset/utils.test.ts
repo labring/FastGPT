@@ -3,7 +3,8 @@ import {
   filterApiDatasetServerPublicData,
   toApiDatasetSuccess,
   toApiDatasetError,
-  classifyApiDatasetError
+  classifyApiDatasetError,
+  toValidApiFileDate
 } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import type { ApiDatasetServerType } from '@fastgpt/global/core/dataset/apiDataset/type';
 
@@ -283,5 +284,57 @@ describe('classifyApiDatasetError', () => {
     expect(classifyApiDatasetError({ success: false, code, message: 'failed' })).toMatchObject({
       code
     });
+  });
+});
+
+describe('toValidApiFileDate', () => {
+  it.each([
+    [new Date('2024-11-26T03:05:24.759Z'), '2024-11-26T03:05:24.759Z'],
+    [1700000000000, '2023-11-14T22:13:20.000Z'],
+    ['2024-11-26T03:05:24.759Z', '2024-11-26T03:05:24.759Z'],
+    ['2024-11-26T03:05:24.123Z', '2024-11-26T03:05:24.123Z'],
+    // 毫秒以下为零时无损：固定输出 6 位小数的 provider 仍可预筛
+    ['2024-11-26T03:05:24.123000Z', '2024-11-26T03:05:24.123Z'],
+    ['2024-11-26T03:05:24.1230Z', '2024-11-26T03:05:24.123Z'],
+    ['2024-11-26T03:05:24.000000Z', '2024-11-26T03:05:24.000Z'],
+    ['2024-11-26T03:05:24+08:00', '2024-11-25T19:05:24.000Z'],
+    ['2024-11-26T03:05:24+0800', '2024-11-25T19:05:24.000Z'],
+    ['2024-11-26', '2024-11-26T00:00:00.000Z'],
+    ['2024-02-29', '2024-02-29T00:00:00.000Z']
+  ])('接受可信时间 %#', (value, expected) => {
+    expect(toValidApiFileDate(value)?.toISOString()).toBe(expected);
+  });
+
+  it.each([
+    null,
+    undefined,
+    '',
+    true,
+    false,
+    {},
+    [],
+    'not-a-date',
+    '2024-13-45',
+    // 日历非法：宽松解析会归一成下个月/被截断成同一毫秒，必须拒绝
+    '2026-02-30',
+    '2026-04-31',
+    '2025-02-29',
+    '2026-00-10',
+    '2026-01-00',
+    // 时间与时区越界
+    '2026-01-01T24:00:00Z',
+    '2026-01-01T12:60:00Z',
+    '2026-01-01T12:00:60Z',
+    '2026-01-01T00:00:00+24:00',
+    '2026-01-01T00:00:00+08:60',
+    // 秒小数超过毫秒精度且第四位起非零：折算会丢弃精度，折叠成同一时间
+    '2026-01-01T00:00:00.123456789Z',
+    '2026-01-01T00:00:00.1230001Z',
+    '2026-01-01T00:00:00.1239Z',
+    1.5,
+    NaN,
+    Infinity
+  ])('非法或缺失时间 %j 返回 undefined', (value) => {
+    expect(toValidApiFileDate(value)).toBeUndefined();
   });
 });
