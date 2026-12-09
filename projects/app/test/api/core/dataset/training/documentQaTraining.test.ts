@@ -11,10 +11,10 @@ import {
   DatasetCollectionDataProcessModeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { getModelTestDefaults } from '@test/modelCache';
@@ -129,7 +129,11 @@ it.skipIf(!redisUrl)('converts one QA document job into ready searchable data', 
     ]);
     expect(rows.every((row) => row.indexStatus === undefined && row.indexes.length > 0)).toBe(true);
     expect(generateQa).toHaveBeenCalledTimes(1);
-    expect(await MongoUsage.countDocuments({ teamId: scope.teamId })).toBe(1);
+    expect(
+      await connectionMongo.connection.db
+        ?.collection('usages')
+        .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
+    ).toBe(1);
     expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(0);
   } finally {
     release.resolve();

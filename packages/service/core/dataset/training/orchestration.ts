@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { UsageRepoToken } from '@fastgpt/dal/db/repos/usage/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
@@ -25,10 +27,9 @@ import { hasTeamAIPoints, type TeamAIPointBalance } from '../../../support/permi
 import { teamPoint } from '../../../support/wallet/sub/utils';
 import {
   createTrainingUsage,
-  createTrainingUsages
+  createTrainingUsages,
+  ensureTrainingUsageItems
 } from '../../../support/wallet/usage/controller';
-import { ensureTrainingUsageItems } from '../../../support/wallet/usage/mongo/training';
-import { MongoUsage } from '../../../support/wallet/usage/schema';
 import { serviceEnv } from '../../../env';
 import { MongoDatasetCollection } from '../collection/schema';
 import { persistChunkImageReferences } from '../data/inlineImages/entity';
@@ -293,19 +294,14 @@ export const ensureDatasetCollectionTraining = async (
     }
 
     // 账单已被绑定过时不能再次用于新轮次。
-    const result = await MongoUsage.updateOne(
-      {
-        _id: requestedBillId,
-        teamId,
-        source: UsageSourceEnum.training,
-        totalPoints: 0,
-        trainingCollectionId: { $exists: false },
-        $or: [{ datasetId }, { datasetId: { $exists: false } }]
-      },
-      { $set: { trainingCollectionId: collectionId } },
-      { session }
-    );
-    if (result.matchedCount === 0) throw invalidBill();
+    const claimed = await injectRepo(UsageRepoToken).claimTrainingBill({
+      teamId: String(teamId),
+      usageId: requestedBillId,
+      datasetId: String(datasetId),
+      trainingCollectionId: String(collectionId),
+      tx
+    });
+    if (!claimed) throw invalidBill();
     await ensureTrainingUsageItems({ ...usageItems, usageId: requestedBillId }, tx);
     return requestedBillId;
   })();

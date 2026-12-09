@@ -20,11 +20,11 @@ import {
   AdminDatasetTrainingEnhanceResponseSchema
 } from '@fastgpt/global/openapi/admin/dataset/training/api';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSystemConfigRuntimeState } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { getTestInstanceConfig, setTestLicenseActive } from '@test/utils/instanceConfigSnapshot';
@@ -210,7 +210,10 @@ it.skipIf(!redisUrl).each([
       ])
     });
     expect(trained).not.toHaveProperty('draftIndexes');
-    const bills = await MongoUsage.find({ teamId: scope.teamId }).lean();
+    const bills = await connectionMongo.connection
+      .db!.collection('usages')
+      .find({ teamId: new Types.ObjectId(scope.teamId) })
+      .toArray();
     expect(bills).toHaveLength(1);
     expect(postToPro.mock.calls.map(([request]) => request.mode)).toEqual(expectedModes);
     if (enhancement !== 'completed') {

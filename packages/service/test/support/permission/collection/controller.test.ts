@@ -22,7 +22,6 @@ import {
   createApiFileCollectionsBatch
 } from '@fastgpt/service/core/dataset/collection/controller';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import * as modelCatalog from '@fastgpt/service/core/ai/model/catalog/service';
@@ -636,7 +635,11 @@ describe.sequential('createCollections / createCollectionPermission', () => {
           resourceType: PerResourceTypeEnum.collection
         })
       ).toBe(0);
-      expect(await MongoUsage.countDocuments({ teamId })).toBe(0);
+      expect(
+        await connectionMongo.connection.db
+          ?.collection('usages')
+          .countDocuments({ teamId: new Types.ObjectId(teamId) })
+      ).toBe(0);
       expect(
         await connectionMongo.connection.db
           ?.collection('usage_items')

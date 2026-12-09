@@ -53,6 +53,7 @@ import { timerLockMongoCollection } from './timerLock/mongo/schema';
 import { tmpDataMongoCollection } from './tmpData/mongo/schema';
 import { trackMongoCollection } from './track/mongo/schema';
 import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
+import { usageMongoCollection } from './usage/mongo/schema';
 import { usageItemMongoCollection } from './usageItem/mongo/schema';
 import { workflowCheckpointMongoCollection } from './workflowCheckpoint/mongo/schema';
 
@@ -111,6 +112,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   tmpDataMongoCollection,
   trackMongoCollection,
   ttsBufferMongoCollection,
+  usageMongoCollection,
   usageItemMongoCollection,
   workflowCheckpointMongoCollection
 ];

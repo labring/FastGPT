@@ -12,8 +12,8 @@ import {
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { getModelTestDefaults } from '@test/modelCache';
@@ -130,7 +130,11 @@ it.skipIf(!redisUrl)(
         ])
       });
       expect(indexed).not.toHaveProperty('draftIndexes');
-      expect(await MongoUsage.countDocuments({ teamId: scope.teamId })).toBe(1);
+      expect(
+        await connectionMongo.connection.db
+          ?.collection('usages')
+          .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
+      ).toBe(1);
     } finally {
       if (originalEmbedding) mockGetVectors.mockImplementation(originalEmbedding);
       await closeRedisRuntime();

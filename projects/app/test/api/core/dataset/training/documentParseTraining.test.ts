@@ -19,6 +19,7 @@ import {
   DatasetSourceReadTypeEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
@@ -26,7 +27,6 @@ import * as datasetRead from '@fastgpt/service/core/dataset/read';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { getRootUser } from '@test/datas/users';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { getModelTestDefaults } from '@test/modelCache';
@@ -154,7 +154,11 @@ it.skipIf(!redisUrl).each(['link', 'file'] as const)(
           sourceId: source === 'file' ? fileId : sourceLink
         })
       );
-      expect(await MongoUsage.countDocuments({ teamId: root.teamId })).toBe(1);
+      expect(
+        await connectionMongo.connection.db
+          ?.collection('usages')
+          .countDocuments({ teamId: new Types.ObjectId(root.teamId) })
+      ).toBe(1);
       expect(await MongoDatasetTraining.countDocuments({ collectionId })).toBe(0);
     } finally {
       read.mockRestore();

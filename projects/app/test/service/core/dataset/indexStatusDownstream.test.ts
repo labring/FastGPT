@@ -10,10 +10,10 @@ import {
   DatasetDataIndexStatusEnum,
   type DatasetDataStoredIndexStatus
 } from '@fastgpt/global/core/dataset/data/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { Call } from '@test/utils/request';
 
@@ -138,7 +138,11 @@ describe('indexStatus downstream contracts', () => {
     ).toBeUndefined();
     expect(await MongoDatasetData.countDocuments({ collectionId: scope.collectionId })).toBe(0);
     expect(await datasetQaTrainingService.count(scope)).toBe(0);
-    expect(await MongoUsage.countDocuments({ trainingCollectionId: scope.collectionId })).toBe(0);
+    expect(
+      await connectionMongo.connection.db
+        ?.collection('usages')
+        .countDocuments({ trainingCollectionId: new Types.ObjectId(scope.collectionId) })
+    ).toBe(0);
   });
 
   /** DS-18 / CP-10：集合删除按 collectionId 清理，不做状态筛选。 */

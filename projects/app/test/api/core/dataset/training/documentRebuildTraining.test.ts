@@ -31,8 +31,8 @@ import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { mockVectorDelete, mockVectorInsert } from '@test/mocks/common/vector';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
@@ -132,7 +132,11 @@ it('keeps one bill with complete usage items when QA is appended during a rebuil
     expect.objectContaining({ code: 200, data: { insertLen: 1, dataIds: [] } }),
     expect.objectContaining({ code: 200, data: { insertLen: 1, dataIds: [] } })
   ]);
-  expect(await MongoUsage.countDocuments({ teamId: scope.teamId })).toBe(1);
+  expect(
+    await connectionMongo.connection.db
+      ?.collection('usages')
+      .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
+  ).toBe(1);
   expect(await MongoDatasetCollection.findById(scope.collectionId).lean()).toMatchObject({
     training: { usageId }
   });
@@ -473,7 +477,11 @@ it.skipIf(!redisUrl)(
         }
       ]);
       expect(result?.indexes[0].dataId).not.toBe('old-vector');
-      expect(await MongoUsage.countDocuments({ teamId: scope.teamId })).toBe(1);
+      expect(
+        await connectionMongo.connection.db
+          ?.collection('usages')
+          .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
+      ).toBe(1);
     } finally {
       release.resolve();
       performance.documentChunkMaxProcess = previousConcurrency;
@@ -584,7 +592,11 @@ it.skipIf(!redisUrl)(
         (await MongoDatasetCollection.findById(collectionId).lean())?.training
       ).toBeUndefined();
       expect(await errors()).toMatchObject({ code: 200, data: { total: 0 } });
-      expect(await MongoUsage.countDocuments({ teamId: scope.teamId })).toBe(1);
+      expect(
+        await connectionMongo.connection.db
+          ?.collection('usages')
+          .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
+      ).toBe(1);
     } finally {
       await redis.close();
     }

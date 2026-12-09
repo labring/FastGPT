@@ -1,0 +1,691 @@
+import type { FilterQuery, mongo, PipelineStage, ProjectionType, Types } from 'mongoose';
+import z from 'zod';
+import {
+  createEntityId,
+  EntityIdSchema,
+  EntityIdStringSchema
+} from '@fastgpt/global/common/string/entityId';
+import { replaceRegChars } from '@fastgpt/global/common/string/tools';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
+import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import {
+  applyKeysetCursor,
+  buildEqOrInFilter,
+  DEFAULT_MONGO_INSERT_CHUNK_SIZE,
+  normalizeMongoNumericFields
+} from '../../../mongo/query';
+import { clampQueryLimit, clampQueryOffset, PersistedDateSchema } from '../../../parse';
+import type { DbRuntime } from '../../../runtime';
+import type { DbReadOptions, DbWriteOptions } from '../../../types';
+import {
+  BulkIncrementUsagePointsWriteSchema,
+  ClaimTrainingUsageWriteSchema,
+  CreateUsageWriteSchema,
+  DEFAULT_USAGE_EXPORT_BATCH_LIMIT,
+  DEFAULT_USAGE_PAGE_LIMIT,
+  IncrementUsagePointsWriteSchema,
+  MAX_USAGE_EXPORT_BATCH_LIMIT,
+  MAX_USAGE_PAGE_LIMIT,
+  UsageDashboardGranularitySchema,
+  UsageDomainReadSchema,
+  UsageExportRowReadSchema,
+  UsageOwnerReadSchema,
+  UsagePointsBucketReadSchema,
+  UsageSourceSchema,
+  UsageTimezoneSchema,
+  type BulkIncrementUsagePointsWriteInput,
+  type ClaimTrainingUsageWriteInput,
+  type CreateUsageWriteInput,
+  type IncrementUsagePointsWriteInput,
+  type UsageDashboardGranularity,
+  type UsageDomainDTO,
+  type UsageExportRowDTO,
+  type UsagePointsBucketDTO,
+  type UsageRepository,
+  type UsageScopeKeyDTO,
+  type UsageSource,
+  type UsageTeamQueryFilter
+} from '../repo.type';
+import { usageMongoCollection, type UsageMongoDoc } from './schema';
+
+const USAGE_LIST_PROJECTION: ProjectionType<UsageMongoDoc> = {
+  _id: 1,
+  teamId: 1,
+  tmbId: 1,
+  source: 1,
+  appName: 1,
+  totalPoints: 1,
+  time: 1,
+  appId: 1,
+  skillId: 1,
+  datasetId: 1,
+  list: 1
+};
+
+const USAGE_EXPORT_PROJECTION: ProjectionType<UsageMongoDoc> = {
+  _id: 1,
+  tmbId: 1,
+  source: 1,
+  appName: 1,
+  time: 1,
+  totalPoints: 1
+};
+
+const USAGE_OWNER_PROJECTION: ProjectionType<UsageMongoDoc> = {
+  _id: 1,
+  teamId: 1
+};
+
+const LEGACY_USAGE_LIST_NUMERIC_FIELDS = [
+  'amount',
+  'inputTokens',
+  'outputTokens',
+  'totalTokens',
+  'cacheReadTokens',
+  'cacheCreationTokens',
+  'charsLength',
+  'duration',
+  'pages',
+  'count',
+  'tokens'
+] as const;
+
+const UsageExportCursorRawSchema = z.object({ _id: EntityIdSchema }).transform((doc) => doc._id);
+
+const AggregateTeamDashboardArgsSchema = z.object({
+  timezone: UsageTimezoneSchema.default('UTC'),
+  granularity: UsageDashboardGranularitySchema.default('day')
+});
+
+const AggregateAdminCostArgsSchema = z.object({
+  startTime: PersistedDateSchema,
+  sources: z.array(UsageSourceSchema).optional(),
+  timezone: UsageTimezoneSchema.default('UTC'),
+  granularity: UsageDashboardGranularitySchema.default('day')
+});
+
+const normalizeRawUsageDoc = (raw: unknown): unknown => {
+  const numericNormalized = normalizeMongoNumericFields(raw, ['totalPoints']);
+  if (!isPlainRecord(numericNormalized) || !Array.isArray(numericNormalized.list)) {
+    return numericNormalized;
+  }
+
+  let listChanged = false;
+  const normalizedList = numericNormalized.list.map((entry) => {
+    const nextEntry = normalizeMongoNumericFields(entry, LEGACY_USAGE_LIST_NUMERIC_FIELDS);
+    if (nextEntry !== entry) {
+      listChanged = true;
+    }
+    return nextEntry;
+  });
+
+  return listChanged ? { ...numericNormalized, list: normalizedList } : numericNormalized;
+};
+
+const buildBucketDateExpr = ({
+  timezone,
+  granularity
+}: {
+  timezone: string;
+  granularity: UsageDashboardGranularity;
+}) => {
+  if (granularity === 'quarter') {
+    const month = { $month: { date: '$time', timezone } };
+    return {
+      $dateToString: {
+        format: '%Y-%m-%d',
+        date: {
+          $dateFromParts: {
+            year: { $year: { date: '$time', timezone } },
+            month: { $subtract: [month, { $mod: [{ $subtract: [month, 1] }, 3] }] },
+            day: 1
+          }
+        },
+        timezone: 'UTC'
+      }
+    };
+  }
+
+  return {
+    $dateToString: {
+      format: granularity === 'month' ? '%Y-%m-01' : '%Y-%m-%d',
+      date: '$time',
+      timezone
+    }
+  };
+};
+
+type UsagePointsIncrementOperation = {
+  filter: mongo.Filter<mongo.Document>;
+  update: mongo.UpdateFilter<mongo.Document>;
+};
+
+export class UsageMongoRepository
+  extends MongoRepositoryBase<UsageMongoDoc, typeof UsageDomainReadSchema>
+  implements UsageRepository
+{
+  constructor({ runtime }: { runtime?: DbRuntime } = {}) {
+    super({
+      collection: usageMongoCollection,
+      readSchema: UsageDomainReadSchema,
+      runtime
+    });
+  }
+
+  private buildIncrementPointsOperation(
+    input: BulkIncrementUsagePointsWriteInput
+  ): UsagePointsIncrementOperation {
+    const parsed = BulkIncrementUsagePointsWriteSchema.parse(input);
+    const incFields: Record<string, number> = {
+      totalPoints: parsed.totalPointsDelta
+    };
+    if (parsed.bumpVersion) {
+      incFields.__v = 1;
+    }
+
+    // 保留基线原生 `$inc` 原子更新语义（非数值字段维持 MongoDB 原生 TypeMismatch 错误，不隐式强转）。
+    const update: mongo.UpdateFilter<mongo.Document> = {
+      $inc: incFields,
+      ...(parsed.touchTime ? { $currentDate: { time: true } } : {})
+    };
+
+    return {
+      filter: {
+        _id: this.oid(parsed.usageId),
+        ...(parsed.teamId !== undefined ? { teamId: this.oid(parsed.teamId) } : {})
+      },
+      update
+    };
+  }
+
+  /**
+   * 构造团队用量列表、导出与趋势聚合共用的单一过滤谓词；
+   * 遇到非法租户/成员 ID、`scope.kind === 'none'`、显式空 `sources: []` 或空区间时返回 `null` 短路。
+   */
+  private buildTeamFilter({
+    teamId,
+    scope,
+    dateStart,
+    dateEnd,
+    sources,
+    projectName
+  }: UsageTeamQueryFilter): FilterQuery<UsageMongoDoc> | null {
+    const validDateStart = PersistedDateSchema.parse(dateStart);
+    const validDateEnd = PersistedDateSchema.parse(dateEnd);
+    const parsedSources =
+      sources !== undefined ? z.array(UsageSourceSchema).parse(sources) : undefined;
+
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null || validDateStart.getTime() > validDateEnd.getTime()) {
+      return null;
+    }
+
+    let tmbFilter: Types.ObjectId | { $in: Types.ObjectId[] } | undefined;
+    if (scope.kind === 'none') {
+      return null;
+    }
+    if (scope.kind === 'self') {
+      const tmbOid = this.tryOid(scope.tmbId);
+      if (tmbOid === null) {
+        return null;
+      }
+      tmbFilter = tmbOid;
+    } else if (scope.kind === 'members') {
+      const memberOids = this.validUniqueOids(scope.ids);
+      if (memberOids.length === 0) {
+        return null;
+      }
+      tmbFilter = buildEqOrInFilter(memberOids);
+    }
+
+    let sourceFilter: UsageSource | { $in: UsageSource[] } | undefined;
+    if (parsedSources !== undefined) {
+      const uniqueSources = Array.from(new Set(parsedSources));
+      if (uniqueSources.length === 0) {
+        return null;
+      }
+      sourceFilter = buildEqOrInFilter(uniqueSources);
+    }
+
+    // 保留基线默认筛选语义：未指定来源或应用名时要求字段存在（匹配复合索引前缀且排除缺键文档）。
+    const filter: FilterQuery<UsageMongoDoc> = {
+      teamId: teamOid,
+      ...(tmbFilter !== undefined ? { tmbId: tmbFilter } : {}),
+      source: sourceFilter !== undefined ? sourceFilter : { $exists: true },
+      time: {
+        $gte: validDateStart,
+        $lte: validDateEnd
+      },
+      appName:
+        projectName !== undefined && projectName.length > 0
+          ? { $regex: new RegExp(replaceRegChars(projectName), 'i') }
+          : { $exists: true }
+    };
+
+    return filter;
+  }
+
+  private async aggregatePointsByBucket({
+    match,
+    timezone,
+    granularity,
+    readOpts
+  }: {
+    match: FilterQuery<UsageMongoDoc>;
+    timezone: string;
+    granularity: UsageDashboardGranularity;
+    readOpts: ReturnType<UsageMongoRepository['readOpts']>;
+  }): Promise<UsagePointsBucketDTO[]> {
+    const pipeline: PipelineStage[] = [
+      { $match: match },
+      {
+        $project: {
+          localTime: buildBucketDateExpr({ timezone, granularity }),
+          totalPoints: 1
+        }
+      },
+      {
+        $group: {
+          _id: '$localTime',
+          totalPoints: { $sum: '$totalPoints' }
+        }
+      },
+      {
+        $project: {
+          _id: 0,
+          date: { $dateFromString: { dateString: '$_id' } },
+          totalPoints: 1
+        }
+      },
+      { $sort: { date: 1 } }
+    ];
+
+    const rows = await this.model
+      .aggregate(pipeline, {
+        ...readOpts,
+        allowDiskUse: true
+      })
+      .exec();
+
+    return this.parseList(
+      rows.map((row) => normalizeMongoNumericFields(row, ['totalPoints'])),
+      UsagePointsBucketReadSchema
+    );
+  }
+
+  async create({
+    data,
+    tx
+  }: { data: CreateUsageWriteInput } & DbWriteOptions): Promise<UsageDomainDTO> {
+    const txOpts = this.txOpts(tx);
+    const parsed = CreateUsageWriteSchema.parse(data);
+    const doc = {
+      ...(parsed._id !== undefined ? { _id: this.oid(parsed._id) } : {}),
+      teamId: this.oid(parsed.teamId),
+      tmbId: this.oid(parsed.tmbId),
+      source: parsed.source,
+      appName: parsed.appName,
+      totalPoints: parsed.totalPoints,
+      ...(parsed.time !== undefined ? { time: parsed.time, createdAt: parsed.time } : {}),
+      ...(parsed.appId !== undefined ? { appId: this.oid(parsed.appId) } : {}),
+      ...(parsed.skillId !== undefined ? { skillId: this.oid(parsed.skillId) } : {}),
+      ...(parsed.datasetId !== undefined ? { datasetId: this.oid(parsed.datasetId) } : {}),
+      ...(parsed.trainingCollectionId !== undefined
+        ? { trainingCollectionId: this.oid(parsed.trainingCollectionId) }
+        : {})
+    };
+
+    if (parsed.time !== undefined) {
+      const [created] = await this.withUniqueConflict(() =>
+        this.model.create([doc], { ...txOpts, timestamps: false })
+      );
+      return this.parseRow(normalizeRawUsageDoc(created.toObject()));
+    }
+
+    return this.createOne({
+      doc,
+      txOpts,
+      transformRaw: normalizeRawUsageDoc
+    });
+  }
+
+  async createMany({
+    items,
+    tx
+  }: { items: readonly CreateUsageWriteInput[] } & DbWriteOptions): Promise<string[]> {
+    const txOpts = this.txOpts(tx);
+    if (items.length === 0) {
+      return [];
+    }
+
+    const now = new Date();
+    const docsToInsert = items.map((item) => {
+      const parsed = CreateUsageWriteSchema.parse(item);
+      const id = this.oid(parsed._id ?? createEntityId());
+      const docTime = parsed.time ?? now;
+
+      return {
+        _id: id,
+        teamId: this.oid(parsed.teamId),
+        tmbId: this.oid(parsed.tmbId),
+        source: parsed.source,
+        appName: parsed.appName,
+        totalPoints: parsed.totalPoints,
+        time: docTime,
+        createdAt: docTime,
+        list: [],
+        __v: 0,
+        ...(parsed.appId !== undefined ? { appId: this.oid(parsed.appId) } : {}),
+        ...(parsed.skillId !== undefined ? { skillId: this.oid(parsed.skillId) } : {}),
+        ...(parsed.datasetId !== undefined ? { datasetId: this.oid(parsed.datasetId) } : {}),
+        ...(parsed.trainingCollectionId !== undefined
+          ? { trainingCollectionId: this.oid(parsed.trainingCollectionId) }
+          : {})
+      };
+    });
+
+    await this.insertChunkedCount({
+      docs: docsToInsert,
+      txOpts
+    });
+
+    return docsToInsert.map((doc) => doc._id.toHexString());
+  }
+
+  async claimTrainingBill({
+    teamId,
+    usageId,
+    datasetId,
+    trainingCollectionId,
+    tx
+  }: ClaimTrainingUsageWriteInput & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const parsed = ClaimTrainingUsageWriteSchema.parse({
+      teamId,
+      usageId,
+      datasetId,
+      trainingCollectionId
+    });
+    const datasetOid = this.oid(parsed.datasetId);
+
+    // 账单已被认领或已产生非零积分时不能再次用于新轮次；严格保持基线字段存在性与数值零匹配条件。
+    const result = await this.model.collection.updateOne(
+      {
+        _id: this.oid(parsed.usageId),
+        teamId: this.oid(parsed.teamId),
+        source: UsageSourceEnum.training,
+        totalPoints: 0,
+        trainingCollectionId: { $exists: false },
+        $or: [{ datasetId: datasetOid }, { datasetId: { $exists: false } }]
+      },
+      {
+        $set: {
+          trainingCollectionId: this.oid(parsed.trainingCollectionId)
+        },
+        $currentDate: {
+          time: true
+        }
+      },
+      txOpts
+    );
+
+    return result.matchedCount > 0;
+  }
+
+  async incrementPoints({
+    teamId,
+    usageId,
+    totalPointsDelta,
+    bumpVersion,
+    touchTime,
+    tx
+  }: IncrementUsagePointsWriteInput & DbWriteOptions): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const parsed = IncrementUsagePointsWriteSchema.parse({
+      teamId,
+      usageId,
+      totalPointsDelta,
+      bumpVersion,
+      touchTime
+    });
+    const { filter, update } = this.buildIncrementPointsOperation(parsed);
+
+    const result = await this.model.collection.updateOne(filter, update, txOpts);
+    return result.matchedCount > 0;
+  }
+
+  async bulkIncrementPoints({
+    items,
+    tx
+  }: { items: readonly BulkIncrementUsagePointsWriteInput[] } & DbWriteOptions): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    if (items.length === 0) {
+      return 0;
+    }
+
+    const operations: mongo.AnyBulkWriteOperation<mongo.Document>[] = items.map((item) => ({
+      updateOne: this.buildIncrementPointsOperation(item)
+    }));
+    const ordered = this.isInActiveTransaction(txOpts);
+    let matchedCount = 0;
+
+    for (const chunk of this.chunkBatch(operations, DEFAULT_MONGO_INSERT_CHUNK_SIZE)) {
+      const result = await this.model.collection.bulkWrite(chunk, {
+        ...txOpts,
+        ordered
+      });
+      matchedCount += result.matchedCount;
+    }
+
+    return matchedCount;
+  }
+
+  async listOwnersByIds({
+    usageIds,
+    tx,
+    useReadReplica
+  }: { usageIds: readonly string[] } & DbReadOptions): Promise<UsageScopeKeyDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const uniqueUsageOids = this.validUniqueOids(usageIds);
+    if (uniqueUsageOids.length === 0) {
+      return [];
+    }
+
+    const rows = await this.findManyByInChunks({
+      values: uniqueUsageOids,
+      buildFilter: (usageIdFilter) => ({ _id: usageIdFilter }),
+      projection: USAGE_OWNER_PROJECTION,
+      readSchema: UsageOwnerReadSchema,
+      readOpts
+    });
+
+    return rows.map((row) => ({
+      teamId: row.teamId,
+      usageId: row._id
+    }));
+  }
+
+  async findTeamPage({
+    teamId,
+    scope,
+    dateStart,
+    dateEnd,
+    sources,
+    projectName,
+    offset,
+    limit,
+    tx,
+    useReadReplica
+  }: UsageTeamQueryFilter & {
+    offset?: number;
+    limit?: number;
+  } & DbReadOptions): Promise<{ total: number; list: UsageDomainDTO[] }> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const filter = this.buildTeamFilter({
+      teamId,
+      scope,
+      dateStart,
+      dateEnd,
+      sources,
+      projectName
+    });
+    if (filter === null) {
+      return { total: 0, list: [] };
+    }
+
+    const safeOffset = clampQueryOffset(offset);
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: DEFAULT_USAGE_PAGE_LIMIT,
+      maxLimit: MAX_USAGE_PAGE_LIMIT
+    });
+
+    const [total, docs] = await this.runMongoReadPair({
+      readOpts,
+      runFirst: () => this.model.countDocuments(filter, readOpts),
+      runSecond: () =>
+        this.model
+          .find(filter, USAGE_LIST_PROJECTION, {
+            ...readOpts,
+            sort: { _id: -1 },
+            skip: safeOffset,
+            limit: safeLimit
+          })
+          .lean()
+    });
+
+    return {
+      total,
+      list: this.parseList(docs.map(normalizeRawUsageDoc))
+    };
+  }
+
+  async findTeamExportPage({
+    teamId,
+    scope,
+    dateStart,
+    dateEnd,
+    sources,
+    projectName,
+    cursor,
+    limit,
+    tx,
+    useReadReplica
+  }: UsageTeamQueryFilter & {
+    cursor?: string;
+    limit?: number;
+  } & DbReadOptions): Promise<{ items: UsageExportRowDTO[]; nextCursor?: string }> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const validCursor = cursor !== undefined ? EntityIdStringSchema.parse(cursor) : undefined;
+    const filter = this.buildTeamFilter({
+      teamId,
+      scope,
+      dateStart,
+      dateEnd,
+      sources,
+      projectName
+    });
+    if (filter === null) {
+      return { items: [] };
+    }
+
+    const keysetFilter = applyKeysetCursor({
+      filter,
+      cursor: validCursor !== undefined ? { id: validCursor } : undefined,
+      direction: 'desc'
+    });
+
+    return this.findKeysetPage({
+      filter: keysetFilter,
+      projection: USAGE_EXPORT_PROJECTION,
+      sort: { _id: -1 },
+      limit,
+      defaultLimit: DEFAULT_USAGE_EXPORT_BATCH_LIMIT,
+      maxLimit: MAX_USAGE_EXPORT_BATCH_LIMIT,
+      cursorSchema: UsageExportCursorRawSchema,
+      transformRaw: (rawDoc) => normalizeMongoNumericFields(rawDoc, ['totalPoints']),
+      readSchema: UsageExportRowReadSchema,
+      readOpts
+    });
+  }
+
+  async aggregateTeamDashboardPoints({
+    teamId,
+    scope,
+    dateStart,
+    dateEnd,
+    sources,
+    projectName,
+    timezone,
+    granularity,
+    tx,
+    useReadReplica
+  }: UsageTeamQueryFilter & {
+    timezone?: string;
+    granularity?: UsageDashboardGranularity;
+  } & DbReadOptions): Promise<UsagePointsBucketDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const parsedArgs = AggregateTeamDashboardArgsSchema.parse({ timezone, granularity });
+    const filter = this.buildTeamFilter({
+      teamId,
+      scope,
+      dateStart,
+      dateEnd,
+      sources,
+      projectName
+    });
+    if (filter === null) {
+      return [];
+    }
+
+    return this.aggregatePointsByBucket({
+      match: filter,
+      timezone: parsedArgs.timezone,
+      granularity: parsedArgs.granularity,
+      readOpts
+    });
+  }
+
+  async aggregateAdminCostPoints({
+    startTime,
+    sources,
+    timezone,
+    granularity,
+    tx,
+    useReadReplica
+  }: {
+    startTime: Date;
+    sources?: readonly UsageSource[];
+    timezone?: string;
+    granularity?: UsageDashboardGranularity;
+  } & DbReadOptions): Promise<UsagePointsBucketDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const parsedArgs = AggregateAdminCostArgsSchema.parse({
+      startTime,
+      sources,
+      timezone,
+      granularity
+    });
+
+    let sourceFilter: UsageSource | { $in: UsageSource[] } | undefined;
+    if (parsedArgs.sources !== undefined) {
+      const uniqueSources = Array.from(new Set(parsedArgs.sources));
+      if (uniqueSources.length === 0) {
+        return [];
+      }
+      sourceFilter = buildEqOrInFilter(uniqueSources);
+    }
+
+    const match: FilterQuery<UsageMongoDoc> = {
+      ...(sourceFilter !== undefined ? { source: sourceFilter } : {}),
+      time: { $gte: parsedArgs.startTime }
+    };
+
+    return this.aggregatePointsByBucket({
+      match,
+      timezone: parsedArgs.timezone,
+      granularity: parsedArgs.granularity,
+      readOpts
+    });
+  }
+}
