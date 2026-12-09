@@ -46,7 +46,7 @@ describe('internal address checker (production defaults)', () => {
     await expect(isInternalAddress('http://172.17.0.22:18200/mcp')).resolves.toBe(true);
     await expect(isInternalAddress('http://10.0.0.1/mcp')).resolves.toBe(true);
     await expect(isInternalAddress('http://192.168.1.10/mcp')).resolves.toBe(true);
-    await expect(isInternalAddress('https://example.com/mcp')).resolves.toBe(false);
+    await expect(isInternalAddress('https://8.8.8.8/mcp')).resolves.toBe(false);
   });
 
   it('resolved-IP recheck follows the same policy (DNS pin path)', () => {
