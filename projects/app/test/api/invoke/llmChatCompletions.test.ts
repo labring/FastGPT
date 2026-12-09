@@ -13,6 +13,11 @@ import { openAPIDocument } from '@fastgpt/global/openapi/provider/devapi';
 import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import {
+  classifyModelUpstreamError,
+  isFixedUpstreamModelError,
+  ModelRequestError
+} from '@fastgpt/service/core/ai/error';
 import { InvokeProcessor } from '@fastgpt/service/support/invoke/invoke';
 import { countGptMessagesTokensInWorker } from '@fastgpt/service/worker/countGptMessagesTokens/count';
 
@@ -2250,6 +2255,56 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         await completionsRoute(badSseCtx.req as any, badSseCtx.res as any);
         expect(badSseCtx.writtenChunks.join('')).toContain('event: error');
       }
+      expect(mocks.pushChatItemUsage).not.toHaveBeenCalled();
+    });
+
+    it('preserves HTTP 400 upstream_bad_request contract for normalized ModelRequestError from upstream 400 moderation block', async () => {
+      const token = new InvokeProcessor({
+        appId: 'app-1',
+        chatId: 'chat-1',
+        uId: 'user-1',
+        teamId: 'team-1',
+        tmbId: 'member-1',
+        authorizedModelIds: [ACTIVE_SYSTEM_LLM_ID],
+        permissions: [PluginPermissionEnum['model:invoke']]
+      }).generateToken();
+
+      const rawModerationError = Object.assign(
+        new Error('400 Input text data may contain inappropriate content.'),
+        {
+          status: 400,
+          code: 'data_inspection_failed',
+          type: 'data_inspection_failed'
+        }
+      );
+      const classification = classifyModelUpstreamError(rawModerationError);
+      expect(isFixedUpstreamModelError(classification)).toBe(true);
+      if (!isFixedUpstreamModelError(classification)) return;
+
+      mocks.createChatCompletion.mockRejectedValueOnce(
+        new ModelRequestError(classification.errorCode, {
+          ...classification,
+          cause: rawModerationError
+        })
+      );
+
+      const ctx = createMockHttpContext({
+        authorization: `Bearer ${token}`,
+        body: {
+          model: ACTIVE_SYSTEM_LLM_ID,
+          messages: [{ role: 'user', content: 'blocked prompt' }]
+        }
+      });
+      await completionsRoute(ctx.req as any, ctx.res as any);
+
+      expect(ctx.res.statusCode).toBe(400);
+      expect(ctx.getJsonPayload()).toEqual({
+        error: {
+          message: 'common:code_error.model_error.content_blocked',
+          type: 'invalid_request_error',
+          code: 'upstream_bad_request'
+        }
+      });
       expect(mocks.pushChatItemUsage).not.toHaveBeenCalled();
     });
   });

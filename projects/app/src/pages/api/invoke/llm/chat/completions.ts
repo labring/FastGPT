@@ -40,6 +40,7 @@ import {
   ApiRequestInputParseError,
   parseApiInput
 } from '@fastgpt/service/common/zod/requestParseError';
+import { isModelRequestError } from '@fastgpt/service/core/ai/error';
 import { createChatCompletion } from '@fastgpt/service/core/ai/llm/request/createChatCompletion';
 import { llmCompletionsBodyFormat } from '@fastgpt/service/core/ai/llm/request/requestBody';
 import { normalizeLLMCacheUsage } from '@fastgpt/service/core/ai/llm/request/response/normalize';
@@ -533,9 +534,10 @@ const mapUpstreamErrorToOpenAIError = (error: unknown): OpenAIErrorPayload => {
     };
   }
 
-  const upstreamStatus =
-    typeof error === 'object' && error !== null && 'status' in error
-      ? (error as { status?: unknown }).status
+  const upstreamStatus = isModelRequestError(error)
+    ? error.upstreamStatus
+    : typeof error === 'object' && error !== null && 'status' in error
+      ? error.status
       : undefined;
 
   if (upstreamStatus === 400 || upstreamStatus === 422) {

@@ -448,7 +448,8 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
       rawResponseError && !resolveUsedUserOpenAIKey() && !isUserAborted()
         ? (normalizeLLMUpstreamError({
             error: rawResponseError,
-            request: requestBody as ChatCompletionCreateParams
+            model: modelData.model,
+            requestId
           }) ?? rawResponseError)
         : rawResponseError;
     // 底层供应商有时会漏 finish_reason。stream 有内容但没结束标记时记录 abnormal_close，非 stream 补 stop。

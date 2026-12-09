@@ -1063,7 +1063,47 @@ describe('getVectors function test', () => {
         'Embedding request failed',
         expect.objectContaining({ errorCode: ModelErrEnum.invalidImage })
       );
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('get feature error');
       expect(errorSpy).not.toHaveBeenCalled();
+
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    });
+
+    it('should still log error when retryable 500 image download fails after retries are exhausted', async () => {
+      const logger = getLogger(LogCategories.MODULE.AI.EMBEDDING);
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+
+      const transientErr = Object.assign(
+        new Error("400 Failed to download images: 500, message='Internal Server Error'"),
+        {
+          status: 400,
+          code: 'BadRequest',
+          type: 'upstream_error'
+        }
+      );
+      mockCreate.mockRejectedValue(transientErr);
+
+      const err = await getVectors({
+        model: buildModel(),
+        inputs: [imageInput('https://example.com/transient.png')]
+      }).catch((e) => e);
+
+      expect(err).toBeInstanceOf(EmbeddingRequestError);
+      expect(err).toMatchObject({
+        category: 'imageDownloadFailed',
+        message: ModelErrEnum.imageDownloadFailed,
+        retryable: true
+      });
+      expect(errorSpy).toHaveBeenCalledWith(
+        'Embedding request failed',
+        expect.objectContaining({ errorCode: ModelErrEnum.imageDownloadFailed, retryable: true })
+      );
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
     });
   });
 });

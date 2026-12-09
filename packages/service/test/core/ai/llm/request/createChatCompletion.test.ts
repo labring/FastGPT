@@ -561,35 +561,67 @@ describe('createChatCompletion', () => {
   ])(
     'normalizes fixed upstream error ($name) to ModelErrEnum and logs warn instead of error',
     async ({ status, code, type, message, expectedCode }) => {
+      const rawUpstreamText = message.replace(/^400 /, '');
       const upstreamError = Object.assign(new Error(message), {
         status,
         code,
         type,
-        error: { code, type, message: message.replace(/^400 /, '') }
+        error: { code, type, message: rawUpstreamText }
       });
       const create = vi.fn().mockRejectedValue(upstreamError);
       mockApi({ create });
 
+      const body = createBody();
+      body.messages = [{ role: 'user', content: 'sensitive-user-prompt-body' }];
+
       const err = await createChatCompletion({
         modelData: createModel(),
-        body: createBody()
+        body
       }).catch((e) => e);
 
       expect(err).toBeInstanceOf(ModelRequestError);
       expect(err).toMatchObject({
         message: expectedCode,
         errorCode: expectedCode,
+        upstreamStatus: status,
         cause: upstreamError
       });
       expect(getErrText(err)).toContain('common:code_error.model_error.');
-      expect(mockLogger.warn).toHaveBeenCalledWith(
-        'LLM upstream error',
-        expect.objectContaining({
-          errorCode: expectedCode,
-          upstreamStatus: status
-        })
-      );
+      expect(mockLogger.warn).toHaveBeenCalledWith('LLM upstream error', {
+        model: 'gpt-4o',
+        errorCategory: expect.any(String),
+        errorCode: expectedCode,
+        upstreamStatus: status,
+        upstreamCode: code,
+        upstreamType: type
+      });
+      const loggedWarnText = JSON.stringify(mockLogger.warn.mock.calls);
+      expect(loggedWarnText).not.toContain('sensitive-user-prompt-body');
+      expect(loggedWarnText).not.toContain(rawUpstreamText);
       expect(mockLogger.error).not.toHaveBeenCalled();
     }
   );
+
+  it('should keep retryable 400 image download 500 failure as an error instead of fixed rejection', async () => {
+    const transientDownloadError = Object.assign(
+      new Error("400 Failed to download images: 500, message='Internal Server Error'"),
+      {
+        status: 400,
+        code: 'BadRequest',
+        type: 'upstream_error'
+      }
+    );
+    const create = vi.fn().mockRejectedValue(transientDownloadError);
+    mockApi({ create });
+
+    await expect(
+      createChatCompletion({ modelData: createModel(), body: createBody() })
+    ).rejects.toBe(transientDownloadError);
+
+    expect(mockLogger.error).toHaveBeenCalledExactlyOnceWith(
+      'LLM response error',
+      expect.anything()
+    );
+    expect(mockLogger.warn).not.toHaveBeenCalled();
+  });
 });

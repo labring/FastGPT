@@ -1,4 +1,4 @@
-import { getErrText, UserConfigError } from '@fastgpt/global/common/error/utils';
+import { getErrText, UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import type { UnStreamResponseType } from '@fastgpt/global/core/ai/llm/type';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
 import OpenAI from '@fastgpt/global/core/ai';
@@ -10,9 +10,8 @@ import type { CreateChatCompletionProps, CreateChatCompletionResult } from './ty
 import { sanitizeLLMRequestRecordPayload } from '../../record/controller';
 import {
   classifyModelUpstreamError,
-  createModelRequestError,
   isFixedUpstreamModelError,
-  type ModelRequestError
+  ModelRequestError
 } from '../../error';
 
 const logger = getLogger(LogCategories.MODULE.AI.LLM);
@@ -49,35 +48,42 @@ export const createUserKeyError = ({
 };
 
 /**
- * 识别属于上游固定拒绝（内容风控、多模态图片/拉取失败、输入超限等）的平台调用错误：
- * 降级为 warn 日志并归一化为稳定的 ModelRequestError(ModelErrEnum)，避免打成系统 error。
+ * 识别属于上游确定性拒绝（内容风控、无效图片、永久拉图失败、输入超限等）的平台调用错误：
+ * 仅记录白名单诊断字段并降级为 warn 日志，避免完整对话/上游原文泄漏或触发系统 error 告警。
  */
 export const normalizeLLMUpstreamError = ({
   error,
-  request
+  model,
+  requestId
 }: {
   error: unknown;
-  request?: CreateChatCompletionProps['body'];
+  model?: string;
+  requestId?: string;
 }): ModelRequestError | undefined => {
+  // FastGPT 自有业务/审核 UserError 不属于上游模型拒绝，必须原样保留。
+  if (error instanceof UserError) {
+    return undefined;
+  }
+
   const classification = classifyModelUpstreamError(error);
   if (!isFixedUpstreamModelError(classification)) {
     return undefined;
   }
 
-  const errorSnapshot = sanitizeLLMRequestRecordPayload({
-    request,
-    error
-  });
   logger.warn('LLM upstream error', {
+    ...(requestId ? { requestId } : {}),
+    ...(model ? { model } : {}),
     errorCategory: classification.category,
     errorCode: classification.errorCode,
     upstreamStatus: classification.upstreamStatus,
     upstreamCode: classification.upstreamCode,
-    upstreamType: classification.upstreamType,
-    ...errorSnapshot
+    upstreamType: classification.upstreamType
   });
 
-  return createModelRequestError({ error, classification });
+  return new ModelRequestError(classification.errorCode, {
+    ...classification,
+    cause: error
+  });
 };
 
 /**
@@ -152,7 +158,10 @@ export const createChatCompletion = async ({
       return Promise.reject(error);
     }
 
-    const normalizedUpstreamError = normalizeLLMUpstreamError({ error, request: body });
+    const normalizedUpstreamError = normalizeLLMUpstreamError({
+      error,
+      model: modelData?.model ?? body.model
+    });
     if (normalizedUpstreamError) {
       return Promise.reject(normalizedUpstreamError);
     }

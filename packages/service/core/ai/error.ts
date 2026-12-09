@@ -5,27 +5,35 @@ import { getErrorMessage } from '@fastgpt/global/common/error/utils';
 import { PRIVATE_URL_TEXT } from '../../common/system/utils';
 import { normalizeRelayNoChannelError } from '../../thirdProvider/aiproxy/error';
 
-export type ModelUpstreamErrorCategory =
-  | 'aborted'
-  | 'modelConfig'
-  | 'emptyInput'
-  | 'privateUrl'
-  | 'noAvailableChannel'
-  | 'authFailed'
-  | 'quotaExceeded'
-  | 'permissionDenied'
-  | 'modelNotFound'
-  | 'contentModeration'
-  | 'inputTooLong'
-  | 'invalidImage'
-  | 'imageDownloadFailed'
-  | 'invalidRequest'
-  | 'rateLimited'
-  | 'timeout'
-  | 'upstreamUnavailable'
-  | 'networkError'
-  | 'invalidResponse'
-  | 'unknown';
+const MODEL_UPSTREAM_ERROR_CATEGORY_LIST = [
+  'aborted',
+  'modelConfig',
+  'emptyInput',
+  'privateUrl',
+  'noAvailableChannel',
+  'authFailed',
+  'quotaExceeded',
+  'permissionDenied',
+  'modelNotFound',
+  'contentModeration',
+  'inputTooLong',
+  'invalidImage',
+  'imageDownloadFailed',
+  'invalidRequest',
+  'rateLimited',
+  'timeout',
+  'upstreamUnavailable',
+  'networkError',
+  'invalidResponse',
+  'unknown'
+] as const;
+
+export type ModelUpstreamErrorCategory = (typeof MODEL_UPSTREAM_ERROR_CATEGORY_LIST)[number];
+
+const MODEL_UPSTREAM_ERROR_CATEGORIES: ReadonlySet<string> = new Set(
+  MODEL_UPSTREAM_ERROR_CATEGORY_LIST
+);
+const MODEL_ERR_ENUM_VALUES: ReadonlySet<string> = new Set(Object.values(ModelErrEnum));
 
 export type ModelUpstreamErrorClassification = {
   category: ModelUpstreamErrorCategory;
@@ -43,12 +51,25 @@ export type ModelRequestErrorOptions = ModelUpstreamErrorClassification & {
   cause?: unknown;
 };
 
+export type ModelRequestErrorShape = {
+  readonly name: 'ModelRequestError' | 'EmbeddingRequestError';
+  readonly message: string;
+  readonly category: ModelUpstreamErrorCategory;
+  readonly retryable: boolean;
+  readonly retryAfterMs?: number;
+  readonly errorCode?: ModelErrEnum;
+  readonly upstreamStatus?: number;
+  readonly upstreamCode?: string;
+  readonly upstreamType?: string;
+};
+
 /**
- * 归一化后的模型请求错误（供 LLM、VLM 等模型调用共用）。
- * `message` 固定为已登记的 `ModelErrEnum` 机器码，供 `getErrText` 与 `processError` 统一映射，
+ * 归一化后的模型请求错误基类（LLM、Embedding 等共用）。
+ * `message` 固定为已登记的 `ModelErrEnum` 机器码，供 `getErrText` 与 `processError` 统一映射；
  * 原始上游异常保存在 `cause` 中。
  */
 export class ModelRequestError extends Error {
+  override name: 'ModelRequestError' | 'EmbeddingRequestError' = 'ModelRequestError';
   readonly category: ModelUpstreamErrorCategory;
   readonly retryable: boolean;
   readonly retryAfterMs?: number;
@@ -59,7 +80,6 @@ export class ModelRequestError extends Error {
 
   constructor(message: ModelErrEnum, options: ModelRequestErrorOptions) {
     super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
-    this.name = 'ModelRequestError';
     this.category = options.category;
     this.retryable = options.retryable;
     this.retryAfterMs = options.retryAfterMs;
@@ -70,49 +90,73 @@ export class ModelRequestError extends Error {
   }
 }
 
-/** 兼容跨 Next/Turbopack bundle 实例化的 ModelRequestError 识别。 */
-export const isModelRequestError = (error: unknown): error is ModelRequestError => {
+const isHttpStatus = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599;
+
+/**
+ * 识别 `ModelRequestError` 及其子类（含 `EmbeddingRequestError`），
+ * 跨 Next/Turbopack bundle 回退分支仅在目标形状声明的所有字段都通过校验时成立。
+ */
+export const isModelRequestError = (error: unknown): error is ModelRequestErrorShape => {
   if (error instanceof ModelRequestError) return true;
   if (typeof error !== 'object' || error === null) return false;
-  const record = error as Record<string, unknown>;
+  if (
+    !('name' in error) ||
+    !('message' in error) ||
+    !('category' in error) ||
+    !('retryable' in error)
+  ) {
+    return false;
+  }
+  if (
+    (error.name !== 'ModelRequestError' && error.name !== 'EmbeddingRequestError') ||
+    typeof error.message !== 'string' ||
+    typeof error.category !== 'string' ||
+    !MODEL_UPSTREAM_ERROR_CATEGORIES.has(error.category) ||
+    typeof error.retryable !== 'boolean'
+  ) {
+    return false;
+  }
+
+  const errorCode = 'errorCode' in error ? error.errorCode : undefined;
+  const upstreamStatus = 'upstreamStatus' in error ? error.upstreamStatus : undefined;
+  const retryAfterMs = 'retryAfterMs' in error ? error.retryAfterMs : undefined;
+  const upstreamCode = 'upstreamCode' in error ? error.upstreamCode : undefined;
+  const upstreamType = 'upstreamType' in error ? error.upstreamType : undefined;
+
   return (
-    record.name === 'ModelRequestError' &&
-    typeof record.category === 'string' &&
-    typeof record.retryable === 'boolean'
+    (errorCode === undefined ||
+      (typeof errorCode === 'string' && MODEL_ERR_ENUM_VALUES.has(errorCode))) &&
+    (upstreamStatus === undefined || isHttpStatus(upstreamStatus)) &&
+    (retryAfterMs === undefined ||
+      (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs >= 0)) &&
+    (upstreamCode === undefined || typeof upstreamCode === 'string') &&
+    (upstreamType === undefined || typeof upstreamType === 'string')
   );
 };
 
 /**
- * 属于上游固定拒绝（内容风控、多模态图片/拉取异常、输入超限或格式错误等）的错误分类。
- * 这类错误由输入数据或上游固定规则触发，不属于平台或模型通道故障，不应打印 error 级日志。
+ * 属于上游确定性输入拒绝（内容风控、多模态图片/拉取失败、输入超限或参数错误等）的错误分类。
+ * 结合 `!classification.retryable` 共同判定：可重试瞬时故障（如拉图 5xx/超时）不落入此集合，仍保留 error 告警。
  */
-export const UPSTREAM_FIXED_MODEL_ERROR_CATEGORIES: ReadonlySet<ModelUpstreamErrorCategory> =
+const UPSTREAM_FIXED_MODEL_ERROR_CATEGORIES: ReadonlySet<ModelUpstreamErrorCategory> =
   new Set<ModelUpstreamErrorCategory>([
     'contentModeration',
     'invalidImage',
     'imageDownloadFailed',
     'inputTooLong',
-    'invalidRequest',
-    'emptyInput'
+    'invalidRequest'
   ]);
 
 export const isFixedUpstreamModelError = (
-  classification: Pick<ModelUpstreamErrorClassification, 'category' | 'errorCode'>
-): classification is ModelUpstreamErrorClassification & { errorCode: ModelErrEnum } =>
+  classification: ModelUpstreamErrorClassification
+): classification is ModelUpstreamErrorClassification & {
+  retryable: false;
+  errorCode: ModelErrEnum;
+} =>
+  !classification.retryable &&
   UPSTREAM_FIXED_MODEL_ERROR_CATEGORIES.has(classification.category) &&
   classification.errorCode !== undefined;
-
-export const createModelRequestError = ({
-  error,
-  classification
-}: {
-  error: unknown;
-  classification: ModelUpstreamErrorClassification & { errorCode: ModelErrEnum };
-}): ModelRequestError =>
-  new ModelRequestError(classification.errorCode, {
-    ...classification,
-    cause: error
-  });
 
 type ExtractedErrorSignals = {
   status?: number;
@@ -256,7 +300,7 @@ const UPSTREAM_UNAVAILABLE_TYPES = new Set([
 const UPSTREAM_UNAVAILABLE_PATTERN =
   /<!doctype html|<html\b|bad gateway|service unavailable|internal server error|temporarily unavailable|overloaded|no healthy upstream|无健康节点/i;
 
-export const recordOf = (value: unknown): Record<string, unknown> =>
+const recordOf = (value: unknown): Record<string, unknown> =>
   typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
 
 const readHeaderValue = (headers: unknown, name: string): string | undefined => {
@@ -333,9 +377,7 @@ export const getModelRetryDirective = (
 };
 
 const readHttpStatus = (value: unknown): number | undefined =>
-  typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599
-    ? value
-    : undefined;
+  isHttpStatus(value) ? value : undefined;
 
 const readStringField = (value: unknown): string | undefined => {
   if (typeof value === 'string') {

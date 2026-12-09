@@ -12,10 +12,9 @@ import {
   createEmptyInputEmbeddingError,
   createInvalidResponseEmbeddingError,
   inspectEmbeddingFailure,
-  normalizeEmbeddingFailure,
-  pickEmbeddingRetryHeaders
+  normalizeEmbeddingFailure
 } from './error';
-import { isFixedUpstreamModelError } from '../error';
+import { isFixedUpstreamModelError, pickModelRetryHeaders } from '../error';
 
 const logger = getLogger(LogCategories.MODULE.AI.EMBEDDING);
 const MAX_EMBEDDING_RETRY_WAIT_MS = 10_000;
@@ -182,7 +181,7 @@ async function executeGetVectors({
             : undefined;
           if (structuredError) {
             // 仅携带退避白名单响应头，避免把无关上游头带入异常链。
-            const retryHeaders = pickEmbeddingRetryHeaders(response?.headers);
+            const retryHeaders = pickModelRetryHeaders(response?.headers);
             const inspected = inspectEmbeddingFailure(
               retryHeaders && typeof structuredError === 'object'
                 ? { ...structuredError, headers: retryHeaders }
@@ -268,11 +267,7 @@ async function executeGetVectors({
     throw error;
   }
 
-  // 内容风控、无效图片、拉图失败等上游固定错误记为 warn，避免污染 error 告警。
-  const logFailure = isFixedUpstreamModelError(classification)
-    ? logger.warn.bind(logger)
-    : logger.error.bind(logger);
-  logFailure('Embedding request failed', {
+  const diagnosticMeta = {
     model: model.model,
     inputTypes,
     inputCount: inputs.length,
@@ -284,9 +279,18 @@ async function executeGetVectors({
       : {}),
     upstreamStatus: classification.upstreamStatus,
     upstreamCode: classification.upstreamCode,
-    upstreamType: classification.upstreamType,
-    error
-  });
+    upstreamType: classification.upstreamType
+  };
+
+  // 内容风控、无效图片、永久拉图失败等上游确定性拒绝记为 warn，仅保留白名单诊断字段，不输出原始上游错误文本。
+  if (isFixedUpstreamModelError(classification)) {
+    logger.warn('Embedding request failed', diagnosticMeta);
+  } else {
+    logger.error('Embedding request failed', {
+      ...diagnosticMeta,
+      error
+    });
+  }
 
   throw normalizeEmbeddingFailure(failure);
 }
