@@ -31,8 +31,8 @@ import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import {
   countResourcePermissionDocs,
   findOneResourcePermissionDoc,
@@ -132,24 +132,27 @@ describe('transferTeamMemberResources', () => {
         apps: []
       }
     });
-    const [ownAppOutLink, otherAppOutLink] = await MongoOutLink.create([
-      {
+    const outLinkRepo = injectRepo(OutLinkRepoToken);
+    const ownAppOutLink = await outLinkRepo.create({
+      data: {
         shareId: `own-${Date.now()}`,
         teamId,
         tmbId: leaving.tmbId,
-        appId: ownedApp._id,
+        appId: String(ownedApp._id),
         type: PublishChannelEnum.share,
         name: 'Own'
-      },
-      {
+      }
+    });
+    const otherAppOutLink = await outLinkRepo.create({
+      data: {
         shareId: `other-${Date.now()}`,
         teamId,
         tmbId: leaving.tmbId,
-        appId: ownerApp._id,
+        appId: String(ownerApp._id),
         type: PublishChannelEnum.share,
         name: 'Other'
       }
-    ]);
+    });
     const [enabledDs, disabledDs, managedDs, ownerSharedDs] = await MongoDataset.create([
       {
         teamId,
@@ -323,8 +326,12 @@ describe('transferTeamMemberResources', () => {
     for (const app of [ownedApp, workflowApp, pluginApp, hiddenApp, deletedApp]) {
       expect(await ownerOf(MongoApp, app._id)).toBe(target.tmbId);
     }
-    expect(await ownerOf(MongoOutLink, ownAppOutLink._id)).toBe(target.tmbId);
-    expect(await ownerOf(MongoOutLink, otherAppOutLink._id)).toBe(owner.tmbId);
+    expect((await outLinkRepo.findByIdInTeam({ id: ownAppOutLink._id, teamId }))?.tmbId).toBe(
+      target.tmbId
+    );
+    expect((await outLinkRepo.findByIdInTeam({ id: otherAppOutLink._id, teamId }))?.tmbId).toBe(
+      owner.tmbId
+    );
     for (const ds of [enabledDs, disabledDs, managedDs]) {
       expect(await ownerOf(MongoDataset, ds._id)).toBe(target.tmbId);
     }

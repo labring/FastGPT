@@ -1,15 +1,36 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import type { OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
+  addOutLinkUsage,
   citeOutLinkQuery,
   composeOutLinkQuery,
   createOutLinkFileLimitStream,
   uploadOutLinkFile
 } from '@fastgpt/service/support/outLink/tools';
+import { resetDalRepoOverrides } from '../../utils/dalRepoMock';
 
-const { uploadChatFile } = vi.hoisted(() => ({ uploadChatFile: vi.fn() }));
+const { uploadChatFile, outLinkRepoOverrides } = vi.hoisted(() => ({
+  uploadChatFile: vi.fn(),
+  outLinkRepoOverrides: {} as Partial<OutLinkRepository>
+}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('../../utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'OutLinkRepository',
+    overrides: outLinkRepoOverrides
+  });
+});
+
 vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
   getS3ChatSource: () => ({ uploadChatFile })
 }));
@@ -110,5 +131,46 @@ describe('uploadOutLinkFile', () => {
       })
     ).rejects.toMatchObject({ name: 'OutLinkFileSizeExceededError' });
     expect(uploadChatFile).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('addOutLinkUsage', () => {
+  const incrementUsagePointsByShareId = vi.fn<OutLinkRepository['incrementUsagePointsByShareId']>();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetDalRepoOverrides(outLinkRepoOverrides);
+    outLinkRepoOverrides.incrementUsagePointsByShareId = incrementUsagePointsByShareId;
+  });
+
+  it('swallows ordinary persistence errors when called without a transaction', async () => {
+    incrementUsagePointsByShareId.mockRejectedValueOnce(new Error('transient write failure'));
+
+    await expect(addOutLinkUsage({ shareId: 'share-1', totalPoints: 3 })).resolves.toBeUndefined();
+    expect(incrementUsagePointsByShareId).toHaveBeenCalledWith({
+      shareId: 'share-1',
+      delta: 3,
+      tx: undefined
+    });
+  });
+
+  it('rethrows DbTransactionOutcomeUnknownError even without an explicit transaction', async () => {
+    const unknownError = new DbTransactionOutcomeUnknownError(new Error('commit uncertain'));
+    incrementUsagePointsByShareId.mockRejectedValueOnce(unknownError);
+
+    await expect(addOutLinkUsage({ shareId: 'share-1', totalPoints: 3 })).rejects.toBe(
+      unknownError
+    );
+  });
+
+  it('rethrows errors when running inside a transaction', async () => {
+    const txError = new Error('write conflict inside tx');
+    incrementUsagePointsByShareId.mockRejectedValueOnce(txError);
+
+    await expect(
+      runInTransaction(async (tx) => {
+        await addOutLinkUsage({ shareId: 'share-1', totalPoints: 5, tx });
+      })
+    ).rejects.toBe(txError);
   });
 });

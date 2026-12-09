@@ -1,19 +1,35 @@
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type { OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { WechatRequestPolicyError } from '@fastgpt/service/support/outLink/wechat/request';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 
 const mocks = vi.hoisted(() => ({
   authOutLinkCrud: vi.fn(),
   assertWechatOutLink: vi.fn(),
   getQRCodeStatus: vi.fn(),
   repositoryGet: vi.fn(),
-  exists: vi.fn(),
-  updateOne: vi.fn(),
-  startWechatPolling: vi.fn()
+  confirmWechatBinding: vi.fn<OutLinkRepository['confirmWechatBinding']>(),
+  startWechatPolling: vi.fn(),
+  outLinkRepoOverrides: {} as Partial<OutLinkRepository>
 }));
 
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'OutLinkRepository',
+    overrides: mocks.outLinkRepoOverrides
+  });
+});
+
 vi.mock('@/service/middleware/entry', () => ({
-  NextAPI: (handler: unknown) => handler
+  NextAPI: (fn: unknown) => fn
 }));
 
 vi.mock('@fastgpt/service/support/permission/publish/authLink', () => ({
@@ -36,13 +52,6 @@ vi.mock('@fastgpt/dal/redis/caches', () => ({
   }
 }));
 
-vi.mock('@fastgpt/service/support/outLink/schema', () => ({
-  MongoOutLink: {
-    updateOne: mocks.updateOne,
-    exists: mocks.exists
-  }
-}));
-
 vi.mock('@fastgpt/service/support/outLink/wechat/mq', () => ({
   startWechatPolling: mocks.startWechatPolling
 }));
@@ -50,9 +59,11 @@ vi.mock('@fastgpt/service/support/outLink/wechat/mq', () => ({
 import handler from '@/pages/api/support/outLink/wechat/qrcode/status';
 
 const outLinkId = '68ad85a7463006c963799a05';
+const teamId = '507f1f77bcf86cd799439011';
 const attemptId = 'eab36734-81b6-4346-a623-fd3821712cd6';
 const outLink = {
   _id: outLinkId,
+  teamId,
   shareId: 'share-1',
   type: 'wechat',
   app: { qrAttemptId: attemptId }
@@ -61,16 +72,26 @@ const qrData = {
   qrcode: 'qr-id',
   qrcode_img_content: 'qr-content'
 };
-const createRes = () => ({ setHeader: vi.fn() }) as any;
+
+const invokeStatus = (query: Record<string, string>) => {
+  const { req, res } = createNextHttpContext({
+    method: 'GET',
+    url: '/api/support/outLink/wechat/qrcode/status',
+    query
+  });
+  const setHeaderSpy = vi.spyOn(res, 'setHeader');
+  return { req, res, setHeaderSpy, promise: Promise.resolve(handler(req, res)) };
+};
 
 describe('GET /api/support/outLink/wechat/qrcode/status', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.authOutLinkCrud.mockResolvedValue({ tmbId: 'tmb-1', outLink });
+    resetDalRepoOverrides(mocks.outLinkRepoOverrides);
+    mocks.outLinkRepoOverrides.confirmWechatBinding = mocks.confirmWechatBinding;
+    mocks.authOutLinkCrud.mockResolvedValue({ teamId, tmbId: 'tmb-1', outLink });
     mocks.assertWechatOutLink.mockResolvedValue(undefined);
     mocks.repositoryGet.mockResolvedValue(qrData);
-    mocks.updateOne.mockResolvedValue({ modifiedCount: 1 });
-    mocks.exists.mockResolvedValue(null);
+    mocks.confirmWechatBinding.mockResolvedValue('confirmed');
     mocks.startWechatPolling.mockResolvedValue(undefined);
     mocks.getQRCodeStatus.mockResolvedValue({ status: 'wait' });
   });
@@ -81,27 +102,23 @@ describe('GET /api/support/outLink/wechat/qrcode/status', () => {
 
   it('returns expired only for a missing Redis value', async () => {
     mocks.repositoryGet.mockResolvedValue(undefined);
-    const res = createRes();
+    const { setHeaderSpy, promise } = invokeStatus({ outLinkId });
 
-    await expect(handler({ query: { outLinkId } } as any, res)).resolves.toEqual({
-      status: 'expired'
-    });
+    await expect(promise).resolves.toEqual({ status: 'expired' });
 
-    expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+    expect(setHeaderSpy).toHaveBeenCalledWith('Cache-Control', 'no-store');
     expect(mocks.repositoryGet).toHaveBeenCalledWith({ outLinkId, tmbId: 'tmb-1', attemptId });
     expect(mocks.getQRCodeStatus).not.toHaveBeenCalled();
-    expect(mocks.updateOne).not.toHaveBeenCalled();
+    expect(mocks.confirmWechatBinding).not.toHaveBeenCalled();
   });
 
   it('returns the upstream QR status without changing the outLink', async () => {
     mocks.getQRCodeStatus.mockResolvedValue({ status: 'scaned' });
 
-    await expect(handler({ query: { outLinkId } } as any, createRes())).resolves.toEqual({
-      status: 'scaned'
-    });
+    await expect(invokeStatus({ outLinkId }).promise).resolves.toEqual({ status: 'scaned' });
 
     expect(mocks.getQRCodeStatus).toHaveBeenCalledWith('qr-id');
-    expect(mocks.updateOne).not.toHaveBeenCalled();
+    expect(mocks.confirmWechatBinding).not.toHaveBeenCalled();
     expect(mocks.startWechatPolling).not.toHaveBeenCalled();
   });
 
@@ -116,31 +133,20 @@ describe('GET /api/support/outLink/wechat/qrcode/status', () => {
       ilink_user_id: 'user-id'
     });
 
-    await expect(handler({ query: { outLinkId } } as any, createRes())).resolves.toEqual({
-      status: 'confirmed'
-    });
+    await expect(invokeStatus({ outLinkId }).promise).resolves.toEqual({ status: 'confirmed' });
 
-    expect(mocks.updateOne).toHaveBeenCalledWith(
-      {
-        _id: outLinkId,
-        type: 'wechat',
-        'app.qrAttemptId': attemptId,
-        'app.bindingId': { $ne: attemptId }
-      },
-      {
-        $set: {
-          'app.token': 'bot-token',
-          'app.baseUrl': 'https://ilinkai.weixin.qq.com',
-          'app.accountId': 'bot-id',
-          'app.userId': 'user-id',
-          'app.status': 'online',
-          'app.bindingId': attemptId,
-          'app.loginTime': '2026-07-22T06:00:00.000Z',
-          'app.syncBuf': '',
-          'app.lastError': ''
-        }
+    expect(mocks.confirmWechatBinding).toHaveBeenCalledWith({
+      id: outLinkId,
+      teamId,
+      data: {
+        attemptId,
+        token: 'bot-token',
+        baseUrl: 'https://ilinkai.weixin.qq.com',
+        accountId: 'bot-id',
+        userId: 'user-id',
+        loginTime: '2026-07-22T06:00:00.000Z'
       }
-    );
+    });
     expect(mocks.startWechatPolling).toHaveBeenCalledWith('share-1');
   });
 
@@ -151,17 +157,17 @@ describe('GET /api/support/outLink/wechat/qrcode/status', () => {
       ilink_bot_id: 'bot-id'
     });
 
-    await handler({ query: { outLinkId } } as any, createRes());
+    await invokeStatus({ outLinkId }).promise;
 
-    expect(mocks.updateOne).toHaveBeenCalledWith(
-      expect.objectContaining({ _id: outLinkId, 'app.qrAttemptId': attemptId }),
-      expect.objectContaining({
-        $set: expect.objectContaining({
-          'app.baseUrl': 'https://ilinkai.weixin.qq.com',
-          'app.userId': ''
-        })
+    expect(mocks.confirmWechatBinding).toHaveBeenCalledWith({
+      id: outLinkId,
+      teamId,
+      data: expect.objectContaining({
+        attemptId,
+        baseUrl: 'https://ilinkai.weixin.qq.com',
+        userId: ''
       })
-    );
+    });
   });
 
   it('does not bind credentials to an unapproved service address', async () => {
@@ -172,10 +178,10 @@ describe('GET /api/support/outLink/wechat/qrcode/status', () => {
       baseurl: 'https://example.invalid'
     });
 
-    await expect(handler({ query: { outLinkId } } as any, createRes())).rejects.toThrow(
+    await expect(invokeStatus({ outLinkId }).promise).rejects.toThrow(
       'outside the allowed endpoints'
     );
-    expect(mocks.updateOne).not.toHaveBeenCalled();
+    expect(mocks.confirmWechatBinding).not.toHaveBeenCalled();
     expect(mocks.startWechatPolling).not.toHaveBeenCalled();
   });
 
@@ -184,11 +190,11 @@ describe('GET /api/support/outLink/wechat/qrcode/status', () => {
     { status: 'confirmed', bot_token: 'bot-token' }
   ])('does not confirm incomplete credentials: $status', async (statusData) => {
     mocks.getQRCodeStatus.mockResolvedValue(statusData);
-    await expect(handler({ query: { outLinkId } } as any, createRes())).rejects.toThrow(
+    await expect(invokeStatus({ outLinkId }).promise).rejects.toThrow(
       'without binding credentials'
     );
 
-    expect(mocks.updateOne).not.toHaveBeenCalled();
+    expect(mocks.confirmWechatBinding).not.toHaveBeenCalled();
     expect(mocks.startWechatPolling).not.toHaveBeenCalled();
   });
 
@@ -196,10 +202,10 @@ describe('GET /api/support/outLink/wechat/qrcode/status', () => {
     const error = new Error('redis read failed');
     mocks.repositoryGet.mockRejectedValue(error);
 
-    await expect(handler({ query: { outLinkId } } as any, createRes())).rejects.toBe(error);
+    await expect(invokeStatus({ outLinkId }).promise).rejects.toBe(error);
 
     expect(mocks.getQRCodeStatus).not.toHaveBeenCalled();
-    expect(mocks.updateOne).not.toHaveBeenCalled();
+    expect(mocks.confirmWechatBinding).not.toHaveBeenCalled();
   });
 
   it('does not apply a late confirmation after the attempt has been replaced', async () => {
@@ -208,16 +214,11 @@ describe('GET /api/support/outLink/wechat/qrcode/status', () => {
       bot_token: 'bot-token',
       ilink_bot_id: 'bot-id'
     });
-    mocks.updateOne.mockResolvedValue({ modifiedCount: 0 });
+    mocks.confirmWechatBinding.mockResolvedValue('expired');
 
-    await expect(handler({ query: { outLinkId, attemptId } } as any, createRes())).resolves.toEqual(
-      {
-        status: 'expired'
-      }
-    );
-    expect(mocks.exists).toHaveBeenCalledWith(
-      expect.objectContaining({ 'app.bindingId': attemptId })
-    );
+    await expect(invokeStatus({ outLinkId, attemptId }).promise).resolves.toEqual({
+      status: 'expired'
+    });
     expect(mocks.startWechatPolling).not.toHaveBeenCalled();
   });
 
@@ -227,36 +228,37 @@ describe('GET /api/support/outLink/wechat/qrcode/status', () => {
       bot_token: 'bot-token',
       ilink_bot_id: 'bot-id'
     });
-    mocks.updateOne.mockResolvedValue({ modifiedCount: 0 });
-    mocks.exists.mockResolvedValue({ _id: outLinkId });
+    mocks.confirmWechatBinding.mockResolvedValue('already_confirmed');
 
-    await expect(handler({ query: { outLinkId, attemptId } } as any, createRes())).resolves.toEqual(
-      {
-        status: 'confirmed'
-      }
-    );
-    expect(mocks.updateOne).toHaveBeenCalledTimes(1);
+    await expect(invokeStatus({ outLinkId, attemptId }).promise).resolves.toEqual({
+      status: 'confirmed'
+    });
+    expect(mocks.confirmWechatBinding).toHaveBeenCalledTimes(1);
     expect(mocks.startWechatPolling).toHaveBeenCalledWith('share-1');
   });
 
   it('recovers queue scheduling after the binding was already saved', async () => {
     mocks.authOutLinkCrud.mockResolvedValue({
+      teamId,
       tmbId: 'tmb-1',
       outLink: { ...outLink, app: { ...outLink.app, bindingId: attemptId } }
     });
     mocks.startWechatPolling.mockRejectedValueOnce(new Error('queue unavailable'));
-    const req = { query: { outLinkId, attemptId } } as any;
-    await expect(handler(req, createRes())).rejects.toThrow('queue unavailable');
-    await expect(handler(req, createRes())).resolves.toEqual({ status: 'confirmed' });
+    await expect(invokeStatus({ outLinkId, attemptId }).promise).rejects.toThrow(
+      'queue unavailable'
+    );
+    await expect(invokeStatus({ outLinkId, attemptId }).promise).resolves.toEqual({
+      status: 'confirmed'
+    });
     expect(mocks.getQRCodeStatus).not.toHaveBeenCalled();
-    expect(mocks.updateOne).not.toHaveBeenCalled();
+    expect(mocks.confirmWechatBinding).not.toHaveBeenCalled();
   });
 
   it('rejects a request for an old attempt without reading Redis or iLink', async () => {
     const oldAttemptId = '7526d2d7-a6c2-4327-89ed-bb77f3318515';
-    await expect(
-      handler({ query: { outLinkId, attemptId: oldAttemptId } } as any, createRes())
-    ).resolves.toEqual({ status: 'expired' });
+    await expect(invokeStatus({ outLinkId, attemptId: oldAttemptId }).promise).resolves.toEqual({
+      status: 'expired'
+    });
     expect(mocks.repositoryGet).not.toHaveBeenCalled();
     expect(mocks.getQRCodeStatus).not.toHaveBeenCalled();
   });
@@ -264,21 +266,18 @@ describe('GET /api/support/outLink/wechat/qrcode/status', () => {
   it('maps raw upstream status failures to a localized UserError while keeping policy errors', async () => {
     const policyError = new WechatRequestPolicyError('private_address');
     mocks.getQRCodeStatus.mockRejectedValueOnce(policyError);
-    await expect(handler({ query: { outLinkId, attemptId } } as any, createRes())).rejects.toBe(
-      policyError
-    );
+    await expect(invokeStatus({ outLinkId, attemptId }).promise).rejects.toBe(policyError);
 
     mocks.getQRCodeStatus.mockRejectedValueOnce(
       new Error('iLink GET ilink/bot/get_qrcode_status failed: TypeError: fetch failed')
     );
-    const caughtUpstream = await handler(
-      { query: { outLinkId, attemptId } } as any,
-      createRes()
-    ).catch((err) => err);
+    const caughtUpstream = await invokeStatus({ outLinkId, attemptId }).promise.catch(
+      (err: unknown) => err
+    );
     expect(caughtUpstream).toBeInstanceOf(UserError);
     expect(caughtUpstream).toMatchObject({
       displayMessage: 'publish:wechat.status_check_failed'
     });
-    expect(mocks.updateOne).not.toHaveBeenCalled();
+    expect(mocks.confirmWechatBinding).not.toHaveBeenCalled();
   });
 });

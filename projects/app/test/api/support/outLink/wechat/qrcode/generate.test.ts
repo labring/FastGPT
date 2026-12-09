@@ -1,11 +1,16 @@
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type { OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.unmock('@fastgpt/service/common/response');
 
+import { WechatQrcodeGenerateResponseSchema } from '@fastgpt/global/openapi/support/outLink/provider/wechat';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { WechatRequestPolicyError } from '@fastgpt/service/support/outLink/wechat/request';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import { resolveWechatQrErrorMessage } from '@/pageComponents/app/detail/Publish/Wechat/QRLoginModal';
 
 const mocks = vi.hoisted(() => ({
@@ -13,11 +18,24 @@ const mocks = vi.hoisted(() => ({
   assertWechatOutLink: vi.fn(),
   getQRCode: vi.fn(),
   repositorySet: vi.fn(),
-  updateOne: vi.fn()
+  setWechatQrAttempt: vi.fn<OutLinkRepository['setWechatQrAttempt']>(),
+  outLinkRepoOverrides: {} as Partial<OutLinkRepository>
 }));
 
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'OutLinkRepository',
+    overrides: mocks.outLinkRepoOverrides
+  });
+});
+
 vi.mock('@/service/middleware/entry', () => ({
-  NextAPI: (handler: unknown) => handler
+  NextAPI: (fn: unknown) => fn
 }));
 
 vi.mock('@fastgpt/service/support/permission/publish/authLink', () => ({
@@ -34,9 +52,6 @@ vi.mock('@fastgpt/service/support/outLink/wechat/ilinkClient', () => ({
   }
 }));
 
-vi.mock('@fastgpt/service/support/outLink/schema', () => ({
-  MongoOutLink: { updateOne: mocks.updateOne }
-}));
 vi.mock('@fastgpt/service/support/outLink/wechat/mq', () => ({ startWechatPolling: vi.fn() }));
 
 vi.mock('@fastgpt/dal/redis/caches', () => ({
@@ -49,31 +64,44 @@ vi.mock('@fastgpt/dal/redis/caches', () => ({
 import handler from '@/pages/api/support/outLink/wechat/qrcode/generate';
 
 const outLinkId = '68ad85a7463006c963799a05';
-const outLink = { _id: outLinkId, type: 'wechat' };
+const teamId = '507f1f77bcf86cd799439011';
+const outLink = { _id: outLinkId, teamId, type: 'wechat' };
 const qrData = {
   qrcode: 'qr-id',
   qrcode_img_content: 'qr-content'
 };
 
+const invokeGenerate = (body: Record<string, unknown>) => {
+  const { req, res } = createNextHttpContext({
+    method: 'POST',
+    url: '/api/support/outLink/wechat/qrcode/generate',
+    body
+  });
+  return { req, promise: Promise.resolve(handler(req, res)) };
+};
+
 describe('POST /api/support/outLink/wechat/qrcode/generate', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.authOutLinkCrud.mockResolvedValue({ tmbId: 'tmb-1', outLink });
+    resetDalRepoOverrides(mocks.outLinkRepoOverrides);
+    mocks.outLinkRepoOverrides.setWechatQrAttempt = mocks.setWechatQrAttempt;
+    mocks.authOutLinkCrud.mockResolvedValue({ teamId, tmbId: 'tmb-1', outLink });
     mocks.assertWechatOutLink.mockResolvedValue(undefined);
     mocks.getQRCode.mockResolvedValue(qrData);
     mocks.repositorySet.mockResolvedValue(undefined);
-    mocks.updateOne.mockResolvedValue({ matchedCount: 1 });
+    mocks.setWechatQrAttempt.mockResolvedValue(true);
   });
 
   it('returns the QR image and TTL while caching the QR identifier', async () => {
-    const req = { body: { outLinkId } } as any;
+    const { req, promise } = invokeGenerate({ outLinkId });
 
-    const result = (await handler(req)) as { attemptId: string };
+    const result = WechatQrcodeGenerateResponseSchema.parse(await promise);
     expect(result).toEqual({ ...qrData, expireTime: 480, attemptId: expect.any(String) });
-    expect(mocks.updateOne).toHaveBeenCalledWith(
-      { _id: outLinkId, type: 'wechat' },
-      { $set: { 'app.qrAttemptId': result.attemptId } }
-    );
+    expect(mocks.setWechatQrAttempt).toHaveBeenCalledWith({
+      id: outLinkId,
+      teamId,
+      attemptId: result.attemptId
+    });
 
     expect(mocks.authOutLinkCrud).toHaveBeenCalledWith({
       req,
@@ -93,9 +121,7 @@ describe('POST /api/support/outLink/wechat/qrcode/generate', () => {
   it('does not cache a QR code when iLink omits the image content', async () => {
     mocks.getQRCode.mockResolvedValue({ qrcode: qrData.qrcode });
 
-    await expect(handler({ body: { outLinkId } } as any)).rejects.toThrow(
-      'invalid QR image content'
-    );
+    await expect(invokeGenerate({ outLinkId }).promise).rejects.toThrow('invalid QR image content');
     expect(mocks.repositorySet).not.toHaveBeenCalled();
   });
 
@@ -103,11 +129,11 @@ describe('POST /api/support/outLink/wechat/qrcode/generate', () => {
     const error = new Error('redis write failed');
     mocks.repositorySet.mockRejectedValue(error);
 
-    await expect(handler({ body: { outLinkId } } as any)).rejects.toBe(error);
+    await expect(invokeGenerate({ outLinkId }).promise).rejects.toBe(error);
   });
 
   it('rejects invalid input before authorization or upstream calls', async () => {
-    await expect(handler({ body: { outLinkId: 'invalid' } } as any)).rejects.toBeDefined();
+    await expect(invokeGenerate({ outLinkId: 'invalid' }).promise).rejects.toBeDefined();
 
     expect(mocks.authOutLinkCrud).not.toHaveBeenCalled();
     expect(mocks.getQRCode).not.toHaveBeenCalled();
@@ -117,12 +143,14 @@ describe('POST /api/support/outLink/wechat/qrcode/generate', () => {
   it('preserves policy errors and maps raw upstream failures to controlled localized errors', async () => {
     const serializeError = (error: unknown) => {
       let payload: unknown;
-      const res = {
-        status: vi.fn().mockReturnThis(),
-        json: vi.fn((body: unknown) => {
-          payload = body;
-        })
-      } as any;
+      const { res } = createNextHttpContext({
+        method: 'POST',
+        url: '/api/support/outLink/wechat/qrcode/generate'
+      });
+      res.json = vi.fn((body: unknown) => {
+        payload = body;
+        return res;
+      });
       jsonRes(res, { error });
       return payload as Record<string, unknown>;
     };
@@ -130,7 +158,7 @@ describe('POST /api/support/outLink/wechat/qrcode/generate', () => {
     const policyError = new WechatRequestPolicyError('private_address');
     mocks.getQRCode.mockRejectedValueOnce(policyError);
 
-    const caughtPolicy = await handler({ body: { outLinkId } } as any).catch((err) => err);
+    const caughtPolicy = await invokeGenerate({ outLinkId }).promise.catch((err: unknown) => err);
     expect(caughtPolicy).toBe(policyError);
     const policyPayload = serializeError(caughtPolicy);
     expect(policyPayload).toMatchObject({
@@ -151,7 +179,7 @@ describe('POST /api/support/outLink/wechat/qrcode/generate', () => {
       )
     );
 
-    const caughtUpstream = await handler({ body: { outLinkId } } as any).catch((err) => err);
+    const caughtUpstream = await invokeGenerate({ outLinkId }).promise.catch((err: unknown) => err);
     expect(caughtUpstream).toBeInstanceOf(UserError);
     const upstreamPayload = serializeError(caughtUpstream);
     expect(upstreamPayload).toMatchObject({

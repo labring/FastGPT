@@ -16,8 +16,8 @@ import { formatToolConfigHeaderSecrets, formatToolInputSecrets } from './tool/se
 import { storeSecretValue } from '../../common/secret/utils';
 import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { removeEvaluationJob } from './evaluation/mq';
-import { MongoOutLink } from '../../support/outLink/schema';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { MongoAppVersion } from './version/schema';
 import { chatInputGuideService } from '../chat/inputGuide/service';
 import { ChatFavouriteAppRepoToken } from '@fastgpt/dal/db/repos/chatFavouriteApp/repo';
@@ -401,7 +401,11 @@ export const cleanupAppDirectRefs = async ({
     tx
   });
   // 删除分享链接
-  await MongoOutLink.deleteMany({ teamId, appId: { $in: appIds } }, { session });
+  await injectRepo(OutLinkRepoToken).deleteByTeamAndApps({
+    teamId: normalizedTeamId,
+    appIds: normalizedAppIds,
+    tx
+  });
   // 删除精选应用记录
   await injectRepo(ChatFavouriteAppRepoToken).deleteByTeamAndApps({
     teamId: normalizedTeamId,

@@ -20,7 +20,8 @@ import {
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 
@@ -74,14 +75,16 @@ describe('delete chat record api', () => {
   it('deletes anonymous outlink messages through Body while rejecting another visitor', async () => {
     const shareId = getNanoid();
     const outLinkUid = 'current-visitor';
-    const link = await MongoOutLink.create({
-      shareId,
-      appId,
-      teamId: testUser.teamId,
-      tmbId: testUser.tmbId,
-      type: PublishChannelEnum.share,
-      name: 'Anonymous chat',
-      allowAnonymous: true
+    const link = await injectRepo(OutLinkRepoToken).create({
+      data: {
+        shareId,
+        appId,
+        teamId: String(testUser.teamId),
+        tmbId: String(testUser.tmbId),
+        type: PublishChannelEnum.share,
+        name: 'Anonymous chat',
+        allowAnonymous: true
+      }
     });
     await MongoChat.updateOne(
       { appId, chatId },

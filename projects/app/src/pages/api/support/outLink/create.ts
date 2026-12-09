@@ -1,6 +1,7 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import { getOutLinkBrandCreate } from '@fastgpt/service/support/outLink/branding/service';
 import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
@@ -38,13 +39,15 @@ export async function handler(
     type: props.type,
     getTeamCanHideShareBrand
   });
-  await MongoOutLink.create({
-    shareId,
-    teamId,
-    tmbId,
-    appId,
-    ...props,
-    ...brandConfig
+  await injectRepo(OutLinkRepoToken).create({
+    data: {
+      shareId,
+      teamId,
+      tmbId,
+      appId,
+      ...props,
+      ...brandConfig
+    }
   });
 
   (async () => {

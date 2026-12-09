@@ -21,7 +21,9 @@ import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/con
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
-import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import { Types } from '@fastgpt/service/common/mongo';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 
 describe('getHistories api test', () => {
@@ -366,20 +368,22 @@ describe('getHistories api test', () => {
     const shareChatId = getNanoid();
     const otherShareChatId = getNanoid();
 
-    const link = await MongoOutLink.create({
-      shareId,
-      teamId: testUser.teamId,
-      tmbId: testUser.tmbId,
-      appId,
-      type: PublishChannelEnum.share,
-      name: 'History Share Link',
-      showCite: true,
-      showRunningStatus: true,
-      showSkillReferences: false,
-      showFullText: false,
-      canDownloadSource: false,
-      showWholeResponse: false,
-      allowAnonymous: true
+    const link = await injectRepo(OutLinkRepoToken).create({
+      data: {
+        shareId,
+        teamId: String(testUser.teamId),
+        tmbId: String(testUser.tmbId),
+        appId,
+        type: PublishChannelEnum.share,
+        name: 'History Share Link',
+        showCite: true,
+        showRunningStatus: true,
+        showSkillReferences: false,
+        showFullText: false,
+        canDownloadSource: false,
+        showWholeResponse: false,
+        allowAnonymous: true
+      }
     });
 
     await Promise.all([
@@ -420,9 +424,9 @@ describe('getHistories api test', () => {
       title: 'Other Channel Chat'
     });
     await MongoChat.collection.insertOne({
-      teamId: link.teamId,
-      tmbId: link.tmbId,
-      appId: link.appId,
+      teamId: new Types.ObjectId(link.teamId),
+      tmbId: new Types.ObjectId(link.tmbId),
+      appId: new Types.ObjectId(link.appId),
       sourceType: ChatSourceTypeEnum.app,
       chatId: getNanoid(),
       shareId,

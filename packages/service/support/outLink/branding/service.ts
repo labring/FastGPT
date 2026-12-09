@@ -19,7 +19,7 @@ export const getOutLinkBranding = async ({
   outLink,
   getTeamCanHideShareBrand
 }: {
-  outLink: OutLinkSchemaType;
+  outLink: Pick<OutLinkSchemaType, 'teamId' | 'type' | 'isShowBrand'>;
   getTeamCanHideShareBrand: (teamId: string) => Promise<boolean>;
 }): Promise<OutLinkBrandingType> => {
   const enabled = serviceEnv.SHOW_OUTLINK_BRAND;
@@ -72,7 +72,7 @@ export const getOutLinkBrandUpdate = async ({
   isShowBrand,
   getTeamCanHideShareBrand
 }: {
-  outLink: OutLinkSchemaType;
+  outLink: Pick<OutLinkSchemaType, 'teamId' | 'type' | 'isShowBrand'>;
   getTeamCanHideShareBrand: (teamId: string) => Promise<boolean>;
 } & OutLinkBrandConfigType): Promise<OutLinkBrandConfigType> => {
   if (

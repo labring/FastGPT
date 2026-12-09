@@ -125,21 +125,21 @@ export type OutLinkSchemaType<T extends OutlinkAppType = undefined> = OutLinkBra
   appId: string;
   name: string;
   usagePoints: number;
-  lastTime: Date;
+  lastTime?: Date;
   type: PublishChannelEnum;
 
   // whether to show the quote
-  showCite: boolean;
+  showCite?: boolean;
   // whether to show the running status
-  showRunningStatus: boolean;
+  showRunningStatus?: boolean;
   // whether to show skill reference logs
-  showSkillReferences: boolean;
+  showSkillReferences?: boolean;
   // whether to show the full text reader
-  showFullText: boolean;
+  showFullText?: boolean;
   // whether can download source
-  canDownloadSource: boolean;
+  canDownloadSource?: boolean;
   // whether to show the whole response button
-  showWholeResponse: boolean;
+  showWholeResponse?: boolean;
   // Only share links use this field; legacy share links may omit it.
   allowAnonymous?: boolean;
 
@@ -151,8 +151,8 @@ export type OutLinkSchemaType<T extends OutlinkAppType = undefined> = OutLinkBra
   limit?: {
     expiredTime?: Date;
     // Questions per minute
-    QPM: number;
-    maxUsagePoints: number;
+    QPM?: number;
+    maxUsagePoints?: number;
     // Verification message hook url
     hookUrl?: string;
   };
