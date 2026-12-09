@@ -383,7 +383,7 @@ export type OutLinkMcpToolCallBodyType = z.infer<typeof OutLinkMcpToolCallBodySc
  * Tags: ['发布渠道']
  * ============================================================================ */
 
-// SDK 负责校验具体的 JSON-RPC 消息，入口只约束请求载体。
+// 请求载体用于 OpenAPI，协议消息的运行时校验由 MCP SDK 负责。
 const McpJsonRpcMessageSchema = z.record(z.string(), z.unknown()).meta({
   ...OpenObjectOpenApiMeta,
   description: 'MCP JSON-RPC 消息'
