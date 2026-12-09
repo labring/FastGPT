@@ -1,0 +1,309 @@
+import z from 'zod';
+import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { fallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
+import { nullishToDefault } from '../../parse';
+import type { DbReadOptions, DbSession } from '../../types';
+
+/** 持久化读取时保留原始 config 形态（含 `maxTemperature: null`、待回填 `reasoningEffortList: null` 与历史未知键），仅缺省/null 归为空对象。 */
+const PersistedModelConfigReadSchema = z
+  .unknown()
+  .optional()
+  .transform((value) => (value === undefined || value === null ? {} : value));
+
+/** 模型作用域查询/写过滤契约：团队作用域强制携带合法 `teamId`，成员级操作额外携带 `tmbId`。 */
+export const AIModelScopeFilterSchema = z.discriminatedUnion('scope', [
+  z.object({
+    scope: z.literal(ModelScopeEnum.system)
+  }),
+  z.object({
+    scope: z.literal(ModelScopeEnum.team),
+    teamId: EntityIdStringSchema,
+    tmbId: EntityIdStringSchema.optional()
+  })
+]);
+export type AIModelScopeFilter = z.input<typeof AIModelScopeFilterSchema>;
+
+/** 允许在替换式配置更新中显式清空的可选顶层字段白名单。 */
+export const AI_MODEL_CLEARABLE_CONFIG_FIELDS = [
+  'requestUrl',
+  'requestAuth',
+  'testMode',
+  'pricing'
+] as const;
+export type AIModelClearableConfigField = (typeof AI_MODEL_CLEARABLE_CONFIG_FIELDS)[number];
+
+const AIModelClearableConfigFieldSchema = strictEnum(AI_MODEL_CLEARABLE_CONFIG_FIELDS, {
+  reason: '仅允许清除明确声明的可选模型配置字段，防止误清核心归属与类型字段'
+});
+
+const AIModelTypeWriteSchema = strictEnum(ModelTypeEnum, {
+  reason: '模型写入契约仅接受已知模型类型，拒绝非法类型落库'
+});
+
+const AIModelScopeWriteSchema = strictEnum(ModelScopeEnum, {
+  reason: '模型实例按 system/team 作用域物理分桶与唯一索引隔离，写入拒绝非法作用域'
+});
+
+/**
+ * `ai_models` 完整文档读契约（宽出归一化）：
+ * 保留原始 `type`、未规整历史 `pricing`（缺 type 的旧 STT/TTS、废弃 `maxInputTokens` 阶梯）及 `config`，
+ * 交由业务边界 `formatDbModelToDocumentData` 统一规整或在目录加载时显式暴露脏类型（防 `parseList` 静默丢行）。
+ */
+export const AIModelDomainReadSchema = z.object({
+  _id: EntityIdSchema,
+  model: z.string(),
+  type: z.string(),
+  provider: z.string(),
+  name: z.string(),
+  scope: nullishToDefault(fallbackEnum(ModelScopeEnum), ModelScopeEnum.system),
+  sortOrder: optionalNullToUndefined(z.number()),
+  tmbId: optionalNullToUndefined(EntityIdSchema),
+  teamId: optionalNullToUndefined(EntityIdSchema),
+  isActive: optionalNullToUndefined(z.boolean()),
+  isUpcomingDeprecation: optionalNullToUndefined(z.boolean()),
+  requestUrl: optionalNullToUndefined(z.string()),
+  requestAuth: optionalNullToUndefined(z.string()),
+  testMode: optionalNullToUndefined(z.boolean()),
+  pricing: z.unknown().optional(),
+  config: PersistedModelConfigReadSchema
+});
+export type AIModelDomainDTO = z.infer<typeof AIModelDomainReadSchema>;
+
+/** 默认模型校验窄读视图（仅投影 `_id/name/model/type/isActive/config.vision`，隔离无关历史脏字段）。 */
+export const AIModelDefaultCheckReadSchema = z.object({
+  _id: EntityIdSchema,
+  name: nullishToDefault(z.string(), ''),
+  model: nullishToDefault(z.string(), ''),
+  type: nullishToDefault(z.string(), ''),
+  isActive: optionalNullToUndefined(z.boolean()),
+  config: z
+    .object({
+      vision: optionalNullToUndefined(z.boolean())
+    })
+    .optional()
+    .catch(undefined)
+    .transform((value) => value ?? {})
+});
+export type AIModelDefaultCheckDTO = z.infer<typeof AIModelDefaultCheckReadSchema>;
+
+/** JSON 导入对齐身份窄读视图（仅投影 `_id/model/type`）。 */
+export const AIModelIdentityReadSchema = AIModelDomainReadSchema.pick({
+  _id: true,
+  model: true,
+  type: true
+});
+export type AIModelIdentityDTO = z.infer<typeof AIModelIdentityReadSchema>;
+
+/** 状态变更/删除/模板去重共用的窄读视图（仅投影 `_id/name/model/provider/isActive`）。 */
+export const AIModelSummaryReadSchema = AIModelDomainReadSchema.pick({
+  _id: true,
+  name: true,
+  model: true,
+  provider: true,
+  isActive: true
+});
+export type AIModelSummaryDTO = z.infer<typeof AIModelSummaryReadSchema>;
+
+/** 管理端排序窄读视图（仅投影 `_id/sortOrder`）。 */
+export const AIModelSortOrderReadSchema = AIModelDomainReadSchema.pick({
+  _id: true,
+  sortOrder: true
+});
+export type AIModelSortOrderDTO = z.infer<typeof AIModelSortOrderReadSchema>;
+
+/** 跨作用域轻量回表展示名窄读视图（仅投影 `_id/model/name`，供用量明细与下架通知模板共用）。 */
+export const AIModelLabelReadSchema = z.object({
+  _id: EntityIdSchema,
+  model: nullishToDefault(z.string(), ''),
+  name: nullishToDefault(z.string(), '')
+});
+export type AIModelLabelDTO = z.infer<typeof AIModelLabelReadSchema>;
+
+/** 模型下架计划校验窄读视图（仅投影 `_id/name/scope/isUpcomingDeprecation`）。 */
+export const AIModelDeprecationConfigReadSchema = AIModelDomainReadSchema.pick({
+  _id: true,
+  name: true,
+  scope: true,
+  isUpcomingDeprecation: true
+});
+export type AIModelDeprecationConfigDTO = z.infer<typeof AIModelDeprecationConfigReadSchema>;
+
+/** 创建单条/批量模型写契约。 */
+export const CreateAIModelWriteSchema = z.object({
+  _id: EntityIdStringSchema.optional(),
+  model: z.string().min(1),
+  type: AIModelTypeWriteSchema,
+  provider: z.string().min(1),
+  name: z.string().min(1),
+  scope: AIModelScopeWriteSchema.default(ModelScopeEnum.system),
+  sortOrder: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  tmbId: EntityIdStringSchema.nullish(),
+  teamId: EntityIdStringSchema.nullish(),
+  isActive: z.boolean().optional(),
+  isUpcomingDeprecation: z.boolean().optional(),
+  requestUrl: z.string().optional(),
+  requestAuth: z.string().optional(),
+  testMode: z.boolean().optional(),
+  pricing: ModelPricingSchema.optional(),
+  config: z.record(z.string(), z.unknown()).default({})
+});
+export type CreateAIModelWriteInput = z.input<typeof CreateAIModelWriteSchema>;
+
+/** 替换式模型配置更新补丁契约（保护 `type`/`scope`/`teamId`/`tmbId`/`sortOrder` 不被修改）。 */
+export const AIModelConfigPatchSchema = z.object({
+  set: z.object({
+    model: z.string().min(1).optional(),
+    provider: z.string().min(1).optional(),
+    name: z.string().min(1).optional(),
+    isActive: z.boolean().optional(),
+    isUpcomingDeprecation: z.boolean().optional(),
+    requestUrl: z.string().optional(),
+    requestAuth: z.string().optional(),
+    testMode: z.boolean().optional(),
+    pricing: ModelPricingSchema.optional(),
+    config: z.record(z.string(), z.unknown()).optional()
+  }),
+  unset: z.array(AIModelClearableConfigFieldSchema).default([])
+});
+export type AIModelConfigPatch = z.input<typeof AIModelConfigPatchSchema>;
+
+/** 批量更新模型展示顺序条目契约。 */
+export const UpdateAIModelSortOrderItemWriteSchema = z.object({
+  modelId: EntityIdStringSchema,
+  sortOrder: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+});
+export type UpdateAIModelSortOrderItemWriteInput = z.input<
+  typeof UpdateAIModelSortOrderItemWriteSchema
+>;
+
+/** 系统模型 JSON 批量同步操作项契约（更新已有实例或幂等插入新实例）。 */
+export const BulkSyncSystemAIModelOperationSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('updateExisting'),
+    modelId: EntityIdStringSchema,
+    patch: AIModelConfigPatchSchema
+  }),
+  z.object({
+    kind: z.literal('upsertNew'),
+    data: CreateAIModelWriteSchema
+  })
+]);
+export type BulkSyncSystemAIModelOperation = z.input<typeof BulkSyncSystemAIModelOperationSchema>;
+
+export type AIModelListSortBy = 'none' | 'idDesc';
+
+export type AIModelRepository = {
+  /** 权威读取目标作用域全部完整模型文档（Fail-Fast，供目录快照加载与 JSON 导出使用）。 */
+  listByScope: (params: {
+    scope: AIModelScopeFilter;
+    sortBy?: AIModelListSortBy;
+    tx?: DbSession;
+  }) => Promise<AIModelDomainDTO[]>;
+
+  /** 窄投影读取系统模型可用性与视觉标记（供默认模型校验与审计标签解析使用）。 */
+  listSystemModelsForDefaultCheck: (params?: {
+    tx?: DbSession;
+  }) => Promise<AIModelDefaultCheckDTO[]>;
+
+  /** 窄投影读取系统模型 `_id/model/type` 身份列表（供 JSON 覆盖导入对齐使用）。 */
+  listSystemModelIdentities: (params?: { tx?: DbSession }) => Promise<AIModelIdentityDTO[]>;
+
+  /** 窄投影读取作用域内全部模型 `_id/sortOrder`（固定 `_id DESC` 顺序，供排序提交校验使用）。 */
+  listSortOrdersInScope: (params: {
+    scope: AIModelScopeFilter;
+    tx?: DbSession;
+  }) => Promise<AIModelSortOrderDTO[]>;
+
+  /** 在作用域内按模型 ID 列表窄投影读取摘要信息（供启停审计与删除前校验使用）。 */
+  listSummariesByIdsInScope: (params: {
+    modelIds: readonly string[];
+    scope: AIModelScopeFilter;
+    tx?: DbSession;
+  }) => Promise<AIModelSummaryDTO[]>;
+
+  /** 在作用域内按上游模型名列表窄投影读取已安装摘要（供模板批量安装去重与渠道绑定审计使用）。 */
+  listSummariesByModelNamesInScope: (params: {
+    models: readonly string[];
+    scope: AIModelScopeFilter;
+    tx?: DbSession;
+  }) => Promise<AIModelSummaryDTO[]>;
+
+  /** 跨作用域按模型 ID 列表窄投影回表 `_id/model/name`（供用量明细回填与下架通知模板使用）。 */
+  listLabelsByIds: (
+    params: { modelIds: readonly string[] } & DbReadOptions
+  ) => Promise<AIModelLabelDTO[]>;
+
+  /** 按模型 ID 列表窄投影读取系统模型的下架预警配置（供下架通知计划校验使用）。 */
+  listSystemDeprecationConfigsByIds: (params: {
+    modelIds: readonly string[];
+    tx?: DbSession;
+  }) => Promise<AIModelDeprecationConfigDTO[]>;
+
+  /** 在作用域内按 ID 读取单条完整模型文档（非法 ID 返回 `null`）。 */
+  findByIdInScope: (params: {
+    modelId: string;
+    scope: AIModelScopeFilter;
+    tx?: DbSession;
+  }) => Promise<AIModelDomainDTO | null>;
+
+  /** 检查目标作用域内是否已存在指定 `model` 标识（可选排除指定 `excludeModelId`）。 */
+  existsByModelNameInScope: (params: {
+    scope: AIModelScopeFilter;
+    model: string;
+    excludeModelId?: string;
+    tx?: DbSession;
+  }) => Promise<boolean>;
+
+  /** 创建单条模型记录；唯一索引冲突映射为 `DbUniqueConflictError`。 */
+  create: (params: { data: CreateAIModelWriteInput; tx?: DbSession }) => Promise<AIModelDomainDTO>;
+
+  /** 顺序分片批量创建模型记录；唯一索引冲突映射为 `DbUniqueConflictError`。 */
+  createMany: (params: {
+    items: readonly CreateAIModelWriteInput[];
+    tx?: DbSession;
+  }) => Promise<AIModelDomainDTO[]>;
+
+  /** 在作用域内对单条模型执行替换式配置更新（`$set` + 可选字段 `$unset`）。 */
+  updateConfigInScope: (params: {
+    modelId: string;
+    scope: AIModelScopeFilter;
+    patch: AIModelConfigPatch;
+    tx?: DbSession;
+  }) => Promise<{ matchedCount: number; modifiedCount: number }>;
+
+  /** 在作用域内按预期旧名条件回滚模型标识（仅当当前 `model === expectedModel` 时生效），返回是否实际修改。 */
+  compareAndSetModelNameInScope: (params: {
+    modelId: string;
+    scope: AIModelScopeFilter;
+    expectedModel: string;
+    nextModel: string;
+    tx?: DbSession;
+  }) => Promise<boolean>;
+
+  /** 在作用域内批量更新指定模型 ID 集合的启停状态。 */
+  updateActiveStatusByIdsInScope: (params: {
+    modelIds: readonly string[];
+    scope: AIModelScopeFilter;
+    isActive: boolean;
+    tx?: DbSession;
+  }) => Promise<{ matchedCount: number; modifiedCount: number }>;
+
+  /** 在作用域内按顺序分片批量更新模型展示 `sortOrder`。 */
+  bulkUpdateSortOrdersInScope: (params: {
+    scope: AIModelScopeFilter;
+    items: readonly UpdateAIModelSortOrderItemWriteInput[];
+    tx?: DbSession;
+  }) => Promise<void>;
+
+  /** 在系统作用域内按顺序分片执行 JSON 导入的更新/幂等新建同步。 */
+  bulkSyncSystemModels: (params: {
+    operations: readonly BulkSyncSystemAIModelOperation[];
+    tx?: DbSession;
+  }) => Promise<void>;
+
+  /** 按模型 ID 列表分片批量删除模型文档，返回实际删除条数。 */
+  deleteByIds: (params: { modelIds: readonly string[]; tx?: DbSession }) => Promise<number>;
+};

@@ -1,13 +1,16 @@
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
-import { Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
+import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import {
   incrementModelCatalogRevision,
   type ModelCatalogScope
 } from '@fastgpt/service/core/ai/model/catalog/entity';
 import { runModelTransaction } from '@fastgpt/service/core/ai/model/catalog/transaction';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
+import { AIModelCollectionName } from '@fastgpt/service/core/ai/model/constants';
 import { z } from 'zod';
 import { systemMigrationBatchSize } from '@/migration/constants';
 import {
@@ -29,6 +32,8 @@ const TTSPricingSchema = z.object({
   outputPrice: z.number().nonnegative().optional()
 });
 
+const getAIModelCollection = () => connectionMongo.connection.collection(AIModelCollectionName);
+
 const llmTierScopeFilter = {
   scope: ModelScopeEnum.system,
   type: ModelTypeEnum.llm,
@@ -48,7 +53,7 @@ const backfillAudioPricingTypeRecord = async ({
   schema: z.ZodType;
 }) => {
   const label = modelType.toUpperCase();
-  const collection = MongoAIModel.collection;
+  const collection = getAIModelCollection();
   const filter = { _id: new Types.ObjectId(id), type: modelType };
 
   /** 迁移专用读取允许旧价格缺少 type；当前业务 Schema 仍要求明确类型。 */
@@ -82,7 +87,8 @@ const backfillAudioPricingTypeRecord = async ({
     throw new Error(`Invalid ${label} model scope`);
   })();
 
-  await runModelTransaction(scope, async (session) => {
+  await runModelTransaction(scope, async (tx) => {
+    const session = bridgeDbSessionToClientSession(tx, 'main');
     const current = await collection.findOne(filter, { session });
     if (!current || !needsBackfill(current.pricing)) return;
     if (current.scope !== raw.scope || String(current.teamId) !== String(raw.teamId))
@@ -145,10 +151,11 @@ export const migrateTierMaxInputTokensInTransaction = async ({
   let scannedCount = 0;
   const failures: SystemMigrationFailedRecord[] = [];
 
-  const migratedCount = await mongoSessionRun(
-    async (session) => {
+  const migratedCount = await runInTransaction(
+    async (tx) => {
+      const session = bridgeDbSessionToClientSession(tx, 'main');
       signal.throwIfAborted();
-      const models = await MongoAIModel.collection
+      const models = await getAIModelCollection()
         .find(llmTierScopeFilter, {
           session,
           projection: { _id: 1, 'pricing.tiers': 1 }
@@ -202,17 +209,21 @@ export const migrateTierMaxInputTokensInTransaction = async ({
       }
 
       await assertActive();
-      const result = await MongoAIModel.collection.bulkWrite(updates, {
+      const result = await getAIModelCollection().bulkWrite(updates, {
         session,
         ordered: true
       });
       if (result.matchedCount !== updates.length) {
         throw new Error('System model pricing tiers changed during migration');
       }
-      await incrementModelCatalogRevision({ scope: ModelScopeEnum.system }, session);
+      await incrementModelCatalogRevision({ scope: ModelScopeEnum.system }, tx);
       return result.modifiedCount;
     },
-    { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } }
+    {
+      repos: [AIModelCatalogRepoToken, AIModelRepoToken],
+      readConsistency: 'snapshot',
+      writeDurability: 'majority'
+    }
   );
 
   return { scannedCount, migratedCount, failures };
@@ -226,7 +237,7 @@ const validateAudioPricingTypes = async ({
   modelType: ModelTypeEnum.stt | ModelTypeEnum.tts;
   validTypes: readonly string[];
 }): Promise<SystemMigrationFailedRecord[]> => {
-  const invalid = await MongoAIModel.collection
+  const invalid = await getAIModelCollection()
     .find({ type: modelType, 'pricing.type': { $nin: validTypes } }, { projection: { _id: 1 } })
     .sort({ _id: 1 })
     .limit(systemMigrationBatchSize)
@@ -252,7 +263,7 @@ export const validateBackfilledTTSPricingTypes = () =>
 export const validateMigratedTierMaxInputTokens = async (): Promise<
   SystemMigrationFailedRecord[]
 > => {
-  const persistedModels = await MongoAIModel.collection
+  const persistedModels = await getAIModelCollection()
     .find(llmTierScopeFilter, { projection: { _id: 1, 'pricing.tiers': 1 } })
     .sort({ _id: 1 })
     .toArray();

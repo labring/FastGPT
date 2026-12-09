@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { normalizeModelPricingForSave } from '@fastgpt/global/core/ai/model/pricing';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
+import { createAIModel } from '@test/utils/aiModelFixture';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import { pushAudioSpeechUsage } from '@/service/support/wallet/usage/push';
 
@@ -21,8 +21,8 @@ describe('pushAudioSpeechUsage character pricing', () => {
         config: { voices: [{ label: 'Default', value: 'default' }] },
         pricing: { type: 'characters' as const, unitPrice: mode === 'free' ? 0 : 125 }
       };
-      const saved = await MongoAIModel.create(normalizeModelPricingForSave(source));
-      const model = formatDbModelToRuntimeModel(saved.toObject(), { fallbackProvider: true });
+      const saved = await createAIModel(normalizeModelPricingForSave(source));
+      const model = formatDbModelToRuntimeModel(saved, { fallbackProvider: true });
       if (model.type !== ModelTypeEnum.tts) throw new Error('Expected TTS model');
       const createUsage = vi.fn();
       vi.stubGlobal('createUsageHandler', createUsage);
@@ -60,8 +60,8 @@ describe('pushAudioSpeechUsage character pricing', () => {
       config: { voices: [{ label: 'Default', value: 'default' }] },
       pricing: { type: 'tokens' as const, inputPrice: 1.5, outputPrice: 12 }
     };
-    const saved = await MongoAIModel.create(normalizeModelPricingForSave(source));
-    const model = formatDbModelToRuntimeModel(saved.toObject(), { fallbackProvider: true });
+    const saved = await createAIModel(normalizeModelPricingForSave(source));
+    const model = formatDbModelToRuntimeModel(saved, { fallbackProvider: true });
     if (model.type !== ModelTypeEnum.tts) throw new Error('Expected TTS model');
     const createUsage = vi.fn();
     vi.stubGlobal('createUsageHandler', createUsage);

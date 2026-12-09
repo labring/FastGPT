@@ -8,7 +8,7 @@ import {
 } from '@fastgpt/global/support/permission/user/constant';
 import { publishSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { loadInstalledModels } from '@fastgpt/service/core/ai/model/catalog/service';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
+import { countAIModelDocs, findAIModelDocs, findOneAIModelDoc } from '@test/utils/aiModelFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getRootUser, getUser } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
@@ -267,7 +267,7 @@ describe('team model management integration: permission, member isolation and AI
         body: { modelIds: [created.data.modelId], channelType: 'team' }
       });
       expect(removed.code).toBe(200);
-      expect(await MongoAIModel.countDocuments({ model: 'team-model-a' })).toBe(0);
+      expect(await countAIModelDocs({ model: 'team-model-a' })).toBe(0);
     });
 
     it('rejects every management read and write for a member without the permission', async () => {
@@ -277,7 +277,7 @@ describe('team model management integration: permission, member isolation and AI
         body: { modelData: modelDraft('guarded-model'), channelType: 'team' }
       });
       expect(created.code).toBe(200);
-      const before = await MongoAIModel.find({}).lean();
+      const before = await findAIModelDocs({});
 
       const responses = await Promise.all([
         Call(createHandler, {
@@ -325,7 +325,7 @@ describe('team model management integration: permission, member isolation and AI
         );
       }
       // 被拒绝的请求不得改动模型数据，也不得触达 AI Proxy
-      expect(await MongoAIModel.find({}).lean()).toEqual(before);
+      expect(await findAIModelDocs({})).toEqual(before);
       expect(requests).toEqual([]);
     });
 
@@ -358,7 +358,7 @@ describe('team model management integration: permission, member isolation and AI
         expect(response.code).toBe(500);
         expect(response.error).toBe('commercialFeature');
       }
-      expect(await MongoAIModel.countDocuments({})).toBe(0);
+      expect(await countAIModelDocs({})).toBe(0);
     });
   });
 
@@ -393,7 +393,7 @@ describe('team model management integration: permission, member isolation and AI
       expect(created.code).toBe(200);
       expect(created.data.models).toHaveLength(2);
       expect(channel.models).toEqual(['existing', 'tpl-a', 'tpl-b']);
-      expect(await MongoAIModel.findOne({ model: 'tpl-a' }).lean()).toMatchObject({
+      expect(await findOneAIModelDoc({ model: 'tpl-a' })).toMatchObject({
         scope: ModelScopeEnum.team,
         tmbId: installer.tmbId,
         teamId: installer.teamId
@@ -591,7 +591,7 @@ describe('team model management integration: permission, member isolation and AI
           'modelUnExist'
         );
       }
-      expect(await MongoAIModel.countDocuments({ model: 'model-a' })).toBe(1);
+      expect(await countAIModelDocs({ model: 'model-a' })).toBe(1);
     });
 
     it('does not let a member reach system models through the team scope', async () => {
@@ -623,7 +623,7 @@ describe('team model management integration: permission, member isolation and AI
           'modelUnExist'
         );
       }
-      expect(await MongoAIModel.countDocuments({ model: 'system-model' })).toBe(1);
+      expect(await countAIModelDocs({ model: 'system-model' })).toBe(1);
     });
   });
 
@@ -681,7 +681,7 @@ describe('team model management integration: permission, member isolation and AI
       expect(channel.models).toEqual(['model-keep']);
       expect(channel.model_mapping).toEqual({ 'model-keep': 'upstream-keep' });
       expect(channel.key).toBe('sk-secret-51');
-      expect(await MongoAIModel.countDocuments({ model: 'model-a' })).toBe(1);
+      expect(await countAIModelDocs({ model: 'model-a' })).toBe(1);
     });
 
     it('associates channels chosen at creation time on the server', async () => {
@@ -743,8 +743,8 @@ describe('team model management integration: permission, member isolation and AI
       expect(foreign.models).toEqual(['model-m']);
       // 渠道本身都还在，保留的模型仍然可用
       expect(bucketOf(group).map((item) => item.id)).toEqual([71, 72, 73]);
-      expect(await MongoAIModel.countDocuments({ model: 'model-m' })).toBe(0);
-      expect(await MongoAIModel.countDocuments({ model: 'model-m2' })).toBe(1);
+      expect(await countAIModelDocs({ model: 'model-m' })).toBe(0);
+      expect(await countAIModelDocs({ model: 'model-m2' })).toBe(1);
     });
 
     it('keeps the deletion committed when the channel cleanup fails', async () => {
@@ -769,7 +769,7 @@ describe('team model management integration: permission, member isolation and AI
       } finally {
         external.baseUrl = originalBase;
       }
-      expect(await MongoAIModel.countDocuments({ model: 'model-m' })).toBe(0);
+      expect(await countAIModelDocs({ model: 'model-m' })).toBe(0);
     });
   });
 });

@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { ModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import {
@@ -5,11 +7,17 @@ import {
   publishSystemModelHandle
 } from '@fastgpt/service/core/ai/model/catalog/cache';
 import * as modelEntity from '@fastgpt/service/core/ai/model/catalog/entity';
-import { MongoAIModelCatalog } from '@fastgpt/service/core/ai/model/catalog/schema';
 import { runModelTransaction } from '@fastgpt/service/core/ai/model/catalog/transaction';
 import { preloadModelProviders } from '@fastgpt/service/core/ai/model/provider/controller';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
 import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
+import {
+  clearAIModelCollections,
+  createAIModel,
+  getAIModelCatalogCollection,
+  getAIModelCollection,
+  insertAIModelCatalogRawDoc,
+  insertAIModelRawDoc
+} from '@test/utils/aiModelFixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
@@ -53,7 +61,7 @@ const pluginLlmDocument = {
   provider: 'OpenAI',
   model: 'plugin-llm',
   name: 'Plugin LLM',
-  scope: 'system' as const,
+  scope: ModelScopeEnum.system,
   isActive: true,
   config: { maxContext: 128000, maxResponse: 32000, quoteMaxToken: 100000 }
 };
@@ -63,7 +71,7 @@ describe('loadSystemModels', () => {
     pluginMocks.listModels.mockReset().mockResolvedValue([]);
     vi.mocked(preloadModelProviders).mockReset().mockResolvedValue(undefined);
     reloadMocks.delay.mockReset().mockResolvedValue(undefined);
-    await Promise.all([MongoAIModel.deleteMany({}), MongoAIModelCatalog.deleteMany({})]);
+    await clearAIModelCollections();
     publishSystemModelHandle(undefined);
   });
 
@@ -73,7 +81,7 @@ describe('loadSystemModels', () => {
 
   it('rejects startup when required Plugin Provider metadata cannot be loaded', async () => {
     const failure = new Error('Plugin Provider unavailable');
-    await MongoAIModel.create(pluginLlmDocument);
+    await createAIModel(pluginLlmDocument);
     vi.mocked(preloadModelProviders).mockRejectedValueOnce(failure);
 
     await expect(loadSystemModels()).rejects.toBe(failure);
@@ -106,12 +114,12 @@ describe('loadSystemModels', () => {
   });
 
   it('loads installed models without requesting plugin templates', async () => {
-    const model = await MongoAIModel.create({
+    const model = await createAIModel({
       type: ModelTypeEnum.llm,
       provider: 'OpenAI',
       model: 'installed-llm',
       name: 'Installed LLM',
-      scope: 'system',
+      scope: ModelScopeEnum.system,
       isActive: true,
       config: { maxContext: 32000, maxResponse: 16000, quoteMaxToken: 24000 }
     });
@@ -126,7 +134,7 @@ describe('loadSystemModels', () => {
   });
 
   it('does not synthesize an empty price tier for legacy active models during startup', async () => {
-    await MongoAIModel.collection.insertOne({
+    await insertAIModelRawDoc({
       type: ModelTypeEnum.llm,
       provider: 'OpenAI',
       model: 'legacy-zero-price-llm',
@@ -145,7 +153,7 @@ describe('loadSystemModels', () => {
   });
 
   it('keeps explicit free tiers authoritative when displaying inactive models', async () => {
-    await MongoAIModel.collection.insertOne({
+    await insertAIModelRawDoc({
       type: ModelTypeEnum.llm,
       provider: 'OpenAI',
       model: 'inactive-legacy-priced-llm',
@@ -196,18 +204,20 @@ describe('loadSystemModels', () => {
         config: { maxContext: 128000, maxResponse: 32000, quoteMaxToken: 100000 }
       }
     ];
-    await MongoAIModel.create([
-      { ...installedModels[0], scope: 'system' },
-      { ...installedModels[1], scope: 'system' },
-      { ...installedModels[2], scope: 'system' },
-      {
-        ...installedModels[0],
-        model: 'custom-model',
-        sortOrder: 3,
-        name: 'Custom model',
-        scope: 'system'
-      }
-    ]);
+    await injectRepo(AIModelRepoToken).createMany({
+      items: [
+        { ...installedModels[0], scope: ModelScopeEnum.system },
+        { ...installedModels[1], scope: ModelScopeEnum.system },
+        { ...installedModels[2], scope: ModelScopeEnum.system },
+        {
+          ...installedModels[0],
+          model: 'custom-model',
+          sortOrder: 3,
+          name: 'Custom model',
+          scope: ModelScopeEnum.system
+        }
+      ]
+    });
 
     await loadInstalledModels();
 
@@ -225,16 +235,16 @@ describe('loadSystemModels', () => {
   });
 
   it('loads configured system defaults from ai_default_models', async () => {
-    const model = await MongoAIModel.create({
+    const model = await createAIModel({
       type: ModelTypeEnum.llm,
       provider: 'OpenAI',
       model: 'configured-default-llm',
       name: 'Configured default LLM',
-      scope: 'system',
+      scope: ModelScopeEnum.system,
       isActive: true,
       config: { maxContext: 32000, maxResponse: 16000, quoteMaxToken: 24000 }
     });
-    await MongoAIModelCatalog.create({
+    await insertAIModelCatalogRawDoc({
       scope: 'system',
       defaultModelIds: { llm: String(model._id) }
     });
@@ -248,12 +258,12 @@ describe('loadSystemModels', () => {
   });
 
   it('does not auto-select a vision model when the dataset image default is not configured', async () => {
-    await MongoAIModel.create({
+    await createAIModel({
       type: ModelTypeEnum.llm,
       provider: 'OpenAI',
       model: 'configured-vision-llm',
       name: 'Configured vision LLM',
-      scope: 'system',
+      scope: ModelScopeEnum.system,
       isActive: true,
       config: { maxContext: 32000, maxResponse: 16000, quoteMaxToken: 24000, vision: true }
     });
@@ -273,7 +283,7 @@ describe('loadSystemModels', () => {
 
 describe('refreshModelHandle', () => {
   beforeEach(async () => {
-    await Promise.all([MongoAIModel.deleteMany({}), MongoAIModelCatalog.deleteMany({})]);
+    await clearAIModelCollections();
     publishSystemModelHandle(undefined);
   });
 
@@ -283,8 +293,8 @@ describe('refreshModelHandle', () => {
   });
 
   it('loads the committed revision and its model configuration before resolving', async () => {
-    await MongoAIModel.create(pluginLlmDocument);
-    await MongoAIModelCatalog.create({ scope: 'system', catalogRevision: 2 });
+    await createAIModel(pluginLlmDocument);
+    await insertAIModelCatalogRawDoc({ scope: 'system', catalogRevision: 2 });
     setModelTestSnapshot({ revision: 1 });
 
     await refreshModelHandle();
@@ -294,8 +304,8 @@ describe('refreshModelHandle', () => {
   });
 
   it('keeps the current snapshot when its revision is already current', async () => {
-    await MongoAIModel.create(pluginLlmDocument);
-    await MongoAIModelCatalog.create({ scope: 'system', catalogRevision: 2 });
+    await createAIModel(pluginLlmDocument);
+    await insertAIModelCatalogRawDoc({ scope: 'system', catalogRevision: 2 });
     await loadInstalledModels();
     const snapshot = getCachedSystemModelHandle()?.getAllModels();
 
@@ -306,8 +316,8 @@ describe('refreshModelHandle', () => {
   });
 
   it('reloads again when an in-flight snapshot predates the revision required by the read barrier', async () => {
-    await MongoAIModel.create(pluginLlmDocument);
-    await MongoAIModelCatalog.create({ scope: 'system', catalogRevision: 1 });
+    const createdModel = await createAIModel(pluginLlmDocument);
+    await insertAIModelCatalogRawDoc({ scope: 'system', catalogRevision: 1 });
     const oldSnapshot = await modelEntity.readModelCatalogSnapshot({
       scope: ModelScopeEnum.system
     });
@@ -323,12 +333,13 @@ describe('refreshModelHandle', () => {
       });
     const inFlightLoad = loadInstalledModels();
 
-    await runModelTransaction({ scope: ModelScopeEnum.system }, async (session) => {
-      await MongoAIModel.updateOne(
-        { model: 'plugin-llm' },
-        { $set: { name: 'Revision two model' } },
-        { session }
-      );
+    await runModelTransaction({ scope: ModelScopeEnum.system }, async (tx) => {
+      await injectRepo(AIModelRepoToken).updateConfigInScope({
+        modelId: createdModel._id,
+        scope: { scope: ModelScopeEnum.system },
+        patch: { set: { name: 'Revision two model' } },
+        tx
+      });
     });
 
     const revisionReader = vi.spyOn(modelEntity, 'readModelCatalogRevision');
@@ -355,13 +366,16 @@ describe('refreshModelHandle', () => {
   });
 
   it('uses the local snapshot after a reload failure without publishing a new revision', async () => {
-    await MongoAIModel.create(pluginLlmDocument);
-    await MongoAIModelCatalog.create({ scope: 'system', catalogRevision: 1 });
+    await createAIModel(pluginLlmDocument);
+    await insertAIModelCatalogRawDoc({ scope: 'system', catalogRevision: 1 });
     await loadInstalledModels();
     const snapshot = getCachedSystemModelHandle()?.getAllModels();
-    await MongoAIModelCatalog.updateOne({ scope: 'system' }, { $inc: { catalogRevision: 1 } });
+    await getAIModelCatalogCollection().updateOne(
+      { scope: 'system' },
+      { $inc: { catalogRevision: 1 } }
+    );
     // 持久化的不合法类型使真实目录解析失败，而不是伪造加载器的行为。
-    await MongoAIModel.updateOne({ model: 'plugin-llm' }, { $set: { type: 'invalid' } });
+    await getAIModelCollection().updateOne({ model: 'plugin-llm' }, { $set: { type: 'invalid' } });
 
     await expect(refreshModelHandle()).resolves.toBeUndefined();
 
@@ -444,13 +458,16 @@ describe('refreshModelHandle', () => {
   });
 
   it('does not fail an already committed write and retries at the next read barrier', async () => {
-    await MongoAIModelCatalog.create({ scope: 'system', catalogRevision: 1 });
-    await MongoAIModel.create({ ...pluginLlmDocument, type: 'invalid' });
+    await insertAIModelCatalogRawDoc({ scope: 'system', catalogRevision: 1 });
+    await insertAIModelRawDoc({ ...pluginLlmDocument, type: 'invalid' });
 
     await expect(updatedReloadSystemModel()).resolves.toBeUndefined();
     expect(getCachedSystemModelHandle()?.revision).toBeUndefined();
 
-    await MongoAIModel.updateOne({ model: 'plugin-llm' }, { $set: { type: ModelTypeEnum.llm } });
+    await getAIModelCollection().updateOne(
+      { model: 'plugin-llm' },
+      { $set: { type: ModelTypeEnum.llm } }
+    );
     await refreshModelHandle();
 
     expect(getCachedSystemModelHandle()?.revision).toBe(1);

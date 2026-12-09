@@ -1,5 +1,7 @@
-import type { ClientSession } from '../../../../common/mongo';
-import { mongoSessionRun } from '../../../../common/mongo/sessionRun';
+import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { incrementModelCatalogRevision, type ModelCatalogScope } from './entity';
 
 /**
@@ -8,12 +10,16 @@ import { incrementModelCatalogRevision, type ModelCatalogScope } from './entity'
  */
 export const runModelTransaction = <T>(
   context: ModelCatalogScope,
-  write: (session: ClientSession) => Promise<T>
+  write: (tx: DbSession) => Promise<T>
 ) =>
-  mongoSessionRun(
-    async (session) => {
-      await incrementModelCatalogRevision(context, session);
-      return write(session);
+  runInTransaction(
+    async (tx) => {
+      await incrementModelCatalogRevision(context, tx);
+      return write(tx);
     },
-    { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } }
+    {
+      repos: [AIModelCatalogRepoToken, AIModelRepoToken],
+      readConsistency: 'snapshot',
+      writeDurability: 'majority'
+    }
   );

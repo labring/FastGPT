@@ -1,6 +1,13 @@
 import { ModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
-import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import {
+  countAIModelDocs,
+  createAIModel,
+  findAIModelDocById,
+  findAIModelDocs,
+  findOneAIModelDoc,
+  insertAIModelRawDoc
+} from '@test/utils/aiModelFixture';
 import { Call } from '@test/utils/request';
 import { getRootUser } from '@test/datas/users';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -70,7 +77,7 @@ const buildStoredLlm = (model: string) => ({
   type: ModelTypeEnum.llm,
   provider: 'OpenAI',
   name: model,
-  scope: 'system' as const,
+  scope: ModelScopeEnum.system,
   isActive: true,
   config: {
     maxContext: 8000,
@@ -91,7 +98,7 @@ describe('admin settings model updateWithJson api', () => {
   });
 
   it('keeps K-tier limits and million-unit rates across an export/import round trip', async () => {
-    const { insertedId: modelId } = await MongoAIModel.collection.insertOne({
+    const { _id: modelId } = await insertAIModelRawDoc({
       ...buildStoredLlm('legacy-priced'),
       inputPrice: 0.001,
       outputPrice: 0.003,
@@ -112,7 +119,7 @@ describe('admin settings model updateWithJson api', () => {
     const exported = await Call<string>(getConfigJsonApi, { auth: root });
     const result = await callUpdateWithJson(exported.data);
     expect(result.code).toBe(200);
-    const saved = await MongoAIModel.findById(modelId).lean();
+    const saved = await findAIModelDocById(modelId);
     expect(ModelPricingSchema.parse(saved?.pricing).tiers).toMatchObject([
       {
         maxInputTokensK: 128,
@@ -127,21 +134,20 @@ describe('admin settings model updateWithJson api', () => {
   });
 
   it('imports new prices without rescaling and permits an explicitly free edit', async () => {
-    const existingModel = await MongoAIModel.create(buildStoredLlm('import-priced'));
+    const existingModel = await createAIModel(buildStoredLlm('import-priced'));
     const input = {
       ...buildLlmConfig({ modelId: String(existingModel._id) }),
       pricing: { tiers: [{ inputPrice: 2, outputPrice: 4 }] }
     };
     expect((await callUpdateWithJson(JSON.stringify([input]))).code).toBe(200);
     expect(
-      ModelPricingSchema.parse((await MongoAIModel.findById(existingModel._id).lean())?.pricing)
-        .tiers
+      ModelPricingSchema.parse((await findAIModelDocById(existingModel._id))?.pricing).tiers
     ).toMatchObject([{ inputPrice: 2, outputPrice: 4 }]);
     // 新阶梯为空表示免费，导入不恢复旧价格。
     expect(
       (await callUpdateWithJson(JSON.stringify([{ ...input, pricing: { tiers: [] } }]))).code
     ).toBe(200);
-    const saved = await MongoAIModel.findById(existingModel._id).lean();
+    const saved = await findAIModelDocById(existingModel._id);
     expect(ModelPricingSchema.parse(saved?.pricing).tiers).toEqual([]);
     expect(saved).not.toHaveProperty('inputPrice');
     expect(saved).not.toHaveProperty('outputPrice');
@@ -154,13 +160,13 @@ describe('admin settings model updateWithJson api', () => {
       pricing: { tiers: [{ unknownField: 0.128, inputPrice: 10, outputPrice: 20 }] }
     }
   ])('rejects $pricingField before replacing any models', async ({ pricing }) => {
-    const existingModel = await MongoAIModel.create(buildStoredLlm('keep-on-error'));
+    const existingModel = await createAIModel(buildStoredLlm('keep-on-error'));
     const result = await callUpdateWithJson(
       JSON.stringify([{ ...buildLlmConfig({ modelId: 'external-id' }), pricing }])
     );
 
     expect(result.error?.name).toBe('ApiRequestInputParseError');
-    await expect(MongoAIModel.countDocuments({ _id: existingModel._id })).resolves.toBe(1);
+    await expect(countAIModelDocs({ _id: existingModel._id })).resolves.toBe(1);
     expect(configMocks.updatedReloadSystemModel).not.toHaveBeenCalled();
   });
 
@@ -178,12 +184,12 @@ describe('admin settings model updateWithJson api', () => {
       ])
     );
     expect(result.code).toBe(200);
-    const llm = await MongoAIModel.findOne({ model: 'new-llm' }).lean();
+    const llm = await findOneAIModelDoc({ model: 'new-llm' });
     expect(ModelPricingSchema.parse(llm?.pricing).tiers).toMatchObject([
       { inputPrice: 3, outputPrice: 3 }
     ]);
     expect(llm).not.toHaveProperty('pricing.unitPrice');
-    expect(await MongoAIModel.findOne({ model: 'new-embedding' }).lean()).toMatchObject({
+    expect(await findOneAIModelDoc({ model: 'new-embedding' })).toMatchObject({
       pricing: { unitPrice: 4 }
     });
   });
@@ -206,7 +212,7 @@ describe('admin settings model updateWithJson api', () => {
       pricing: { unitPrice: 0.125 }
     }));
     expect((await callUpdateWithJson(JSON.stringify(entries))).code).toBe(200);
-    const first = await MongoAIModel.find({}).lean();
+    const first = await findAIModelDocs({});
     for (const entry of entries) {
       expect(first.find(({ model }) => model === entry.model)).toMatchObject({
         pricing: {
@@ -218,7 +224,7 @@ describe('admin settings model updateWithJson api', () => {
     const root = await getRootUser();
     const exported = await Call<string>(getConfigJsonApi, { auth: root });
     expect((await callUpdateWithJson(exported.data)).code).toBe(200);
-    const second = await MongoAIModel.find({}).lean();
+    const second = await findAIModelDocs({});
     expect(second.map(({ model, pricing }) => ({ model, pricing }))).toEqual(
       first.map(({ model, pricing }) => ({ model, pricing }))
     );
@@ -226,7 +232,7 @@ describe('admin settings model updateWithJson api', () => {
 
   it('rejects missing STT token price type before replacing a stored token price', async () => {
     const pricing = { type: 'tokens' as const, inputPrice: 2, outputPrice: 4 };
-    const model = await MongoAIModel.create({
+    const model = await createAIModel({
       ...buildStoredLlm('stt-token-pricing'),
       type: ModelTypeEnum.stt,
       config: {},
@@ -241,13 +247,13 @@ describe('admin settings model updateWithJson api', () => {
     const result = await callUpdateWithJson(JSON.stringify([invalid]));
 
     expect(result.error?.name).toBe('ApiRequestInputParseError');
-    expect((await MongoAIModel.collection.findOne({ _id: model._id }))?.pricing).toEqual(pricing);
+    expect((await findAIModelDocById(model._id))?.pricing).toEqual(pricing);
     expect(configMocks.updatedReloadSystemModel).not.toHaveBeenCalled();
   });
 
   it('updates matching IDs, creates external models by model and deletes omitted records', async () => {
-    const oldModel = await MongoAIModel.create(buildStoredLlm('old-model'));
-    const existingModel = await MongoAIModel.create(buildStoredLlm('test-llm'));
+    const oldModel = await createAIModel(buildStoredLlm('old-model'));
+    const existingModel = await createAIModel(buildStoredLlm('test-llm'));
 
     const res = await callUpdateWithJson(
       JSON.stringify([
@@ -257,20 +263,20 @@ describe('admin settings model updateWithJson api', () => {
     );
 
     expect(res.code).toBe(200);
-    expect(await MongoAIModel.findById(oldModel._id).lean()).toBeNull();
-    const updatedModel = await MongoAIModel.findOne({ model: 'test-llm' }).lean();
+    expect(await findAIModelDocById(oldModel._id)).toBeNull();
+    const updatedModel = await findOneAIModelDoc({ model: 'test-llm' });
     expect(String(updatedModel?._id)).toBe(String(existingModel._id));
     expect(updatedModel).toMatchObject({
       scope: 'system',
       config: { maxContext: 16000, maxResponse: 8000, quoteMaxToken: 12000 }
     });
-    const externalModel = await MongoAIModel.findOne({ model: 'test-embedding' }).lean();
+    const externalModel = await findOneAIModelDoc({ model: 'test-embedding' });
     expect(externalModel).toMatchObject({ scope: 'system', config: { weight: 0 } });
     expect(String(externalModel?._id)).not.toBe('external-system-model-id');
   });
 
   it('updates the stored model identifier when a local modelId imports a different model', async () => {
-    const existingModel = await MongoAIModel.create(buildStoredLlm('stored-model'));
+    const existingModel = await createAIModel(buildStoredLlm('stored-model'));
 
     const res = await callUpdateWithJson(
       JSON.stringify([
@@ -285,17 +291,17 @@ describe('admin settings model updateWithJson api', () => {
     );
 
     expect(res.code).toBe(200);
-    await expect(MongoAIModel.findById(existingModel._id).lean()).resolves.toMatchObject({
+    await expect(findAIModelDocById(existingModel._id)).resolves.toMatchObject({
       model: 'renamed-model',
       name: 'Updated display name',
       isActive: true,
       config: { maxContext: 16000 }
     });
-    await expect(MongoAIModel.findOne({ model: 'stored-model' }).lean()).resolves.toBeNull();
+    await expect(findOneAIModelDoc({ model: 'stored-model' })).resolves.toBeNull();
   });
 
   it('clears omitted optional fields when replacing a local model config', async () => {
-    const existingModel = await MongoAIModel.create({
+    const existingModel = await createAIModel({
       ...buildStoredLlm('stored-model'),
       requestUrl: 'https://old.example.com/v1',
       requestAuth: 'old-secret',
@@ -309,7 +315,7 @@ describe('admin settings model updateWithJson api', () => {
     );
 
     expect(res.code).toBe(200);
-    const updated = await MongoAIModel.findById(existingModel._id).lean();
+    const updated = await findAIModelDocById(existingModel._id);
     expect(updated).not.toHaveProperty('requestUrl');
     expect(updated).not.toHaveProperty('requestAuth');
     expect(updated).not.toHaveProperty('testMode');
@@ -324,12 +330,12 @@ describe('admin settings model updateWithJson api', () => {
 
     const res = await callUpdateWithJson(JSON.stringify([configWithoutModel]));
     expect(res.error?.name).toBe('ApiRequestInputParseError');
-    await expect(MongoAIModel.countDocuments()).resolves.toBe(0);
+    await expect(countAIModelDocs()).resolves.toBe(0);
     expect(configMocks.updatedReloadSystemModel).not.toHaveBeenCalled();
   });
 
   it('reuses a target model ID when an external ID points to an existing provider model', async () => {
-    const existing = await MongoAIModel.create({
+    const existing = await createAIModel({
       ...buildStoredLlm('test-llm'),
       requestAuth: 'stale-secret',
       pricing: { unitPrice: 5 }
@@ -339,7 +345,7 @@ describe('admin settings model updateWithJson api', () => {
     );
 
     expect(res.code).toBe(200);
-    const updated = await MongoAIModel.findOne({ model: 'test-llm' }).lean();
+    const updated = await findOneAIModelDoc({ model: 'test-llm' });
     expect(String(updated?._id)).toBe(String(existing._id));
     expect(updated?.config).toMatchObject({ maxContext: 16000 });
     expect(updated).not.toHaveProperty('requestAuth');
@@ -350,7 +356,7 @@ describe('admin settings model updateWithJson api', () => {
     const res = await callUpdateWithJson('{invalid-json');
 
     expect(res.error?.name).toBe('ApiRequestInputParseError');
-    await expect(MongoAIModel.countDocuments()).resolves.toBe(0);
+    await expect(countAIModelDocs()).resolves.toBe(0);
   });
 
   it('rejects non-canonical latest records instead of repairing them', async () => {
@@ -363,11 +369,11 @@ describe('admin settings model updateWithJson api', () => {
     const res = await callUpdateWithJson(JSON.stringify([invalidConfig]));
 
     expect(res.error?.name).toBe('ApiRequestInputParseError');
-    await expect(MongoAIModel.countDocuments()).resolves.toBe(0);
+    await expect(countAIModelDocs()).resolves.toBe(0);
   });
 
   it('rejects same-name models even when their types differ', async () => {
-    const llm = await MongoAIModel.create(buildStoredLlm('shared-model'));
+    const llm = await createAIModel(buildStoredLlm('shared-model'));
 
     const res = await callUpdateWithJson(
       JSON.stringify([
@@ -377,13 +383,13 @@ describe('admin settings model updateWithJson api', () => {
     );
 
     expect(res.error?.name).toBe('UserError');
-    await expect(MongoAIModel.countDocuments({ model: 'shared-model' })).resolves.toBe(1);
+    await expect(countAIModelDocs({ model: 'shared-model' })).resolves.toBe(1);
     expect(configMocks.updatedReloadSystemModel).not.toHaveBeenCalled();
   });
 
   it('rejects update if target model name already exists for another model during JSON import', async () => {
-    const existing1 = await MongoAIModel.create(buildStoredLlm('model-1'));
-    const existing2 = await MongoAIModel.create(buildStoredLlm('model-2'));
+    const existing1 = await createAIModel(buildStoredLlm('model-1'));
+    const existing2 = await createAIModel(buildStoredLlm('model-2'));
 
     const res = await callUpdateWithJson(
       JSON.stringify([

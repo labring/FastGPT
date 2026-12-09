@@ -4,7 +4,6 @@ import type {
   LLMModelDataType,
   RerankModelDataType,
   STTModelDataType,
-  AIModelDocumentDataType,
   TTSModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
 import type {
@@ -12,10 +11,6 @@ import type {
   AiproxyMapProviderItemType
 } from '@fastgpt/global/sdk/fastgpt-plugin';
 import type { langType, ModelProviderItemType } from '@fastgpt/global/core/ai/model/provider';
-
-export type AIModelSchemaType = AIModelDocumentDataType & {
-  _id: string;
-};
 
 export type SystemDefaultModelType = {
   [ModelTypeEnum.llm]?: LLMModelDataType;

@@ -10,7 +10,10 @@ import {
   UpdateSystemModelsWithJsonBodySchema,
   type CreateModelBody
 } from '@fastgpt/global/openapi/core/ai/model/api';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import {
+  bridgeDbSessionToClientSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const external = vi.hoisted(() => ({
@@ -30,11 +33,11 @@ vi.mock('@fastgpt/service/core/ai/model/channel/binding', () => ({
   removeModelsFromChannels: vi.fn().mockResolvedValue(undefined)
 }));
 
+import type { AIModelRepository } from '@fastgpt/dal/db/repos/aiModel/repo.type';
 import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import * as catalogEntity from '@fastgpt/service/core/ai/model/catalog/entity';
-import { MongoAIModelCatalog } from '@fastgpt/service/core/ai/model/catalog/schema';
 import {
   loadInstalledModels,
   refreshModelHandle
@@ -42,7 +45,6 @@ import {
 import { updateSystemDefaultModels } from '@fastgpt/service/core/ai/model/default/service';
 import { importSystemModels } from '@fastgpt/service/core/ai/model/import';
 import { removeModelsFromChannels } from '@fastgpt/service/core/ai/model/channel/binding';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
 import {
   createModel as createSystemModel,
   createModelsFromTemplates as createSystemModelsFromTemplates,
@@ -53,6 +55,15 @@ import {
 import { modelStatusProbeRecordService } from '@fastgpt/service/core/ai/modelStatus/recordService';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
+  clearAIModelCollections,
+  countAIModelDocs,
+  findAIModelCatalogDocs,
+  findAIModelDocById,
+  findAIModelDocs,
+  findOneAIModelCatalogDoc,
+  insertAIModelRawDoc
+} from '@test/utils/aiModelFixture';
+import {
   clearResourcePermissionCollection,
   countResourcePermissionDocs
 } from '@test/utils/resourcePermissionFixture';
@@ -60,16 +71,22 @@ import {
 const resourcePermissionRepoOverrides = vi.hoisted(
   (): Partial<ResourcePermissionRepository> => ({})
 );
+const aiModelRepoOverrides = vi.hoisted((): Partial<AIModelRepository> => ({}));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  return createDalRepoContainerMock({
+  const withPermissionOverrides = createDalRepoContainerMock({
     actual,
     tokenName: 'ResourcePermissionRepository',
     overrides: resourcePermissionRepoOverrides
+  });
+  return createDalRepoContainerMock({
+    actual: withPermissionOverrides,
+    tokenName: 'AIModelRepository',
+    overrides: aiModelRepoOverrides
   });
 });
 
@@ -95,9 +112,8 @@ describe('system model management integration: MongoDB transactions and runtime 
     vi.mocked(mongoSessionRun).mockImplementation(actualMongoSessionRun);
     external.listModels.mockReset().mockResolvedValue([]);
     await Promise.all([
-      MongoAIModel.deleteMany({}),
+      clearAIModelCollections(),
       connectionMongo.connection.collection('model_status_probe_records').deleteMany({}),
-      MongoAIModelCatalog.deleteMany({}),
       clearResourcePermissionCollection()
     ]);
     publishSystemModelHandle(undefined);
@@ -106,6 +122,7 @@ describe('system model management integration: MongoDB transactions and runtime 
 
   afterEach(() => {
     resetDalRepoOverrides(resourcePermissionRepoOverrides);
+    resetDalRepoOverrides(aiModelRepoOverrides);
     vi.restoreAllMocks();
   });
 
@@ -114,7 +131,7 @@ describe('system model management integration: MongoDB transactions and runtime 
       modelData: createDraft('integration-new')
     });
 
-    expect(await MongoAIModel.findById(modelId).lean()).toMatchObject({
+    expect(await findAIModelDocById(modelId)).toMatchObject({
       model: 'integration-new',
       isActive: true
     });
@@ -132,7 +149,7 @@ describe('system model management integration: MongoDB transactions and runtime 
       ModelErrEnum.alreadyExists
     );
 
-    expect(await MongoAIModel.countDocuments({ model: 'duplicate' })).toBe(1);
+    expect(await countAIModelDocs({ model: 'duplicate' })).toBe(1);
     expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
   });
 
@@ -163,7 +180,7 @@ describe('system model management integration: MongoDB transactions and runtime 
       'Injected permission delete failure'
     );
 
-    expect(await MongoAIModel.findById(modelId).lean()).not.toBeNull();
+    expect(await findAIModelDocById(modelId)).not.toBeNull();
     expect(
       await connectionMongo.connection
         .collection('model_status_probe_records')
@@ -193,11 +210,12 @@ describe('system model management integration: MongoDB transactions and runtime 
       }
     });
 
-    // deleteModelRecords 先完成模型/权限/探测记录删除，随后 bulkWrite 失败触发事务回滚。
-    vi.spyOn(MongoAIModel, 'bulkWrite').mockImplementationOnce(async (_ops, options) => {
+    // deleteModelRecords 先完成模型/权限/探测记录删除，随后 bulkSyncSystemModels 失败触发事务回滚。
+    aiModelRepoOverrides.bulkSyncSystemModels = vi.fn().mockImplementationOnce(async ({ tx }) => {
+      const session = bridgeDbSessionToClientSession(tx, 'main');
       const probeCountInTx = await connectionMongo.connection
         .collection('model_status_probe_records')
-        .countDocuments({ modelId }, { session: options?.session });
+        .countDocuments({ modelId }, { session });
       expect(probeCountInTx).toBe(0);
       throw new Error('Injected bulkWrite failure after deleteModelRecords');
     });
@@ -208,7 +226,7 @@ describe('system model management integration: MongoDB transactions and runtime 
       })
     ).rejects.toThrow('Injected bulkWrite failure after deleteModelRecords');
 
-    expect(await MongoAIModel.findById(modelId).lean()).not.toBeNull();
+    expect(await findAIModelDocById(modelId)).not.toBeNull();
     expect(
       await connectionMongo.connection
         .collection('model_status_probe_records')
@@ -225,7 +243,7 @@ describe('system model management integration: MongoDB transactions and runtime 
       modelData: createDraft('reload-repair')
     });
 
-    expect(await MongoAIModel.findById(modelId).lean()).not.toBeNull();
+    expect(await findAIModelDocById(modelId)).not.toBeNull();
     expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
     expect(getCachedSystemModelHandle()?.revision).toBe(0);
     failure.mockRestore();
@@ -246,7 +264,7 @@ describe('system model management integration: MongoDB transactions and runtime 
         ]
       })
     ).rejects.toThrow('no longer exists');
-    expect(await MongoAIModel.countDocuments()).toBe(0);
+    expect(await countAIModelDocs()).toBe(0);
     expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(0);
   });
 
@@ -269,11 +287,11 @@ describe('system model management integration: MongoDB transactions and runtime 
       ]
     });
     expect(result.models).toHaveLength(1);
-    expect(await MongoAIModel.findById(installed.modelId).lean()).toMatchObject({
+    expect(await findAIModelDocById(installed.modelId)).toMatchObject({
       type: 'llm',
       name: 'installed'
     });
-    expect(await MongoAIModel.findById(result.models[0].modelId).lean()).toMatchObject({
+    expect(await findAIModelDocById(result.models[0].modelId)).toMatchObject({
       name: 'Latest template',
       isActive: false,
       config: { maxContext: 64000 }
@@ -292,11 +310,11 @@ describe('system model management integration: MongoDB transactions and runtime 
     await expect(
       updateModelStatus({ modelIds: [modelId, missingId], isActive: false })
     ).rejects.toBeDefined();
-    expect(await MongoAIModel.findById(modelId).lean()).toMatchObject({ isActive: true });
+    expect(await findAIModelDocById(modelId)).toMatchObject({ isActive: true });
     expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
     expect(getCachedSystemModelHandle()?.revision).toBe(1);
     await updateModelStatus({ modelIds: [modelId], isActive: false });
-    expect(await MongoAIModel.findById(modelId).lean()).toMatchObject({ isActive: false });
+    expect(await findAIModelDocById(modelId)).toMatchObject({ isActive: false });
     expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(2);
   });
 
@@ -305,19 +323,15 @@ describe('system model management integration: MongoDB transactions and runtime 
       modelData: createDraft('default')
     });
     await updateSystemDefaultModels({ llm: modelId, chatTitleLLM: modelId });
-    const defaultsBefore = await MongoAIModelCatalog.find({}, { defaultModelIds: 1 }).lean();
+    const defaultsBefore = await findAIModelCatalogDocs({}, { defaultModelIds: 1 });
     const second = await createSystemModel({ modelData: createDraft('second') });
     expect(second.modelId).not.toBe(modelId);
-    expect(await MongoAIModelCatalog.find({}, { defaultModelIds: 1 }).lean()).toEqual(
-      defaultsBefore
-    );
+    expect(await findAIModelCatalogDocs({}, { defaultModelIds: 1 })).toEqual(defaultsBefore);
     const revision = await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system });
     await expect(
       updateSystemDefaultModels({ llm: second.modelId, datasetImageLLM: modelId })
     ).rejects.toBeDefined();
-    expect(await MongoAIModelCatalog.find({}, { defaultModelIds: 1 }).lean()).toEqual(
-      defaultsBefore
-    );
+    expect(await findAIModelCatalogDocs({}, { defaultModelIds: 1 })).toEqual(defaultsBefore);
     expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(
       revision
     );
@@ -329,18 +343,18 @@ describe('system model management integration: MongoDB transactions and runtime 
 
   it('rejects immutable type changes and cleans resources on empty replacement', async () => {
     const { modelId } = await createSystemModel({ modelData: createDraft('json-original') });
-    const before = await MongoAIModel.find({}).lean();
+    const before = await findAIModelDocs({});
     await expect(
       importSystemModels({
         config: [{ ...createDraft('type-change'), modelId, type: ModelTypeEnum.stt, config: {} }]
       })
     ).rejects.toThrow('Model type cannot be changed');
-    expect(await MongoAIModel.find({}).lean()).toEqual(before);
+    expect(await findAIModelDocs({})).toEqual(before);
     expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
     await importSystemModels({
       config: [{ ...createDraft('imported-name'), modelId, name: 'Imported' }]
     });
-    expect(await MongoAIModel.findById(modelId).lean()).toMatchObject({
+    expect(await findAIModelDocById(modelId)).toMatchObject({
       model: 'imported-name',
       type: 'llm',
       name: 'Imported'
@@ -364,8 +378,8 @@ describe('system model management integration: MongoDB transactions and runtime 
       }
     });
     await importSystemModels({ config: [] });
-    expect(await MongoAIModel.findById(modelId).lean()).toBeNull();
-    expect(await MongoAIModel.countDocuments()).toBe(0);
+    expect(await findAIModelDocById(modelId)).toBeNull();
+    expect(await countAIModelDocs()).toBe(0);
     expect(
       await connectionMongo.connection.collection('model_status_probe_records').countDocuments({})
     ).toBe(0);
@@ -373,22 +387,23 @@ describe('system model management integration: MongoDB transactions and runtime 
   });
 
   it('rolls back MongoDB when model insert fails and succeeds on retry', async () => {
-    const beforeDefaults = await MongoAIModelCatalog.findOne().lean();
-    vi.spyOn(MongoAIModel, 'create').mockImplementationOnce(() => {
-      throw new Error('Injected model insert failure');
-    });
+    const beforeDefaults = await findOneAIModelCatalogDoc();
+    aiModelRepoOverrides.create = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Injected model insert failure'));
     const input = { modelData: createDraft('retry-after-db-failure') };
 
     await expect(createSystemModel(input)).rejects.toThrow('Injected model insert failure');
+    resetDalRepoOverrides(aiModelRepoOverrides);
 
-    expect(await MongoAIModel.countDocuments()).toBe(0);
-    expect(await MongoAIModelCatalog.findOne().lean()).toEqual(beforeDefaults);
+    expect(await countAIModelDocs()).toBe(0);
+    expect(await findOneAIModelCatalogDoc()).toEqual(beforeDefaults);
     expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(0);
     expect(getCachedSystemModelHandle()?.getAllModels()).toEqual([]);
 
     await createSystemModel(input);
 
-    expect(await MongoAIModel.countDocuments()).toBe(1);
+    expect(await countAIModelDocs()).toBe(1);
     expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
   });
 
@@ -399,7 +414,7 @@ describe('system model management integration: MongoDB transactions and runtime 
     ]);
     expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
     expect(results.filter(({ status }) => status === 'rejected')).toHaveLength(1);
-    expect(await MongoAIModel.countDocuments({ model: 'concurrent' })).toBe(1);
+    expect(await countAIModelDocs({ model: 'concurrent' })).toBe(1);
     expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
   });
 
@@ -418,7 +433,7 @@ describe('system model management integration: MongoDB transactions and runtime 
     });
     const templateModelId = createdFromTemplate.models[0].modelId;
 
-    expect(await MongoAIModel.findById(templateModelId).lean()).toMatchObject({
+    expect(await findAIModelDocById(templateModelId)).toMatchObject({
       config: {
         reasoning: true,
         reasoningEffort: true,
@@ -474,7 +489,7 @@ describe('system model management integration: MongoDB transactions and runtime 
       )?.config.reasoningEffortList
     ).toBeUndefined();
     expect(
-      ((await MongoAIModel.findById(templateModelId).lean())?.config as any)?.reasoningEffortList
+      (await findAIModelDocById(templateModelId))?.config?.reasoningEffortList
     ).toBeUndefined();
 
     // 3. JSON 导入保留合法等级，且导入 Schema 严格拒绝非法思考等级（共用真实序列化请求体与 modelId）
@@ -520,13 +535,14 @@ describe('system model management integration: MongoDB transactions and runtime 
         { type: ModelTypeEnum.llm }
       )?.config.reasoningEffortList
     ).toEqual(['minimal', 'high']);
-    expect(
-      ((await MongoAIModel.findById(templateModelId).lean())?.config as any)?.reasoningEffortList
-    ).toEqual(['minimal', 'high']);
+    expect((await findAIModelDocById(templateModelId))?.config?.reasoningEffortList).toEqual([
+      'minimal',
+      'high'
+    ]);
 
     // 4. 数据库中同时存在历史缺省、null 列表与含未知未来枚举记录时，loadInstalledModels 均能正常加载
-    await MongoAIModel.collection.insertMany([
-      {
+    await Promise.all([
+      insertAIModelRawDoc({
         ...createDraft('legacy-reasoning'),
         config: {
           maxContext: 32000,
@@ -535,8 +551,8 @@ describe('system model management integration: MongoDB transactions and runtime 
           reasoning: true,
           reasoningEffort: true
         }
-      },
-      {
+      }),
+      insertAIModelRawDoc({
         ...createDraft('null-list-reasoning'),
         config: {
           maxContext: 32000,
@@ -546,8 +562,8 @@ describe('system model management integration: MongoDB transactions and runtime 
           reasoningEffort: true,
           reasoningEffortList: null
         }
-      },
-      {
+      }),
+      insertAIModelRawDoc({
         ...createDraft('future-db-reasoning'),
         config: {
           maxContext: 32000,
@@ -557,7 +573,7 @@ describe('system model management integration: MongoDB transactions and runtime 
           reasoningEffort: true,
           reasoningEffortList: ['xhigh', 'unknown_v2', 'low']
         }
-      }
+      })
     ]);
     await loadInstalledModels();
 

@@ -6,9 +6,15 @@ import type {
   SystemMigrationFailureInput
 } from '@fastgpt/global/migration/schema';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoAIModelCatalog } from '@fastgpt/service/core/ai/model/catalog/schema';
-import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
+import * as catalogEntity from '@fastgpt/service/core/ai/model/catalog/entity';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
+import {
+  countAIModelCatalogDocs,
+  countAIModelDocs,
+  findAIModelCatalogDocs,
+  getAIModelCollection,
+  insertAIModelRawDoc
+} from '@test/utils/aiModelFixture';
 import type { SystemMigrationContext } from '@/migration/registry';
 import { migrateModelPricing } from '@/migration/tasks/4180/20261120_migrate_model_pricing';
 
@@ -67,7 +73,7 @@ const seedRawModel = async (
     requestAuth: 'fixture-secret',
     ...overrides
   };
-  await MongoAIModel.collection.insertOne(raw as any);
+  await insertAIModelRawDoc(raw);
   return raw;
 };
 
@@ -126,19 +132,19 @@ describe('migrateModelPricing', () => {
     });
     for (const raw of records) {
       const pricing = 'pricing' in raw ? (raw.pricing as Record<string, unknown>) : undefined;
-      expect(await MongoAIModel.collection.findOne({ _id: raw._id })).toEqual({
+      expect(await getAIModelCollection().findOne({ _id: raw._id })).toEqual({
         ...raw,
         pricing: { ...pricing, type: pricing?.type ?? 'duration' }
       });
     }
-    expect(await MongoAIModel.collection.findOne({ _id: other._id })).toEqual(other);
-    const catalogs = await MongoAIModelCatalog.find({}).lean();
+    expect(await getAIModelCollection().findOne({ _id: other._id })).toEqual(other);
+    const catalogs = await findAIModelCatalogDocs({});
     expect(await migrateModelPricing(createContext().context)).toEqual({
       sttModels: 8,
       ttsModels: 0,
       llmModels: 0
     });
-    expect(await MongoAIModelCatalog.find({}).lean()).toEqual(catalogs);
+    expect(await findAIModelCatalogDocs({})).toEqual(catalogs);
   });
 
   it('runs TTS backfill to characters while preserving explicit tokens, rates, team isolation, and idempotent retries', async () => {
@@ -169,18 +175,18 @@ describe('migrateModelPricing', () => {
     });
     for (const raw of records) {
       const pricing = 'pricing' in raw ? (raw.pricing as Record<string, unknown>) : undefined;
-      expect(await MongoAIModel.collection.findOne({ _id: raw._id })).toEqual({
+      expect(await getAIModelCollection().findOne({ _id: raw._id })).toEqual({
         ...raw,
         pricing: { ...pricing, type: pricing?.type ?? 'characters' }
       });
     }
-    const catalogs = await MongoAIModelCatalog.find({}).lean();
+    const catalogs = await findAIModelCatalogDocs({});
     expect(await migrateModelPricing(createContext().context)).toEqual({
       sttModels: 0,
       ttsModels: 8,
       llmModels: 0
     });
-    expect(await MongoAIModelCatalog.find({}).lean()).toEqual(catalogs);
+    expect(await findAIModelCatalogDocs({})).toEqual(catalogs);
   });
 
   it('recovers simultaneous late STT and TTS validation failures on retry without losing either snapshot', async () => {
@@ -189,14 +195,8 @@ describe('migrateModelPricing', () => {
     const state = createContext();
     state.context.reportProgress.mockImplementation(async ({ key, status }) => {
       if (key === 'validation' && status === 'running') {
-        await MongoAIModel.collection.updateOne(
-          { _id: stt._id },
-          { $unset: { 'pricing.type': 1 } }
-        );
-        await MongoAIModel.collection.updateOne(
-          { _id: tts._id },
-          { $unset: { 'pricing.type': 1 } }
-        );
+        await getAIModelCollection().updateOne({ _id: stt._id }, { $unset: { 'pricing.type': 1 } });
+        await getAIModelCollection().updateOne({ _id: tts._id }, { $unset: { 'pricing.type': 1 } });
       }
     });
 
@@ -220,11 +220,11 @@ describe('migrateModelPricing', () => {
       ttsModels: 1,
       llmModels: 0
     });
-    expect((await MongoAIModel.collection.findOne({ _id: stt._id }))?.pricing).toEqual({
+    expect((await getAIModelCollection().findOne({ _id: stt._id }))?.pricing).toEqual({
       type: 'duration',
       unitPrice: 0.2
     });
-    expect((await MongoAIModel.collection.findOne({ _id: tts._id }))?.pricing).toEqual({
+    expect((await getAIModelCollection().findOne({ _id: tts._id }))?.pricing).toEqual({
       type: 'characters',
       unitPrice: 15000
     });
@@ -241,11 +241,11 @@ describe('migrateModelPricing', () => {
     // 在首次 validation 阶段同时制造 TTS 坏数据与 LLM 坏阶梯，触发混合失败快照。
     state.context.reportProgress.mockImplementation(async ({ key, status }) => {
       if (key === 'validation' && status === 'running') {
-        await MongoAIModel.collection.updateOne(
+        await getAIModelCollection().updateOne(
           { _id: tts._id },
           { $set: { pricing: { unitPrice: -1 } } }
         );
-        await MongoAIModel.collection.updateOne(
+        await getAIModelCollection().updateOne(
           { _id: llm._id },
           { $set: { 'pricing.tiers': [{ maxInputTokens: -0.5, inputPrice: 10, outputPrice: 20 }] } }
         );
@@ -277,11 +277,11 @@ describe('migrateModelPricing', () => {
     );
 
     // 修复两条记录后重试：全流程通过且清空失败快照。
-    await MongoAIModel.collection.updateOne(
+    await getAIModelCollection().updateOne(
       { _id: tts._id },
       { $set: { pricing: { unitPrice: 15000 } } }
     );
-    await MongoAIModel.collection.updateOne(
+    await getAIModelCollection().updateOne(
       { _id: llm._id },
       { $set: { 'pricing.tiers': [{ maxInputTokens: 0.032, inputPrice: 10, outputPrice: 20 }] } }
     );
@@ -298,8 +298,8 @@ describe('migrateModelPricing', () => {
     const good = await seedStt({ pricing: { unitPrice: 0.2 } });
     const state = createContext();
     await expect(migrateModelPricing(state.context)).rejects.toThrow('require repair');
-    expect(await MongoAIModel.collection.findOne({ _id: bad._id })).toEqual(bad);
-    expect((await MongoAIModel.collection.findOne({ _id: good._id }))?.pricing).toMatchObject({
+    expect(await getAIModelCollection().findOne({ _id: bad._id })).toEqual(bad);
+    expect((await getAIModelCollection().findOne({ _id: good._id }))?.pricing).toMatchObject({
       type: 'duration',
       unitPrice: 0.2
     });
@@ -308,7 +308,7 @@ describe('migrateModelPricing', () => {
     ]);
     expect(JSON.stringify(state.failures())).not.toContain('fixture-secret');
 
-    await MongoAIModel.collection.updateOne(
+    await getAIModelCollection().updateOne(
       { _id: bad._id },
       { $set: { pricing: { unitPrice: 0 } } }
     );
@@ -334,7 +334,7 @@ describe('migrateModelPricing', () => {
       ttsModels: 0,
       llmModels: 0
     });
-    expect(await MongoAIModel.countDocuments({ 'pricing.type': 'duration' })).toBe(3);
+    expect(await countAIModelDocs({ 'pricing.type': 'duration' })).toBe(3);
   });
 
   it('keeps STT validation failures recoverable after stt step completes and finds late writes', async () => {
@@ -343,10 +343,7 @@ describe('migrateModelPricing', () => {
     let lateId: string;
     state.context.reportProgress.mockImplementation(async ({ key, status }) => {
       if (key === 'validation' && status === 'running') {
-        await MongoAIModel.collection.updateOne(
-          { _id: raw._id },
-          { $unset: { 'pricing.type': 1 } }
-        );
+        await getAIModelCollection().updateOne({ _id: raw._id }, { $unset: { 'pricing.type': 1 } });
         lateId = String((await seedStt({ pricing: { unitPrice: 0.3 } }))._id);
       }
     });
@@ -369,7 +366,7 @@ describe('migrateModelPricing', () => {
       ttsModels: 0,
       llmModels: 0
     });
-    expect(await MongoAIModel.countDocuments({ 'pricing.type': 'duration' })).toBe(2);
+    expect(await countAIModelDocs({ 'pricing.type': 'duration' })).toBe(2);
     expect(state.failures()).toEqual([]);
   });
 
@@ -384,7 +381,7 @@ describe('migrateModelPricing', () => {
 
     const state = createContext();
     await expect(migrateModelPricing(state.context)).rejects.toThrow('require repair');
-    expect((await MongoAIModel.collection.findOne({ _id: stt._id }))?.pricing).toEqual({
+    expect((await getAIModelCollection().findOne({ _id: stt._id }))?.pricing).toEqual({
       type: 'duration',
       unitPrice: 0.2
     });
@@ -392,9 +389,9 @@ describe('migrateModelPricing', () => {
       expect.objectContaining({ stageKey: 'llmTiers', data: { id: String(invalid._id) } })
     ]);
     expect(JSON.stringify(state.failures())).not.toContain('fixture-secret');
-    expect(await MongoAIModel.collection.findOne({ _id: valid._id })).toEqual(valid);
+    expect(await getAIModelCollection().findOne({ _id: valid._id })).toEqual(valid);
 
-    await MongoAIModel.collection.updateOne(
+    await getAIModelCollection().updateOne(
       { _id: invalid._id },
       { $set: { 'pricing.tiers': [{ maxInputTokens: 0.032, inputPrice: 10, outputPrice: 20 }] } }
     );
@@ -403,10 +400,10 @@ describe('migrateModelPricing', () => {
       ttsModels: 0,
       llmModels: 2
     });
-    expect((await MongoAIModel.collection.findOne({ _id: valid._id }))?.pricing).toEqual({
+    expect((await getAIModelCollection().findOne({ _id: valid._id }))?.pricing).toEqual({
       tiers: [{ maxInputTokens: 0.128, maxInputTokensK: 128, inputPrice: 100, outputPrice: 200 }]
     });
-    expect((await MongoAIModel.collection.findOne({ _id: invalid._id }))?.pricing).toEqual({
+    expect((await getAIModelCollection().findOne({ _id: invalid._id }))?.pricing).toEqual({
       tiers: [{ maxInputTokens: 0.032, maxInputTokensK: 32, inputPrice: 10, outputPrice: 20 }]
     });
   });
@@ -434,7 +431,7 @@ describe('migrateModelPricing', () => {
       llmModels: 2
     });
     for (const _id of [existing._id, lateId]) {
-      expect((await MongoAIModel.collection.findOne({ _id }))?.pricing).toEqual({
+      expect((await getAIModelCollection().findOne({ _id }))?.pricing).toEqual({
         tiers: [{ ...pricing.tiers[0], maxInputTokensK: 32 }]
       });
     }
@@ -446,7 +443,7 @@ describe('migrateModelPricing', () => {
       ttsModels: 0,
       llmModels: 0
     });
-    expect(await MongoAIModelCatalog.countDocuments({})).toBe(0);
+    expect(await countAIModelCatalogDocs({})).toBe(0);
 
     const model = await seedLlm({
       pricing: { tiers: [{ maxInputTokens: 0.272, inputPrice: 1680, outputPrice: 8400 }] }
@@ -455,13 +452,13 @@ describe('migrateModelPricing', () => {
       pricing: { tiers: [{ maxInputTokens: 0.005, inputPrice: 10, outputPrice: 20 }] }
     });
     const revisionSpy = vi
-      .spyOn(MongoAIModelCatalog, 'updateOne')
+      .spyOn(catalogEntity, 'incrementModelCatalogRevision')
       .mockRejectedValueOnce(new Error('revision unavailable'));
     await expect(migrateModelPricing(createContext().context)).rejects.toThrow(
       'revision unavailable'
     );
-    expect(await MongoAIModel.collection.findOne({ _id: model._id })).toEqual(model);
-    expect(await MongoAIModel.collection.findOne({ _id: smallBoundModel._id })).toEqual(
+    expect(await getAIModelCollection().findOne({ _id: model._id })).toEqual(model);
+    expect(await getAIModelCollection().findOne({ _id: smallBoundModel._id })).toEqual(
       smallBoundModel
     );
 
@@ -480,7 +477,7 @@ describe('migrateModelPricing', () => {
     await expect(migrateModelPricing(state.context)).rejects.toThrow(
       'checkpoint store unavailable after commit'
     );
-    expect((await MongoAIModel.collection.findOne({ _id: smallBoundModel._id }))?.pricing).toEqual({
+    expect((await getAIModelCollection().findOne({ _id: smallBoundModel._id }))?.pricing).toEqual({
       tiers: [{ maxInputTokens: 0.005, maxInputTokensK: 5, inputPrice: 10, outputPrice: 20 }]
     });
 
@@ -489,14 +486,14 @@ describe('migrateModelPricing', () => {
       ttsModels: 0,
       llmModels: 0
     });
-    expect((await MongoAIModel.collection.findOne({ _id: model._id }))?.pricing).toEqual({
+    expect((await getAIModelCollection().findOne({ _id: model._id }))?.pricing).toEqual({
       tiers: [{ maxInputTokens: 0.272, maxInputTokensK: 272, inputPrice: 1680, outputPrice: 8400 }]
     });
-    expect((await MongoAIModel.collection.findOne({ _id: smallBoundModel._id }))?.pricing).toEqual({
+    expect((await getAIModelCollection().findOne({ _id: smallBoundModel._id }))?.pricing).toEqual({
       tiers: [{ maxInputTokens: 0.005, maxInputTokensK: 5, inputPrice: 10, outputPrice: 20 }]
     });
     const runtimeSmall = formatDbModelToRuntimeModel(
-      (await MongoAIModel.collection.findOne({ _id: smallBoundModel._id })) as any,
+      (await getAIModelCollection().findOne({ _id: smallBoundModel._id }))!,
       { fallbackProvider: true }
     );
     expect(calculateModelPrice({ config: runtimeSmall, inputTokens: 5000 }).matchedTier).toEqual({
@@ -510,7 +507,7 @@ describe('migrateModelPricing', () => {
     const lostState = createContext();
     lostState.context.assertActive.mockRejectedValueOnce(new Error('lease lost'));
     await expect(migrateModelPricing(lostState.context)).rejects.toThrow('lease lost');
-    expect(await MongoAIModel.collection.findOne({ _id: rawStt._id })).toEqual(rawStt);
+    expect(await getAIModelCollection().findOne({ _id: rawStt._id })).toEqual(rawStt);
   });
 
   it('verifies a mixed 10+ model catalog across STT backfill, legacy M/K limit backfill, and billing', async () => {
@@ -608,8 +605,26 @@ describe('migrateModelPricing', () => {
     ]);
 
     const loadRuntime = async (id: Types.ObjectId) => {
-      const doc = await MongoAIModel.collection.findOne({ _id: id });
-      return { doc, runtime: formatDbModelToRuntimeModel(doc as any, { fallbackProvider: true }) };
+      const doc = await getAIModelCollection().findOne({ _id: id });
+      const pricing = doc?.pricing as
+        | {
+            type?: string;
+            unitPrice?: number;
+            inputPrice?: number;
+            outputPrice?: number;
+            tiers?: Array<{
+              maxInputTokens?: number;
+              maxInputTokensK?: number;
+              inputPrice?: number;
+              outputPrice?: number;
+            }>;
+          }
+        | undefined;
+      return {
+        doc,
+        pricing,
+        runtime: formatDbModelToRuntimeModel(doc!, { fallbackProvider: true })
+      };
     };
 
     const before = await loadRuntime(fixtures[2]._id);
@@ -644,7 +659,7 @@ describe('migrateModelPricing', () => {
 
     // LLM 128K & 272K & 浮点边界
     const m128 = await loadRuntime(fixtures[2]._id);
-    expect(m128.doc?.pricing.tiers[0]).toEqual({
+    expect(m128.pricing?.tiers?.[0]).toEqual({
       maxInputTokens: 0.128,
       maxInputTokensK: 128,
       inputPrice: 2.5,
@@ -658,11 +673,7 @@ describe('migrateModelPricing', () => {
     );
 
     const m272 = await loadRuntime(fixtures[3]._id);
-    expect(m272.doc?.pricing.tiers.map((t: any) => t.maxInputTokensK)).toEqual([
-      32,
-      272,
-      undefined
-    ]);
+    expect(m272.pricing?.tiers?.map((t) => t.maxInputTokensK)).toEqual([32, 272, undefined]);
     expect(
       calculateModelPrice({ config: m272.runtime, inputTokens: 272_000, outputTokens: 1_000 })
     ).toMatchObject({
@@ -670,11 +681,11 @@ describe('migrateModelPricing', () => {
       totalPoints: 465.36
     });
 
-    expect((await loadRuntime(fixtures[4]._id)).doc?.pricing.tiers[0].maxInputTokensK).toBe(290);
+    expect((await loadRuntime(fixtures[4]._id)).pricing?.tiers?.[0]?.maxInputTokensK).toBe(290);
     expect(
-      (await loadRuntime(fixtures[5]._id)).doc?.pricing.tiers.map((t: any) => t.maxInputTokensK)
+      (await loadRuntime(fixtures[5]._id)).pricing?.tiers?.map((t) => t.maxInputTokensK)
     ).toEqual([4, 5]);
-    expect((await loadRuntime(fixtures[6]._id)).doc?.pricing.tiers[0].maxInputTokensK).toBe(1);
+    expect((await loadRuntime(fixtures[6]._id)).pricing?.tiers?.[0]?.maxInputTokensK).toBe(1);
     expect((await loadRuntime(fixtures[7]._id)).doc?.pricing).toEqual({
       tiers: [{ maxInputTokens: 10, maxInputTokensK: 12, inputPrice: 15, outputPrice: 30 }]
     });
@@ -691,11 +702,7 @@ describe('migrateModelPricing', () => {
       32
     );
     const skipMixed = await loadRuntime(fixtures[9]._id);
-    expect(skipMixed.doc?.pricing.tiers.map((t: any) => t.maxInputTokensK)).toEqual([
-      8,
-      32,
-      undefined
-    ]);
+    expect(skipMixed.pricing?.tiers?.map((t) => t.maxInputTokensK)).toEqual([8, 32, undefined]);
     expect(calculateModelPrice({ config: skipMixed.runtime, inputTokens: 8_000 }).totalPoints).toBe(
       4
     );
