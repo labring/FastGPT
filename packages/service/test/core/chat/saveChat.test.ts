@@ -19,7 +19,11 @@ import {
   findOneAppChatLogDoc,
   updateOneAppChatLogDoc
 } from '@test/utils/appChatLogFixture';
-import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
+import {
+  countChatItemResponseDocs,
+  findChatItemResponseDocs,
+  insertChatItemResponseDocs
+} from '@test/utils/chatItemResponseFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
@@ -495,7 +499,7 @@ describe('pushChatRecords', () => {
 
       const [aiItem, responseCount, log] = await Promise.all([
         MongoChatItem.findOne({ appId: testAppId, chatId: props.chatId, obj: ChatRoleEnum.AI }),
-        MongoChatItemResponse.countDocuments({ appId: testAppId, chatId: props.chatId }),
+        countChatItemResponseDocs({ appId: testAppId, chatId: props.chatId }),
         findOneAppChatLogDoc({ appId: testAppId, chatId: props.chatId })
       ]);
       expect(aiItem?.responseData).toBeUndefined();
@@ -582,7 +586,7 @@ describe('pushChatRecords', () => {
         MongoChat.findOne({ appId: testAppId, chatId: props.chatId }),
         MongoChatItem.findOne({ appId: testAppId, chatId: props.chatId, obj: ChatRoleEnum.AI }),
         findOneAppChatLogDoc({ appId: testAppId, chatId: props.chatId }),
-        MongoChatItemResponse.countDocuments({ appId: testAppId, chatId: props.chatId })
+        countChatItemResponseDocs({ appId: testAppId, chatId: props.chatId })
       ]);
 
       expect(chat?.errorCount).toBe(1);
@@ -634,9 +638,11 @@ describe('pushChatRecords', () => {
       serviceEnv.CHAT_LOG_INTERVAL = 50;
       serviceEnv.CHAT_LOG_SOURCE_ID_PREFIX = 'test-';
 
+      const aiDataId = 'log-push-ai-data-id';
       const props = createMockProps(
         {
           aiContent: {
+            dataId: aiDataId,
             obj: ChatRoleEnum.AI,
             value: [
               {
@@ -648,27 +654,25 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await pushChatRecords(props);
-      const aiItem = await MongoChatItem.findOne({
-        appId: testAppId,
-        chatId: props.chatId,
-        obj: ChatRoleEnum.AI
-      }).lean();
-      await MongoChatItemResponse.create({
-        teamId: testTeamId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        chatId: props.chatId,
-        chatItemDataId: aiItem?.dataId,
-        data: {
-          nodeId: 'log-node',
-          id: 'log-response',
-          moduleType: FlowNodeTypeEnum.chatNode,
-          moduleName: 'Log Chat',
-          runningTime: 1.25,
-          totalPoints: 4
+      // 预设 aiContent.dataId 并在 pushChatRecords 启动日志推送定时器之前先落库响应明细，消除 50ms 竞态。
+      await insertChatItemResponseDocs([
+        {
+          teamId: testTeamId,
+          sourceType: ChatSourceTypeEnum.app,
+          appId: testAppId,
+          chatId: props.chatId,
+          chatItemDataId: aiDataId,
+          data: {
+            nodeId: 'log-node',
+            id: 'log-response',
+            moduleType: FlowNodeTypeEnum.chatNode,
+            moduleName: 'Log Chat',
+            runningTime: 1.25,
+            totalPoints: 4
+          }
         }
-      });
+      ]);
+      await pushChatRecords(props);
 
       await vi.waitFor(() => expect(axiosPostMock).toHaveBeenCalledTimes(1));
 
@@ -929,7 +933,7 @@ describe('pushChatRecords', () => {
       expect(aiItem?.dataId).toBe(responseChatItemId);
       expect(aiItem?.value[0].text?.content).toBe('Final answer');
 
-      const responses = await MongoChatItemResponse.find({
+      const responses = await findChatItemResponseDocs({
         appId: testAppId,
         chatId: props.chatId,
         chatItemDataId: responseChatItemId
@@ -2281,36 +2285,38 @@ describe('pushChatRecords', () => {
       });
 
       // Create an existing response
-      await MongoChatItemResponse.create({
-        teamId: testTeamId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        chatId: 'test-chat-id',
-        chatItemDataId: 'data-id-1',
-        data: {
-          id: 'existing-root',
-          nodeId: 'existing-root',
-          moduleType: FlowNodeTypeEnum.chatNode,
-          moduleName: 'Chat',
-          runningTime: 1.0,
-          totalPoints: 10
+      await insertChatItemResponseDocs([
+        {
+          teamId: testTeamId,
+          sourceType: ChatSourceTypeEnum.app,
+          appId: testAppId,
+          chatId: 'test-chat-id',
+          chatItemDataId: 'data-id-1',
+          data: {
+            id: 'existing-root',
+            nodeId: 'existing-root',
+            moduleType: FlowNodeTypeEnum.chatNode,
+            moduleName: 'Chat',
+            runningTime: 1.0,
+            totalPoints: 10
+          }
+        },
+        {
+          teamId: testTeamId,
+          sourceType: ChatSourceTypeEnum.app,
+          appId: testAppId,
+          chatId: 'test-chat-id',
+          chatItemDataId: 'data-id-1',
+          data: {
+            id: 'new-root',
+            nodeId: 'new-root',
+            moduleType: FlowNodeTypeEnum.agent,
+            moduleName: 'New Agent',
+            runningTime: 0.5,
+            totalPoints: 5
+          }
         }
-      });
-      await MongoChatItemResponse.create({
-        teamId: testTeamId,
-        sourceType: ChatSourceTypeEnum.app,
-        appId: testAppId,
-        chatId: 'test-chat-id',
-        chatItemDataId: 'data-id-1',
-        data: {
-          id: 'new-root',
-          nodeId: 'new-root',
-          moduleType: FlowNodeTypeEnum.agent,
-          moduleName: 'New Agent',
-          runningTime: 0.5,
-          totalPoints: 5
-        }
-      });
+      ]);
 
       const props = createMockProps(
         {
@@ -2359,16 +2365,19 @@ describe('pushChatRecords', () => {
 
       await updateInteractiveChat({ interactive, ...props });
 
-      const responses = await MongoChatItemResponse.find({
-        appId: testAppId,
-        chatId: props.chatId
-      }).sort({ _id: 1 });
+      const responses = await findChatItemResponseDocs(
+        {
+          appId: testAppId,
+          chatId: props.chatId
+        },
+        { sort: { _id: 1 } }
+      );
 
       expect(responses).toHaveLength(2);
-      const existingResponse = responses.find((item) => item.data.id === 'existing-root');
-      expect(existingResponse?.data.moduleType).toBe(FlowNodeTypeEnum.chatNode);
+      const existingResponse = responses.find((item) => item.data?.id === 'existing-root');
+      expect(existingResponse?.data?.moduleType).toBe(FlowNodeTypeEnum.chatNode);
       expect(responses.map((item) => item.chatItemDataId)).toEqual(['data-id-1', 'data-id-1']);
-      expect(responses.map((item) => item.data.id)).toEqual(['existing-root', 'new-root']);
+      expect(responses.map((item) => item.data?.id)).toEqual(['existing-root', 'new-root']);
 
       const records = await getChatItems({
         sourceType: ChatSourceTypeEnum.app,

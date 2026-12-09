@@ -1,4 +1,5 @@
 import type { ChatHistoryItemResType } from '../type';
+import type { CompressTextAgentResponseType } from '../../workflow/runtime/type';
 
 const deprecatedChildrenResponseFields = [
   'pluginDetail',
@@ -17,17 +18,6 @@ export const childrenResponseFields = [
 
 export type ChildrenResponseField = (typeof childrenResponseFields)[number];
 
-/** 获取所有历史兼容 child 字段里的节点响应，返回顺序作为详情展示和统计顺序使用。 */
-export const getChildrenResponses = (item: ChatHistoryItemResType) =>
-  childrenResponseFields.flatMap((key) => item[key] || []);
-
-/** 递归汇总新 nodeResponse 结构中所有后代节点自身的积分，不包含当前节点。 */
-export const getChildrenTotalPoints = (item: ChatHistoryItemResType): number =>
-  (item.childrenResponses || []).reduce(
-    (sum, child) => sum + (child.totalPoints ?? 0) + getChildrenTotalPoints(child),
-    0
-  );
-
 const NODE_RESPONSE_INCREMENT_NUMBER_FIELDS = [
   'runningTime',
   'totalPoints',
@@ -44,18 +34,185 @@ const NODE_RESPONSE_INCREMENT_NUMBER_FIELDS = [
   'extensionTokens'
 ] as const;
 
-export const getNodeResponseIdentityKey = (response: ChatHistoryItemResType) =>
+export type NodeResponseIncrementNumberField =
+  (typeof NODE_RESPONSE_INCREMENT_NUMBER_FIELDS)[number];
+
+type NodeResponseIncrementNumbers = {
+  [K in NodeResponseIncrementNumberField]?: number;
+};
+
+type NodeResponseChildLists<TChild> = {
+  [K in ChildrenResponseField]?: TChild[];
+};
+
+type NodeResponseComputedMergePatch<TChild> = NodeResponseChildLists<TChild> &
+  NodeResponseIncrementNumbers & {
+    llmRequestIds?: string[];
+    compressTextAgent?: CompressTextAgentResponseType;
+  };
+
+/** 参与 `id + parentId` 增量合并的公共递归契约（覆盖身份、累计数值、追踪 ID、压缩统计与全部子节点列表）。 */
+type NodeResponseMergeFields<TChild> = {
+  id?: string;
+  parentId?: string;
+  llmRequestIds?: string[];
+  compressTextAgent?: CompressTextAgentResponseType;
+} & NodeResponseIncrementNumbers &
+  NodeResponseChildLists<TChild>;
+
+/**
+ * 稀疏持久化节点响应的合并输入契约（允许缺省展示必填字段并携带历史 `childTotalPoints` 及扩展字段）。
+ * 子节点列表、累计数值、追踪 ID 与压缩统计须在读取边界完成校验后传入。
+ */
+export type SparseNodeResponseMergeItem = NodeResponseIncrementNumbers & {
+  id?: string;
+  parentId?: string;
+  llmRequestIds?: string[];
+  compressTextAgent?: CompressTextAgentResponseType;
+  childTotalPoints?: number;
+  childrenResponses?: SparseNodeResponseMergeItem[];
+  pluginDetail?: SparseNodeResponseMergeItem[];
+  toolDetail?: SparseNodeResponseMergeItem[];
+  loopDetail?: SparseNodeResponseMergeItem[];
+  parallelDetail?: SparseNodeResponseMergeItem[];
+  loopRunDetail?: SparseNodeResponseMergeItem[];
+  [key: string]: unknown;
+};
+
+/**
+ * 稀疏持久化节点响应合并后的实际输出形态：
+ * - 累计数值字段按宽 `number` 输出，不再承诺保留输入字面量；
+ * - 旧版缓存字段 `childTotalPoints` 已递归移除；
+ * - 全部嵌套子节点字段递归收敛为同一合并输出形态。
+ */
+export type MergedSparseNodeResponseItem = NodeResponseIncrementNumbers & {
+  id?: string;
+  parentId?: string;
+  llmRequestIds?: string[];
+  compressTextAgent?: CompressTextAgentResponseType;
+  childTotalPoints?: never;
+  childrenResponses?: MergedSparseNodeResponseItem[];
+  pluginDetail?: MergedSparseNodeResponseItem[];
+  toolDetail?: MergedSparseNodeResponseItem[];
+  loopDetail?: MergedSparseNodeResponseItem[];
+  parallelDetail?: MergedSparseNodeResponseItem[];
+  loopRunDetail?: MergedSparseNodeResponseItem[];
+  [key: string]: unknown;
+};
+
+type NodeResponseIdentity = {
+  id?: string;
+  parentId?: string;
+};
+
+type NodeResponseMergerOps<
+  TItem extends NodeResponseMergeFields<TItem>,
+  TStripped extends TItem & NodeResponseMergeFields<TStripped>
+> = {
+  applyPatch: (base: TItem, patch: NodeResponseComputedMergePatch<TItem>) => TItem;
+  setChildrenResponses: (parent: TItem, children: TItem[]) => void;
+  withParentId: (child: TItem, parentId: string) => TItem;
+  stripOwnChildTotalPoints: (
+    item: TItem,
+    strippedChildren: NodeResponseChildLists<TStripped>
+  ) => TStripped;
+};
+
+const applyDefinedFields = <T extends object>(current: T, incoming: T): T => {
+  const next: T = { ...current };
+  for (const key in incoming) {
+    if (Object.hasOwn(incoming, key)) {
+      const value = incoming[key];
+      if (value !== undefined) {
+        next[key] = value;
+      }
+    }
+  }
+  return next;
+};
+
+const mergeNumericFields = <TItem extends NodeResponseMergeFields<TItem>>(
+  current: TItem,
+  incoming: TItem
+): NodeResponseIncrementNumbers => {
+  const mergedNumbers: NodeResponseIncrementNumbers = {};
+  for (const field of NODE_RESPONSE_INCREMENT_NUMBER_FIELDS) {
+    const currentValue = current[field];
+    const incomingValue = incoming[field];
+    if (typeof currentValue === 'number' || typeof incomingValue === 'number') {
+      const total =
+        (typeof currentValue === 'number' ? currentValue : 0) +
+        (typeof incomingValue === 'number' ? incomingValue : 0);
+      mergedNumbers[field] = field === 'runningTime' ? +total.toFixed(2) : total;
+    }
+  }
+  return mergedNumbers;
+};
+
+const mergeLlmRequestIds = (current?: string[], incoming?: string[]): string[] | undefined => {
+  const currentIds = Array.isArray(current)
+    ? current.filter((value): value is string => typeof value === 'string')
+    : [];
+  const incomingIds = Array.isArray(incoming)
+    ? incoming.filter((value): value is string => typeof value === 'string')
+    : [];
+  const llmRequestIds = [...currentIds, ...incomingIds];
+  return llmRequestIds.length > 0 ? Array.from(new Set(llmRequestIds)) : undefined;
+};
+
+const mergeCompressTextAgent = (
+  current?: CompressTextAgentResponseType,
+  incoming?: CompressTextAgentResponseType
+): CompressTextAgentResponseType | undefined => {
+  if (!current && !incoming) return undefined;
+
+  const hasCacheReadTokens =
+    typeof current?.cacheReadTokens === 'number' || typeof incoming?.cacheReadTokens === 'number';
+  const hasCacheCreationTokens =
+    typeof current?.cacheCreationTokens === 'number' ||
+    typeof incoming?.cacheCreationTokens === 'number';
+
+  return {
+    inputTokens: (current?.inputTokens || 0) + (incoming?.inputTokens || 0),
+    outputTokens: (current?.outputTokens || 0) + (incoming?.outputTokens || 0),
+    ...(hasCacheReadTokens
+      ? {
+          cacheReadTokens: (current?.cacheReadTokens ?? 0) + (incoming?.cacheReadTokens ?? 0)
+        }
+      : {}),
+    ...(hasCacheCreationTokens
+      ? {
+          cacheCreationTokens:
+            (current?.cacheCreationTokens ?? 0) + (incoming?.cacheCreationTokens ?? 0)
+        }
+      : {}),
+    totalPoints: (current?.totalPoints || 0) + (incoming?.totalPoints || 0)
+  };
+};
+
+/** 获取所有历史兼容 child 字段里的节点响应，返回顺序作为详情展示和统计顺序使用。 */
+export const getChildrenResponses = (item: ChatHistoryItemResType) =>
+  childrenResponseFields.flatMap((key) => item[key] || []);
+
+/** 递归汇总新 nodeResponse 结构中所有后代节点自身的积分，不包含当前节点。 */
+export const getChildrenTotalPoints = (item: ChatHistoryItemResType): number =>
+  (item.childrenResponses || []).reduce(
+    (sum, child) => sum + (child.totalPoints ?? 0) + getChildrenTotalPoints(child),
+    0
+  );
+
+export const getNodeResponseIdentityKey = (response: NodeResponseIdentity) =>
   `${response.id || ''}\u0000${response.parentId || ''}`;
 
 const isSameNodeResponseIdentity = (
-  current: ChatHistoryItemResType,
-  incoming: ChatHistoryItemResType
+  current: NodeResponseIdentity,
+  incoming: NodeResponseIdentity
 ) =>
   !!current.id &&
   !!incoming.id &&
   getNodeResponseIdentityKey(current) === getNodeResponseIdentityKey(incoming);
 
-const hasRootParentDependency = (responses: ChatHistoryItemResType[]) => {
+const hasRootParentDependency = (responses: readonly NodeResponseIdentity[]) => {
   const rootIds = new Set(responses.flatMap((response) => (response.id ? [response.id] : [])));
 
   return responses.some(
@@ -65,172 +222,226 @@ const hasRootParentDependency = (responses: ChatHistoryItemResType[]) => {
 };
 
 /**
- * 合并同一个 child 字段下的 sibling nodes。
- *
- * 旧实现会把 current + incoming 从空数组重新走一遍 appendNodeResponseByParent；
- * 当同一个节点多次增量且每次都带大量 childrenResponses 时，会反复扫描并复制整棵 child 树。
- * 这里优先在同层用 `id + parentId` 建索引合并，只有发现 sibling 之间还存在 parent 依赖时
- * 才回退到完整挂树逻辑，保留 child 先到、parent 后到的兼容语义。
+ * 构建绑定到具体节点契约的合并器，使完整实时响应（`ChatHistoryItemResType`）与稀疏持久化响应
+ * （`SparseNodeResponseMergeItem` -> `MergedSparseNodeResponseItem`）复用同一套归并算法且全程保持静态类型约束。
  */
-function mergeChildResponseList(
-  current: ChatHistoryItemResType[] = [],
-  incoming: ChatHistoryItemResType[] = []
-): ChatHistoryItemResType[] {
-  const responses = [...current, ...incoming];
-  if (responses.length === 0) return [];
+const createNodeResponseMerger = <
+  TItem extends NodeResponseMergeFields<TItem>,
+  TStripped extends TItem & NodeResponseMergeFields<TStripped>
+>(
+  ops: NodeResponseMergerOps<TItem, TStripped>
+) => {
+  /**
+   * 合并同一个 child 字段下的 sibling nodes。
+   *
+   * 旧实现会把 current + incoming 从空数组重新走一遍 appendNodeResponseByParent；
+   * 当同一个节点多次增量且每次都带大量 childrenResponses 时，会反复扫描并复制整棵 child 树。
+   * 这里优先在同层用 `id + parentId` 建索引合并，只有发现 sibling 之间还存在 parent 依赖时
+   * 才回退到完整挂树逻辑，保留 child 先到、parent 后到的兼容语义。
+   */
+  const mergeChildResponseList = (current: TItem[] = [], incoming: TItem[] = []): TItem[] => {
+    const currentList = Array.isArray(current) ? current : [];
+    const incomingList = Array.isArray(incoming) ? incoming : [];
+    const responses = [...currentList, ...incomingList];
+    if (responses.length === 0) return [];
 
-  if (hasRootParentDependency(responses)) return mergeNodeResponseListByParent(responses);
+    if (hasRootParentDependency(responses)) return mergeNodeResponseListByParent(responses);
 
-  return mergeNodeResponsesByIdentity(responses);
-}
-
-function mergeNodeResponsesByIdentity(responses: ChatHistoryItemResType[]) {
-  const indexByIdentity = new Map<string, number>();
-  return responses.reduce<ChatHistoryItemResType[]>((list, child) => {
-    if (!child.id) {
-      list.push(child);
-      return list;
-    }
-
-    const identity = getNodeResponseIdentityKey(child);
-    const existingIndex = indexByIdentity.get(identity);
-    if (existingIndex === undefined) {
-      indexByIdentity.set(identity, list.length);
-      list.push(child);
-      return list;
-    }
-
-    list[existingIndex] = mergeNodeResponse(list[existingIndex], child);
-    return list;
-  }, []);
-}
-
-function attachNodeResponsesByParent(responses: ChatHistoryItemResType[]) {
-  const parentById = new Map<string, ChatHistoryItemResType>();
-
-  responses.forEach((response) => {
-    if (response.id && !parentById.has(response.id)) {
-      parentById.set(response.id, response);
-    }
-  });
-
-  return responses.reduce<ChatHistoryItemResType[]>((roots, response) => {
-    const parent =
-      response.parentId && response.parentId !== response.id
-        ? parentById.get(response.parentId)
-        : undefined;
-    if (!parent) return [...roots, response];
-
-    // 中间父节点挂到祖先后仍可能继续收到恢复执行产生的 child，必须保留同一对象引用。
-    parent.childrenResponses = mergeChildResponseList(parent.childrenResponses || [], [response]);
-    return roots;
-  }, []);
-}
-
-/**
- * 批量读取时使用的一次性挂树算法。
- *
- * 与流式 append 不同，详情读取已经拿到了完整 rows，可以先按 `id + parentId` 合并同层
- * 增量，再按 parentId 一次性挂到 `childrenResponses`。这样避免每条 row 都递归扫描已构建
- * 的整棵树，在 loop/parallel 产生大量 rows 时把复杂度从接近 O(n^2) 降到线性扫描为主。
- */
-function mergeNodeResponseListByParent(
-  responseDataList: ChatHistoryItemResType[] = []
-): ChatHistoryItemResType[] {
-  const normalizedResponses = responseDataList.map(normalizeNodeResponseChildren);
-  return attachNodeResponsesByParent(mergeNodeResponsesByIdentity(normalizedResponses));
-}
-
-/**
- * 合并同一个 nodeResponse 的增量数据。
- *
- * SSE、恢复生成、旧会话 append 都可能多次收到相同 `id` 的节点结果：标量字段以后
- * 到达的 incoming 为准，子节点则递归按 `id/parentId` 合并，避免后续增量覆盖掉
- * 已经挂载好的 childrenResponses。历史 detail 字段只做兼容合并。
- */
-const mergeNodeResponse = (
-  current: ChatHistoryItemResType,
-  incoming: ChatHistoryItemResType
-): ChatHistoryItemResType => {
-  const childrenResponses = mergeChildResponseList(
-    current.childrenResponses,
-    incoming.childrenResponses
-  );
-
-  const mergedLegacyChildren = childrenResponseFields.reduce<Partial<ChatHistoryItemResType>>(
-    (acc, field) => {
-      if (field === 'childrenResponses') return acc;
-      const merged = mergeChildResponseList(
-        current[field] as ChatHistoryItemResType[] | undefined,
-        incoming[field] as ChatHistoryItemResType[] | undefined
-      );
-
-      return merged.length > 0 ? { ...acc, [field]: merged } : acc;
-    },
-    {}
-  );
-
-  const merged: ChatHistoryItemResType = {
-    ...current,
-    ...incoming,
-    ...mergedLegacyChildren,
-    ...(childrenResponses.length > 0 ? { childrenResponses } : {})
+    return mergeNodeResponsesByIdentity(responses);
   };
 
-  NODE_RESPONSE_INCREMENT_NUMBER_FIELDS.forEach((field) => {
-    const currentValue = current[field];
-    const incomingValue = incoming[field];
-    const total =
-      (typeof currentValue === 'number' ? currentValue : 0) +
-      (typeof incomingValue === 'number' ? incomingValue : 0);
-    if (typeof currentValue === 'number' || typeof incomingValue === 'number') {
-      (merged as Record<string, unknown>)[field] =
-        field === 'runningTime' ? +total.toFixed(2) : total;
+  /**
+   * 合并同一个 nodeResponse 的增量数据。
+   *
+   * SSE、恢复生成、旧会话 append 都可能多次收到相同 `id` 的节点结果：标量字段以后
+   * 到达且非 `undefined` 的 incoming 为准（稀疏增量不覆盖前序已有字段），子节点则递归按
+   * `id/parentId` 合并，避免后续增量覆盖掉已经挂载好的 childrenResponses。历史 detail 字段只做兼容合并。
+   */
+  const mergeNodeResponse = (current: TItem, incoming: TItem): TItem => {
+    const childrenResponses = mergeChildResponseList(
+      current.childrenResponses,
+      incoming.childrenResponses
+    );
+
+    const patch: NodeResponseComputedMergePatch<TItem> = {
+      ...mergeNumericFields(current, incoming)
+    };
+
+    for (const field of deprecatedChildrenResponseFields) {
+      const merged = mergeChildResponseList(current[field], incoming[field]);
+      if (merged.length > 0) {
+        patch[field] = merged;
+      }
     }
-  });
 
-  const llmRequestIds = [...(current.llmRequestIds || []), ...(incoming.llmRequestIds || [])];
-  if (llmRequestIds.length > 0) {
-    merged.llmRequestIds = Array.from(new Set(llmRequestIds));
+    if (childrenResponses.length > 0) {
+      patch.childrenResponses = childrenResponses;
+    }
+
+    const llmRequestIds = mergeLlmRequestIds(current.llmRequestIds, incoming.llmRequestIds);
+    if (llmRequestIds) {
+      patch.llmRequestIds = llmRequestIds;
+    }
+
+    const compressTextAgent = mergeCompressTextAgent(
+      current.compressTextAgent,
+      incoming.compressTextAgent
+    );
+    if (compressTextAgent) {
+      patch.compressTextAgent = compressTextAgent;
+    }
+
+    return ops.applyPatch(applyDefinedFields(current, incoming), patch);
+  };
+
+  const mergeNodeResponsesByIdentity = (responses: TItem[]): TItem[] => {
+    const indexByIdentity = new Map<string, number>();
+    return responses.reduce<TItem[]>((list, child) => {
+      if (!child.id) {
+        list.push(child);
+        return list;
+      }
+
+      const identity = getNodeResponseIdentityKey(child);
+      const existingIndex = indexByIdentity.get(identity);
+      if (existingIndex === undefined) {
+        indexByIdentity.set(identity, list.length);
+        list.push(child);
+        return list;
+      }
+
+      list[existingIndex] = mergeNodeResponse(list[existingIndex], child);
+      return list;
+    }, []);
+  };
+
+  const attachNodeResponsesByParent = (responses: TItem[]): TItem[] => {
+    const parentById = new Map<string, TItem>();
+
+    responses.forEach((response) => {
+      if (response.id && !parentById.has(response.id)) {
+        parentById.set(response.id, response);
+      }
+    });
+
+    return responses.reduce<TItem[]>((roots, response) => {
+      const parent =
+        response.parentId && response.parentId !== response.id
+          ? parentById.get(response.parentId)
+          : undefined;
+      if (!parent) return [...roots, response];
+
+      // 中间父节点挂到祖先后仍可能继续收到恢复执行产生的 child，必须保留同一对象引用。
+      ops.setChildrenResponses(
+        parent,
+        mergeChildResponseList(parent.childrenResponses || [], [response])
+      );
+      return roots;
+    }, []);
+  };
+
+  const stripNodeResponseChildTotalPoints = (item: TItem): TStripped => {
+    const strippedChildren: NodeResponseChildLists<TStripped> = {};
+    for (const field of childrenResponseFields) {
+      const children = item[field];
+      if (!Array.isArray(children)) continue;
+
+      strippedChildren[field] = children.map(stripNodeResponseChildTotalPoints);
+    }
+
+    return ops.stripOwnChildTotalPoints(item, strippedChildren);
+  };
+
+  const normalizeNodeResponseChildren = (response: TItem): TItem => {
+    const normalizedChildren: NodeResponseChildLists<TItem> = {};
+    const responseId = response.id;
+
+    for (const field of childrenResponseFields) {
+      const children = response[field];
+      if (!Array.isArray(children) || children.length === 0) continue;
+
+      const childrenWithParent = responseId
+        ? children.map((child) => (child.parentId ? child : ops.withParentId(child, responseId)))
+        : children;
+      const mergedChildren = mergeNodeResponseListByParent(childrenWithParent).map(
+        stripNodeResponseChildTotalPoints
+      );
+      if (mergedChildren.length > 0) {
+        normalizedChildren[field] = mergedChildren;
+      }
+    }
+
+    return ops.applyPatch(response, normalizedChildren);
+  };
+
+  /**
+   * 批量读取时使用的一次性挂树算法。
+   *
+   * 与流式 append 不同，详情读取已经拿到了完整 rows，可以先按 `id + parentId` 合并同层
+   * 增量，再按 parentId 一次性挂到 `childrenResponses`。这样避免每条 row 都递归扫描已构建
+   * 的整棵树，在 loop/parallel 产生大量 rows 时把复杂度从接近 O(n^2) 降到线性扫描为主。
+   */
+  const mergeNodeResponseListByParent = (responseDataList: TItem[] = []): TItem[] => {
+    const normalizedResponses = responseDataList.map(normalizeNodeResponseChildren);
+    return attachNodeResponsesByParent(mergeNodeResponsesByIdentity(normalizedResponses));
+  };
+
+  const mergeList = (responseDataList: TItem[] = []): TStripped[] =>
+    mergeNodeResponseListByParent(responseDataList).map(stripNodeResponseChildTotalPoints);
+
+  return {
+    mergeNodeResponse,
+    normalizeNodeResponseChildren,
+    stripNodeResponseChildTotalPoints,
+    mergeList
+  };
+};
+
+const fullNodeResponseMerger = createNodeResponseMerger<
+  ChatHistoryItemResType,
+  ChatHistoryItemResType
+>({
+  applyPatch: (base, patch) => ({ ...base, ...patch }),
+  setChildrenResponses: (parent, children) => {
+    parent.childrenResponses = children;
+  },
+  withParentId: (child, parentId) => ({ ...child, parentId }),
+  stripOwnChildTotalPoints: (item, strippedChildren) => {
+    const strippedItem: ChatHistoryItemResType & { childTotalPoints?: number } = {
+      ...item,
+      ...strippedChildren
+    };
+    delete strippedItem.childTotalPoints;
+    return strippedItem;
   }
+});
 
-  if (current.compressTextAgent || incoming.compressTextAgent) {
-    const hasCacheReadTokens =
-      typeof current.compressTextAgent?.cacheReadTokens === 'number' ||
-      typeof incoming.compressTextAgent?.cacheReadTokens === 'number';
-    const hasCacheCreationTokens =
-      typeof current.compressTextAgent?.cacheCreationTokens === 'number' ||
-      typeof incoming.compressTextAgent?.cacheCreationTokens === 'number';
-
-    merged.compressTextAgent = {
-      inputTokens:
-        (current.compressTextAgent?.inputTokens || 0) +
-        (incoming.compressTextAgent?.inputTokens || 0),
-      outputTokens:
-        (current.compressTextAgent?.outputTokens || 0) +
-        (incoming.compressTextAgent?.outputTokens || 0),
-      ...(hasCacheReadTokens
-        ? {
-            cacheReadTokens:
-              (current.compressTextAgent?.cacheReadTokens ?? 0) +
-              (incoming.compressTextAgent?.cacheReadTokens ?? 0)
-          }
-        : {}),
-      ...(hasCacheCreationTokens
-        ? {
-            cacheCreationTokens:
-              (current.compressTextAgent?.cacheCreationTokens ?? 0) +
-              (incoming.compressTextAgent?.cacheCreationTokens ?? 0)
-          }
-        : {}),
-      totalPoints:
-        (current.compressTextAgent?.totalPoints || 0) +
-        (incoming.compressTextAgent?.totalPoints || 0)
+const sparseNodeResponseMerger = createNodeResponseMerger<
+  SparseNodeResponseMergeItem,
+  MergedSparseNodeResponseItem
+>({
+  applyPatch: (base, patch) => ({ ...base, ...patch }),
+  setChildrenResponses: (parent, children) => {
+    parent.childrenResponses = children;
+  },
+  withParentId: (child, parentId) => ({ ...child, parentId }),
+  stripOwnChildTotalPoints: (item, strippedChildren) => {
+    const {
+      childTotalPoints: _childTotalPoints,
+      childrenResponses: _childrenResponses,
+      pluginDetail: _pluginDetail,
+      toolDetail: _toolDetail,
+      loopDetail: _loopDetail,
+      parallelDetail: _parallelDetail,
+      loopRunDetail: _loopRunDetail,
+      ...rest
+    } = item;
+    return {
+      ...rest,
+      ...strippedChildren
     };
   }
-
-  return merged;
-};
+});
 
 /**
  * 从响应树中递归移除匹配节点，并返回被移除节点。
@@ -293,7 +504,7 @@ const mergeNodeResponseList = (
   const nextResponses = responses.map((response) => {
     if (isSameNodeResponseIdentity(response, incoming)) {
       merged = true;
-      return mergeNodeResponse(response, incoming);
+      return fullNodeResponseMerger.mergeNodeResponse(response, incoming);
     }
     return response;
   });
@@ -320,7 +531,7 @@ export const appendNodeResponseByParent = (
       )
     : { responses, removed: [] };
   const mergedIncoming = duplicateResult.removed.reduce(
-    (current, removed) => mergeNodeResponse(removed, current),
+    (current, removed) => fullNodeResponseMerger.mergeNodeResponse(removed, current),
     nodeResponse
   );
 
@@ -389,29 +600,7 @@ export const appendNodeResponseByParent = (
  */
 export const normalizeNodeResponseChildren = (
   response: ChatHistoryItemResType
-): ChatHistoryItemResType => {
-  const normalizedChildren = childrenResponseFields.reduce<Partial<ChatHistoryItemResType>>(
-    (acc, field) => {
-      const children = response[field] as ChatHistoryItemResType[] | undefined;
-      if (!children?.length) return acc;
-
-      const childrenWithParent = response.id
-        ? children.map((child) => ({
-            ...child,
-            ...(child.parentId ? {} : { parentId: response.id })
-          }))
-        : children;
-      const mergedChildren = mergeNodeResponseDataByIdAndParent(childrenWithParent);
-      return mergedChildren.length > 0 ? { ...acc, [field]: mergedChildren } : acc;
-    },
-    {}
-  );
-
-  return {
-    ...response,
-    ...normalizedChildren
-  };
-};
+): ChatHistoryItemResType => fullNodeResponseMerger.normalizeNodeResponseChildren(response);
 
 /**
  * 递归移除仅用于旧版缓存的 childTotalPoints。
@@ -419,33 +608,17 @@ export const normalizeNodeResponseChildren = (
  */
 export const stripNodeResponseChildTotalPoints = (
   item: ChatHistoryItemResType
-): ChatHistoryItemResType => {
-  const strippedItem = { ...item } as ChatHistoryItemResType & {
-    childTotalPoints?: number;
-  };
-  delete strippedItem.childTotalPoints;
-
-  const strippedChildren = childrenResponseFields.reduce<Partial<ChatHistoryItemResType>>(
-    (acc, field) => {
-      const children = item[field] as ChatHistoryItemResType[] | undefined;
-      if (!children?.length) return acc;
-
-      return {
-        ...acc,
-        [field]: children.map(stripNodeResponseChildTotalPoints)
-      };
-    },
-    {}
-  );
-
-  return {
-    ...strippedItem,
-    ...strippedChildren
-  };
-};
+): ChatHistoryItemResType => fullNodeResponseMerger.stripNodeResponseChildTotalPoints(item);
 
 /** 按 `id + parentId` 合并 nodeResponse 增量，旧 `mergeSignId` 语义不再参与合并。 */
-export const mergeNodeResponseDataByIdAndParent = (
-  responseDataList: ChatHistoryItemResType[] = []
-): ChatHistoryItemResType[] =>
-  mergeNodeResponseListByParent(responseDataList).map(stripNodeResponseChildTotalPoints);
+export function mergeNodeResponseDataByIdAndParent(
+  responseDataList?: ChatHistoryItemResType[]
+): ChatHistoryItemResType[];
+export function mergeNodeResponseDataByIdAndParent(
+  responseDataList?: SparseNodeResponseMergeItem[]
+): MergedSparseNodeResponseItem[];
+export function mergeNodeResponseDataByIdAndParent(
+  responseDataList: SparseNodeResponseMergeItem[] = []
+): ChatHistoryItemResType[] | MergedSparseNodeResponseItem[] {
+  return sparseNodeResponseMerger.mergeList(responseDataList);
+}

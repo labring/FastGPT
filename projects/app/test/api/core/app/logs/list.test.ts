@@ -13,7 +13,8 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
-import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
+import type { ChatItemResponseRepository } from '@fastgpt/dal/db/repos/chatItemResponse/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
@@ -33,6 +34,18 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { Types } from '@fastgpt/service/common/mongo';
 
 vi.unmock('@fastgpt/service/common/response');
+const chatItemResponseRepoOverrides = vi.hoisted((): Partial<ChatItemResponseRepository> => ({}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'ChatItemResponseRepository',
+    overrides: chatItemResponseRepoOverrides
+  });
+});
 vi.mock('@fastgpt/service/common/rateLimit/interface/member', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/common/rateLimit/interface/member')>()),
   // 连续导出验证查询一致性；成员导出的频控由 rateLimit 自身的用例覆盖。
@@ -1176,7 +1189,8 @@ describe('logs list API - errorFilter', () => {
 
     const chatAggregateSpy = vi.spyOn(MongoChat, 'aggregate');
     const versionFindSpy = vi.spyOn(MongoAppVersion, 'find');
-    const responseAggregateSpy = vi.spyOn(MongoChatItemResponse, 'aggregate');
+    const sumPointsSpy = vi.fn().mockResolvedValue(new Map<string, number>());
+    chatItemResponseRepoOverrides.sumPointsByChatIds = sumPointsSpy;
     try {
       const exported = await StreamCall(exportLogs, {
         auth: authUser,
@@ -1200,7 +1214,7 @@ describe('logs list API - errorFilter', () => {
 
       expect(chatAggregateSpy).not.toHaveBeenCalled();
       expect(versionFindSpy).toHaveBeenCalledTimes(1);
-      expect(responseAggregateSpy).not.toHaveBeenCalled();
+      expect(sumPointsSpy).not.toHaveBeenCalled();
 
       versionFindSpy.mockClear();
       const exportedWithoutVersion = await StreamCall(exportLogs, {
@@ -1217,11 +1231,11 @@ describe('logs list API - errorFilter', () => {
       });
       expect(exportedWithoutVersion.code).toBe(200);
       expect(versionFindSpy).not.toHaveBeenCalled();
-      expect(responseAggregateSpy).not.toHaveBeenCalled();
+      expect(sumPointsSpy).not.toHaveBeenCalled();
     } finally {
       chatAggregateSpy.mockRestore();
       versionFindSpy.mockRestore();
-      responseAggregateSpy.mockRestore();
+      resetDalRepoOverrides(chatItemResponseRepoOverrides);
     }
   });
 

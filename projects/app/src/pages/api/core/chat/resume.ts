@@ -32,7 +32,6 @@ import {
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
 import { addPreviewUrlToChatItems } from '@fastgpt/service/core/chat/utils';
 import {
-  chatItemResponsePreviewProjection,
   sanitizeOutLinkChatHistoryItem,
   transformPreviewHistories
 } from '@/global/core/chat/utils';
@@ -169,8 +168,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       field:
         'obj value adminFeedback userGoodFeedback userBadFeedback time hideInUI durationSeconds errorMsg customFeedbacks isFeedbackRead deleteTime',
       limit: completedChatPageSize,
-      nodeResponseMode: isPlugin ? 'full' : 'preview',
-      nodeResponsePreviewProjection: chatItemResponsePreviewProjection
+      nodeResponseMode: isPlugin ? 'full' : 'preview'
     });
 
     const previewHistories = await addPreviewUrlToChatItems({

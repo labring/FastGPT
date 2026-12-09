@@ -1,6 +1,7 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getS3ChatSource } from '../../common/s3/sources/chat';
-import { MongoChatItemResponse } from './chatItemResponseSchema';
 import { MongoChatItem } from './chatItemSchema';
 import { MongoChat } from './chatSchema';
 import { buildChatSourceQuery, type ChatSourceParams } from './source';
@@ -99,10 +100,12 @@ export async function deleteChatResourcesBySource({
       return chat ? [chat] : [];
     });
   })();
+  const chatItemResponseRepo = injectRepo(ChatItemResponseRepoToken);
+
   if (!chatIds?.length && !scope) {
     // 整源清理（如删 App / Skill）可能含海量历史子表记录：先删子表避免单事务超限，
     // 再在删除主表会话的同一事务内登记整源 prefixKey（0s）并在提交后立即冲刷。
-    await MongoChatItemResponse.deleteMany(chatQuery);
+    await chatItemResponseRepo.deleteBySource({ sourceType, sourceId });
     await MongoChatItem.deleteMany(chatQuery);
     await runInTransaction(
       async (tx) => {
@@ -131,7 +134,7 @@ export async function deleteChatResourcesBySource({
     await runInTransaction(
       async (tx) => {
         const session = bridgeDbSessionToClientSession(tx, 'main');
-        await MongoChatItemResponse.deleteMany(chatQuery, { session });
+        await chatItemResponseRepo.deleteBySource({ sourceType, sourceId, chatIds, tx });
         await MongoChatItem.deleteMany(chatQuery, { session });
         await MongoChat.deleteMany({ ...chatQuery, ...scope }, { session });
       },
@@ -155,7 +158,12 @@ export async function deleteChatResourcesBySource({
     await runInTransaction(
       async (tx) => {
         const session = bridgeDbSessionToClientSession(tx, 'main');
-        await MongoChatItemResponse.deleteMany(batchQuery, { session });
+        await chatItemResponseRepo.deleteBySource({
+          sourceType,
+          sourceId,
+          chatIds: batchChatIds,
+          tx
+        });
         await MongoChatItem.deleteMany(batchQuery, { session });
         // 子表不统一存储成员字段，使用已校验的 chatId 集合清理；主表写入仍约束授权范围。
         await MongoChat.deleteMany({ ...batchQuery, ...scope }, { session });

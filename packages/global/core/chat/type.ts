@@ -368,18 +368,6 @@ const ErrorTextItemSchema = z.object({
 });
 export type ErrorTextItemType = z.infer<typeof ErrorTextItemSchema>;
 
-/* --------- chat item response ---------- */
-export const ChatItemResponseSchema = z.object({
-  teamId: z.string(),
-  sourceType: z.enum(ChatSourceTypeEnum).default(ChatSourceTypeEnum.app),
-  appId: z.string(),
-  chatId: ChatIdSchema,
-  chatItemDataId: z.string(),
-  time: z.coerce.date().optional(),
-  data: ChatHistoryItemResSchema
-});
-export type ChatItemResponseSchemaType = z.infer<typeof ChatItemResponseSchema>;
-
 /* --------- team chat --------- */
 export const ChatAppListSchema = z.object({
   apps: z.array(AppSchemaTypeSchema),
