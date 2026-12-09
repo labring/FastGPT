@@ -41,12 +41,14 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
 import type { AppVersionRepository } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { getAppVersionById } from '@fastgpt/service/core/app/version/controller';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
   countAppVersionDocs,
   createAppVersionDoc,
   findAppVersionDocs,
   findOneAppVersionDoc,
+  getAppVersionCollection,
   updateOneAppVersionDoc
 } from '@test/utils/appVersionFixture';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
@@ -1653,5 +1655,161 @@ describe('replace team model references', () => {
       }
     ]);
     expect(saved.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+  });
+
+  it('replaces models in historical versions without stripping nameless nodes, extra edge fields, handle-less edges, or reference snapshots', async () => {
+    const { activeLlm, invalidTargets } = createModels();
+    const { appId, published } = await createPublishedApp({
+      nodes: [chatNode('v2-chat', 'expired-llm')],
+      modelIds: ['expired-llm']
+    });
+
+    const { name: _omittedName, ...namelessV2Chat } = chatNode('v2-chat', 'expired-llm');
+    const rawLegacyNodes = [
+      {
+        ...namelessV2Chat,
+        // V2 存量聊天节点缺少 name，并携带历史附加字段
+        legacyExtra: { preserved: true, level: 2 }
+      },
+      {
+        nodeId: 'legacy-end',
+        flowNodeType: FlowNodeTypeEnum.workflowStart,
+        inputs: [],
+        outputs: []
+      }
+    ];
+    const rawLegacyEdges = [
+      {
+        id: 'legacy-edge-1',
+        source: 'legacy-end',
+        sourceHandle: 'legacy-end-source-right',
+        target: 'v2-chat',
+        targetHandle: 'v2-chat-target-left',
+        customEdgeMeta: 'keep-me'
+      },
+      {
+        // 历史缺 handle 旧边
+        source: 'legacy-end',
+        target: 'v2-chat'
+      }
+    ];
+    const rawReferenceSnapshots = [
+      {
+        reference: ['removed-node', 'result'],
+        sourceLabel: 'Historical Node',
+        outputLabel: 'Result'
+      }
+    ];
+
+    const legacyUpdateRes = await getAppVersionCollection().updateOne(
+      { _id: new Types.ObjectId(String(published._id)) },
+      {
+        $set: {
+          nodes: rawLegacyNodes,
+          edges: rawLegacyEdges,
+          referenceSnapshots: rawReferenceSnapshots
+        }
+      }
+    );
+    expect(legacyUpdateRes.modifiedCount).toBe(1);
+
+    // 对照基线：该历史版本可被 getAppVersionById 正常读取
+    const readableBefore = await getAppVersionById({ appId, versionId: String(published._id) });
+    expect(readableBefore.nodes).toHaveLength(2);
+
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+    ).resolves.toEqual({ completed: true });
+
+    const saved = await readPublished(appId);
+    expect(String(saved.version._id)).not.toBe(String(published._id));
+
+    const rawAfter = await getAppVersionCollection().findOne({
+      _id: new Types.ObjectId(String(saved.version._id))
+    });
+    expect(rawAfter).not.toBeNull();
+    // 仅目标模型被替换，其余节点、连线（含附加 id 与缺 handle 旧边）与 referenceSnapshots 在 BSON 层面保持完全一致
+    expect(rawAfter?.nodes).toEqual([
+      {
+        ...rawLegacyNodes[0],
+        inputs: [
+          {
+            ...rawLegacyNodes[0].inputs[0],
+            value: activeLlm.modelId
+          }
+        ]
+      },
+      rawLegacyNodes[1]
+    ]);
+    const rawFirstNode: unknown = Array.isArray(rawAfter?.nodes) ? rawAfter.nodes[0] : undefined;
+    expect(
+      typeof rawFirstNode === 'object' &&
+        rawFirstNode !== null &&
+        !Object.hasOwn(rawFirstNode, 'name')
+    ).toBe(true);
+    expect(rawAfter?.edges).toEqual(rawLegacyEdges);
+    expect(rawAfter?.referenceSnapshots).toEqual(rawReferenceSnapshots);
+    expect(rawAfter?.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+  });
+
+  it('preserves recoverable tool resources with nullable toolNames across both derived publish and in-place heal', async () => {
+    const { activeLlm, invalidTargets } = createModels();
+    const toolId = String(new Types.ObjectId());
+    const datasetId = String(new Types.ObjectId());
+
+    const { appId: publishAppId, published: publishVersion } = await createPublishedApp({
+      nodes: [chatNode('chat-rewrite', 'expired-llm')],
+      modelIds: ['expired-llm']
+    });
+    const { appId: inPlaceAppId, published: inPlaceVersion } = await createPublishedApp({
+      nodes: [chatNode('chat-inplace', activeLlm.modelId)],
+      modelIds: [activeLlm.modelId, 'expired-llm']
+    });
+
+    const publishUpdateRes = await getAppVersionCollection().updateOne(
+      { _id: new Types.ObjectId(String(publishVersion._id)) },
+      {
+        $set: {
+          resources: [
+            { type: 'model', id: 'expired-llm' },
+            { type: 'tool', id: toolId, data: { toolNames: ['search', null] } },
+            { type: 'dataset', id: datasetId }
+          ]
+        }
+      }
+    );
+    expect(publishUpdateRes.modifiedCount).toBe(1);
+    const inPlaceUpdateRes = await getAppVersionCollection().updateOne(
+      { _id: new Types.ObjectId(String(inPlaceVersion._id)) },
+      {
+        $set: {
+          resources: [
+            { type: 'model', id: activeLlm.modelId },
+            { type: 'model', id: 'expired-llm' },
+            { type: 'tool', id: toolId, data: { toolNames: ['search', null] } }
+          ]
+        }
+      }
+    );
+    expect(inPlaceUpdateRes.modifiedCount).toBe(1);
+
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+    ).resolves.toEqual({ completed: true });
+
+    const publishSaved = await readPublished(publishAppId);
+    expect(String(publishSaved.version._id)).not.toBe(String(publishVersion._id));
+    expect(publishSaved.version.resources).toEqual([
+      { type: 'dataset', id: datasetId },
+      { type: 'model', id: activeLlm.modelId },
+      { type: 'tool', id: toolId, data: { toolNames: ['search'] } }
+    ]);
+
+    const inPlaceSaved = await readPublished(inPlaceAppId);
+    expect(String(inPlaceSaved.version._id)).toBe(String(inPlaceVersion._id));
+    expect(inPlaceSaved.version.resources).toEqual([
+      { type: 'model', id: activeLlm.modelId },
+      { type: 'tool', id: toolId, data: { toolNames: ['search'] } }
+    ]);
   });
 });

@@ -4,7 +4,6 @@ import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { NumSchema, optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
-  AppResourceSchema,
   AppResourcesSchema,
   AppResourceTypeSchema,
   type AppResource,
@@ -36,11 +35,44 @@ const StoredResourcesReadSchema = z.preprocess(
   z.array(z.unknown()).optional()
 );
 
-/** 资源快照反查与单查读契约：非数组归一化为 `undefined`，数组逐项过滤保留合法 `AppResource`。 */
+/** 恢复历史 `toolNames` 中的非空字符串项，避免含 `null` 脏项时整条工具引用被丢弃。 */
+const ReadableToolDataSchema = z.preprocess(
+  (value) => {
+    if (!isPlainRecord(value) || !Array.isArray(value.toolNames)) return undefined;
+    const toolNames = value.toolNames.filter(
+      (name): name is string => typeof name === 'string' && name.length > 0
+    );
+    return toolNames.length > 0 ? { toolNames } : undefined;
+  },
+  z.object({ toolNames: z.array(z.string()).optional() }).optional()
+);
+
+const ReadableAppResourceSchema = z
+  .discriminatedUnion('type', [
+    z.object({
+      type: z.literal('tool'),
+      id: z.string(),
+      data: ReadableToolDataSchema
+    }),
+    z.object({
+      type: strictEnum(['model', 'agent', 'dataset', 'skill'], {
+        reason: '资源快照读契约判别联合键，非法类型由外层 catch 过滤'
+      }),
+      id: z.string()
+    })
+  ])
+  .transform((resource): AppResource => {
+    if (resource.type === 'tool' && resource.data === undefined) {
+      return { type: 'tool', id: resource.id };
+    }
+    return resource;
+  });
+
+/** 资源快照反查与事务权威重读单一读契约：非数组归一化为 `undefined`，数组逐项保留合法或可恢复 `AppResource`。 */
 const ValidatedAppResourcesReadSchema = z.preprocess(
   (value) => (Array.isArray(value) ? value : undefined),
   z
-    .array(AppResourceSchema.optional().catch(undefined))
+    .array(ReadableAppResourceSchema.optional().catch(undefined))
     .transform((items) => items.filter((item): item is AppResource => item !== undefined))
     .optional()
 );
@@ -90,7 +122,7 @@ export const AppVersionNameReadSchema = AppVersionReadSchema.pick({
 });
 export type AppVersionNameDTO = z.infer<typeof AppVersionNameReadSchema>;
 
-/** 仅读取版本 ID 与资源快照的窄读契约（供发布冲突重读、模型影响统计与资源反查复用）。 */
+/** 仅读取版本 ID 与资源快照的窄读契约（供写回事务权威重读、模型影响统计与只读资源反查统一复用）。 */
 export const AppVersionResourcesReadSchema = z.object({
   _id: EntityIdSchema,
   resources: ValidatedAppResourcesReadSchema
@@ -201,12 +233,11 @@ const StoredNodeOutputWriteSchema = z.looseObject({
 });
 
 /**
- * 应用版本节点落库写契约：
+ * 应用版本节点落库写契约（用于新建、保存与工具集原地更新等新输入写入）：
  * - 按实际落库形态强校验节点骨架（`nodeId`/`name`/`flowNodeType`/`inputs`/`outputs`/`position`/`toolConfig`），
  *   拒绝 `null`、原始值、缺骨架字段及非法节点/工具集配置；
  * - 保留 `encodeMcpToolSetNodesForStorage` / `encodeHttpToolSetNodesForStorage` 产生的字符串 JSON Schema
- *   以及模型原地替换回写需保留的历史兼容形态（`position: null`、`toolConfig: null`、`lafModule`、
- *   历史 `customHeaders` 布尔值与未迁移 `headerSecret` 对象，`z.looseObject`）。
+ *   以及工作流运行态附加字段（`z.looseObject`）。
  */
 export const PersistedAppVersionNodeWriteSchema = z
   .looseObject({
@@ -286,8 +317,31 @@ export type UpdateAppVersionNodesAndResourcesWriteInput = z.input<
   typeof UpdateAppVersionNodesAndResourcesWriteSchema
 >;
 
+/**
+ * 基于既有发布版本派生新发布版本的写契约（供模型批量替换等存量局部改写路径使用）：
+ * - 仅写入本次实际修改的 `nodes`、`chatConfig`、`resources` 及发布元数据（`tmbId` / `versionName` / `time`）；
+ * - `edges` 与 `referenceSnapshots` 由仓储在同一事务内从 `sourceVersionId` 原样继承，避免新建连线校验裁切或过滤历史连线；
+ * - `nodes` 仅校验数组元素为非数组普通对象，保留未触及的历史节点字段与旧形态，新建严格节点校验继续留给 `CreateAppVersionWriteSchema`。
+ */
+export const CreateDerivedPublishedAppVersionWriteSchema = z.object({
+  sourceVersionId: EntityIdStringSchema,
+  tmbId: EntityIdStringSchema,
+  appId: EntityIdStringSchema,
+  time: PersistedDateSchema.optional(),
+  nodes: z.array(PlainRecordSchema),
+  chatConfig: PlainRecordSchema.optional(),
+  versionName: z.string().optional(),
+  resources: AppResourcesSchema
+});
+export type CreateDerivedPublishedAppVersionWriteInput = z.input<
+  typeof CreateDerivedPublishedAppVersionWriteSchema
+>;
+
 export type AppVersionRepository = {
   create: (params: { data: CreateAppVersionWriteInput } & DbWriteOptions) => Promise<AppVersionDTO>;
+  createDerivedPublishedVersion: (
+    params: { data: CreateDerivedPublishedAppVersionWriteInput } & DbWriteOptions
+  ) => Promise<string | null>;
   upsertAutoSave: (
     params: { data: UpsertAutoSaveAppVersionWriteInput } & DbWriteOptions
   ) => Promise<AppVersionWorkflowDTO>;

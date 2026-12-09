@@ -16,6 +16,7 @@ import {
   AppVersionResourcesReadSchema,
   AppVersionWorkflowReadSchema,
   CreateAppVersionWriteSchema,
+  CreateDerivedPublishedAppVersionWriteSchema,
   DEFAULT_APP_VERSION_PAGE_LIMIT,
   MAX_APP_VERSION_PAGE_LIMIT,
   UpdateAppVersionNodesAndResourcesWriteSchema,
@@ -29,6 +30,7 @@ import {
   type AppVersionResourcesDTO,
   type AppVersionWorkflowDTO,
   type CreateAppVersionWriteInput,
+  type CreateDerivedPublishedAppVersionWriteInput,
   type UpdateAppVersionNodesAndResourcesWriteInput,
   type UpsertAutoSaveAppVersionWriteInput
 } from '../repo.type';
@@ -158,6 +160,49 @@ export class MongoAppVersionRepository
     };
 
     return this.createOne({ doc, txOpts });
+  }
+
+  async createDerivedPublishedVersion({
+    data,
+    tx
+  }: {
+    data: CreateDerivedPublishedAppVersionWriteInput;
+    tx?: DbSession;
+  }): Promise<string | null> {
+    const txOpts = this.txOpts(tx);
+    const parsed = CreateDerivedPublishedAppVersionWriteSchema.parse(data);
+    const sourceOid = this.oid(parsed.sourceVersionId);
+    const appOid = this.oid(parsed.appId);
+
+    const sourceDoc = await this.model
+      .findOne(
+        { _id: sourceOid, appId: appOid },
+        { _id: 1, edges: 1, referenceSnapshots: 1 },
+        txOpts
+      )
+      .lean();
+    if (sourceDoc === null) {
+      return null;
+    }
+
+    const doc: Record<string, unknown> = {
+      _id: this.oid(createEntityId()),
+      tmbId: parsed.tmbId,
+      appId: appOid,
+      isPublish: true,
+      time: parsed.time ?? new Date(),
+      nodes: parsed.nodes,
+      edges: Array.isArray(sourceDoc.edges) ? sourceDoc.edges : [],
+      ...(parsed.chatConfig !== undefined ? { chatConfig: parsed.chatConfig } : {}),
+      ...(sourceDoc.referenceSnapshots !== undefined
+        ? { referenceSnapshots: sourceDoc.referenceSnapshots }
+        : {}),
+      ...(parsed.versionName !== undefined ? { versionName: parsed.versionName } : {}),
+      resources: parsed.resources
+    };
+
+    const [created] = await this.withUniqueConflict(() => this.model.create([doc], txOpts));
+    return this.parseRow(created._id, EntityIdSchema);
   }
 
   async upsertAutoSave({

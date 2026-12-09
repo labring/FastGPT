@@ -1,7 +1,7 @@
 import type { FilterQuery, PipelineStage } from 'mongoose';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
-import type { CreateAppVersionWriteInput } from '@fastgpt/dal/db/repos/appVersion/repo.type';
+import type { CreateDerivedPublishedAppVersionWriteInput } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { AppResourcesType, AppSchemaType } from '@fastgpt/global/core/app/type';
 import { AppListSortEnum, appListSortMongoMap } from '@fastgpt/global/core/app/constants';
@@ -108,8 +108,8 @@ export const createPublishedAppVersionIfCurrent = async ({
   appId: string;
   expectedVersionId: string;
   version: Pick<
-    CreateAppVersionWriteInput,
-    'tmbId' | 'nodes' | 'edges' | 'chatConfig' | 'referenceSnapshots' | 'versionName'
+    CreateDerivedPublishedAppVersionWriteInput,
+    'tmbId' | 'nodes' | 'chatConfig' | 'versionName'
   >;
   updateResources: (currentResources: AppResourcesType | undefined) => AppResourcesType;
   tx: DbSession;
@@ -123,7 +123,7 @@ export const createPublishedAppVersionIfCurrent = async ({
     .lean();
   if (!app) throw new PublishedAppVersionConflictError('Published version changed');
 
-  // 在事务快照内重读当前发布版本的最新资源，避免并发原地清理先提交后被旧基线覆盖复活。
+  // 在事务快照内重读当前发布版本的最新原始资源快照，避免并发原地清理先提交后被旧基线覆盖复活，也保留可恢复的历史工具项。
   const appVersionRepo = injectRepo(AppVersionRepoToken);
   const currentVersion = await appVersionRepo.findResourcesByIdAndAppId({
     id: expectedVersionId,
@@ -136,17 +136,20 @@ export const createPublishedAppVersionIfCurrent = async ({
   const resources = updateResources(currentVersion.resources);
 
   const time = new Date();
-  const created = await appVersionRepo.create({
-    data: { ...version, resources, appId, isPublish: true, time },
+  const createdVersionId = await appVersionRepo.createDerivedPublishedVersion({
+    data: { ...version, sourceVersionId: expectedVersionId, resources, appId, time },
     tx
   });
+  if (!createdVersionId) {
+    throw new PublishedAppVersionConflictError('Published version was removed');
+  }
   const { modifiedCount } = await MongoApp.updateOne(
     expected,
     {
       $set: {
-        publishedVersionId: created._id,
+        publishedVersionId: createdVersionId,
         updateTime: time,
-        'pluginData.nodeVersion': created._id
+        'pluginData.nodeVersion': createdVersionId
       }
     },
     { session }

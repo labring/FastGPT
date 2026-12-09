@@ -1,14 +1,12 @@
-import z from 'zod';
 import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
-import { PersistedAppVersionNodeWriteSchema } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import type { AppResourcesType } from '@fastgpt/global/core/app/type';
-import { StoreEdgeItemTypeSchema } from '@fastgpt/global/core/workflow/type/edge';
 import { DatasetConfigAuditItemEnum } from '@fastgpt/global/core/dataset/audit/constants/config';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import type {
@@ -671,12 +669,10 @@ const replacePublishedApp = async ({
         return { replacedReferences, skippedReferences };
       }
 
-      // 历史版本读出为原始未知节点与连线；在进入写事务前收窄到落库写契约，过滤历史残缺边。
-      const persistedNodes = z.array(PersistedAppVersionNodeWriteSchema).parse(next.nodes);
-      const persistedEdges = version.edges.flatMap((edge) => {
-        const parsed = StoreEdgeItemTypeSchema.safeParse(edge);
-        return parsed.success ? [parsed.data] : [];
-      });
+      const derivedNodes = next.nodes;
+      if (!derivedNodes.every(isPlainRecord)) {
+        throw new Error('Published workflow contains invalid node record');
+      }
 
       const publishedApp = await runInTransaction(
         async (tx) => {
@@ -688,10 +684,8 @@ const replacePublishedApp = async ({
             expectedVersionId: publishedVersionId,
             version: {
               tmbId: actor.tmbId,
-              nodes: persistedNodes,
-              edges: persistedEdges,
+              nodes: derivedNodes,
               chatConfig: next.chatConfig,
-              referenceSnapshots: version.referenceSnapshots,
               versionName: i18nT('config_model:replace_modal_title')
             },
             updateResources: applyResources,
