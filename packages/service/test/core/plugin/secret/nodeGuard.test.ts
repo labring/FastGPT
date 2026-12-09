@@ -221,8 +221,7 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
     const firstAgentTool = Array.isArray(agentSelectedTools) ? agentSelectedTools[0] : undefined;
     expect(firstAgentTool?.config?.[NodeInputKeyEnum.systemInputConfig]).toEqual({
       type: SystemToolSecretInputTypeEnum.team,
-      secretId: sharedSecretA._id,
-      boundByTmbId: copierB
+      secretId: sharedSecretA._id
     });
   });
 
@@ -593,8 +592,7 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
     });
     expect(copyNodes[0].inputs[0].value).toEqual({
       type: SystemToolSecretInputTypeEnum.team,
-      secretId: upperSecretId,
-      boundByTmbId: ownerA
+      secretId: upperSecretId
     });
 
     const selectedTools = [
@@ -721,64 +719,6 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
     ).rejects.toThrow(/Team plugins do not support system secrets/i);
   });
 
-  it('stamps boundByTmbId on new bindings, preserves previous binder on unchanged saves, and strips spoofed boundByTmbId', async () => {
-    const teamId = createEntityId();
-    const ownerA = createEntityId();
-    const memberB = createEntityId();
-    const sharedSecret = makeSecret({
-      _id: createEntityId(),
-      teamId,
-      tmbId: ownerA,
-      pluginId: 'dalle3'
-    });
-    const repo = createMockPluginToolSecretRepo({
-      findByIds: vi.fn().mockResolvedValue([sharedSecret])
-    });
-    mocks.getTmbPermissionMap.mockResolvedValueOnce(new Map([[sharedSecret._id, ReadRoleVal]]));
-
-    // 1. 成员 B 新绑定共享密钥时写入 boundByTmbId = memberB
-    const newNode = makeToolNode({ secretId: sharedSecret._id });
-    await assertNodesTeamSecretAccess({
-      nodes: [newNode],
-      previousNodes: [],
-      teamId,
-      tmbId: memberB,
-      secretRepo: repo
-    });
-    expect(newNode.inputs[0].value).toEqual({
-      type: SystemToolSecretInputTypeEnum.team,
-      secretId: sharedSecret._id,
-      boundByTmbId: memberB
-    });
-
-    // 2. 协作者尝试伪造 boundByTmbId 为 ownerA 但未改 secretId：服务端强制还原为原 prev.boundByTmbId
-    const spoofedNode: TeamSecretInspectableNode = {
-      ...makeToolNode({ secretId: sharedSecret._id }),
-      inputs: [
-        {
-          key: NodeInputKeyEnum.systemInputConfig,
-          value: {
-            type: SystemToolSecretInputTypeEnum.team,
-            secretId: sharedSecret._id,
-            boundByTmbId: ownerA
-          }
-        }
-      ]
-    };
-    await assertNodesTeamSecretAccess({
-      nodes: [spoofedNode],
-      previousNodes: [newNode],
-      teamId,
-      tmbId: memberB,
-      secretRepo: repo
-    });
-    expect(spoofedNode.inputs?.[0].value).toEqual({
-      type: SystemToolSecretInputTypeEnum.team,
-      secretId: sharedSecret._id,
-      boundByTmbId: memberB
-    });
-  });
-
   it('skips loadPreviousNodes when nodes contain no team secret bindings and invokes it lazily when needed', async () => {
     const teamId = createEntityId();
     const ownerA = createEntityId();
@@ -799,19 +739,7 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
       tmbId: ownerA,
       pluginId: 'dalle3'
     });
-    const prevNode: TeamSecretInspectableNode = {
-      ...makeToolNode({ secretId: sharedSecret._id }),
-      inputs: [
-        {
-          key: NodeInputKeyEnum.systemInputConfig,
-          value: {
-            type: SystemToolSecretInputTypeEnum.team,
-            secretId: sharedSecret._id,
-            boundByTmbId: ownerA
-          }
-        }
-      ]
-    };
+    const prevNode = makeToolNode({ secretId: sharedSecret._id });
     loadPreviousNodes.mockResolvedValueOnce([prevNode]);
 
     const nextNode = makeToolNode({ secretId: sharedSecret._id });
@@ -829,8 +757,7 @@ describe('nodeGuard (save anti-privilege-escalation & app copy filtering)', () =
     expect(repo.findByIds).not.toHaveBeenCalled();
     expect(nextNode.inputs[0].value).toEqual({
       type: SystemToolSecretInputTypeEnum.team,
-      secretId: sharedSecret._id,
-      boundByTmbId: ownerA
+      secretId: sharedSecret._id
     });
   });
 });

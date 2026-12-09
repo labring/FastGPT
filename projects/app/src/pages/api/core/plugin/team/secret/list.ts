@@ -16,8 +16,8 @@ import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { getChatSettingSelectedTools } from '@fastgpt/service/core/chat/setting/service';
 import {
-  findTeamSecretBindingInNodes,
-  findTeamSecretBindingInSelectedTools
+  hasTeamSecretBindingInNodes,
+  hasTeamSecretBindingInSelectedTools
 } from '@fastgpt/service/core/plugin/secret/nodeGuard';
 import { listPluginToolSecrets } from '@fastgpt/service/core/plugin/secret/orchestration';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
@@ -35,7 +35,7 @@ async function handler(
   req: ApiRequestProps<Record<string, never>, ListPluginToolSecretsQueryType>
 ): Promise<ListPluginToolSecretsResponseType> {
   const {
-    query: { toolId, source, version, selectedSecretId, appId }
+    query: { pluginId, source, version, selectedSecretId, appId }
   } = parseApiInput({
     req,
     querySchema: ListPluginToolSecretsQuerySchema
@@ -63,51 +63,41 @@ async function handler(
               per: ReadPermissionVal
             }));
           } catch (error) {
-            if (isExpectedAuthDenial(error)) return { allowed: false };
+            if (isExpectedAuthDenial(error)) return false;
             throw error;
           }
-          if (String(app.teamId) !== teamId) return { allowed: false };
+          if (String(app.teamId) !== teamId) return false;
 
           const draftWorkflow = await getAppDraftWorkflow(app._id, app);
-          const binding = findTeamSecretBindingInNodes({
+          return hasTeamSecretBindingInNodes({
             nodes: draftWorkflow.nodes,
             secretId,
             pluginId,
             source: normalizedSource
           });
-          if (!binding) return { allowed: false };
-          return {
-            allowed: true,
-            boundByTmbId: binding.boundByTmbId ?? String(app.tmbId)
-          };
         }
 
         // 无 appId 时（如团队对话首页工具配置）：仅团队管理员可查看已在团队 ChatSetting 中绑定的他人私有密钥脱敏态
         try {
           await authUserPer({ req, authToken: true, per: TeamManagePermissionVal });
         } catch (error) {
-          if (isExpectedAuthDenial(error)) return { allowed: false };
+          if (isExpectedAuthDenial(error)) return false;
           throw error;
         }
         const selectedTools = await getChatSettingSelectedTools({ teamId });
-        const binding = findTeamSecretBindingInSelectedTools({
+        return hasTeamSecretBindingInSelectedTools({
           tools: selectedTools,
           secretId,
           pluginId,
           source: normalizedSource
         });
-        if (!binding) return { allowed: false };
-        return {
-          allowed: true,
-          ...(binding.boundByTmbId ? { boundByTmbId: binding.boundByTmbId } : {})
-        };
       }
     : undefined;
 
   const result = await listPluginToolSecrets({
     teamId,
     tmbId,
-    toolId,
+    toolId: pluginId,
     source,
     version,
     selectedSecretId,

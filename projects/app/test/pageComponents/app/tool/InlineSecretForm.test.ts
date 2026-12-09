@@ -11,12 +11,16 @@ const {
   createPluginToolSecretMock,
   updatePluginToolSecretMock,
   getPluginToolSecretDetailMock,
-  toastMock
+  toastMock,
+  userStoreState
 } = vi.hoisted(() => ({
   createPluginToolSecretMock: vi.fn(),
   updatePluginToolSecretMock: vi.fn(),
   getPluginToolSecretDetailMock: vi.fn(),
-  toastMock: vi.fn()
+  toastMock: vi.fn(),
+  userStoreState: {
+    tmbId: 'tmb-0'
+  }
 }));
 
 vi.mock('@/web/core/plugin/team/api', () => ({
@@ -36,7 +40,7 @@ vi.mock('@/web/support/user/useUserStore', () => ({
     userInfo: {
       team: {
         teamId: 'team-1',
-        tmbId: 'tmb-1'
+        tmbId: userStoreState.tmbId
       }
     }
   })
@@ -68,9 +72,7 @@ vi.mock('@fastgpt/web/components/common/MyTooltip/QuestionTip', () => ({
   default: ({ label }: any) => React.createElement('span', { 'data-tip': label })
 }));
 
-import InlineSecretForm, {
-  clearInlineSecretCreateDrafts
-} from '@/pageComponents/app/tool/ToolSecret/InlineSecretForm';
+import InlineSecretForm from '@/pageComponents/app/tool/ToolSecret/InlineSecretForm';
 
 const inputList: InputConfigType[] = [
   {
@@ -111,13 +113,15 @@ const setupDom = () => {
 };
 
 describe('InlineSecretForm', () => {
+  let testSeq = 0;
+
   beforeEach(() => {
     vi.clearAllMocks();
-    clearInlineSecretCreateDrafts();
+    testSeq += 1;
+    userStoreState.tmbId = `tmb-${testSeq}`;
   });
 
   afterEach(() => {
-    clearInlineSecretCreateDrafts();
     vi.unstubAllGlobals();
   });
 

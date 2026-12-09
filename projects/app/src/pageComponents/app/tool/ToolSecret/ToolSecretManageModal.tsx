@@ -45,7 +45,7 @@ const ToolSecretManageModal = ({
   } = useRequest(
     () =>
       getPluginToolSecretList({
-        toolId,
+        pluginId: toolId,
         source,
         version
       }),

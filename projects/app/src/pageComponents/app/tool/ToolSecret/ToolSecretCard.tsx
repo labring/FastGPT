@@ -217,6 +217,8 @@ const ToolSecretCard = ({
     return selectableCard;
   }
 
+  const isReadOnlyUnavailable = !isSelectable && showOwner && !item.available;
+
   return (
     <Flex
       role={actions ? 'group' : undefined}
@@ -227,7 +229,8 @@ const ToolSecretCard = ({
       borderRadius={'md'}
       border={'1px solid'}
       borderColor={'myGray.200'}
-      bg={showOwner ? 'myGray.25' : 'white'}
+      bg={isReadOnlyUnavailable ? 'myGray.50' : showOwner ? 'myGray.25' : 'white'}
+      opacity={isReadOnlyUnavailable ? 0.55 : 1}
       transition={actions ? 'border-color 0.15s' : undefined}
       _hover={actions ? { borderColor: 'primary.500' } : undefined}
       gap={2}

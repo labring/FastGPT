@@ -47,8 +47,28 @@ vi.mock('next-i18next', () => ({
 }));
 vi.mock('@chakra-ui/react', async () => {
   const { createElement, forwardRef } = await import('react');
-  const box = ({ as = 'div', children, id, onSubmit, onClick, 'data-mode': dataMode }: any) =>
-    createElement(as, { id, onSubmit, onClick, 'data-mode': dataMode }, children);
+  const box = ({
+    as = 'div',
+    children,
+    id,
+    onSubmit,
+    onClick,
+    'data-mode': dataMode,
+    'aria-disabled': ariaDisabled,
+    'aria-pressed': ariaPressed
+  }: any) =>
+    createElement(
+      as,
+      {
+        id,
+        onSubmit,
+        onClick,
+        'data-mode': dataMode,
+        'aria-disabled': ariaDisabled,
+        'aria-pressed': ariaPressed
+      },
+      children
+    );
   return {
     Box: box,
     Flex: box,
@@ -478,7 +498,7 @@ describe('SecretInputForm authorization output', () => {
 
     expect(requestMocks.getPluginToolSecretList).toHaveBeenCalledWith(
       expect.objectContaining({
-        toolId: 'systemTool-dalle3',
+        pluginId: 'systemTool-dalle3',
         appId: 'app-123'
       })
     );
@@ -529,6 +549,58 @@ describe('SecretInputForm authorization output', () => {
       type: SystemToolSecretInputTypeEnum.manual,
       value: { apiKey: { value: '' } }
     });
+  });
+
+  it('renders unavailable team secrets as grayed-out and disabled instead of hiding them in Plus mode', async () => {
+    const unavailableTeamSecretId = '68ad85a7463006c963799a14';
+    requestMocks.isPlus = true;
+    requestMocks.secretListResult = {
+      mySecrets: [],
+      teamSecrets: [
+        {
+          id: unavailableTeamSecretId,
+          name: 'Incomplete Team Key',
+          isShared: true,
+          isOwner: false,
+          available: false,
+          missingRequiredKeys: ['apiKey'],
+          owner: { tmbId: 'tmb-2', name: 'Alice', avatar: '' },
+          createTime: '2026-12-01T00:00:00.000Z',
+          updateTime: '2026-12-01T00:00:00.000Z'
+        }
+      ]
+    };
+
+    await act(async () => {
+      root.render(
+        React.createElement(SecretInputForm, {
+          parentId: 'systemTool-dalle3',
+          source: 'system',
+          inputConfig: { ...input, value: undefined },
+          hasSystemSecret: false,
+          onChange,
+          onSubmit,
+          formId: 'authorization'
+        })
+      );
+    });
+
+    const disabledCard = Array.from(dom.window.document.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('Incomplete Team Key')
+    );
+    expect(disabledCard).toBeDefined();
+    expect(disabledCard?.getAttribute('aria-disabled')).toBe('true');
+
+    // 不可用的团队密钥不应被自动选中，点击也不会触发切换
+    expect(onChange).toHaveBeenLastCalledWith({
+      type: SystemToolSecretInputTypeEnum.manual,
+      value: { apiKey: { value: '' } }
+    });
+    const callCountBeforeClick = onChange.mock.calls.length;
+    await act(async () => {
+      disabledCard?.click();
+    });
+    expect(onChange.mock.calls.length).toBe(callCountBeforeClick);
   });
 
   it('shows invalid banner and falls back when previously bound system secret was reset', async () => {
@@ -840,8 +912,7 @@ describe('sanitizeImportedWorkflowSecrets', () => {
             renderTypeList: [FlowNodeInputTypeEnum.hidden],
             value: {
               type: SystemToolSecretInputTypeEnum.team,
-              secretId: foreignSecretId,
-              boundByTmbId: 'other-team-tmb'
+              secretId: foreignSecretId
             }
           }
         ],
@@ -860,8 +931,7 @@ describe('sanitizeImportedWorkflowSecrets', () => {
             renderTypeList: [FlowNodeInputTypeEnum.hidden],
             value: {
               type: SystemToolSecretInputTypeEnum.team,
-              secretId: allowedSecretId,
-              boundByTmbId: 'stale-binder'
+              secretId: allowedSecretId
             }
           }
         ],
@@ -905,11 +975,17 @@ describe('sanitizeImportedWorkflowSecrets', () => {
 
     const sanitized = await sanitizeImportedWorkflowSecrets({ nodes, fetchSecretList });
 
-    // 同 (toolId, source, version) 合并去重仅请求一次
+    // 同 (pluginId, source, version) 合并去重仅请求一次
     expect(fetchSecretList).toHaveBeenCalledTimes(1);
+    expect(fetchSecretList).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pluginId: 'systemTool-dalle3',
+        source: 'system'
+      })
+    );
     // 无权访问的跨团队 secretId 降级为未激活态
     expect(sanitized[0].inputs[0].value).toBeUndefined();
-    // 有权访问的 secretId 保留且移除旧 boundByTmbId
+    // 有权访问的 secretId 保留
     expect(sanitized[1].inputs[0].value).toEqual({
       type: SystemToolSecretInputTypeEnum.team,
       secretId: allowedSecretId

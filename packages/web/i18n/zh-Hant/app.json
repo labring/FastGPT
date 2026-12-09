@@ -439,7 +439,7 @@
   "tool_secret_name": "密鑰名稱",
   "tool_secret_name_placeholder": "請輸入密鑰名稱",
   "tool_secret_private": "私有",
-  "tool_secret_selected_invalid": "原綁定密鑰已失效（可能已被刪除、取消共享、重置或缺少當前版本必填欄位），請重新選擇",
+  "tool_secret_selected_invalid": "原綁定密鑰已失效（可能已被刪除、重置或缺少當前版本必填欄位），請重新選擇",
   "tool_secret_selected_other_owner": "已配置（{{owner}} 的密鑰：{{name}}）",
   "tool_secret_shared": "共享",
   "tool_secret_team_share": "團隊共享",

@@ -280,7 +280,7 @@ export const SecretInputForm = ({
     async () => {
       if (!parentId) return null;
       return getPluginToolSecretList({
-        toolId: parentId,
+        pluginId: parentId,
         source,
         version,
         appId: appId || undefined,
@@ -333,7 +333,7 @@ export const SecretInputForm = ({
     if (!selectedSecretStatus) return false;
     return (
       mySecrets.some((item) => item.id === selectedSecretStatus.id) ||
-      teamSecrets.some((item) => item.id === selectedSecretStatus.id && item.available)
+      teamSecrets.some((item) => item.id === selectedSecretStatus.id)
     );
   }, [mySecrets, teamSecrets, selectedSecretStatus]);
 

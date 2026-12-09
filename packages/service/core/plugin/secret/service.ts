@@ -14,7 +14,6 @@ import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/sys
 import { isDebugToolSource, isTeamPluginSource } from '@fastgpt/global/core/app/tool/utils';
 import type { SystemToolInputConfigParamType } from '@fastgpt/global/core/plugin/secret/type';
 import type { InputConfigType } from '@fastgpt/global/core/workflow/type/io';
-import { hasToolSecretReadAccess } from '../../../support/permission/toolSecret/auth';
 import { resolveToolInputValues } from '../../app/tool/secretConfig';
 import { decryptSystemToolSecrets } from '../../app/tool/systemTool/secrets';
 import {
@@ -114,38 +113,28 @@ export class PluginToolSecretService {
 /**
  * 统一系统工具运行时密钥解析器（收口 runTool 与 Agent sub tool 两处调度）：
  * - manual：走手工临时密钥与工作流变量引用解析，不收取系统密钥费用；
- * - team：按 (secretId, teamId, source, parentPluginId) 查库并校验绑定者（boundByTmbId 或应用所有者）仍具备有效使用权，
- *   再解密并按当前版本 secretSchema 过滤与必填校验；创建者私有密钥随应用发布快照生效，团队共享被撤回后立即失效；
+ * - team：按 (secretId, teamId, source, parentPluginId) 查库并解密，按当前版本 secretSchema 过滤与必填校验，随应用生效；
  * - system：团队自安装插件禁止使用系统密钥；非 debug 来源时校验管理员系统密钥仍有效后返回，并收取系统密钥费用；
  * - 未激活（缺省）：若工具存在必填密钥字段且非 debug 来源则直接报错，防止未激活节点静默回退到系统密钥。
  */
 export const resolveSystemToolInputConfig = async ({
   systemInputConfig,
   teamId,
-  binderTmbId,
   toolId,
   runtimeToolSource,
   toolSecretsVal,
   inputList,
   resolveReference,
-  secretService,
-  checkSecretAccess = hasToolSecretReadAccess
+  secretService
 }: {
   systemInputConfig?: SystemToolInputConfigParamType;
   teamId: string;
-  /** 当 systemInputConfig 未记录 boundByTmbId 时回退使用的绑定者 tmbId（通常为应用所属 tmbId）。 */
-  binderTmbId?: string;
   toolId: string;
   runtimeToolSource: string;
   toolSecretsVal?: Record<string, unknown>;
   inputList?: InputConfigType[];
   resolveReference?: SecretValueReferenceResolver;
   secretService?: PluginToolSecretService;
-  checkSecretAccess?: (params: {
-    teamId: string;
-    tmbId: string;
-    secret: Pick<PluginToolSecretDomainDTO, '_id' | 'teamId' | 'tmbId'>;
-  }) => Promise<boolean>;
 }): Promise<{
   inputConfigParams: Record<string, unknown>;
   useSystemKey: boolean;
@@ -171,18 +160,6 @@ export const resolveSystemToolInputConfig = async ({
       const expectedSource = normalizeToolSecretSource(runtimeToolSource);
       if (!secret || secret.pluginId !== expectedPluginId || secret.source !== expectedSource) {
         throw new UserError('Selected tool secret does not exist or has been deleted');
-      }
-
-      const effectiveBinderTmbId = systemInputConfig.boundByTmbId?.trim() || binderTmbId?.trim();
-      if (effectiveBinderTmbId) {
-        const hasAccess = await checkSecretAccess({
-          teamId,
-          tmbId: effectiveBinderTmbId,
-          secret
-        });
-        if (!hasAccess) {
-          throw new UserError('Selected tool secret does not exist or permission has been revoked');
-        }
       }
 
       const decrypted = decryptSystemToolSecrets(secret.secretsVal);

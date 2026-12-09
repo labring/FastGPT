@@ -503,53 +503,6 @@ describe('PluginToolSecret orchestration', () => {
       available: false,
       missingRequiredKeys: []
     });
-
-    // 成员 B 绑定的共享密钥被取消共享后，B 自己打开画布直接依据列表权限回退为失效态（exists: false, available: false）
-    mocks.getSharedToolSecretIds.mockResolvedValueOnce([]);
-    mocks.getResourceOwnedClbsByResourceIds.mockResolvedValueOnce([]);
-    repo.findById.mockResolvedValueOnce(privateFromA);
-    const resRevokedSelf = await listPluginToolSecrets({
-      teamId,
-      tmbId: memberB,
-      toolId: 'systemTool-dalle3',
-      selectedSecretId: privateFromA._id,
-      canInspectSelectedSecret: async () => ({ allowed: true, boundByTmbId: memberB }),
-      secretService,
-      loadTeamMemberMap
-    });
-    expect(resRevokedSelf.selectedSecretStatus).toEqual({
-      id: privateFromA._id,
-      exists: false,
-      available: false,
-      missingRequiredKeys: []
-    });
-
-    // 另一位协作者（或原创建者 A）打开由成员 B 绑定但已被撤回共享的节点：校验 boundByTmbId(memberB) 失效，回退为 exists: false
-    mocks.getSharedToolSecretIds.mockResolvedValueOnce([]);
-    mocks.getResourceOwnedClbsByResourceIds.mockResolvedValueOnce([]);
-    repo.findById.mockResolvedValueOnce(privateFromA);
-    const checkRevoked = vi.fn().mockResolvedValue(false);
-    const resRevokedOther = await listPluginToolSecrets({
-      teamId,
-      tmbId: ownerA,
-      toolId: 'systemTool-dalle3',
-      selectedSecretId: privateFromA._id,
-      canInspectSelectedSecret: async () => ({ allowed: true, boundByTmbId: memberB }),
-      checkSecretAccess: checkRevoked,
-      secretService,
-      loadTeamMemberMap
-    });
-    expect(checkRevoked).toHaveBeenCalledWith({
-      teamId,
-      tmbId: memberB,
-      secret: privateFromA
-    });
-    expect(resRevokedOther.selectedSecretStatus).toEqual({
-      id: privateFromA._id,
-      exists: false,
-      available: false,
-      missingRequiredKeys: []
-    });
   });
 
   it('enforces owner-only delete and cleans up collaborator permissions', async () => {

@@ -439,7 +439,7 @@
   "tool_secret_name": "Key Name",
   "tool_secret_name_placeholder": "Enter key name",
   "tool_secret_private": "Private",
-  "tool_secret_selected_invalid": "Previously bound key is no longer valid (deleted, unshared, reset, or missing required fields for this version). Please select another key.",
+  "tool_secret_selected_invalid": "Previously bound key is no longer valid (deleted, reset, or missing required fields for this version). Please select another key.",
   "tool_secret_selected_other_owner": "Configured ({{owner}}'s key: {{name}})",
   "tool_secret_shared": "Shared",
   "tool_secret_team_share": "Team Sharing",

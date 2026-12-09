@@ -53,7 +53,7 @@ export const useInvalidTeamSecretsMap = ({
         targets.map(async (target) => {
           const normalizedTargetId = normalizeEntityId(target.secretId.trim());
           const res = await getPluginToolSecretList({
-            toolId: target.toolId,
+            pluginId: target.toolId,
             source: target.source,
             version: target.version,
             appId,

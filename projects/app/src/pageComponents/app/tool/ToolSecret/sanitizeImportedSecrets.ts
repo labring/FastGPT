@@ -10,7 +10,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 type SecretListFetcher = (params: {
-  toolId: string;
+  pluginId: string;
   source?: string;
   version?: string;
 }) => Promise<Pick<ListPluginToolSecretsResponseType, 'mySecrets' | 'teamSecrets'>>;
@@ -21,7 +21,6 @@ type ImportedTeamSecretSlot = {
   version?: string;
   secretId: string;
   clear: () => void;
-  stripBoundByTmbId: () => void;
 };
 
 /**
@@ -29,7 +28,7 @@ type ImportedTeamSecretSlot = {
  * - 校验节点及 Agent 子工具中携带的 `type: 'team'` 密钥引用在当前团队、当前用户下是否具备使用权；
  * - 对无权访问（如跨团队未勾选过滤导出的 JSON、他人私有密钥或已删除密钥）的引用直接清空为未激活态，不阻断导入、不泄露明文；
  * - 对团队自安装插件误带的 `type: 'system'` 配置同步清空为未激活态；
- * - 对当前用户有权访问的托管密钥保留绑定并移除旧 `boundByTmbId`，由服务端保存时重新写入当前成员。
+ * - 对当前用户有权访问的托管密钥保留绑定。
  * 注意：后端 `assertNodesTeamSecretAccess` 仍保持严格越权拦截，防接口直调伪造绑定。
  */
 export const sanitizeImportedWorkflowSecrets = async ({
@@ -49,15 +48,13 @@ export const sanitizeImportedWorkflowSecrets = async ({
     toolId,
     source,
     version,
-    clear,
-    setCleanedTeamValue
+    clear
   }: {
     value: unknown;
     toolId?: string;
     source?: string;
     version?: string;
     clear: () => void;
-    setCleanedTeamValue: (secretId: string) => void;
   }) => {
     if (!isRecord(value)) return;
     if (value.type === SystemToolSecretInputTypeEnum.system) {
@@ -79,8 +76,7 @@ export const sanitizeImportedWorkflowSecrets = async ({
       source,
       version,
       secretId,
-      clear,
-      stripBoundByTmbId: () => setCleanedTeamValue(secretId)
+      clear
     });
   };
 
@@ -107,12 +103,6 @@ export const sanitizeImportedWorkflowSecrets = async ({
         version: node.version,
         clear: () => {
           secretInput.value = undefined;
-        },
-        setCleanedTeamValue: (secretId) => {
-          secretInput.value = {
-            type: SystemToolSecretInputTypeEnum.team,
-            secretId
-          };
         }
       });
     }
@@ -149,12 +139,6 @@ export const sanitizeImportedWorkflowSecrets = async ({
             version,
             clear: () => {
               delete config[NodeInputKeyEnum.systemInputConfig];
-            },
-            setCleanedTeamValue: (secretId) => {
-              config[NodeInputKeyEnum.systemInputConfig] = {
-                type: SystemToolSecretInputTypeEnum.team,
-                secretId
-              };
             }
           });
         }
@@ -171,12 +155,6 @@ export const sanitizeImportedWorkflowSecrets = async ({
               version,
               clear: () => {
                 toolSecretInput.value = undefined;
-              },
-              setCleanedTeamValue: (secretId) => {
-                toolSecretInput.value = {
-                  type: SystemToolSecretInputTypeEnum.team,
-                  secretId
-                };
               }
             });
           }
@@ -199,7 +177,7 @@ export const sanitizeImportedWorkflowSecrets = async ({
       accessibleIdsByQuery.set(
         queryKey,
         fetchSecretList({
-          toolId: slot.toolId!,
+          pluginId: slot.toolId!,
           source: slot.source,
           version: slot.version
         })
@@ -221,8 +199,6 @@ export const sanitizeImportedWorkflowSecrets = async ({
       const accessibleIds = await getAccessibleIds(slot);
       if (!accessibleIds.has(slot.secretId)) {
         slot.clear();
-      } else {
-        slot.stripBoundByTmbId();
       }
     })
   );

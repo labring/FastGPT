@@ -13,20 +13,11 @@ type TeamSecretBindingTarget = {
   secretId: string;
   pluginId?: string;
   source: string;
-  boundByTmbId?: string;
 };
 
 type TeamSecretBinding = TeamSecretBindingTarget & {
   slotKey: string;
   clear: () => void;
-  setBoundByTmbId: (tmbId?: string) => void;
-};
-
-export type TeamSecretBindingMatch = {
-  secretId: string;
-  pluginId: string;
-  source: string;
-  boundByTmbId?: string;
 };
 
 export type TeamSecretInspectableNode = {
@@ -45,12 +36,6 @@ const getTeamSecretId = (value: unknown): string | undefined => {
   if (!isRecord(value)) return undefined;
   if (value.type !== SystemToolSecretInputTypeEnum.team) return undefined;
   return typeof value.secretId === 'string' ? normalizeEntityId(value.secretId.trim()) : '';
-};
-
-const getBoundByTmbId = (value: unknown): string | undefined => {
-  if (!isRecord(value)) return undefined;
-  const raw = typeof value.boundByTmbId === 'string' ? value.boundByTmbId.trim() : '';
-  return raw.length > 0 ? raw : undefined;
 };
 
 const isSystemSecretType = (value: unknown): boolean =>
@@ -162,17 +147,10 @@ const extractNodeTeamSecretBindings = (
         bindings.push({
           slotKey: `node:${node.nodeId}`,
           secretId,
-          boundByTmbId: getBoundByTmbId(configInput.value),
           pluginId: rawToolId ? normalizeToolSecretPluginId(rawToolId) : undefined,
           source: normalizeToolSecretSource(rawSource),
           clear: () => {
             configInput.value = undefined;
-          },
-          setBoundByTmbId: (binderTmbId?: string) => {
-            if (isRecord(configInput.value)) {
-              const { boundByTmbId: _ignored, ...rest } = configInput.value;
-              configInput.value = binderTmbId ? { ...rest, boundByTmbId: binderTmbId } : rest;
-            }
           }
         });
       }
@@ -210,20 +188,10 @@ const extractNodeTeamSecretBindings = (
         bindings.push({
           slotKey: `agent:${node.nodeId}:tool:${toolKey}:${normalizedSource}`,
           secretId,
-          boundByTmbId: getBoundByTmbId(config[NodeInputKeyEnum.systemInputConfig]),
           pluginId: rawToolId ? normalizeToolSecretPluginId(rawToolId) : undefined,
           source: normalizedSource,
           clear: () => {
             delete config[NodeInputKeyEnum.systemInputConfig];
-          },
-          setBoundByTmbId: (binderTmbId?: string) => {
-            const current = config[NodeInputKeyEnum.systemInputConfig];
-            if (isRecord(current)) {
-              const { boundByTmbId: _ignored, ...rest } = current;
-              config[NodeInputKeyEnum.systemInputConfig] = binderTmbId
-                ? { ...rest, boundByTmbId: binderTmbId }
-                : rest;
-            }
           }
         });
       }
@@ -273,8 +241,8 @@ const assertAuthorizedTeamSecretBindings = async ({
   }
 };
 
-/** 查找给定工作流节点中目标工具与来源的托管密钥绑定（含 boundByTmbId）。 */
-export const findTeamSecretBindingInNodes = ({
+/** 判断给定工作流节点中是否已合法绑定了目标工具与来源的 secretId。 */
+export const hasTeamSecretBindingInNodes = ({
   nodes,
   secretId,
   pluginId,
@@ -284,40 +252,24 @@ export const findTeamSecretBindingInNodes = ({
   secretId: string;
   pluginId: string;
   source: string;
-}): TeamSecretBindingMatch | undefined => {
+}): boolean => {
   const normalizedSecretId = normalizeEntityId(secretId.trim());
   const normalizedPluginId = normalizeToolSecretPluginId(pluginId);
   const normalizedSource = normalizeToolSecretSource(source);
 
-  const matched = extractNodeTeamSecretBindings(nodes).find(
+  return extractNodeTeamSecretBindings(nodes).some(
     (binding) =>
       binding.secretId === normalizedSecretId &&
       binding.source === normalizedSource &&
       binding.pluginId === normalizedPluginId
   );
-
-  if (!matched || !matched.pluginId) return undefined;
-  return {
-    secretId: matched.secretId,
-    pluginId: matched.pluginId,
-    source: matched.source,
-    ...(matched.boundByTmbId ? { boundByTmbId: matched.boundByTmbId } : {})
-  };
 };
-
-/** 判断给定工作流节点中是否已合法绑定了目标工具与来源的 secretId。 */
-export const hasTeamSecretBindingInNodes = (params: {
-  nodes?: TeamSecretInspectableNode[];
-  secretId: string;
-  pluginId: string;
-  source: string;
-}): boolean => Boolean(findTeamSecretBindingInNodes(params));
 
 /**
  * 节点保存防越权校验：
  * - 拒绝团队自安装插件配置 system 密钥类型；
- * - 若某节点/Agent 子工具新增或修改了托管密钥 secretId，校验当前编辑者对该新 secretId 拥有使用权且归属工具匹配，并记录 boundByTmbId；
- * - 若协作者未修改原有 secretId，则放行保存并沿用原有 boundByTmbId，保留原配置者绑定的私有密钥。
+ * - 若某节点/Agent 子工具新增或修改了托管密钥 secretId，校验当前编辑者对该新 secretId 拥有使用权且归属工具匹配；
+ * - 若协作者未修改原有 secretId，则放行保存，保留原配置者绑定的私有密钥。
  */
 export const assertNodesTeamSecretAccess = async ({
   nodes,
@@ -348,21 +300,15 @@ export const assertNodesTeamSecretAccess = async ({
     ])
   );
 
-  const changedBindings: TeamSecretBinding[] = [];
-  for (const binding of nextBindings) {
+  const changedBindings = nextBindings.filter((binding) => {
     const prev = previousMap.get(binding.slotKey);
-    const isUnchanged =
-      !!prev &&
-      prev.secretId === binding.secretId &&
-      prev.pluginId === binding.pluginId &&
-      prev.source === binding.source;
-
-    if (isUnchanged) {
-      binding.setBoundByTmbId(prev.boundByTmbId);
-    } else {
-      changedBindings.push(binding);
-    }
-  }
+    return (
+      !prev ||
+      prev.secretId !== binding.secretId ||
+      prev.pluginId !== binding.pluginId ||
+      prev.source !== binding.source
+    );
+  });
 
   await assertAuthorizedTeamSecretBindings({
     bindings: changedBindings,
@@ -370,16 +316,12 @@ export const assertNodesTeamSecretAccess = async ({
     tmbId,
     secretRepo
   });
-
-  for (const binding of changedBindings) {
-    binding.setBoundByTmbId(tmbId);
-  }
 };
 
 /**
  * 同团队复制应用时的密钥权限过滤：
  * 批量校验复制者对节点（含 Agent 子工具）引用的每个 secretId 是否具有使用权；
- * 有权使用则保留并更新 boundByTmbId 为当前复制者，无权使用（如原应用作者的私有密钥或已删除）则清除绑定使其回到未激活态；
+ * 有权使用则保留，无权使用（如原应用作者的私有密钥或已删除）则清除绑定使其回到未激活态；
  * 同时清理团队自安装插件上误带的 system 密钥配置，避免复制出的应用无法保存。
  */
 export const stripUnauthorizedTeamSecretsFromNodes = async ({
@@ -469,15 +411,13 @@ export const stripUnauthorizedTeamSecretsFromNodes = async ({
 
     if (!isMatched) {
       binding.clear();
-    } else {
-      binding.setBoundByTmbId(tmbId);
     }
   }
 };
 
 /**
  * 校验对话首页等工具列表配置（selectedTools）中新增或变更的托管密钥 secretId 权限，
- * 防止团队管理员在首页设置中越权绑定他人私有密钥；未变更的已有绑定保持放行并保留原 boundByTmbId。
+ * 防止团队管理员在首页设置中越权绑定他人私有密钥；未变更的已有绑定保持放行。
  */
 export const assertSelectedToolsTeamSecretAccess = async ({
   tools,
@@ -496,35 +436,19 @@ export const assertSelectedToolsTeamSecretAccess = async ({
 
   if (!Array.isArray(tools) || tools.length === 0) return;
 
-  type SelectedToolBinding = TeamSecretBindingTarget & {
-    setBoundByTmbId: (binderTmbId?: string) => void;
-  };
-
   const extractMap = (
     list?: Array<{ pluginId: string; source?: string; inputs?: Record<string, unknown> }>
   ) => {
-    const map = new Map<string, SelectedToolBinding>();
+    const map = new Map<string, TeamSecretBindingTarget>();
     for (const tool of list ?? []) {
-      const secretConfig = tool.inputs?.[NodeInputKeyEnum.systemInputConfig];
-      const secretId = getTeamSecretId(secretConfig);
+      const secretId = getTeamSecretId(tool.inputs?.[NodeInputKeyEnum.systemInputConfig]);
       if (secretId === undefined) continue;
       const source = normalizeToolSecretSource(tool.source);
       const pluginId = normalizeToolSecretPluginId(tool.pluginId);
       map.set(`${source}:${tool.pluginId}`, {
         secretId,
         pluginId,
-        source,
-        boundByTmbId: getBoundByTmbId(secretConfig),
-        setBoundByTmbId: (binderTmbId?: string) => {
-          if (tool.inputs && isRecord(tool.inputs[NodeInputKeyEnum.systemInputConfig])) {
-            const { boundByTmbId: _ignored, ...rest } = tool.inputs[
-              NodeInputKeyEnum.systemInputConfig
-            ] as Record<string, unknown>;
-            tool.inputs[NodeInputKeyEnum.systemInputConfig] = binderTmbId
-              ? { ...rest, boundByTmbId: binderTmbId }
-              : rest;
-          }
-        }
+        source
       });
     }
     return map;
@@ -534,16 +458,9 @@ export const assertSelectedToolsTeamSecretAccess = async ({
   if (nextMap.size === 0) return;
 
   const prevMap = extractMap(previousTools);
-  const changed: SelectedToolBinding[] = [];
-
-  for (const [key, next] of nextMap.entries()) {
-    const prev = prevMap.get(key);
-    if (prev && prev.secretId === next.secretId) {
-      next.setBoundByTmbId(prev.boundByTmbId);
-    } else {
-      changed.push(next);
-    }
-  }
+  const changed = Array.from(nextMap.entries())
+    .filter(([key, next]) => prevMap.get(key)?.secretId !== next.secretId)
+    .map(([, next]) => next);
 
   await assertAuthorizedTeamSecretBindings({
     bindings: changed,
@@ -551,14 +468,13 @@ export const assertSelectedToolsTeamSecretAccess = async ({
     tmbId,
     secretRepo
   });
-
-  for (const binding of changed) {
-    binding.setBoundByTmbId(tmbId);
-  }
 };
 
-/** 查找对话首页等 selectedTools 配置中持久化绑定的指定 (pluginId, source, secretId) 及其 boundByTmbId。 */
-export const findTeamSecretBindingInSelectedTools = ({
+/**
+ * 校验对话首页等 selectedTools 配置中是否持久化绑定了指定 (pluginId, source, secretId)。
+ * 供团队管理员在首页设置弹窗（无 appId 上下文）查看其他管理员绑定的私有密钥脱敏状态时鉴权使用。
+ */
+export const hasTeamSecretBindingInSelectedTools = ({
   tools,
   secretId,
   pluginId,
@@ -568,13 +484,13 @@ export const findTeamSecretBindingInSelectedTools = ({
   secretId: string;
   pluginId: string;
   source: string;
-}): TeamSecretBindingMatch | undefined => {
-  if (!Array.isArray(tools) || tools.length === 0) return undefined;
+}): boolean => {
+  if (!Array.isArray(tools) || tools.length === 0) return false;
 
   const normalizedSecretId = normalizeEntityId(secretId.trim());
   const normalizedPluginId = normalizeToolSecretPluginId(pluginId);
   const normalizedSource = normalizeToolSecretSource(source);
-  const matched = tools.find((tool) => {
+  return tools.some((tool) => {
     const boundSecretId = getTeamSecretId(tool.inputs?.[NodeInputKeyEnum.systemInputConfig]);
     if (boundSecretId !== normalizedSecretId) return false;
     return (
@@ -582,32 +498,12 @@ export const findTeamSecretBindingInSelectedTools = ({
       normalizeToolSecretSource(tool.source) === normalizedSource
     );
   });
-
-  if (!matched) return undefined;
-  const boundByTmbId = getBoundByTmbId(matched.inputs?.[NodeInputKeyEnum.systemInputConfig]);
-  return {
-    secretId: normalizedSecretId,
-    pluginId: normalizedPluginId,
-    source: normalizedSource,
-    ...(boundByTmbId ? { boundByTmbId } : {})
-  };
 };
-
-/**
- * 校验对话首页等 selectedTools 配置中是否持久化绑定了指定 (pluginId, source, secretId)。
- * 供团队管理员在首页设置弹窗（无 appId 上下文）查看其他管理员绑定的私有密钥脱敏状态时鉴权使用。
- */
-export const hasTeamSecretBindingInSelectedTools = (params: {
-  tools?: Array<{ pluginId: string; source?: string; inputs?: Record<string, unknown> }>;
-  secretId: string;
-  pluginId: string;
-  source: string;
-}): boolean => Boolean(findTeamSecretBindingInSelectedTools(params));
 
 /**
  * 对话首页（chatHome）客户端提交节点防越权校验：
  * - 拒绝团队自安装插件配置 system 密钥类型；
- * - 已持久化在团队 ChatSetting.selectedTools 中的 (pluginId, source, secretId) 绑定随首页配置放行并继承 boundByTmbId；
+ * - 已持久化在团队 ChatSetting.selectedTools 中的 (pluginId, source, secretId) 绑定随首页配置放行；
  * - 其余任何团队密钥绑定（含伪造节点、无 pluginId、跨工具绑定等）必须满足当前成员对目标密钥的使用权。
  */
 export const assertHomeChatNodesTeamSecretAccess = async ({
@@ -631,24 +527,16 @@ export const assertHomeChatNodesTeamSecretAccess = async ({
   if (bindings.length === 0) return;
 
   const configuredTools = await loadConfiguredTools();
-  const unconfiguredBindings: TeamSecretBinding[] = [];
-
-  for (const binding of bindings) {
-    const matchedConfigured = binding.pluginId
-      ? findTeamSecretBindingInSelectedTools({
-          tools: configuredTools,
-          secretId: binding.secretId,
-          pluginId: binding.pluginId,
-          source: binding.source
-        })
-      : undefined;
-
-    if (matchedConfigured) {
-      binding.setBoundByTmbId(matchedConfigured.boundByTmbId);
-    } else {
-      unconfiguredBindings.push(binding);
-    }
-  }
+  const unconfiguredBindings = bindings.filter(
+    (binding) =>
+      !binding.pluginId ||
+      !hasTeamSecretBindingInSelectedTools({
+        tools: configuredTools,
+        secretId: binding.secretId,
+        pluginId: binding.pluginId,
+        source: binding.source
+      })
+  );
 
   await assertAuthorizedTeamSecretBindings({
     bindings: unconfiguredBindings,
@@ -656,8 +544,4 @@ export const assertHomeChatNodesTeamSecretAccess = async ({
     tmbId,
     secretRepo
   });
-
-  for (const binding of unconfiguredBindings) {
-    binding.setBoundByTmbId(tmbId);
-  }
 };

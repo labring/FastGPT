@@ -38,7 +38,7 @@ export type ManagedToolSecretsListProps = {
 /**
  * 共享的「我的密钥」增删改与「团队密钥」只读分组组件。
  * 同时复用于系统工具管理弹窗（ToolSecretManageModal）与应用搭建激活弹窗（SecretInputForm），
- * 保证两处对托管密钥的管理能力、商业版隐藏规则、无效共享隐藏规则与统一空状态完全一致。
+ * 保证两处对托管密钥的管理能力、商业版隐藏规则、不可用置灰提示与统一空状态完全一致。
  */
 const ManagedToolSecretsList = ({
   toolId,
@@ -71,11 +71,8 @@ const ManagedToolSecretsList = ({
 
   const isPlus = Boolean(feConfigs?.isPlus);
   const effectiveHasSystemSecret = !isTeamPluginSource(source) && Boolean(hasSystemSecret);
-  // 开源版隐藏「团队密钥」分组；商业版自动隐藏无效（缺少必填字段）的他人共享密钥。
-  const visibleTeamSecrets = useMemo(
-    () => (isPlus ? teamSecrets.filter((item) => item.available) : []),
-    [isPlus, teamSecrets]
-  );
+  // 开源版隐藏「团队密钥」分组；商业版展示全部共享密钥（缺少当前版本必填字段时由卡片置灰不可选并提示缺失字段）。
+  const visibleTeamSecrets = useMemo(() => (isPlus ? teamSecrets : []), [isPlus, teamSecrets]);
 
   const showUnifiedEmptyState =
     !loading &&
@@ -222,7 +219,7 @@ const ManagedToolSecretsList = ({
         </VStack>
       </Box>
 
-      {/* 2. 团队密钥（仅商业版且存在有效共享密钥时展示，只读） */}
+      {/* 2. 团队密钥（仅商业版且存在共享密钥时展示，只读；缺必填字段置灰不可选） */}
       {visibleTeamSecrets.length > 0 && (
         <Box>
           <Box fontSize={sectionTitleFontSize} fontWeight={'600'} color={titleColor} mb={titleMb}>

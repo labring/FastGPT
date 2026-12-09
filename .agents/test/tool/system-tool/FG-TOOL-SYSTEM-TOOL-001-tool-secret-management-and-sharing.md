@@ -75,7 +75,7 @@ baseline: "9e2806418aef19cd93fcb93d96f4be91c544e792"
 
 | 子场景 | 类型与起始状态 | 输入与操作 |
 | --- | --- | --- |
-| C1 | 基础；D0，`U_a` 登录 | 进入 `/dashboard/systemTool`，点击 `TOOL_ID` 打开右侧工具详情抽屉，在带上下分隔线的「密钥激活」行右侧点击管理密钥按钮（「配置」）打开管理弹窗。确认无「团队密钥」数据时不渲染「团队密钥」分组；在「我的密钥」点击 `+ 添加` 展开内联表单，使用标准输入框填写名称 `key-a1-${RUN_ID}`、必填密文字段与非密文字段 `baseUrl: "https://a1.example.com"`，不添加协作者直接点击「保存」。若 `TOOL_ID` 为工具集，再通过 `GET /api/core/plugin/team/secret/list?toolId=${SUB_TOOL_ID}` 查询列表；并再新建一套私有密钥 `key-a2-${RUN_ID}`（记为 `S_a2`）。 |
+| C1 | 基础；D0，`U_a` 登录 | 进入 `/dashboard/systemTool`，点击 `TOOL_ID` 打开右侧工具详情抽屉，在带上下分隔线的「密钥激活」行右侧点击管理密钥按钮（「配置」）打开管理弹窗。确认无「团队密钥」数据时不渲染「团队密钥」分组；在「我的密钥」点击 `+ 添加` 展开内联表单，使用标准输入框填写名称 `key-a1-${RUN_ID}`、必填密文字段与非密文字段 `baseUrl: "https://a1.example.com"`，不添加协作者直接点击「保存」。若 `TOOL_ID` 为工具集，再通过 `GET /api/core/plugin/team/secret/list?pluginId=${SUB_TOOL_ID}` 查询列表；并再新建一套私有密钥 `key-a2-${RUN_ID}`（记为 `S_a2`）。 |
 | C2 | 基础；承接 C1，`U_a` 登录 | 在管理弹窗「我的密钥」列表 hover `S_a1` 卡片，点击「编辑」图标展开内联编辑表单，观察 `GET /api/core/plugin/team/secret/detail?id=${S_a1}` 响应及密文字段展示。保持密文字段未改动（占位符状态），仅将名称改为 `key-a1-shared-${RUN_ID}`、`baseUrl` 改为 `https://a1-v2.example.com`，点击「团队共享 -> 管理」打开 `MemberManager` 成员/群组/部门选择弹窗勾选成员 `U_b` 与群组 `GROUP_1`（并尝试重复选择），点击「保存」。 |
 | C3 | 基础+异常；承接 C2，分别以 `U_b`、`U_owner` 登录 | 1. `U_b` 登录进入 `/dashboard/systemTool` 打开 `TOOL_ID` 的管理密钥弹窗，观察「我的密钥」与「团队密钥」列表及卡片交互。<br>2. 分别以 `U_b` 和团队所有者 `U_owner` 的身份直接调用 `GET /api/core/plugin/team/secret/detail?id=${S_a1}`、`PUT /api/core/plugin/team/secret/update`（尝试改名或篡改 `secretsVal`）与 `DELETE /api/core/plugin/team/secret/delete?id=${S_a1}`。 |
 | C4 | 异常；基于 C2 后状态，`U_a` 登录 | 依次调用 `POST /api/core/plugin/team/secret/create`：<br>1. 使用与 `S_a2` 相同的名称 `key-a2-${RUN_ID}`；<br>2. 省略 `secretSchema` 中的必填字段；<br>3. 传入 `source: "debug:tmbId:<U_b的tmbId>"` 尝试创建跨成员调试工具密钥。 |

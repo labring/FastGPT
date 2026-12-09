@@ -278,7 +278,6 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
       const { inputConfigParams, useSystemKey } = await resolveSystemToolInputConfig({
         systemInputConfig: params.system_input_config,
         teamId: String(runningAppInfo?.teamId || runningUserInfo.teamId),
-        binderTmbId: String(runningAppInfo?.tmbId || runningUserInfo.tmbId),
         toolId: toolConfig.systemTool.toolId,
         runtimeToolSource,
         toolSecretsVal: tool.secretsVal,

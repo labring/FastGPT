@@ -284,66 +284,6 @@ describe('PluginToolSecretService & resolveSystemToolInputConfig', () => {
     expect(repo.findById).not.toHaveBeenCalled();
   });
 
-  it('rejects revoked team secret sharing while preserving owner-bound private secrets', async () => {
-    const ownerA = createEntityId();
-    const memberB = createEntityId();
-    const secret = makeSecretDoc({ tmbId: ownerA });
-    const repo = createMockPluginToolSecretRepo({
-      findById: vi.fn().mockResolvedValue(secret)
-    });
-    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
-    const inputList: InputConfigType[] = [
-      { key: 'apiKey', label: 'API Key', inputType: 'secret', required: true }
-    ];
-
-    // 绑定者是成员 B，但 A 取消了团队共享 -> 校验失败，运行时立即报错
-    const checkRevoked = vi.fn().mockResolvedValue(false);
-    await expect(
-      resolveSystemToolInputConfig({
-        systemInputConfig: {
-          type: SystemToolSecretInputTypeEnum.team,
-          secretId: secret._id,
-          boundByTmbId: memberB
-        },
-        teamId: secret.teamId,
-        binderTmbId: ownerA,
-        toolId: 'systemTool-dalle3',
-        runtimeToolSource: 'system',
-        inputList,
-        secretService,
-        checkSecretAccess: checkRevoked
-      })
-    ).rejects.toThrow(/revoked|does not exist/i);
-    expect(checkRevoked).toHaveBeenCalledWith({
-      teamId: secret.teamId,
-      tmbId: memberB,
-      secret
-    });
-
-    // 绑定者是创建者 A（私有密钥随已发布应用生效）-> 校验通过
-    const checkOwner = vi.fn().mockResolvedValue(true);
-    const ownerRes = await resolveSystemToolInputConfig({
-      systemInputConfig: {
-        type: SystemToolSecretInputTypeEnum.team,
-        secretId: secret._id,
-        boundByTmbId: ownerA
-      },
-      teamId: secret.teamId,
-      binderTmbId: memberB,
-      toolId: 'systemTool-dalle3',
-      runtimeToolSource: 'system',
-      inputList,
-      secretService,
-      checkSecretAccess: checkOwner
-    });
-    expect(ownerRes.inputConfigParams).toEqual({ apiKey: 'sk-live-123' });
-    expect(checkOwner).toHaveBeenCalledWith({
-      teamId: secret.teamId,
-      tmbId: ownerA,
-      secret
-    });
-  });
-
   it('rejects system secret on team plugins, reset platform secrets, and unactivated required-secret tools', async () => {
     const teamId = createEntityId();
     const inputList: InputConfigType[] = [

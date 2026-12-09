@@ -445,8 +445,7 @@ describe('Team tool secret end-to-end integration', () => {
       const resolvedAfterEdit = await resolveSystemToolInputConfig({
         systemInputConfig: {
           type: SystemToolSecretInputTypeEnum.team,
-          secretId,
-          boundByTmbId: memberA.tmbId
+          secretId
         },
         teamId: teamOwner.teamId,
         toolId: 'systemTool-searxng/search',
@@ -466,7 +465,7 @@ describe('Team tool secret end-to-end integration', () => {
       for (const viewer of [memberB, memberC, memberD]) {
         const listRes = await Call(secretListHandler, {
           auth: viewer,
-          query: { toolId: 'systemTool-searxng/search', source: 'system', version: 'v1' }
+          query: { pluginId: 'systemTool-searxng/search', source: 'system', version: 'v1' }
         });
         expect(listRes.code).toBe(200);
         expect(listRes.data.mySecrets).toHaveLength(0);
@@ -483,7 +482,7 @@ describe('Team tool secret end-to-end integration', () => {
       for (const unauthorized of [memberE, teamOwner]) {
         const listRes = await Call(secretListHandler, {
           auth: unauthorized,
-          query: { toolId: 'systemTool-searxng/search', source: 'system', version: 'v1' }
+          query: { pluginId: 'systemTool-searxng/search', source: 'system', version: 'v1' }
         });
         expect(listRes.code).toBe(200);
         expect(listRes.data.mySecrets).toHaveLength(0);
@@ -542,7 +541,7 @@ describe('Team tool secret end-to-end integration', () => {
   });
 
   describe('App/Workflow binding, collaborator edit preservation, and tampering guards', () => {
-    it('stamps boundByTmbId on create, allows collaborators to inspect/preserve existing private bindings, and blocks unauthorized secret injection or team-plugin system secrets', async () => {
+    it('stores pure team bindings on create, allows collaborators to inspect/preserve existing private bindings, and blocks unauthorized secret injection or team-plugin system secrets', async () => {
       const privRes1 = await Call(secretCreateHandler, {
         auth: memberA,
         body: {
@@ -615,7 +614,7 @@ describe('Team tool secret end-to-end integration', () => {
       expect(createAppRes.code).toBe(200);
       const appId = createAppRes.data;
 
-      // 校验数据库落库的 AppVersion：包含 boundByTmbId，不泄露任何明文或密文 value
+      // 校验数据库落库的 AppVersion：仅保留纯洁的 { type, secretId }，不泄露任何明文或密文 value
       const initialVersion = await MongoAppVersion.findOne({ appId }).lean();
       expect(initialVersion).toBeTruthy();
       const toolNode = initialVersion?.nodes.find((n) => n.nodeId === 'tool-1');
@@ -629,13 +628,11 @@ describe('Team tool secret end-to-end integration', () => {
 
       expect(toolSecretInput?.value).toEqual({
         type: SystemToolSecretInputTypeEnum.team,
-        secretId: privSecretId1,
-        boundByTmbId: memberA.tmbId
+        secretId: privSecretId1
       });
       expect(agentSelectedTools[0]?.config?.[NodeInputKeyEnum.systemInputConfig]).toEqual({
         type: SystemToolSecretInputTypeEnum.team,
-        secretId: sharedSecretId,
-        boundByTmbId: memberA.tmbId
+        secretId: sharedSecretId
       });
       expect(JSON.stringify(initialVersion)).not.toContain('sk-priv-1');
       expect(JSON.stringify(initialVersion)).not.toContain('sk-shared-1');
@@ -651,7 +648,7 @@ describe('Team tool secret end-to-end integration', () => {
       const inspectWithAppRes = await Call(secretListHandler, {
         auth: memberB,
         query: {
-          toolId: 'systemTool-searxng/search',
+          pluginId: 'systemTool-searxng/search',
           source: 'system',
           version: 'v1',
           appId,
@@ -673,7 +670,7 @@ describe('Team tool secret end-to-end integration', () => {
       const probeWithoutAppRes = await Call(secretListHandler, {
         auth: memberB,
         query: {
-          toolId: 'systemTool-searxng/search',
+          pluginId: 'systemTool-searxng/search',
           source: 'system',
           version: 'v1',
           selectedSecretId: privSecretId1
@@ -686,7 +683,7 @@ describe('Team tool secret end-to-end integration', () => {
         available: false
       });
 
-      // 3. memberB 修改无关节点名称并发布，未变更 secretId -> 放行并沿用 memberA 的 boundByTmbId
+      // 3. memberB 修改无关节点名称并发布，未变更 secretId -> 放行并保留原有绑定
       const preservedPublishRes = await Call(appPublishHandler, {
         auth: memberB,
         query: { appId },
@@ -717,8 +714,7 @@ describe('Team tool secret end-to-end integration', () => {
         ?.inputs.find((i) => i.key === NodeInputKeyEnum.systemInputConfig);
       expect(preservedToolInput?.value).toEqual({
         type: SystemToolSecretInputTypeEnum.team,
-        secretId: privSecretId1,
-        boundByTmbId: memberA.tmbId
+        secretId: privSecretId1
       });
 
       // 4. memberB 篡改绑定为 memberA 另一条未共享私有密钥 privSecretId2 -> 拦截
@@ -825,7 +821,7 @@ describe('Team tool secret end-to-end integration', () => {
   });
 
   describe('App copy, workflow transition, share revocation, and runtime resolution', () => {
-    it('strips unauthorized secrets on app/copy & transitionWorkflow, invalidates non-owner bindings upon share revocation, and enforces version & deletion checks at runtime', async () => {
+    it('strips unauthorized secrets on app/copy & transitionWorkflow, preserves already-bound apps after share revocation while revoking new binding/copy access, and enforces version & deletion checks at runtime', async () => {
       const privRes = await Call(secretCreateHandler, {
         auth: memberA,
         body: {
@@ -880,7 +876,7 @@ describe('Team tool secret end-to-end integration', () => {
         role: WriteRoleVal
       });
 
-      // 1. memberB 复制应用：无权的 privSecretId 自动剥离，有权的 sharedSecretId 保留并改写 boundByTmbId 为 memberB
+      // 1. memberB 复制应用：无权的 privSecretId 自动剥离，有权的 sharedSecretId 保持纯洁绑定保留
       const copyRes = await Call(appCopyHandler, {
         auth: memberB,
         body: { appId: sourceAppId }
@@ -899,8 +895,7 @@ describe('Team tool secret end-to-end integration', () => {
       expect(copiedToolInput?.value).toBeUndefined();
       expect(copiedAgentTools[0]?.config?.[NodeInputKeyEnum.systemInputConfig]).toEqual({
         type: SystemToolSecretInputTypeEnum.team,
-        secretId: sharedSecretId,
-        boundByTmbId: memberB.tmbId
+        secretId: sharedSecretId
       });
 
       // 2. transitionWorkflow (createNew=true)：当应用所有者转为新工作流时，无权的他人私有密钥同样会被剥离
@@ -966,8 +961,7 @@ describe('Team tool secret end-to-end integration', () => {
           ?.inputs.find((i) => i.key === NodeInputKeyEnum.systemInputConfig)?.value
       ).toEqual({
         type: SystemToolSecretInputTypeEnum.team,
-        secretId: sharedSecretId,
-        boundByTmbId: memberB.tmbId
+        secretId: sharedSecretId
       });
       const transitionedAgentTools = transitionedVersion?.nodes
         .find((n) => n.nodeId === 'agent-1')
@@ -976,14 +970,14 @@ describe('Team tool secret end-to-end integration', () => {
         transitionedAgentTools[0]?.config?.[NodeInputKeyEnum.systemInputConfig]
       ).toBeUndefined();
 
-      // 3. 撤回共享前：memberB 副本应用（boundByTmbId = memberB）在 list 与运行时均可用
+      // 3. 撤回共享前：memberB 副本应用在 list 与运行时均可用
       const v1InputList = jsonSchema2SecretInput({ jsonSchema: SEARXNG_V1_SCHEMA as any });
       const v2InputList = jsonSchema2SecretInput({ jsonSchema: SEARXNG_V2_SCHEMA as any });
 
       const statusBeforeRevoke = await Call(secretListHandler, {
         auth: memberB,
         query: {
-          toolId: 'systemTool-searxng/search',
+          pluginId: 'systemTool-searxng/search',
           source: 'system',
           version: 'v1',
           appId: copiedAppId,
@@ -1000,8 +994,7 @@ describe('Team tool secret end-to-end integration', () => {
       const runBeforeRevoke = await resolveSystemToolInputConfig({
         systemInputConfig: {
           type: SystemToolSecretInputTypeEnum.team,
-          secretId: sharedSecretId,
-          boundByTmbId: memberB.tmbId
+          secretId: sharedSecretId
         },
         teamId: teamOwner.teamId,
         toolId: 'systemTool-searxng/search',
@@ -1027,11 +1020,12 @@ describe('Team tool secret end-to-end integration', () => {
       expect(revokeRes.code).toBe(200);
       expect(revokeRes.data.isShared).toBe(false);
 
-      // 撤回后：memberB 副本应用的 selectedSecretStatus 立即变为 exists: false，且运行时直接报错
+      // 撤回后：memberB 的团队密钥列表中不再可见，且再次复制应用时该密钥会被剥离；
+      // 但已绑进 copiedAppId 的节点保持可用（随应用生效，彻底停用由创建者删除密钥触发）
       const statusAfterRevoke = await Call(secretListHandler, {
         auth: memberB,
         query: {
-          toolId: 'systemTool-searxng/search',
+          pluginId: 'systemTool-searxng/search',
           source: 'system',
           version: 'v1',
           appId: copiedAppId,
@@ -1039,46 +1033,46 @@ describe('Team tool secret end-to-end integration', () => {
         }
       });
       expect(statusAfterRevoke.code).toBe(200);
+      expect(statusAfterRevoke.data.teamSecrets).toHaveLength(0);
       expect(statusAfterRevoke.data.selectedSecretStatus).toMatchObject({
         id: sharedSecretId,
-        exists: false,
-        available: false
+        exists: true,
+        available: true,
+        isShared: false
       });
 
-      await expect(
-        resolveSystemToolInputConfig({
-          systemInputConfig: {
-            type: SystemToolSecretInputTypeEnum.team,
-            secretId: sharedSecretId,
-            boundByTmbId: memberB.tmbId
-          },
-          teamId: teamOwner.teamId,
-          toolId: 'systemTool-searxng/search',
-          runtimeToolSource: 'system',
-          inputList: v1InputList
-        })
-      ).rejects.toThrow('permission has been revoked');
+      const copyAfterRevokeRes = await Call(appCopyHandler, {
+        auth: memberB,
+        body: { appId: copiedAppId }
+      });
+      expect(copyAfterRevokeRes.code).toBe(200);
+      const copiedAfterRevokeVersion = await MongoAppVersion.findOne({
+        appId: copyAfterRevokeRes.data.appId
+      }).lean();
+      const copiedAfterRevokeAgentTools = copiedAfterRevokeVersion?.nodes
+        .find((n) => n.nodeId === 'agent-1')
+        ?.inputs.find((i) => i.key === NodeInputKeyEnum.selectedTools)?.value as any[];
+      expect(
+        copiedAfterRevokeAgentTools[0]?.config?.[NodeInputKeyEnum.systemInputConfig]
+      ).toBeUndefined();
 
-      // 与此同时，创建者 memberA 在原应用上绑定的同一密钥（以及私有密钥）依然正常解析执行
-      const ownerRunAfterRevoke = await resolveSystemToolInputConfig({
+      const runAfterRevoke = await resolveSystemToolInputConfig({
         systemInputConfig: {
           type: SystemToolSecretInputTypeEnum.team,
-          secretId: sharedSecretId,
-          boundByTmbId: memberA.tmbId
+          secretId: sharedSecretId
         },
         teamId: teamOwner.teamId,
         toolId: 'systemTool-searxng/search',
         runtimeToolSource: 'system',
         inputList: v1InputList
       });
-      expect(ownerRunAfterRevoke.inputConfigParams.apiKey).toBe('sk-team-shared');
-      expect(ownerRunAfterRevoke.useSystemKey).toBe(false);
+      expect(runAfterRevoke.inputConfigParams.apiKey).toBe('sk-team-shared');
+      expect(runAfterRevoke.useSystemKey).toBe(false);
 
       const ownerPrivateRun = await resolveSystemToolInputConfig({
         systemInputConfig: {
           type: SystemToolSecretInputTypeEnum.team,
-          secretId: privSecretId,
-          boundByTmbId: memberA.tmbId
+          secretId: privSecretId
         },
         teamId: teamOwner.teamId,
         toolId: 'systemTool-searxng/search',
@@ -1091,7 +1085,7 @@ describe('Team tool secret end-to-end integration', () => {
       const v2ListRes = await Call(secretListHandler, {
         auth: memberA,
         query: {
-          toolId: 'systemTool-searxng/search',
+          pluginId: 'systemTool-searxng/search',
           source: 'system',
           version: 'v2'
         }
@@ -1107,8 +1101,7 @@ describe('Team tool secret end-to-end integration', () => {
         resolveSystemToolInputConfig({
           systemInputConfig: {
             type: SystemToolSecretInputTypeEnum.team,
-            secretId: privSecretId,
-            boundByTmbId: memberA.tmbId
+            secretId: privSecretId
           },
           teamId: teamOwner.teamId,
           toolId: 'systemTool-searxng/search',
@@ -1139,8 +1132,7 @@ describe('Team tool secret end-to-end integration', () => {
       const runV2Resolved = await resolveSystemToolInputConfig({
         systemInputConfig: {
           type: SystemToolSecretInputTypeEnum.team,
-          secretId: privSecretId,
-          boundByTmbId: memberA.tmbId
+          secretId: privSecretId
         },
         teamId: teamOwner.teamId,
         toolId: 'systemTool-searxng/search',
@@ -1167,8 +1159,7 @@ describe('Team tool secret end-to-end integration', () => {
         resolveSystemToolInputConfig({
           systemInputConfig: {
             type: SystemToolSecretInputTypeEnum.team,
-            secretId: privSecretId,
-            boundByTmbId: memberA.tmbId
+            secretId: privSecretId
           },
           teamId: teamOwner.teamId,
           toolId: 'systemTool-searxng/search',
@@ -1192,7 +1183,7 @@ describe('Team tool secret end-to-end integration', () => {
   });
 
   describe('Team chat home settings inspection and node guards', () => {
-    it('allows team admins to inspect ChatSetting-bound secrets without appId, invalidates revoked non-owner bindings, and guards selectedTools/chatHome saves', async () => {
+    it('allows team admins to inspect ChatSetting-bound secrets without appId, preserves persisted bindings after share revocation, and guards selectedTools/chatHome saves', async () => {
       await grantTeamRole(teamOwner, TeamManageRoleVal);
 
       const privRes = await Call(secretCreateHandler, {
@@ -1243,8 +1234,7 @@ describe('Team tool secret end-to-end integration', () => {
               inputs: {
                 [NodeInputKeyEnum.systemInputConfig]: {
                   type: SystemToolSecretInputTypeEnum.team,
-                  secretId: privSecretId,
-                  boundByTmbId: memberA.tmbId
+                  secretId: privSecretId
                 }
               }
             },
@@ -1254,8 +1244,7 @@ describe('Team tool secret end-to-end integration', () => {
               inputs: {
                 [NodeInputKeyEnum.systemInputConfig]: {
                   type: SystemToolSecretInputTypeEnum.team,
-                  secretId: sharedSecretId,
-                  boundByTmbId: memberB.tmbId
+                  secretId: sharedSecretId
                 }
               }
             }
@@ -1267,7 +1256,7 @@ describe('Team tool secret end-to-end integration', () => {
       const adminInspectPriv = await Call(secretListHandler, {
         auth: teamOwner,
         query: {
-          toolId: 'systemTool-searxng/search',
+          pluginId: 'systemTool-searxng/search',
           source: 'system',
           version: 'v1',
           selectedSecretId: privSecretId
@@ -1286,7 +1275,7 @@ describe('Team tool secret end-to-end integration', () => {
       const memberInspectPriv = await Call(secretListHandler, {
         auth: memberB,
         query: {
-          toolId: 'systemTool-searxng/search',
+          pluginId: 'systemTool-searxng/search',
           source: 'system',
           version: 'v1',
           selectedSecretId: privSecretId
@@ -1299,7 +1288,7 @@ describe('Team tool secret end-to-end integration', () => {
         available: false
       });
 
-      // 撤回 memberB 对 sharedSecretId 的共享后，管理员再查看该由 memberB 绑定的条目立即返回 exists: false
+      // 撤回 memberB 对 sharedSecretId 的共享后，已绑进 ChatSetting 的配置继续可查看（彻底停用由创建者删除密钥触发）
       await Call(secretUpdateHandler, {
         auth: memberA,
         body: { id: sharedSecretId, collaborators: [] }
@@ -1307,7 +1296,7 @@ describe('Team tool secret end-to-end integration', () => {
       const adminInspectRevoked = await Call(secretListHandler, {
         auth: teamOwner,
         query: {
-          toolId: 'systemTool-searxng/search',
+          pluginId: 'systemTool-searxng/search',
           source: 'system',
           version: 'v1',
           selectedSecretId: sharedSecretId
@@ -1316,11 +1305,12 @@ describe('Team tool secret end-to-end integration', () => {
       expect(adminInspectRevoked.code).toBe(200);
       expect(adminInspectRevoked.data.selectedSecretStatus).toMatchObject({
         id: sharedSecretId,
-        exists: false,
-        available: false
+        exists: true,
+        available: true,
+        isShared: false
       });
 
-      // assertSelectedToolsTeamSecretAccess：未变更原有 privSecretId 放行并保留 boundByTmbId；篡改或团队插件用 system 拦截
+      // assertSelectedToolsTeamSecretAccess：未变更原有 privSecretId 放行；新绑定无权密钥或团队插件用 system 拦截
       const preservedSelectedTools = [
         {
           pluginId: 'systemTool-searxng/search',
@@ -1342,8 +1332,7 @@ describe('Team tool secret end-to-end integration', () => {
             inputs: {
               [NodeInputKeyEnum.systemInputConfig]: {
                 type: SystemToolSecretInputTypeEnum.team,
-                secretId: privSecretId,
-                boundByTmbId: memberA.tmbId
+                secretId: privSecretId
               }
             }
           }
@@ -1353,8 +1342,7 @@ describe('Team tool secret end-to-end integration', () => {
       });
       expect(preservedSelectedTools[0].inputs[NodeInputKeyEnum.systemInputConfig]).toEqual({
         type: SystemToolSecretInputTypeEnum.team,
-        secretId: privSecretId,
-        boundByTmbId: memberA.tmbId
+        secretId: privSecretId
       });
 
       await expect(
@@ -1384,6 +1372,7 @@ describe('Team tool secret end-to-end integration', () => {
             source: `teamId:${teamOwner.teamId}`,
             toolSecretConfig: { type: SystemToolSecretInputTypeEnum.system }
           }),
+          loadConfiguredTools: async () => [],
           teamId: teamOwner.teamId,
           tmbId: teamOwner.tmbId
         })

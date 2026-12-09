@@ -144,7 +144,7 @@ export type SelectedPluginToolSecretStatusType = z.infer<
  * ============================================================================ */
 
 export const ListPluginToolSecretsQuerySchema = z.object({
-  toolId: z.string().min(1).meta({
+  pluginId: z.string().min(1).meta({
     example: 'systemTool-dalle3',
     description: '工具 ID（工具集子工具自动归一到父级 pluginId）'
   }),

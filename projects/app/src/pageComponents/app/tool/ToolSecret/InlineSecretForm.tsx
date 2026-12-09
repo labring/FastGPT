@@ -67,11 +67,6 @@ const isDraftEmpty = (draft: InlineSecretCreateDraft): boolean =>
   draft.collaborators.length === 0 &&
   Object.values(draft.values).every((val) => val === undefined || val === null || val === '');
 
-/** 清空新建密钥草稿缓存（主要用于单测隔离）。 */
-export const clearInlineSecretCreateDrafts = () => {
-  createSecretDraftMap.clear();
-};
-
 const COLLABORATOR_DEFAULT_AVATAR_MAP = {
   tmbId: DEFAULT_USER_AVATAR,
   groupId: DEFAULT_TEAM_AVATAR,

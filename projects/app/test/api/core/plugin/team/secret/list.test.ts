@@ -51,15 +51,13 @@ describe('GET /api/core/plugin/team/secret/list canInspectSelectedSecret error c
     vi.clearAllMocks();
     mocks.authCert.mockResolvedValue({ teamId, tmbId });
     mocks.listPluginToolSecrets.mockImplementation(async ({ canInspectSelectedSecret }) => {
-      const rawInspection = canInspectSelectedSecret
+      const allowed = canInspectSelectedSecret
         ? await canInspectSelectedSecret({
             secretId: selectedSecretId,
             pluginId: 'dalle3',
             source: 'system'
           })
         : false;
-      const allowed =
-        typeof rawInspection === 'boolean' ? rawInspection : Boolean(rawInspection?.allowed);
       return {
         mySecrets: [],
         teamSecrets: [],
@@ -84,7 +82,7 @@ describe('GET /api/core/plugin/team/secret/list canInspectSelectedSecret error c
     mocks.authApp.mockRejectedValueOnce(AppErrEnum.unAuthApp);
 
     const deniedRes = await callList({
-      toolId: 'systemTool-dalle3',
+      pluginId: 'systemTool-dalle3',
       selectedSecretId,
       appId
     });
@@ -97,7 +95,7 @@ describe('GET /api/core/plugin/team/secret/list canInspectSelectedSecret error c
     mocks.getAppDraftWorkflow.mockRejectedValueOnce(new Error('mongo connection reset'));
 
     const errRes = await callList({
-      toolId: 'systemTool-dalle3',
+      pluginId: 'systemTool-dalle3',
       selectedSecretId,
       appId
     });
@@ -110,7 +108,7 @@ describe('GET /api/core/plugin/team/secret/list canInspectSelectedSecret error c
     mocks.authUserPer.mockRejectedValueOnce(TeamErrEnum.unAuthTeam);
 
     const deniedRes = await callList({
-      toolId: 'systemTool-dalle3',
+      pluginId: 'systemTool-dalle3',
       selectedSecretId
     });
     expect(deniedRes.code).toBe(200);
@@ -120,7 +118,7 @@ describe('GET /api/core/plugin/team/secret/list canInspectSelectedSecret error c
     mocks.getChatSettingSelectedTools.mockRejectedValueOnce(new Error('chat setting read timeout'));
 
     const errRes = await callList({
-      toolId: 'systemTool-dalle3',
+      pluginId: 'systemTool-dalle3',
       selectedSecretId
     });
     expect(errRes.code).toBe(500);
@@ -153,7 +151,7 @@ describe('GET /api/core/plugin/team/secret/list canInspectSelectedSecret error c
     });
 
     const allowedRes = await callList({
-      toolId: 'systemTool-dalle3',
+      pluginId: 'systemTool-dalle3',
       selectedSecretId,
       appId
     });
