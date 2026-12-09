@@ -22,46 +22,72 @@ export function resolveTopBannerCookieDomain(hostname: string): string | null {
   return null;
 }
 
-function readDismissedFromCookie(campaignId: string): boolean {
-  if (typeof document === 'undefined') return false;
-  try {
-    const rawCookie = document.cookie;
-    if (!rawCookie) return false;
-    const parts = rawCookie.split(';');
-    for (const part of parts) {
-      const trimmed = part.trim();
-      const separatorIndex = trimmed.indexOf('=');
-      if (separatorIndex === -1) continue;
-      if (trimmed.slice(0, separatorIndex) !== TOP_BANNER_DISMISS_STORAGE_KEY) continue;
-      const rawValue = trimmed.slice(separatorIndex + 1);
-      let decoded = rawValue;
-      try {
-        decoded = decodeURIComponent(rawValue);
-      } catch {
-        // Fall back to the raw value if the cookie value contains malformed percent-encoding.
-      }
-      if (decoded === campaignId) return true;
-    }
-  } catch {
-    // Blocked cookie access falls back to localStorage and in-memory state.
-  }
-  return false;
-}
+type CookieDocument = { cookie?: string };
+type StorageHost = { localStorage?: { getItem(key: string): string | null } };
 
-function readDismissedFromLocalStorage(campaignId: string): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    return window.localStorage.getItem(TOP_BANNER_DISMISS_STORAGE_KEY) === campaignId;
-  } catch {
-    // Blocked localStorage falls back to cookies and in-memory state.
-    return false;
+/**
+ * Self-contained synchronous reader for persisted top banner dismissal state
+ * (shared `.fastgpt.cn` cookie with same-origin `localStorage` fallback).
+ *
+ * Receives `doc` and `host` as parameters instead of referencing global
+ * `typeof window` (which Next.js server builds constant-fold to `"undefined"`),
+ * so both the client runtime and `topBannerBootstrapScript` execute the exact
+ * same function body.
+ */
+function readPersistedTopBannerDismissed(
+  doc: CookieDocument | undefined,
+  host: StorageHost | undefined,
+  storageKey: string,
+  campaignId: string
+): boolean {
+  if (doc) {
+    try {
+      const rawCookie = doc.cookie;
+      if (rawCookie) {
+        const parts = rawCookie.split(';');
+        for (let i = 0; i < parts.length; i++) {
+          const trimmed = parts[i].trim();
+          const separatorIndex = trimmed.indexOf('=');
+          if (separatorIndex === -1) continue;
+          if (trimmed.slice(0, separatorIndex) !== storageKey) continue;
+          const rawValue = trimmed.slice(separatorIndex + 1);
+          let decoded = rawValue;
+          try {
+            decoded = decodeURIComponent(rawValue);
+          } catch (_e) {
+            // Fall back to the raw value if the cookie value contains malformed percent-encoding.
+          }
+          if (decoded === campaignId) return true;
+        }
+      }
+    } catch (_e) {
+      // Blocked cookie access falls back to localStorage and in-memory state.
+    }
   }
+
+  if (host) {
+    try {
+      const storage = host.localStorage;
+      if (storage && storage.getItem(storageKey) === campaignId) {
+        return true;
+      }
+    } catch (_e) {
+      // Blocked localStorage falls back to cookies and in-memory state.
+    }
+  }
+
+  return false;
 }
 
 /** Check whether the active top banner campaign has been dismissed by the visitor. */
 export function isTopBannerDismissed(campaignId: string = TOP_BANNER_CAMPAIGN_ID): boolean {
   if (dismissedCampaignIds.has(campaignId)) return true;
-  return readDismissedFromCookie(campaignId) || readDismissedFromLocalStorage(campaignId);
+  return readPersistedTopBannerDismissed(
+    typeof document === 'undefined' ? undefined : document,
+    typeof window === 'undefined' ? undefined : window,
+    TOP_BANNER_DISMISS_STORAGE_KEY,
+    campaignId
+  );
 }
 
 /** Zero-argument snapshot helper for `useSyncExternalStore`. */
@@ -129,11 +155,15 @@ export function dismissTopBanner(campaignId: string = TOP_BANNER_CAMPAIGN_ID): v
     }
   }
 
-  syncDismissedRootAttribute(true);
+  syncDismissedRootAttribute(isTopBannerDismissed(TOP_BANNER_CAMPAIGN_ID));
   notifyListeners();
 }
 
-/** Subscribe to top banner dismissal changes within this tab and across same-origin tabs. */
+/**
+ * Subscribe to top banner dismissal changes within this tab, across same-origin
+ * tabs (`storage`), and when returning from cross-subdomain navigation or tabs
+ * (`pageshow` bfcache restore and `visibilitychange`).
+ */
 export function subscribeTopBannerDismissal(listener: () => void): () => void {
   listeners.add(listener);
 
@@ -143,16 +173,44 @@ export function subscribeTopBannerDismissal(listener: () => void): () => void {
     };
   }
 
-  const handleStorage = (event: StorageEvent) => {
-    if (event.key !== null && event.key !== TOP_BANNER_DISMISS_STORAGE_KEY) return;
+  const syncFromPersistedState = () => {
     syncDismissedRootAttribute(isTopBannerDismissed(TOP_BANNER_CAMPAIGN_ID));
     listener();
   };
 
+  const handleStorage = (event: StorageEvent) => {
+    if (event.key !== null && event.key !== TOP_BANNER_DISMISS_STORAGE_KEY) return;
+    syncFromPersistedState();
+  };
+
+  const handlePageShow = (event: PageTransitionEvent) => {
+    if (!event.persisted) return;
+    syncFromPersistedState();
+  };
+
+  const handleVisibilityChange = () => {
+    if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+    syncFromPersistedState();
+  };
+
   window.addEventListener('storage', handleStorage);
+  window.addEventListener('pageshow', handlePageShow);
+
+  const canListenVisibility =
+    typeof document !== 'undefined' &&
+    typeof document.addEventListener === 'function' &&
+    typeof document.removeEventListener === 'function';
+  if (canListenVisibility) {
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+  }
+
   return () => {
     listeners.delete(listener);
     window.removeEventListener('storage', handleStorage);
+    window.removeEventListener('pageshow', handlePageShow);
+    if (canListenVisibility) {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
   };
 }
 
@@ -160,39 +218,10 @@ export function subscribeTopBannerDismissal(listener: () => void): () => void {
  * Synchronous head bootstrap script that hides an already-dismissed top banner
  * before first paint to prevent flash and `--fd-banner-height` layout shift.
  */
-export const topBannerBootstrapScript = `
-(function() {
-  var key = ${JSON.stringify(TOP_BANNER_DISMISS_STORAGE_KEY)};
-  var campaignId = ${JSON.stringify(TOP_BANNER_CAMPAIGN_ID)};
-  var attr = ${JSON.stringify(TOP_BANNER_DISMISSED_ATTR)};
-  var dismissed = false;
-  try {
-    var cookies = document.cookie ? document.cookie.split(';') : [];
-    for (var i = 0; i < cookies.length; i++) {
-      var part = cookies[i].trim();
-      var eq = part.indexOf('=');
-      if (eq === -1) continue;
-      if (part.slice(0, eq) !== key) continue;
-      var raw = part.slice(eq + 1);
-      var value = raw;
-      try {
-        value = decodeURIComponent(raw);
-      } catch (_e) {}
-      if (value === campaignId) {
-        dismissed = true;
-        break;
-      }
-    }
-  } catch (_e) {}
-  if (!dismissed) {
+export const topBannerBootstrapScript = `(function(readDismissed, key, campaignId, attr) {
+  if (readDismissed(document, window, key, campaignId)) {
     try {
-      if (window.localStorage.getItem(key) === campaignId) {
-        dismissed = true;
-      }
+      document.documentElement.setAttribute(attr, 'true');
     } catch (_e) {}
   }
-  if (dismissed) {
-    document.documentElement.setAttribute(attr, 'true');
-  }
-})();
-`.trim();
+})(${readPersistedTopBannerDismissed.toString()}, ${JSON.stringify(TOP_BANNER_DISMISS_STORAGE_KEY)}, ${JSON.stringify(TOP_BANNER_CAMPAIGN_ID)}, ${JSON.stringify(TOP_BANNER_DISMISSED_ATTR)});`;

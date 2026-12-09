@@ -28,13 +28,13 @@ function createRuntime({
   };
 
   const writtenCookies = [];
-  const cookieJar = new Map();
+  const cookieEntries = [];
   if (initialCookie) {
     for (const part of initialCookie.split(';')) {
       const trimmed = part.trim();
       const eq = trimmed.indexOf('=');
       if (eq !== -1) {
-        cookieJar.set(trimmed.slice(0, eq), trimmed.slice(eq + 1));
+        cookieEntries.push([trimmed.slice(0, eq), trimmed.slice(eq + 1)]);
       }
     }
   }
@@ -46,17 +46,39 @@ function createRuntime({
     removeAttribute: (name) => rootAttrs.delete(name)
   };
 
+  const docListeners = new Map();
   const document = {
     documentElement,
+    visibilityState: 'visible',
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      docListeners.get(type)?.delete(fn);
+    },
+    dispatchVisibilityChange(state) {
+      document.visibilityState = state;
+      for (const fn of docListeners.get('visibilitychange') ?? []) {
+        fn({});
+      }
+    },
     get cookie() {
-      return [...cookieJar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+      return cookieEntries.map(([k, v]) => `${k}=${v}`).join('; ');
     },
     set cookie(raw) {
       writtenCookies.push(raw);
       const firstPart = String(raw).split(';')[0] ?? '';
       const eq = firstPart.indexOf('=');
       if (eq !== -1) {
-        cookieJar.set(firstPart.slice(0, eq).trim(), firstPart.slice(eq + 1).trim());
+        const key = firstPart.slice(0, eq).trim();
+        const value = firstPart.slice(eq + 1).trim();
+        const existingIndex = cookieEntries.findIndex(([k]) => k === key);
+        if (existingIndex === -1) {
+          cookieEntries.push([key, value]);
+        } else {
+          cookieEntries[existingIndex] = [key, value];
+        }
       }
     }
   };
@@ -80,6 +102,11 @@ function createRuntime({
       }
       for (const fn of listeners.get('storage') ?? []) {
         fn({ key, newValue });
+      }
+    },
+    dispatchPageShow(persisted) {
+      for (const fn of listeners.get('pageshow') ?? []) {
+        fn({ persisted });
       }
     }
   };
@@ -202,16 +229,67 @@ test('bootstrap script marks html before paint from cookie or localStorage and i
   oldCampaignEnv.runBootstrap(oldMod.topBannerBootstrapScript);
   assert.equal(oldCampaignEnv.rootAttrs.get(oldMod.TOP_BANNER_DISMISSED_ATTR), undefined);
   assert.equal(oldMod.isTopBannerDismissed(), false);
+
+  const malformedAndShadowCookieEnv = createRuntime({
+    initialCookie:
+      'fg_top_banner_dismissed=%E0%A4%A; fg_top_banner_dismissed=sealos_desktop_launch'
+  });
+  const shadowMod = malformedAndShadowCookieEnv.load('lib/top-banner-dismissal.ts');
+  malformedAndShadowCookieEnv.runBootstrap(shadowMod.topBannerBootstrapScript);
+  assert.equal(
+    malformedAndShadowCookieEnv.rootAttrs.get(shadowMod.TOP_BANNER_DISMISSED_ATTR),
+    'true'
+  );
+  assert.equal(shadowMod.isTopBannerDismissed(), true);
+});
+
+test('subscribeTopBannerDismissal re-syncs shared cookie state on bfcache pageshow and tab visibility restore', () => {
+  const env = createRuntime({ hostname: 'doc.fastgpt.cn', protocol: 'https:' });
+  const mod = env.load('lib/top-banner-dismissal.ts');
+
+  let notifications = 0;
+  const unsubscribe = mod.subscribeTopBannerDismissal(() => {
+    notifications += 1;
+  });
+
+  // Initial non-persisted pageshow should not fire redundant notifications.
+  env.window.dispatchPageShow(false);
+  assert.equal(notifications, 0);
+
+  // Simulate cross-subdomain dismissal written by fastgpt.cn cookie (no storage event).
+  env.document.cookie = 'fg_top_banner_dismissed=sealos_desktop_launch; Path=/; Domain=.fastgpt.cn';
+  assert.equal(mod.getTopBannerDismissedSnapshot(), true);
+  assert.equal(env.rootAttrs.get(mod.TOP_BANNER_DISMISSED_ATTR), undefined);
+
+  // bfcache back-navigation restore must sync root attribute and notify subscribers.
+  env.window.dispatchPageShow(true);
+  assert.equal(notifications, 1);
+  assert.equal(env.rootAttrs.get(mod.TOP_BANNER_DISMISSED_ATTR), 'true');
+
+  // Hiding the tab should not notify; returning to visible re-syncs state.
+  env.rootAttrs.delete(mod.TOP_BANNER_DISMISSED_ATTR);
+  env.document.dispatchVisibilityChange('hidden');
+  assert.equal(notifications, 1);
+  assert.equal(env.rootAttrs.get(mod.TOP_BANNER_DISMISSED_ATTR), undefined);
+
+  env.document.dispatchVisibilityChange('visible');
+  assert.equal(notifications, 2);
+  assert.equal(env.rootAttrs.get(mod.TOP_BANNER_DISMISSED_ATTR), 'true');
+
+  // Unsubscribing cleans up both pageshow and visibilitychange listeners.
+  unsubscribe();
+  env.window.dispatchPageShow(true);
+  env.document.dispatchVisibilityChange('visible');
+  assert.equal(notifications, 2);
 });
 
 test('blocked cookie and localStorage still allow closing in-memory without throwing', () => {
   const env = createRuntime();
-  env.localStorage.getItem = () => {
-    throw new Error('blocked');
-  };
-  env.localStorage.setItem = () => {
-    throw new Error('blocked');
-  };
+  Object.defineProperty(env.window, 'localStorage', {
+    get() {
+      throw new Error('blocked');
+    }
+  });
   Object.defineProperty(env.document, 'cookie', {
     get() {
       throw new Error('blocked');
