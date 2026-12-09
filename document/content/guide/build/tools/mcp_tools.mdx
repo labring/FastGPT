@@ -47,6 +47,26 @@ Bearer 模式会自动生成 `Authorization: Bearer <API_KEY>`。如果选择自
 
 接入资料见 [Chaitin 公共接入仓库](https://github.com/chaitin/baizhi-cloud-browser)。本文贡献者 `ctcbyzx` 已参与该仓贡献，并通过[个人维护仓](https://github.com/ctcbyzx/baizhi-cloud-browser)维护客户端接入说明；使用问题可到其 [Issues](https://github.com/ctcbyzx/baizhi-cloud-browser/issues) 反馈。
 
+## 接入 Floo：部署和运行 Web 应用
+
+[Floo](https://getfloo.com) 通过其远程 MCP 服务运行 Agent 构建的 Web 应用，提供托管、Postgres、面向用户和 Agent 的登录、定时任务、文件存储、密钥和日志。将它接入为工具集后，FastGPT 应用或工作流可以部署和运维 Floo 上的应用，例如创建应用、规划部署、设置环境变量或读取部署日志。
+
+先准备本人有权使用的 Floo API Key（`FLOO_KEY`），并核对 [Floo MCP 接入指南](https://getfloo.com/docs/guides/mcp)。新建 **MCP 工具**，按下表填写，再点击 **解析** 并完成创建。
+
+| 配置项                | 填写内容                                   |
+| --------------------- | ------------------------------------------ |
+| MCP 地址              | `https://api.getfloo.com/mcp`              |
+| 鉴权类型              | `Bearer`（在 **鉴权配置** 中选择）         |
+| Bearer Token / 密钥值 | 原始 `FLOO_KEY`，不加 `Bearer ` 前缀        |
+
+Bearer 模式会自动生成 `Authorization: Bearer <FLOO_KEY>`。支持 OAuth 的客户端也可以用 OAuth 登录 Floo，但上述工具集配置使用 API Key。Key 放在鉴权配置中，不放入 URL、聊天消息或公开工作流。
+
+### 先做只读验证
+
+进入工具集调试页，仅运行 `list_orgs` 或 `list_apps`，检查返回的组织和应用，确认是预期账号。这两步不创建或修改任何资源。
+
+解析还会发现 `create_app`、`plan_deploy`、`set_env_var` 等写工具。应用中有权调用这些工具的人可能使用所配置 Key 的权限，包括部署代码和修改环境变量；不要将整套工具集分享给不受信任的应用或用户，模型调用写工具前先确认目标应用和变更内容。
+
 ## 测试 MCP 工具
 
 进入工具集，选择一个只读工具，按其参数契约填写已知输入并运行。预期返回服务声明的结构；将结果与服务文档对照，再接入应用。调试会调用真实外部服务，结果与费用取决于服务提供方。

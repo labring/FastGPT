@@ -54,6 +54,26 @@ A run may incur charges after creation. Whether the task succeeds or fails, stop
 
 Public integration materials are available in the [Chaitin integration repository](https://github.com/chaitin/baizhi-cloud-browser). The contributor, `ctcbyzx`, contributes to that repository and maintains client integration guidance in the [personal repository](https://github.com/ctcbyzx/baizhi-cloud-browser). For questions about this connection, use its [issue tracker](https://github.com/ctcbyzx/baizhi-cloud-browser/issues).
 
+## Connect Floo to deploy and run web apps
+
+[Floo](https://getfloo.com) runs agents' web apps in production: hosting, Postgres, sign-in for people and agents, scheduled jobs, file storage, secrets, and logs, managed through its remote MCP server. Connecting it as a tool set lets a FastGPT application or workflow deploy and operate an app on Floo, for example by creating an app, planning a deploy, setting an environment variable, or reading deploy logs.
+
+Prepare a Floo API key (`FLOO_KEY`) you are authorized to use and review the [Floo MCP guide](https://getfloo.com/docs/guides/mcp). Create an **MCP Tools** item, fill in the following settings, then click **Parse** and complete creation.
+
+| Setting               | Value                                       |
+| --------------------- | ------------------------------------------- |
+| MCP Address           | `https://api.getfloo.com/mcp`               |
+| Auth Type             | `Bearer` (under **Auth Configuration**)     |
+| Bearer Token / Secret | The raw `FLOO_KEY`, without a `Bearer ` prefix |
+
+Bearer mode generates `Authorization: Bearer <FLOO_KEY>`. Floo also accepts OAuth sign-in in clients that support it, but the tool set configuration above uses the API key. Keep the key in the authentication settings, out of URLs, chat messages, and public workflows.
+
+### Start with a read-only check
+
+In the Toolkit debugging page, run only `list_orgs` or `list_apps` and inspect the returned organizations and apps to confirm the expected account. Neither step creates or changes a resource.
+
+Discovery also lists write tools such as `create_app`, `plan_deploy`, and `set_env_var`. People allowed to call these tools through an application may exercise the configured key's permissions, including deploying code and changing environment variables. Do not share the entire tool set with untrusted applications or users, and confirm the target app and the change before a model call runs a write tool.
+
 ## Test an MCP tool
 
 Open the tool set, choose a read-only tool, supply a known input according to its contract, and run it. Expect the structure documented by the provider. Compare the result with the service documentation before using it in an application. Debugging invokes the real service; effects and charges follow the provider's behavior.
