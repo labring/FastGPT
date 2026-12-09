@@ -86,6 +86,20 @@ describe('isNonRetryableModelError', () => {
         retryable: true
       })
     ).toBe(false);
+    expect(
+      isNonRetryableModelError({
+        name: 'ModelRequestError',
+        message: ModelErrEnum.imageDownloadFailed,
+        retryable: false
+      })
+    ).toBe(true);
+    expect(
+      isNonRetryableModelError({
+        name: 'ModelRequestError',
+        message: ModelErrEnum.imageDownloadFailed,
+        retryable: true
+      })
+    ).toBe(false);
   });
 
   it.each([undefined, null, '', new Error('stage failed'), { message: 'unknown error' }])(

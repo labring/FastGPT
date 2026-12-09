@@ -34,7 +34,10 @@ export const isModelConfigError = (error: unknown): error is UserError =>
 export const isNonRetryableModelError = (error: unknown): boolean => {
   if (typeof error === 'object' && error !== null) {
     const record = error as { name?: unknown; retryable?: unknown; message?: unknown };
-    if (record.name === 'EmbeddingRequestError' && typeof record.retryable === 'boolean') {
+    if (
+      (record.name === 'EmbeddingRequestError' || record.name === 'ModelRequestError') &&
+      typeof record.retryable === 'boolean'
+    ) {
       return !record.retryable;
     }
     return (

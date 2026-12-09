@@ -10,7 +10,10 @@ import {
   ModelTypeEnum
 } from '@fastgpt/global/core/ai/constants';
 import { getErrText, UserConfigError } from '@fastgpt/global/common/error/utils';
-import { MODERATION_BLOCKED_ERROR_MESSAGE } from '@fastgpt/global/core/plugin/moderation/constants';
+import {
+  MODERATION_BLOCKED_ERROR_MESSAGE,
+  ModerationActionEnum
+} from '@fastgpt/global/core/plugin/moderation/constants';
 import type { LLMModelConfigType, LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 
 // Mock dependencies
@@ -2471,6 +2474,127 @@ describe('createLLMResponse', () => {
         }
       ]);
       expect(result.completeMessages).toEqual(result.requestMessages);
+    });
+
+    it('should normalize mid-stream fixed upstream moderation error to ModelErrEnum without logging error', async () => {
+      const logger = getLogger(LogCategories.MODULE.AI.LLM);
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+
+      const moderationError = Object.assign(
+        new Error('400 Input text data may contain inappropriate content.'),
+        {
+          status: 400,
+          code: 'data_inspection_failed',
+          type: 'data_inspection_failed'
+        }
+      );
+
+      const generator = (async function* () {
+        yield {
+          id: '1',
+          choices: [{ index: 0, delta: { content: 'Hi' }, finish_reason: null }]
+        };
+        throw moderationError;
+      })();
+
+      const mockStreamResponse = wrapMockStreamResponse(generator);
+
+      mockGetAIApi.mockReturnValue(
+        createMockAIApiResult({
+          chat: { completions: { create: vi.fn().mockResolvedValue(mockStreamResponse) } }
+        })
+      );
+
+      let capturedError: any = null;
+      mockParseLLMStreamResponse.mockReturnValue({
+        parsePart: ({ part }: { part: any }) => ({
+          reasoningContent: '',
+          content: part.choices?.[0]?.delta?.content || '',
+          responseContent: part.choices?.[0]?.delta?.content || '',
+          finishReason: part.choices?.[0]?.finish_reason || null
+        }),
+        getResponseData: () => ({
+          error: capturedError,
+          reasoningContent: '',
+          content: 'Hi',
+          finish_reason: null,
+          usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 }
+        }),
+        updateFinishReason: vi.fn(),
+        updateError: (error: any) => {
+          capturedError = error;
+        }
+      });
+
+      const result = await createLLMResponse({
+        throwError: false,
+        body: {
+          model: createMockModelData(),
+          messages: [
+            { role: ChatCompletionRequestMessageRoleEnum.User, content: 'sensitive-stream-prompt' }
+          ],
+          stream: true
+        }
+      });
+
+      expect(result.error).toMatchObject({
+        name: 'ModelRequestError',
+        message: 'modelContentBlocked',
+        cause: moderationError
+      });
+      expect(warnSpy).toHaveBeenCalledWith('LLM upstream error', {
+        requestId: result.requestId,
+        model: 'gpt-4',
+        errorCategory: 'contentModeration',
+        errorCode: 'modelContentBlocked',
+        upstreamStatus: 400,
+        upstreamCode: 'data_inspection_failed',
+        upstreamType: 'data_inspection_failed'
+      });
+      const loggedWarnText = JSON.stringify(warnSpy.mock.calls);
+      expect(loggedWarnText).not.toContain('sensitive-stream-prompt');
+      expect(loggedWarnText).not.toContain('inappropriate content');
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
+
+    it('should preserve local output moderation UserError instead of reclassifying it as upstream error', async () => {
+      const logger = getLogger(LogCategories.MODULE.AI.LLM);
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+
+      mockGetAIApi.mockReturnValue(
+        createMockAIApiResult({
+          chat: {
+            completions: {
+              create: vi.fn().mockResolvedValue({
+                choices: [{ message: { content: 'blocked answer' }, finish_reason: 'stop' }],
+                usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 }
+              })
+            }
+          }
+        })
+      );
+      mockCheckOutputTextModeration.mockResolvedValueOnce({
+        isPass: false,
+        action: ModerationActionEnum.block,
+        text: 'blocked answer',
+        blockErrorMessage: '内容安全审核未通过'
+      });
+
+      const result = await createLLMResponse({
+        throwError: false,
+        body: {
+          model: createMockModelData(),
+          messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'hello' }],
+          stream: false
+        }
+      });
+
+      expect(result.error).toMatchObject({
+        name: 'UserError',
+        message: '内容安全审核未通过'
+      });
+      expect(warnSpy).not.toHaveBeenCalledWith('LLM upstream error', expect.anything());
     });
   });
 

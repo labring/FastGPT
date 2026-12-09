@@ -24,7 +24,7 @@ import type {
   UpdateModelStatusProbeConfigBody
 } from '@fastgpt/global/openapi/admin/system/model/status';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { isEmbeddingRequestError } from '../embedding/error';
+import { isModelRequestError } from '../error';
 import { ApiRequestInputParseError } from '../../../common/zod/requestParseError';
 import { MongoSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/schema';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
@@ -317,7 +317,7 @@ export const getModelStatus = async (): Promise<GetModelStatusResponse> => {
  * （携带上游状态码时附带 HTTP 状态），其余错误保留原有英文提示文本。
  */
 const formatProbeErrorMessage = (error: unknown): string => {
-  if (isEmbeddingRequestError(error) && error.errorCode) {
+  if (isModelRequestError(error) && error.errorCode) {
     return error.upstreamStatus !== undefined
       ? `${error.errorCode} (HTTP ${error.upstreamStatus})`
       : error.errorCode;
