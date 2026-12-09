@@ -15,6 +15,8 @@ export async function registerNodeInstrumentation() {
     const [
       { connectMongo },
       { configureDalRuntime, registerDalRuntimeShutdown },
+      { hasLegacyMongoSource },
+      { runCoreOceanBaseDdlMigrations },
       { connectionMongo, connectionLogMongo, hasSeparateMongoLogUri, MONGO_URL, MONGO_LOG_URL },
       { systemStartCb },
       { initGlobalVariables, getInitConfig, initSystemPluginTags, initAppTemplateTypes },
@@ -44,6 +46,8 @@ export async function registerNodeInstrumentation() {
     ] = await Promise.all([
       import('@fastgpt/service/common/mongo/init'),
       import('@fastgpt/service/common/db/dalRuntime'),
+      import('@fastgpt/service/common/db/dialect'),
+      import('@fastgpt/service/common/db/oceanbaseMigrations'),
       import('@fastgpt/service/common/mongo/index'),
       import('@fastgpt/service/common/system/tools'),
       import('@/service/common/system'),
@@ -99,13 +103,15 @@ export async function registerNodeInstrumentation() {
     // 若配置 DB_DIALECT=oceanbase 但未显式配置伴生 MONGODB_URI，在此立即 fail-fast 给出明确配置提示，
     // 避免跳过 connect-main-mongo 后在 get-init-config 阶段等待 Mongoose buffering 10s 超时
     // （`@fastgpt/dal` 与 `configureDalRuntime()` 自身仍保持纯 OceanBase 独立运行能力）。
-    await runInitializationStep({
+    const dbRuntime = await runInitializationStep({
       step: 'configure-db-runtime',
       stage: InitialErrorEnum.MONGO_ERROR,
       action: () => configureDalRuntime({ requireLegacyMongo: true }),
       logger,
       getErrText
     });
+
+    const connectLegacyMongo = hasLegacyMongoSource();
 
     // 初始化 REDIS/DB/S3
     await Promise.all([
@@ -126,36 +132,40 @@ export async function registerNodeInstrumentation() {
         logger,
         getErrText
       }),
-      runInitializationStep({
-        step: 'connect-main-mongo',
-        stage: InitialErrorEnum.MONGO_ERROR,
-        action: () =>
-          connectMongo({
-            db: connectionMongo,
-            url: MONGO_URL
-          }),
-        logger,
-        getErrText,
-        meta: {
-          mongoUrl: MONGO_URL
-        }
-      }),
-      ...(hasSeparateMongoLogUri && connectionLogMongo !== connectionMongo
+      ...(connectLegacyMongo
         ? [
             runInitializationStep({
-              step: 'connect-log-mongo',
+              step: 'connect-main-mongo',
               stage: InitialErrorEnum.MONGO_ERROR,
               action: () =>
                 connectMongo({
-                  db: connectionLogMongo,
-                  url: MONGO_LOG_URL
+                  db: connectionMongo,
+                  url: MONGO_URL
                 }),
               logger,
               getErrText,
               meta: {
-                mongoLogUrl: MONGO_LOG_URL
+                mongoUrl: MONGO_URL
               }
-            })
+            }),
+            ...(hasSeparateMongoLogUri && connectionLogMongo !== connectionMongo
+              ? [
+                  runInitializationStep({
+                    step: 'connect-log-mongo',
+                    stage: InitialErrorEnum.MONGO_ERROR,
+                    action: () =>
+                      connectMongo({
+                        db: connectionLogMongo,
+                        url: MONGO_LOG_URL
+                      }),
+                    logger,
+                    getErrText,
+                    meta: {
+                      mongoLogUrl: MONGO_LOG_URL
+                    }
+                  })
+                ]
+              : [])
           ]
         : []),
       runInitializationStep({
@@ -166,6 +176,17 @@ export async function registerNodeInstrumentation() {
         getErrText
       })
     ]);
+
+    // OceanBase 模式下在首次业务读写（get-init-config / init-system-user / SystemMigrationRunner）之前，
+    // 阻塞完成版本化 DDL 迁移，确保全部物理库（main 及独立 log）表结构与账本就绪。
+    if (dbRuntime.dialect === 'oceanbase') {
+      await runInitializationStep({
+        step: 'run-oceanbase-ddl-migrations',
+        action: () => runCoreOceanBaseDdlMigrations({ logger }),
+        logger,
+        getErrText
+      });
+    }
 
     // 加载初始化配置
     await runInitializationStep({

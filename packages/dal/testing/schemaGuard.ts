@@ -2,6 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sql, type QueryExecutorProvider } from 'kysely';
 import type { MongoCollectionDefinition } from '../db/mongo/collection';
+import { inspectOceanBaseDdlMigrations } from '../db/oceanbase/migrations/inspect';
+import { runOceanBaseDdlMigrations } from '../db/oceanbase/migrations/runner';
+import {
+  validateOceanBaseDdlMigrations,
+  type OceanBaseDdlMigration,
+  type OceanBaseMigrationScope
+} from '../db/oceanbase/migrations/types';
 import {
   inspectMongoIndexes,
   syncMongoCollectionIndexes,
@@ -91,6 +98,79 @@ export const verifyOceanBaseDdlsIdempotent = async ({
     // 在同一隔离库中按原顺序二次执行全部 DDL，验证幂等性（捕获缺少 IF NOT EXISTS 等二次建表报错）。
     for (const ddl of ddls) {
       await sql.raw(ddl).execute(harness.db);
+    }
+  } finally {
+    await harness.close();
+  }
+};
+
+/**
+ * 校验给定 OceanBase 版本化 DDL 迁移注册表的静态完整性（排序、唯一性、非空 SQL），
+ * 并在提供真实 `uri`（或 `required: true`）时于隔离实库中执行双轮幂等迁移与只读巡检校验。
+ */
+export const verifyOceanBaseDdlMigrationsIdempotent = async ({
+  scope,
+  migrations,
+  uri,
+  required = false
+}: {
+  scope: OceanBaseMigrationScope;
+  migrations: readonly OceanBaseDdlMigration[];
+  uri?: string;
+  required?: boolean;
+}): Promise<void> => {
+  validateOceanBaseDdlMigrations(migrations);
+
+  const trimmedUri = uri?.trim() ?? '';
+  if (required && trimmedUri.length === 0) {
+    throw new Error('FASTGPT_TEST_REQUIRED_OCEANBASE=1 requires FASTGPT_TEST_OCEANBASE_URI');
+  }
+  if (trimmedUri.length === 0) {
+    return;
+  }
+
+  const harness = await createOceanBaseTestHarness({
+    uri: trimmedUri,
+    tables: [],
+    ddls: []
+  });
+  const noopLeaseCache = {
+    withLease: async <T>({
+      fn
+    }: {
+      fn: (ctx: { signal: AbortSignal; assertValid: () => void }) => Promise<T>;
+    }) => fn({ signal: new AbortController().signal, assertValid: () => undefined })
+  };
+
+  try {
+    const first = await runOceanBaseDdlMigrations({
+      scope,
+      migrations,
+      leaseCache: noopLeaseCache
+    });
+    const second = await runOceanBaseDdlMigrations({
+      scope,
+      migrations,
+      leaseCache: noopLeaseCache
+    });
+    const inspected = await inspectOceanBaseDdlMigrations({
+      scope,
+      migrations
+    });
+
+    const secondAppliedCount = second.datasources.reduce(
+      (sum, ds) => sum + ds.applied.length + ds.reapplied.length,
+      0
+    );
+    if (secondAppliedCount !== 0) {
+      throw new Error(
+        `Second OceanBase DDL migration pass for scope "${scope}" was not idempotent (applied=${secondAppliedCount})`
+      );
+    }
+    if (!inspected.healthy || !inspected.upToDate) {
+      throw new Error(
+        `OceanBase DDL migration inspect failed after apply for scope "${scope}" (healthy=${inspected.healthy}, upToDate=${inspected.upToDate}, firstApplied=${first.datasources.map((d) => d.applied.join(',')).join(';')})`
+      );
     }
   } finally {
     await harness.close();

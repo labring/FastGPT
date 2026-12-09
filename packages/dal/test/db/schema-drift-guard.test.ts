@@ -1,10 +1,12 @@
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { coreOceanBaseDdlMigrations } from '@fastgpt/dal/db/oceanbase/migrations/registry';
 import { coreMongoCollections, coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   inspectDalRegistryCompleteness,
   verifyMongoCollectionsIndexSync,
+  verifyOceanBaseDdlMigrationsIdempotent,
   verifyOceanBaseDdlsIdempotent
 } from '@fastgpt/dal/testing/schemaGuard';
 
@@ -43,6 +45,15 @@ describe('CI schema & registry guardrails (Main OSS)', () => {
   it('executes coreOceanBaseDdls idempotently against real OceanBase/SeekDB when FASTGPT_TEST_OCEANBASE_URI is provided', async () => {
     await verifyOceanBaseDdlsIdempotent({
       ddls: coreOceanBaseDdls,
+      uri: process.env.FASTGPT_TEST_OCEANBASE_URI,
+      required: process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1'
+    });
+  });
+
+  it('validates coreOceanBaseDdlMigrations registry and executes them idempotently against OceanBase/SeekDB when URI is provided', async () => {
+    await verifyOceanBaseDdlMigrationsIdempotent({
+      scope: 'core',
+      migrations: coreOceanBaseDdlMigrations,
       uri: process.env.FASTGPT_TEST_OCEANBASE_URI,
       required: process.env.FASTGPT_TEST_REQUIRED_OCEANBASE === '1'
     });
