@@ -1,10 +1,3 @@
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
-import type {
-  AgentSkillDTO,
-  CreateAgentSkillWriteInput
-} from '@fastgpt/dal/db/repos/agentSkill/repo.type';
-import type { DbSession } from '@fastgpt/dal/db/types';
 import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   AgentSkillCreationStatusEnum,
@@ -190,15 +183,6 @@ export const getAgentSkillCollection = () => {
 /** 清空 `agent_skills` 物理集合中的所有测试文档。 */
 export const clearAgentSkillCollection = () => getAgentSkillCollection().deleteMany({});
 
-/** 通过 `AgentSkillRepoToken` 创建单条经域契约校验的 Skill/Folder 记录。 */
-export const createAgentSkill = ({
-  data,
-  tx
-}: {
-  data: CreateAgentSkillWriteInput;
-  tx?: DbSession;
-}): Promise<AgentSkillDTO> => injectRepo(AgentSkillRepoToken).create({ data, tx });
-
 /** 向 `agent_skills` 集合插入单条原始文档（自动填充默认值并归一化 24-hex ID）。 */
 export const insertAgentSkillDoc = async (
   doc: AgentSkillRawDocInput
@@ -261,22 +245,6 @@ export const updateOneAgentSkillDoc = ({
   const hasOperator = Object.keys(update).some((key) => key.startsWith('$'));
   const normalized = normalizeUpdatePayload(update);
   return getAgentSkillCollection().updateOne(
-    normalizeAgentSkillFilter(filter),
-    hasOperator ? normalized : { $set: normalized }
-  );
-};
-
-/** 按条件批量更新 `agent_skills` 集合中的文档（自动为无操作符更新包裹 `$set`）。 */
-export const updateAgentSkillDocs = ({
-  filter,
-  update
-}: {
-  filter: Record<string, unknown>;
-  update: Record<string, unknown>;
-}) => {
-  const hasOperator = Object.keys(update).some((key) => key.startsWith('$'));
-  const normalized = normalizeUpdatePayload(update);
-  return getAgentSkillCollection().updateMany(
     normalizeAgentSkillFilter(filter),
     hasOperator ? normalized : { $set: normalized }
   );

@@ -8,15 +8,18 @@ import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { bridgeClientSessionToDbSession } from '@fastgpt/service/common/mongo/sessionRun';
-import { markSkillSubtreeDeleted } from '@fastgpt/service/core/ai/skill/manage/delete';
+import { findSkillAndAllChildren } from '@fastgpt/service/core/ai/skill/manage/folder';
 import { createAgentSkillTreePermissionAdapter } from '@fastgpt/service/core/ai/skill/manage/permissionAdapter';
 import { transferMemberSkills } from '@fastgpt/service/core/ai/skill/manage/transfer';
-import { updateSkill } from '@fastgpt/service/core/ai/skill/manage/update';
+import { updateCurrentVersion } from '@fastgpt/service/core/ai/skill/manage/update';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const agentSkillRepoOverrides = vi.hoisted(
   (): Partial<
-    Pick<AgentSkillRepository, 'listTeamNodes' | 'reassignOwnerByIds' | 'updateMetadataById'>
+    Pick<
+      AgentSkillRepository,
+      'listTeamNodes' | 'reassignOwnerByIds' | 'bindCurrentVersion' | 'findSubtree'
+    >
   > => ({})
 );
 
@@ -112,10 +115,12 @@ describe('createAgentSkillTreePermissionAdapter', () => {
 });
 
 describe('skill manage dual-session fail-closed guard', () => {
-  it('rejects mismatched ClientSession and DbSession before writing', async () => {
+  it('rejects mismatched ClientSession and DbSession before hitting repository', async () => {
     resetDalRepoOverrides(agentSkillRepoOverrides);
-    const updateMetadataById = vi.fn<AgentSkillRepository['updateMetadataById']>();
-    agentSkillRepoOverrides.updateMetadataById = updateMetadataById;
+    const bindCurrentVersion = vi.fn<AgentSkillRepository['bindCurrentVersion']>();
+    const findSubtree = vi.fn<AgentSkillRepository['findSubtree']>();
+    agentSkillRepoOverrides.bindCurrentVersion = bindCurrentVersion;
+    agentSkillRepoOverrides.findSubtree = findSubtree;
 
     const sessionA = await connectionMongo.startSession();
     const sessionB = await connectionMongo.startSession();
@@ -128,23 +133,26 @@ describe('skill manage dual-session fail-closed guard', () => {
       });
 
       await expect(
-        updateSkill({
+        updateCurrentVersion({
           skillId: '68ad85a7463006c963799a01',
-          data: { name: 'Mismatch' },
+          currentVersionId: '68ad85a7463006c963799a09',
+          runtimeSkills: [],
           tx: txA,
           session: sessionB
         })
       ).rejects.toThrow(DbConfigurationError);
 
       await expect(
-        markSkillSubtreeDeleted({
+        findSkillAndAllChildren({
+          teamId: '68ad85a7463006c963799a00',
           skillId: '68ad85a7463006c963799a01',
           tx: nonMongoTx,
           session: sessionA
         })
       ).rejects.toThrow(DbConfigurationError);
 
-      expect(updateMetadataById).not.toHaveBeenCalled();
+      expect(bindCurrentVersion).not.toHaveBeenCalled();
+      expect(findSubtree).not.toHaveBeenCalled();
     } finally {
       await sessionA.endSession();
       await sessionB.endSession();

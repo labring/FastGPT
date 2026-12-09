@@ -102,7 +102,13 @@ async function handler(req: ApiRequestProps<UpdateSkillBody>) {
   await runInTransaction(
     async (tx) => {
       const session = bridgeDbSessionToClientSession(tx, 'main');
-      const previousSkill = await updateSkill({ skillId, teamId, data: updateData, tx });
+      // 使用鉴权后资源自身归属的 skill.teamId（系统技能为 undefined），避免 isRoot 跨团队或更新系统技能时按调用方 teamId 误过滤。
+      const previousSkill = await updateSkill({
+        skillId,
+        teamId: skill.teamId,
+        data: updateData,
+        tx
+      });
       if (!previousSkill) {
         return Promise.reject(SkillErrEnum.unExist);
       }

@@ -10,7 +10,7 @@ import {
 } from '@test/utils/agentSkillFixture';
 import * as skillAuth from '@fastgpt/service/support/permission/skill/auth';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
-import { getFakeUsers } from '@test/datas/users';
+import { getFakeUsers, getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 
 describe('skill update avatar lifecycle', () => {
@@ -174,5 +174,41 @@ describe('skill update avatar lifecycle', () => {
       authSpy.mockRestore();
       vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
     }
+  });
+
+  it('allows system root to update cross-team personal skills and system skills', async () => {
+    const [{ owner }, root] = await Promise.all([getFakeUsers(1), getRootUser()]);
+    const foreignSkill = await insertAgentSkillDoc({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      name: 'Foreign Team Skill',
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.personal
+    });
+    const systemSkill = await insertAgentSkillDoc({
+      name: 'Global System Skill',
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.system
+    });
+
+    const foreignRes = await Call(handler, {
+      auth: root,
+      body: {
+        skillId: String(foreignSkill._id),
+        name: 'Updated Foreign Skill'
+      }
+    });
+    expect(foreignRes.code).toBe(200);
+    expect((await findAgentSkillById(foreignSkill._id))?.name).toBe('Updated Foreign Skill');
+
+    const systemRes = await Call(handler, {
+      auth: root,
+      body: {
+        skillId: String(systemSkill._id),
+        name: 'Updated System Skill'
+      }
+    });
+    expect(systemRes.code).toBe(200);
+    expect((await findAgentSkillById(systemSkill._id))?.name).toBe('Updated System Skill');
   });
 });

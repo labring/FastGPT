@@ -1,14 +1,10 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
-import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
+import type { AgentSkillNodeDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import type { ClientSession } from '../../../../common/mongo';
-import {
-  bridgeClientSessionToDbSession,
-  bridgeDbSessionToClientSession
-} from '../../../../common/mongo/sessionRun';
+import { bridgeClientSessionToDbSession } from '../../../../common/mongo/sessionRun';
 import { findSkillAndAllChildren } from './folder';
 
 /**
@@ -23,27 +19,15 @@ import { findSkillAndAllChildren } from './folder';
  */
 export async function markSkillSubtreeDeleted({
   skillId,
-  session,
   tx
 }: {
   skillId: string;
-  session?: ClientSession;
   tx?: DbSession;
 }): Promise<void> {
-  if (
-    session !== undefined &&
-    tx !== undefined &&
-    session !== bridgeDbSessionToClientSession(tx, 'main')
-  ) {
-    throw new DbConfigurationError(
-      'markSkillSubtreeDeleted received mismatched ClientSession and DbSession'
-    );
-  }
-  const effectiveTx = tx ?? bridgeClientSessionToDbSession(session, 'main');
   const repo = injectRepo(AgentSkillRepoToken);
   const skill = await repo.findActiveById({
     id: skillId,
-    tx: effectiveTx
+    tx
   });
 
   if (!skill) {
@@ -54,7 +38,7 @@ export async function markSkillSubtreeDeleted({
     throw new Error('Cannot delete system skill');
   }
 
-  let deleteList: AgentSkillDTO[];
+  let deleteList: AgentSkillNodeDTO[];
   if (skill.type === AgentSkillTypeEnum.folder) {
     if (!skill.teamId) {
       throw new Error('Skill not found');
@@ -62,7 +46,7 @@ export async function markSkillSubtreeDeleted({
     deleteList = await findSkillAndAllChildren({
       teamId: skill.teamId,
       skillId,
-      tx: effectiveTx
+      tx
     });
   } else {
     deleteList = [skill];
@@ -72,7 +56,7 @@ export async function markSkillSubtreeDeleted({
     ids: deleteList.map((s) => s._id),
     teamId: skill.teamId,
     deleteTime: new Date(),
-    tx: effectiveTx
+    tx
   });
 }
 
@@ -82,5 +66,8 @@ export async function markSkillSubtreeDeleted({
  * 当前函数语义是“标记删除”，真正清理由 agentSkillDelete MQ worker 完成。
  */
 export async function deleteSkill(skillId: string, session?: ClientSession): Promise<void> {
-  return markSkillSubtreeDeleted({ skillId, session });
+  return markSkillSubtreeDeleted({
+    skillId,
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
 }

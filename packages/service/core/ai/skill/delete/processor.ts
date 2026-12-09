@@ -1,6 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
-import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
+import type { AgentSkillNodeDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { Processor } from '@fastgpt/dal/redis/bullmq';
@@ -23,7 +23,7 @@ import type { AgentSkillDeleteJobData } from './index';
 
 const logger = getLogger(LogCategories.MODULE.AGENT_SKILLS.CREATION);
 
-const deleteSkillExternalData = async ({ skills }: { skills: AgentSkillDTO[] }) => {
+const deleteSkillExternalData = async ({ skills }: { skills: AgentSkillNodeDTO[] }) => {
   const nonFolderSkillIds = skills
     .filter((skill) => skill.type !== AgentSkillTypeEnum.folder)
     .map((skill) => skill._id);
@@ -56,7 +56,7 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
   logger.info('Agent skill delete started', { teamId, skillId });
 
   try {
-    let skills: AgentSkillDTO[];
+    let skills: AgentSkillNodeDTO[];
     try {
       skills = await findSkillAndAllChildren({
         teamId,

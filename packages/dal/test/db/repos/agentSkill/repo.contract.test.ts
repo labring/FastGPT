@@ -738,6 +738,97 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
           avatar: '/img/keep.png'
         });
 
+        // 权威目录树查询（findSubtree）：
+        // 1) 窄投影隔离非节点脏字段（currentRuntimeSkills/category/creationStatus），不丢失脏子节点及其后代；
+        const dirtyTreeRootId = createEntityId();
+        const dirtyTreeFolderId = createEntityId();
+        const dirtyTreeLeafId = createEntityId();
+        await ctx.insertRawRow({
+          table: AgentSkillCollectionName,
+          row: {
+            _id: new Types.ObjectId(dirtyTreeRootId),
+            parentId: null,
+            type: AgentSkillTypeEnum.folder,
+            source: AgentSkillSourceEnum.personal,
+            name: 'Dirty Tree Root',
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            deleteTime: null
+          }
+        });
+        await ctx.insertRawRow({
+          table: AgentSkillCollectionName,
+          row: {
+            _id: new Types.ObjectId(dirtyTreeFolderId),
+            parentId: new Types.ObjectId(dirtyTreeRootId),
+            type: AgentSkillTypeEnum.folder,
+            source: AgentSkillSourceEnum.personal,
+            name: 'Dirty Child Folder',
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            category: ['corrupted_category'],
+            creationStatus: 'broken_status',
+            currentRuntimeSkills: [{ name: 123, path: null }],
+            deleteTime: null
+          }
+        });
+        await ctx.insertRawRow({
+          table: AgentSkillCollectionName,
+          row: {
+            _id: new Types.ObjectId(dirtyTreeLeafId),
+            parentId: new Types.ObjectId(dirtyTreeFolderId),
+            type: AgentSkillTypeEnum.skill,
+            source: AgentSkillSourceEnum.personal,
+            name: 'Grandchild Skill',
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            deleteTime: null
+          }
+        });
+        const dirtyExtendedSubtree = await repo.findSubtree({ teamId, skillId: dirtyTreeRootId });
+        expect(dirtyExtendedSubtree.map((item) => item._id)).toEqual([
+          dirtyTreeRootId,
+          dirtyTreeFolderId,
+          dirtyTreeLeafId
+        ]);
+
+        // 2) 权威读（findSubtree / findChildrenNodesByParentIds / listTeamNodes）遇核心节点字段损坏时 Fail-Fast，绝不静默丢行
+        const corruptSubtreeRootId = createEntityId();
+        const corruptSubtreeChildId = createEntityId();
+        await ctx.insertRawRow({
+          table: AgentSkillCollectionName,
+          row: {
+            _id: new Types.ObjectId(corruptSubtreeRootId),
+            parentId: null,
+            type: AgentSkillTypeEnum.folder,
+            source: AgentSkillSourceEnum.personal,
+            name: 'Corrupt Core Root',
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            deleteTime: null
+          }
+        });
+        await ctx.insertRawRow({
+          table: AgentSkillCollectionName,
+          row: {
+            _id: new Types.ObjectId(corruptSubtreeChildId),
+            parentId: new Types.ObjectId(corruptSubtreeRootId),
+            type: AgentSkillTypeEnum.skill,
+            source: AgentSkillSourceEnum.personal,
+            name: 42,
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            deleteTime: null
+          }
+        });
+        await expect(
+          repo.findSubtree({ teamId, skillId: corruptSubtreeRootId })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        await expect(
+          repo.findChildrenNodesByParentIds({ teamId, parentIds: [corruptSubtreeRootId] })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        await expect(repo.listTeamNodes({ teamId })).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
         // 环路保护：findSubtree 遇到异常自环或双节点环时不死循环
         const cycleA = createEntityId();
         const cycleB = createEntityId();

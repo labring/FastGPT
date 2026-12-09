@@ -110,13 +110,15 @@ export const moveSkill = async ({
     });
   }
   const agentSkillRepo = injectRepo(AgentSkillRepoToken);
+  const targetTeamId = skill.teamId ?? teamId;
   await checkMoveFolderDepth({
     resourceId: skillId,
     targetParentId: parentId,
-    findResource: (id) => agentSkillRepo.findNodeById({ id, teamId, includeDeleted: true }),
+    findResource: (id) =>
+      agentSkillRepo.findNodeById({ id, teamId: targetTeamId, includeDeleted: true }),
     findChildren: (currentParentId) =>
       agentSkillRepo.findChildrenNodesByParentIds({
-        teamId,
+        teamId: targetTeamId,
         parentIds: [currentParentId],
         includeDeleted: true
       }),
@@ -129,7 +131,7 @@ export const moveSkill = async ({
     if (!shouldInheritResourcePermission(skill.inheritPermission)) {
       await agentSkillRepo.moveById({
         id: skillId,
-        teamId,
+        teamId: targetTeamId,
         parentId,
         updateTime: new Date(),
         tx
@@ -139,21 +141,21 @@ export const moveSkill = async ({
 
     // 继承态，需要改内容，同时更新协作者（同一事务 session 内必须串行读取）
     const parentClbs = await getResourceOwnedClbs({
-      teamId,
+      teamId: targetTeamId,
       resourceId: parentId,
       resourceType: PerResourceTypeEnum.agentSkill,
       session
     });
     const oldParentClbs = skill.parentId
       ? await getResourceOwnedClbs({
-          teamId,
+          teamId: targetTeamId,
           resourceId: skill.parentId,
           resourceType: PerResourceTypeEnum.agentSkill,
           session
         })
       : [];
     const oldResourceClbs = await getResourceOwnedClbs({
-      teamId,
+      teamId: targetTeamId,
       resourceId: skillId,
       resourceType: PerResourceTypeEnum.agentSkill,
       session
@@ -164,10 +166,10 @@ export const moveSkill = async ({
       collaborators: parentClbs,
       oldParentCollaborators: oldParentClbs,
       session,
-      teamId
+      teamId: targetTeamId
     });
     await syncChildrenPermission({
-      resource: { ...skill, teamId: skill.teamId ?? teamId },
+      resource: { ...skill, teamId: targetTeamId },
       resourceType: PerResourceTypeEnum.agentSkill,
       resourceTreeAdapter: agentSkillTreePermissionAdapter,
       folderTypeList: [AgentSkillTypeEnum.folder],
@@ -177,7 +179,7 @@ export const moveSkill = async ({
     });
     await agentSkillRepo.moveById({
       id: skillId,
-      teamId,
+      teamId: targetTeamId,
       parentId,
       inheritPermission: true,
       updateTime: new Date(),

@@ -16,7 +16,7 @@ import {
   updateOneAgentSkillDoc
 } from '@test/utils/agentSkillFixture';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
-import { getUser } from '@test/datas/users';
+import { getRootUser, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 
 describe('skill/version/switch', () => {
@@ -134,5 +134,24 @@ describe('skill/version/switch', () => {
 
     const skill = await findAgentSkillById(writableSkillId);
     expect(String(skill?.currentVersionId)).toBe(v2Id);
+  });
+
+  it('allows system root from another team to switch version on a foreign team skill', async () => {
+    const root = await getRootUser();
+
+    const res = await Call(handler, {
+      auth: root,
+      body: {
+        skillId: writableSkillId,
+        versionId: v1Id
+      }
+    });
+
+    expect(res.code).toBe(200);
+    const skill = await findAgentSkillById(writableSkillId);
+    expect(String(skill?.currentVersionId)).toBe(v1Id);
+    expect(skill?.currentRuntimeSkills).toEqual([
+      { name: 'alpha', description: 'Alpha skill', path: 'skills/alpha/SKILL.md' }
+    ]);
   });
 });

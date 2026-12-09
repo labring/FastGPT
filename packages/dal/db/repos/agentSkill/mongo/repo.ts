@@ -346,6 +346,34 @@ export class MongoAgentSkillRepository
     });
   }
 
+  /**
+   * 权威分片 `$in` 查询：逐行执行 Fail-Fast `parseRow`，杜绝目录树遍历、权限级联与删除安全校验静默丢行。
+   */
+  private async findManyStrictByInChunks<TValue, TSchema extends z.ZodTypeAny>({
+    values,
+    buildFilter,
+    projection,
+    readSchema,
+    readOpts
+  }: {
+    values: readonly TValue[];
+    buildFilter: (valueFilter: TValue | { $in: TValue[] }) => FilterQuery<AgentSkillMongoDoc>;
+    projection: Record<string, 1>;
+    readSchema: TSchema;
+    readOpts: ReturnType<MongoAgentSkillRepository['readOpts']>;
+  }): Promise<z.output<TSchema>[]> {
+    const parsedRows: z.output<TSchema>[] = [];
+    for (const chunk of this.chunkBatch(values)) {
+      const docs = await this.model
+        .find(buildFilter(buildEqOrInFilter(chunk)), projection, readOpts)
+        .lean();
+      for (const doc of docs) {
+        parsedRows.push(this.parseRow(doc, readSchema));
+      }
+    }
+    return parsedRows;
+  }
+
   async findDeletedIdsByIds({
     ids,
     teamId,
@@ -366,7 +394,7 @@ export class MongoAgentSkillRepository
       return [];
     }
 
-    const rows = await this.findManyByInChunks({
+    const rows = await this.findManyStrictByInChunks({
       values: idOids,
       buildFilter: (idFilter) => ({
         _id: idFilter,
@@ -399,7 +427,7 @@ export class MongoAgentSkillRepository
       return [];
     }
 
-    return this.findManyByInChunks({
+    return this.findManyStrictByInChunks({
       values: parentOids,
       buildFilter: (parentFilter) => ({
         teamId: teamOid,
@@ -422,7 +450,7 @@ export class MongoAgentSkillRepository
     teamId: string;
     skillId: string;
     includeDeleted?: boolean;
-  } & DbReadOptions): Promise<AgentSkillDTO[]> {
+  } & DbReadOptions): Promise<AgentSkillNodeDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     const rootOid = this.tryOid(skillId);
@@ -437,7 +465,7 @@ export class MongoAgentSkillRepository
     const rootDoc = await this.model
       .findOne(
         { _id: rootOid, teamId: teamOid, ...deleteFilter },
-        AGENT_SKILL_FULL_PROJECTION,
+        AGENT_SKILL_NODE_PROJECTION,
         readOpts
       )
       .lean();
@@ -445,21 +473,23 @@ export class MongoAgentSkillRepository
       return [];
     }
 
-    const root = this.parseRow(rootDoc);
-    const result: AgentSkillDTO[] = [root];
+    const root = this.parseRow(rootDoc, AgentSkillNodeReadSchema);
+    const result: AgentSkillNodeDTO[] = [root];
     const visited = new Set<string>([root._id]);
     let frontier: Types.ObjectId[] = [rootOid];
 
-    // 按层分片 BFS 遍历子树：兼容活跃事务内串行读取约束，并以 visited 集阻断异常环路。
+    // 按层分片 BFS 遍历子树：仅投影节点窄字段并严格 parseRow，避免脏扩展字段导致子树节点静默丢失，
+    // 同时兼容活跃事务内串行读取约束，并以 visited 集阻断异常环路。
     while (frontier.length > 0) {
-      const children = await this.findManyByInChunks({
+      const children = await this.findManyStrictByInChunks({
         values: frontier,
         buildFilter: (parentFilter) => ({
           teamId: teamOid,
           parentId: parentFilter,
           ...deleteFilter
         }),
-        projection: AGENT_SKILL_FULL_PROJECTION,
+        projection: AGENT_SKILL_NODE_PROJECTION,
+        readSchema: AgentSkillNodeReadSchema,
         readOpts
       });
 
@@ -537,7 +567,7 @@ export class MongoAgentSkillRepository
     }
 
     const docs = await this.model.find(filter, AGENT_SKILL_NODE_PROJECTION, readOpts).lean();
-    return this.parseList(docs, AgentSkillNodeReadSchema);
+    return docs.map((doc) => this.parseRow(doc, AgentSkillNodeReadSchema));
   }
 
   async listPendingCreationSkills({ tx, useReadReplica }: DbReadOptions = {}): Promise<

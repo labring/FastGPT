@@ -40,17 +40,19 @@ async function handler(
   });
 
   const agentSkillRepo = injectRepo(AgentSkillRepoToken);
+  // 统一以资源自身归属团队作为读写作用域，确保 isRoot 跨团队恢复继承权限时父节点补查与写条件一致。
+  const targetTeamId = skill.teamId ?? teamId;
   const parentSkill = skill.parentId
     ? await agentSkillRepo.findNodeById({
         id: skill.parentId,
-        teamId,
+        teamId: targetTeamId,
         includeDeleted: true
       })
     : undefined;
   const parentResourceName = parentSkill?.name;
   if (skill.parentId) {
     await resumeInheritPermission({
-      resource: { ...skill, teamId: skill.teamId ?? teamId },
+      resource: { ...skill, teamId: targetTeamId },
       folderTypeList: [AgentSkillTypeEnum.folder],
       resourceType: PerResourceTypeEnum.agentSkill,
       resourceTreeAdapter: agentSkillTreePermissionAdapter
@@ -58,7 +60,7 @@ async function handler(
   } else {
     await agentSkillRepo.setInheritPermission({
       id: skillId,
-      teamId,
+      teamId: targetTeamId,
       inheritPermission: true
     });
   }

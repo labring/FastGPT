@@ -25,7 +25,7 @@ export const DEFAULT_AGENT_SKILL_PAGE_LIMIT = 20;
 export const MAX_AGENT_SKILL_PAGE_LIMIT = PaginationPageSizeLimit;
 
 /** 子 Skill 运行时元数据读路径归一化 Schema（兼容历史缺省或 `null` 描述）。 */
-export const AgentSkillRuntimeSkillReadSchema = RuntimeSkillMetadataSchema.extend({
+const AgentSkillRuntimeSkillReadSchema = RuntimeSkillMetadataSchema.extend({
   description: nullishToDefault(z.string(), '')
 });
 
@@ -222,7 +222,7 @@ export type AgentSkillRepository = {
   /** 按层遍历并返回指定节点及其全部后代（防环、事务串行、返回 `[root, ...descendants]`）。 */
   findSubtree: (
     params: { teamId: string; skillId: string; includeDeleted?: boolean } & DbReadOptions
-  ) => Promise<AgentSkillDTO[]>;
+  ) => Promise<AgentSkillNodeDTO[]>;
 
   listActivePersonalFolders: (
     params: { teamId: string } & DbReadOptions

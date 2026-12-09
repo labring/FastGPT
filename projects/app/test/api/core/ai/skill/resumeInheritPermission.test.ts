@@ -12,7 +12,7 @@ import {
   findResourcePermissions,
   insertResourcePermissionDocs
 } from '@test/utils/resourcePermissionFixture';
-import { getFakeUsers } from '@test/datas/users';
+import { getFakeUsers, getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -151,6 +151,87 @@ describe('resume agent skill inherit permission api', () => {
         expect(audit?.metadata).toEqual({
           targetResource: 'resume-child-skill',
           parentResource: 'resume-child-skill-parent'
+        });
+      },
+      { timeout: 5000 }
+    );
+  });
+
+  it('allows system root from another team to resume inheritance on foreign root and child skills', async () => {
+    const [users, root] = await Promise.all([getFakeUsers(2), getRootUser()]);
+    const foreignRootSkill = await insertAgentSkillDoc({
+      name: 'foreign-root-skill',
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.personal,
+      teamId: users.owner.teamId,
+      tmbId: users.owner.tmbId,
+      inheritPermission: false
+    });
+    const foreignParent = await insertAgentSkillDoc({
+      name: 'foreign-parent-folder',
+      type: AgentSkillTypeEnum.folder,
+      source: AgentSkillSourceEnum.personal,
+      teamId: users.owner.teamId,
+      tmbId: users.owner.tmbId
+    });
+    const foreignChild = await insertAgentSkillDoc({
+      name: 'foreign-child-skill',
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.personal,
+      teamId: users.owner.teamId,
+      tmbId: users.owner.tmbId,
+      parentId: foreignParent._id,
+      inheritPermission: false
+    });
+    await insertResourcePermissionDocs([
+      {
+        resourceType: PerResourceTypeEnum.agentSkill,
+        teamId: users.owner.teamId,
+        resourceId: String(foreignParent._id),
+        tmbId: users.members[0].tmbId,
+        permission: ReadRoleVal
+      }
+    ]);
+
+    const rootSkillRes = await Call(handler, {
+      auth: root,
+      query: { skillId: String(foreignRootSkill._id) }
+    });
+    expect(rootSkillRes.code).toBe(200);
+    await expect(findAgentSkillById(foreignRootSkill._id)).resolves.toMatchObject({
+      inheritPermission: true
+    });
+
+    const childSkillRes = await Call(handler, {
+      auth: root,
+      query: { skillId: String(foreignChild._id) }
+    });
+    expect(childSkillRes.code).toBe(200);
+    await expect(findAgentSkillById(foreignChild._id)).resolves.toMatchObject({
+      inheritPermission: true
+    });
+    await expect(
+      findResourcePermissions({
+        resourceType: PerResourceTypeEnum.agentSkill,
+        teamId: users.owner.teamId,
+        resourceId: String(foreignChild._id)
+      })
+    ).resolves.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ tmbId: users.members[0].tmbId, permission: ReadRoleVal })
+      ])
+    );
+
+    await vi.waitFor(
+      async () => {
+        const audit = await findOneTeamAuditDoc({
+          teamId: root.teamId,
+          event: AuditEventEnum.RESUME_INHERIT_PERMISSION,
+          'metadata.targetResource': 'foreign-child-skill'
+        });
+        expect(audit?.metadata).toEqual({
+          targetResource: 'foreign-child-skill',
+          parentResource: 'foreign-parent-folder'
         });
       },
       { timeout: 5000 }

@@ -1,13 +1,9 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { RuntimeSkillMetadataType } from '@fastgpt/global/core/ai/skill/type';
 import type { ClientSession } from '../../../../common/mongo';
-import {
-  bridgeClientSessionToDbSession,
-  bridgeDbSessionToClientSession
-} from '../../../../common/mongo/sessionRun';
+import { resolveBridgedDbSession } from '../../../../common/mongo/sessionRun';
 import type { UpdateSkillData } from './types';
 
 type UpdateCurrentVersionParams = {
@@ -31,23 +27,13 @@ export async function updateSkill({
   skillId,
   teamId,
   data,
-  session,
   tx
 }: {
   skillId: string;
   teamId?: string;
   data: UpdateSkillData;
-  session?: ClientSession;
   tx?: DbSession;
 }): Promise<{ avatar?: string } | null> {
-  if (
-    session !== undefined &&
-    tx !== undefined &&
-    session !== bridgeDbSessionToClientSession(tx, 'main')
-  ) {
-    throw new DbConfigurationError('updateSkill received mismatched ClientSession and DbSession');
-  }
-  const effectiveTx = tx ?? bridgeClientSessionToDbSession(session, 'main');
   const snapshot = await injectRepo(AgentSkillRepoToken).updateMetadataById({
     id: skillId,
     teamId,
@@ -55,7 +41,7 @@ export async function updateSkill({
       ...data,
       updateTime: new Date()
     },
-    tx: effectiveTx
+    tx
   });
   return snapshot !== null ? { avatar: snapshot.avatar } : null;
 }
@@ -75,16 +61,11 @@ export async function updateCurrentVersion({
   session,
   tx
 }: UpdateCurrentVersionParams): Promise<boolean> {
-  if (
-    session !== undefined &&
-    tx !== undefined &&
-    session !== bridgeDbSessionToClientSession(tx, 'main')
-  ) {
-    throw new DbConfigurationError(
-      'updateCurrentVersion received mismatched ClientSession and DbSession'
-    );
-  }
-  const effectiveTx = tx ?? bridgeClientSessionToDbSession(session, 'main');
+  const effectiveTx = resolveBridgedDbSession({
+    session,
+    tx,
+    operationName: 'updateCurrentVersion'
+  });
   return injectRepo(AgentSkillRepoToken).bindCurrentVersion({
     id: skillId,
     teamId,
@@ -108,29 +89,17 @@ export async function updateSkillCreationFailed({
   skillId,
   teamId,
   error,
-  session,
   tx
 }: {
   skillId: string;
   teamId?: string;
   error: string;
-  session?: ClientSession;
   tx?: DbSession;
 }): Promise<void> {
-  if (
-    session !== undefined &&
-    tx !== undefined &&
-    session !== bridgeDbSessionToClientSession(tx, 'main')
-  ) {
-    throw new DbConfigurationError(
-      'updateSkillCreationFailed received mismatched ClientSession and DbSession'
-    );
-  }
-  const effectiveTx = tx ?? bridgeClientSessionToDbSession(session, 'main');
   await injectRepo(AgentSkillRepoToken).markCreationFailed({
     id: skillId,
     teamId,
     error,
-    tx: effectiveTx
+    tx
   });
 }

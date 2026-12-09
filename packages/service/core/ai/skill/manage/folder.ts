@@ -1,7 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
-import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
+import type { AgentSkillDTO, AgentSkillNodeDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
@@ -11,7 +10,7 @@ import { getLogger, LogCategories } from '../../../../common/logger';
 import type { ClientSession } from '../../../../common/mongo';
 import {
   bridgeClientSessionToDbSession,
-  bridgeDbSessionToClientSession
+  resolveBridgedDbSession
 } from '../../../../common/mongo/sessionRun';
 import { getFolderParentPathItems } from '../../../../common/parentFolder/ancestorIds';
 import { checkCreateResourceParent } from '../../../../common/parentFolder/depth';
@@ -83,17 +82,12 @@ export async function findSkillAndAllChildren({
   includeDeleted?: boolean;
   session?: ClientSession;
   tx?: DbSession;
-}): Promise<AgentSkillDTO[]> {
-  if (
-    session !== undefined &&
-    tx !== undefined &&
-    session !== bridgeDbSessionToClientSession(tx, 'main')
-  ) {
-    throw new DbConfigurationError(
-      'findSkillAndAllChildren received mismatched ClientSession and DbSession'
-    );
-  }
-  const effectiveTx = tx ?? bridgeClientSessionToDbSession(session, 'main');
+}): Promise<AgentSkillNodeDTO[]> {
+  const effectiveTx = resolveBridgedDbSession({
+    session,
+    tx,
+    operationName: 'findSkillAndAllChildren'
+  });
   const subtree = await injectRepo(AgentSkillRepoToken).findSubtree({
     teamId,
     skillId,
