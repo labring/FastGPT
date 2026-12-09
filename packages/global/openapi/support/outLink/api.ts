@@ -398,13 +398,13 @@ export const OutLinkMcpStreamableBodySchema = z
 export type OutLinkMcpStreamableBodyType = z.infer<typeof OutLinkMcpStreamableBodySchema>;
 
 export const OutLinkMcpStreamableErrorSchema = z.object({
-  jsonrpc: z.literal('2.0').meta({ description: 'JSON-RPC 版本' }),
-  id: z.union([z.string(), z.number(), z.null()]).meta({ description: '请求 ID' }),
+  jsonrpc: z.literal('2.0').meta({ description: 'JSON-RPC 版本', example: '2.0' }),
+  id: z.union([z.string(), z.number(), z.null()]).meta({ description: '请求 ID', example: 1 }),
   error: z
     .object({
       code: z.int().meta({ description: 'JSON-RPC 错误码', example: -32000 }),
       message: z.string().meta({ description: '可公开的错误描述', example: 'Invalid link' })
     })
-    .meta({ description: 'JSON-RPC 错误信息' })
+    .meta({ description: 'JSON-RPC 错误信息', example: { code: -32000, message: 'Invalid link' } })
 });
 export type OutLinkMcpStreamableErrorType = z.infer<typeof OutLinkMcpStreamableErrorSchema>;

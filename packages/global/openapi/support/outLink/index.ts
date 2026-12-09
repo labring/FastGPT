@@ -20,6 +20,10 @@ import {
 import { WechatOutLinkPath } from './provider/wechat';
 import { McpServerToolCallResponseSchema, McpServerToolListResponseSchema } from '../mcpServer/api';
 
+const mcpJsonRpcErrorContent = {
+  'application/json': { schema: OutLinkMcpStreamableErrorSchema }
+};
+
 export const OutLinkPath: OpenAPIPath = {
   '/support/outLink/count': {
     get: {
@@ -176,7 +180,8 @@ export const OutLinkPath: OpenAPIPath = {
   '/mcp/outLink/{shareId}/mcp': {
     post: {
       summary: '接入应用内 MCP 发布',
-      description: '使用发布链接的 shareId 通过 Streamable HTTP 发送 MCP JSON-RPC 消息',
+      description:
+        '使用发布链接的 shareId 发送 MCP JSON-RPC 消息。Accept 必须同时包含 application/json 和 text/event-stream。',
       tags: [DevApiTagsMap.publishChannel],
       requestParams: {
         path: OutLinkMcpToolListQuerySchema
@@ -193,13 +198,25 @@ export const OutLinkPath: OpenAPIPath = {
             'text/event-stream': {
               schema: z.string().meta({ description: 'MCP JSON-RPC 事件流' })
             },
-            'application/json': { schema: OutLinkMcpStreamableErrorSchema }
+            ...mcpJsonRpcErrorContent
           }
         },
         202: { description: '已接收无需返回结果的 MCP 消息' },
+        400: {
+          description: 'JSON-RPC 消息无效',
+          content: mcpJsonRpcErrorContent
+        },
+        406: {
+          description: 'Accept 缺少 MCP 所需的响应类型',
+          content: mcpJsonRpcErrorContent
+        },
+        415: {
+          description: '请求 Content-Type 必须为 application/json',
+          content: mcpJsonRpcErrorContent
+        },
         500: {
           description: 'MCP 服务内部错误',
-          content: { 'application/json': { schema: OutLinkMcpStreamableErrorSchema } }
+          content: mcpJsonRpcErrorContent
         }
       }
     }
