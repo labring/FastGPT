@@ -253,7 +253,11 @@ export const runMcpApp = async ({
 
   const entryNodes = storeNodes2RuntimeNodes(nodes, getWorkflowEntryNodeIds(nodes));
   const runtimeNodes = isPlugin
-    ? updateWorkflowToolInputByVariables(entryNodes, inputs)
+    ? updateWorkflowToolInputByVariables({
+        nodes: entryNodes,
+        variables: inputs,
+        inputFormat: 'json'
+      })
     : entryNodes;
 
   const chatId = getNanoid();

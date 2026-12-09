@@ -308,8 +308,16 @@ describe('OutLink single-app MCP runtime', () => {
     );
   });
 
-  it('keeps workflow tool selections as strings from the published contract to dispatch', async () => {
+  it('preserves published workflow tool values from schema validation to dispatch', async () => {
     const workflowTool = { ...mockApp, type: AppTypeEnum.workflowTool };
+    const anyInputs = {
+      numberText: '123',
+      booleanText: 'false',
+      objectText: '{"status":"ready"}',
+      nullText: 'null',
+      nullValue: null
+    };
+    const storedValue = 'configured default';
     mocks.findActiveTeamApp.mockResolvedValue(workflowTool);
     mocks.authAppByTmbId.mockResolvedValue({ app: workflowTool });
     mocks.getAppLatestVersion.mockResolvedValue({
@@ -325,7 +333,14 @@ describe('OutLink single-app MCP runtime', () => {
               renderTypeList: [FlowNodeInputTypeEnum.multipleSelect],
               valueType: WorkflowIOValueTypeEnum.arrayString,
               list: [{ value: '1', label: 'First' }]
-            }
+            },
+            ...[...Object.keys(anyInputs), 'omittedValue'].map((key) => ({
+              key,
+              label: key,
+              renderTypeList: [FlowNodeInputTypeEnum.JSONEditor],
+              valueType: WorkflowIOValueTypeEnum.any,
+              value: storedValue
+            }))
           ],
           outputs: []
         }
@@ -340,14 +355,19 @@ describe('OutLink single-app MCP runtime', () => {
     await callOutLinkMcpTool({
       shareId: mockOutLink.shareId,
       toolName: mockOutLink.app.toolName,
-      inputs: { colors: ['1'] }
+      inputs: { colors: ['1'], ...anyInputs }
     });
 
     expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
       expect.objectContaining({
         runtimeNodes: [
           expect.objectContaining({
-            inputs: [expect.objectContaining({ key: 'colors', value: ['1'] })]
+            inputs: [
+              expect.objectContaining({ key: 'colors', value: ['1'] }),
+              ...Object.entries({ ...anyInputs, omittedValue: storedValue }).map(([key, value]) =>
+                expect.objectContaining({ key, value })
+              )
+            ]
           })
         ]
       })
