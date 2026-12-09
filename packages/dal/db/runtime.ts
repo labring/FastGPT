@@ -5,6 +5,7 @@ import type {
   DbLogMode,
   DbLogger,
   DbMetrics,
+  DbOperationMetric,
   DbTransactionRunner,
   MongoCollectionDescriptor,
   MongoModelBinder,
@@ -189,21 +190,26 @@ export class DbRuntime {
     table,
     operation,
     durationMs,
-    success
+    success,
+    readReplica
   }: {
     datasource?: DbDatasource;
     table?: string;
     operation: string;
     durationMs: number;
     success: boolean;
+    readReplica?: boolean;
   }): void {
-    const metric = {
+    const effectiveDatasource = this.resolveEffectiveDatasource(datasource);
+    const metric: DbOperationMetric = {
       dialect: this.dialect,
       datasource,
+      effectiveDatasource,
       table,
       operation,
       durationMs,
-      success
+      success,
+      ...(readReplica !== undefined ? { readReplica } : {})
     };
 
     if (durationMs >= SLOW_QUERY_ERROR_THRESHOLD_MS) {
