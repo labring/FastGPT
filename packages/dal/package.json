@@ -65,6 +65,8 @@
     "./db/repos/chatFavouriteApp/repo.type": "./db/repos/chatFavouriteApp/repo.type.ts",
     "./db/repos/chatInputGuide/repo": "./db/repos/chatInputGuide/repo.ts",
     "./db/repos/chatInputGuide/repo.type": "./db/repos/chatInputGuide/repo.type.ts",
+    "./db/repos/chatItemResponse/repo": "./db/repos/chatItemResponse/repo.ts",
+    "./db/repos/chatItemResponse/repo.type": "./db/repos/chatItemResponse/repo.type.ts",
     "./db/repos/chatSetting/repo": "./db/repos/chatSetting/repo.ts",
     "./db/repos/chatSetting/repo.type": "./db/repos/chatSetting/repo.type.ts",
     "./db/repos/countLimit/repo": "./db/repos/countLimit/repo.ts",

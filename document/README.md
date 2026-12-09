@@ -62,6 +62,14 @@ DOCS_TEST_ORIGIN=http://localhost:3210 pnpm --dir document test:site
 node document/script/check-doc-publication.mjs --base-url http://localhost:3210
 ```
 
+For a production robots cache check, run the URL without a query string:
+
+```bash
+node document/script/check-doc-publication.mjs --robots-only --base-url https://doc.fastgpt.io
+```
+
+This reads the rule and shared-cache lifetime that crawlers actually receive. If the current release is serving but this check reports an old blocked response, purge only `https://doc.fastgpt.io/robots.txt` in Cloudflare, then rerun the same command. A new query string tests a different cache key and cannot verify the original one. The check does not purge any URL.
+
 Use a browser to inspect both editions: first-task links, cross-directory section ownership, search results, language switching, keyboard access, mobile navigation, tables, and media. Production-host routing tests send explicit Host headers to the local server.
 
 Reuse the [UTM attribution contract](./UTM_ATTRIBUTION.md) for links to the FastGPT marketing sites.

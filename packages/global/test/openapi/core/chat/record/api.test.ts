@@ -275,4 +275,34 @@ describe('chat record pagination contracts', () => {
       }
     });
   });
+
+  it('preserves legacy numeric quote scores in totalQuoteList when validating records', () => {
+    const response = GetRecordsV2ResponseSchema.parse({
+      list: [
+        {
+          dataId: 'ai-legacy-quote',
+          obj: ChatRoleEnum.AI,
+          value: [{ text: { content: 'answer' } }],
+          totalQuoteList: [
+            {
+              id: itemId,
+              datasetId: '68ad85a7463006c963799a06',
+              collectionId: '68ad85a7463006c963799a07',
+              sourceId: 'src-1',
+              sourceName: 'legacy.md',
+              chunkIndex: 0,
+              score: 0.9
+            }
+          ]
+        }
+      ],
+      total: 1,
+      hasMorePrev: false,
+      hasMoreNext: false,
+      prevCursor: null,
+      nextCursor: null
+    });
+
+    expect(response.list[0].totalQuoteList?.[0].score).toBe(0.9);
+  });
 });

@@ -10,7 +10,11 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
-import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
+import {
+  countChatItemResponseDocs,
+  findChatItemResponseDocs,
+  insertChatItemResponseDocs
+} from '@test/utils/chatItemResponseFixture';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, beforeEach } from 'vitest';
@@ -94,18 +98,15 @@ describe('batchDelete api test', () => {
     );
 
     // Create chat item responses for each chat
-    await Promise.all(
-      chatIds.map((chatId) =>
-        MongoChatItemResponse.create({
-          teamId: testUser.teamId,
-          tmbId: testUser.tmbId,
-          sourceType: ChatSourceTypeEnum.app,
-          appId,
-          chatId,
-          dataId: getNanoid(),
-          text: `Response text for ${chatId}`
-        })
-      )
+    await insertChatItemResponseDocs(
+      chatIds.map((chatId) => ({
+        teamId: testUser.teamId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId,
+        chatId,
+        chatItemDataId: getNanoid(),
+        data: { id: `resp-${chatId}` }
+      }))
     );
   });
 
@@ -138,7 +139,7 @@ describe('batchDelete api test', () => {
     expect(remainingChatItems).toHaveLength(0);
 
     // Verify that chat item responses were deleted
-    const remainingChatItemResponses = await MongoChatItemResponse.find({
+    const remainingChatItemResponses = await findChatItemResponseDocs({
       appId,
       chatId: { $in: deleteIds }
     });
@@ -165,7 +166,7 @@ describe('batchDelete api test', () => {
     const target = { appId, chatId: chatIds[0] };
     expect(await MongoChat.countDocuments(target)).toBe(1);
     expect(await MongoChatItem.countDocuments(target)).toBe(1);
-    expect(await MongoChatItemResponse.countDocuments(target)).toBe(1);
+    expect(await countChatItemResponseDocs(target)).toBe(1);
 
     await MongoResourcePermission.create({
       teamId: testUser.teamId,
@@ -181,7 +182,7 @@ describe('batchDelete api test', () => {
     expect(allowed.code).toBe(200);
     expect(await MongoChat.countDocuments(target)).toBe(0);
     expect(await MongoChatItem.countDocuments(target)).toBe(0);
-    expect(await MongoChatItemResponse.countDocuments(target)).toBe(0);
+    expect(await countChatItemResponseDocs(target)).toBe(0);
     expect(await MongoChat.countDocuments({ appId })).toBe(2);
   });
 
@@ -223,16 +224,15 @@ describe('batchDelete api test', () => {
         })
       )
     );
-    await Promise.all(
-      skillChatIds.map((chatId) =>
-        MongoChatItemResponse.create({
-          teamId: testUser.teamId,
-          sourceType: ChatSourceTypeEnum.skillEdit,
-          appId: skillId,
-          chatId,
-          chatItemDataId: getNanoid()
-        })
-      )
+    await insertChatItemResponseDocs(
+      skillChatIds.map((chatId) => ({
+        teamId: testUser.teamId,
+        sourceType: ChatSourceTypeEnum.skillEdit,
+        appId: skillId,
+        chatId,
+        chatItemDataId: getNanoid(),
+        data: { id: `skill-resp-${chatId}` }
+      }))
     );
 
     const res = await Call<ChatBatchDeleteBodyType, EmptyQuery>(handler, {
@@ -260,7 +260,7 @@ describe('batchDelete api test', () => {
       })
     ).toBe(0);
     expect(
-      await MongoChatItemResponse.countDocuments({
+      await countChatItemResponseDocs({
         sourceType: ChatSourceTypeEnum.skillEdit,
         appId: skillId,
         chatId: { $in: skillChatIds }
@@ -291,14 +291,16 @@ describe('batchDelete api test', () => {
         obj: ChatRoleEnum.AI,
         value: [{ text: { content: 'helper response' } }]
       }),
-      MongoChatItemResponse.create({
-        teamId: testUser.teamId,
-        sourceType: ChatSourceTypeEnum.chatAgentHelper,
-        appId,
-        chatId: helperChatId,
-        chatItemDataId: getNanoid(),
-        data: { nodeId: 'helper-node' }
-      })
+      insertChatItemResponseDocs([
+        {
+          teamId: testUser.teamId,
+          sourceType: ChatSourceTypeEnum.chatAgentHelper,
+          appId,
+          chatId: helperChatId,
+          chatItemDataId: getNanoid(),
+          data: { nodeId: 'helper-node' }
+        }
+      ])
     ]);
 
     const res = await Call<ChatBatchDeleteBodyType, EmptyQuery>(handler, {
@@ -326,7 +328,7 @@ describe('batchDelete api test', () => {
       })
     ).toBe(0);
     expect(
-      await MongoChatItemResponse.countDocuments({
+      await countChatItemResponseDocs({
         sourceType: ChatSourceTypeEnum.chatAgentHelper,
         appId,
         chatId: helperChatId
@@ -357,14 +359,16 @@ describe('batchDelete api test', () => {
         obj: ChatRoleEnum.AI,
         value: [{ text: { content: 'builder response' } }]
       }),
-      MongoChatItemResponse.create({
-        teamId: testUser.teamId,
-        sourceType: ChatSourceTypeEnum.workflowBuilder,
-        appId,
-        chatId: builderChatId,
-        chatItemDataId: getNanoid(),
-        data: { nodeId: 'builder-node' }
-      })
+      insertChatItemResponseDocs([
+        {
+          teamId: testUser.teamId,
+          sourceType: ChatSourceTypeEnum.workflowBuilder,
+          appId,
+          chatId: builderChatId,
+          chatItemDataId: getNanoid(),
+          data: { nodeId: 'builder-node' }
+        }
+      ])
     ]);
 
     const res = await Call<ChatBatchDeleteBodyType, EmptyQuery>(handler, {
@@ -392,7 +396,7 @@ describe('batchDelete api test', () => {
       })
     ).toBe(0);
     expect(
-      await MongoChatItemResponse.countDocuments({
+      await countChatItemResponseDocs({
         sourceType: ChatSourceTypeEnum.workflowBuilder,
         appId,
         chatId: builderChatId

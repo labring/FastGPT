@@ -1,6 +1,7 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { MongoChat } from '../../chat/chatSchema';
 import { MongoChatItem } from '../../chat/chatItemSchema';
-import { MongoChatItemResponse } from '../../chat/chatItemResponseSchema';
 import { Types } from '../../../common/mongo';
 import { readFromSecondary } from '../../../common/mongo/utils';
 import { MongoAppVersion } from '../../app/version/schema';
@@ -53,7 +54,7 @@ const chatItemLegacyPointsGroupField = {
   }
 };
 
-/** 构造按 appId + chatIds 批量聚合 chatitems / chatitemresponses 的统一过滤条件。 */
+/** 构造按 appId + chatIds 批量聚合 chatitems 的统一过滤条件。 */
 const buildAppChatItemBatchFilter = (appId: string, chatIds: string[]) => ({
   appId: new Types.ObjectId(appId),
   chatId: { $in: chatIds },
@@ -74,11 +75,6 @@ type ChatItemPageStats = {
   badFeedback: number;
   customFeedback: number;
   totalPointsFromChatItem: number;
-};
-
-type ChatItemResponsePageStats = {
-  _id: string;
-  totalPointsFromResponse: number;
 };
 
 export type AppChatLogExportDoc = Pick<
@@ -160,7 +156,7 @@ const findChatItemPageStatsMap = async ({
   return new Map(stats.map((item) => [item._id, item]));
 };
 
-/** 批量统计一组会话在 chatitemresponses 中的节点总积分（弱一致性只读从库）。 */
+/** 批量统计一组会话在 chat_item_responses 中的节点总积分（弱一致性只读从库）。 */
 export const findChatResponsePointsMap = async ({
   appId,
   chatIds
@@ -170,22 +166,12 @@ export const findChatResponsePointsMap = async ({
 }): Promise<Map<string, number>> => {
   if (chatIds.length === 0) return new Map();
 
-  const stats = await MongoChatItemResponse.aggregate<ChatItemResponsePageStats>(
-    [
-      { $match: buildAppChatItemBatchFilter(appId, chatIds) },
-      {
-        $group: {
-          _id: '$chatId',
-          totalPointsFromResponse: {
-            $sum: { $ifNull: ['$data.totalPoints', 0] }
-          }
-        }
-      }
-    ],
-    { ...readFromSecondary }
-  );
-
-  return new Map(stats.map((item) => [item._id, item.totalPointsFromResponse || 0]));
+  return injectRepo(ChatItemResponseRepoToken).sumPointsByChatIds({
+    sourceType: ChatSourceTypeEnum.app,
+    sourceId: appId,
+    chatIds,
+    useReadReplica: true
+  });
 };
 
 const queryAppVersionNamesByIds = async (

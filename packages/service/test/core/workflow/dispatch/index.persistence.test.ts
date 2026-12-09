@@ -31,7 +31,10 @@ import {
   createWorkflowNodeResponseWriter,
   getChatItemResponseData
 } from '@fastgpt/service/core/chat/nodeResponseStorage';
-import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
+import {
+  findChatItemResponseDocs,
+  findOneChatItemResponseDoc
+} from '@test/utils/chatItemResponseFixture';
 import { getHandleId } from '@fastgpt/global/common/workflow/reference';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
@@ -742,10 +745,10 @@ describe('runWorkflow node response persistence', () => {
         nodeId: 'module-child-node'
       });
 
-      const rows = await MongoChatItemResponse.find({
+      const rows = await findChatItemResponseDocs({
         appId,
         chatId
-      }).lean();
+      });
       expect(rows).toHaveLength(0);
     } finally {
       restoreTextEditorDispatch();
@@ -962,11 +965,11 @@ describe('runWorkflow node response persistence', () => {
         nodeResponseId: expect.any(String)
       })
     );
-    const rows = await MongoChatItemResponse.find({
+    const rows = await findChatItemResponseDocs({
       appId,
       chatId,
       chatItemDataId: responseChatItemId
-    }).lean();
+    });
     expect(rows).toHaveLength(0);
   });
 
@@ -1133,11 +1136,11 @@ describe('runWorkflow node response persistence', () => {
     );
     await nodeResponseSink.close();
 
-    const row = await MongoChatItemResponse.findOne({
+    const row = await findOneChatItemResponseDoc({
       appId,
       chatId,
       chatItemDataId: responseChatItemId
-    }).lean();
+    });
     expect(row?.data).toMatchObject({
       id: 'share-dataset-response',
       parentId: 'share-agent-response',
@@ -1152,8 +1155,8 @@ describe('runWorkflow node response persistence', () => {
       ],
       toolInput: { secret: true }
     });
-    expect(row?.data.quoteList?.[0]).not.toHaveProperty('q');
-    expect(row?.data.quoteList?.[0]).not.toHaveProperty('a');
+    expect(row?.data?.quoteList?.[0]).not.toHaveProperty('q');
+    expect(row?.data?.quoteList?.[0]).not.toHaveProperty('a');
     expect(responseEvents).toEqual([
       {
         id: 'share-dataset-response',
@@ -1242,16 +1245,18 @@ describe('runWorkflow node response persistence', () => {
       llmOutputTokens: expect.any(Number)
     });
 
-    const rows = await MongoChatItemResponse.find({
-      appId: runningAppInfo.id,
-      chatId,
-      chatItemDataId: responseChatItemId
-    })
-      .sort({ _id: 1 })
-      .lean();
+    const rows = await findChatItemResponseDocs(
+      {
+        appId: runningAppInfo.id,
+        chatId,
+        chatItemDataId: responseChatItemId
+      },
+      { sort: { _id: 1 } }
+    );
     expect(rows).toHaveLength(1 + loopItems.length * 4);
     const moduleTypeCounts = rows.reduce<Record<string, number>>((acc, row) => {
-      acc[row.data.moduleType] = (acc[row.data.moduleType] || 0) + 1;
+      const moduleType = row.data!.moduleType;
+      acc[moduleType] = (acc[moduleType] || 0) + 1;
       return acc;
     }, {});
     expect(moduleTypeCounts).toMatchObject({
@@ -1261,18 +1266,19 @@ describe('runWorkflow node response persistence', () => {
       [FlowNodeTypeEnum.nestedEnd]: loopItems.length
     });
 
-    const rootRow = rows.find((row) => !row.data.parentId)!;
-    expect(rootRow.data.parentId).toBeUndefined();
-    expect(rootRow.data.childrenResponses).toBeUndefined();
-    expect(rootRow.data.childResponseCount).toBe(loopItems.length * 4);
-    expect(Reflect.get(rootRow.data, 'childTotalPoints')).toBeUndefined();
+    const rootRow = rows.find((row) => !row.data?.parentId)!;
+    expect(rootRow.data!.parentId).toBeUndefined();
+    expect(rootRow.data!.childrenResponses).toBeUndefined();
+    expect(rootRow.data!.childResponseCount).toBe(loopItems.length * 4);
+    expect(Reflect.get(rootRow.data!, 'childTotalPoints')).toBeUndefined();
 
     rows
       .filter(
-        (row) => row.data.moduleType === FlowNodeTypeEnum.loopRun && row.data.id !== rootRow.data.id
+        (row) =>
+          row.data?.moduleType === FlowNodeTypeEnum.loopRun && row.data.id !== rootRow.data!.id
       )
       .forEach((row) => {
-        expect(Reflect.get(row.data, 'childTotalPoints')).toBeUndefined();
+        expect(Reflect.get(row.data!, 'childTotalPoints')).toBeUndefined();
       });
 
     const detail = await getChatItemResponseData({

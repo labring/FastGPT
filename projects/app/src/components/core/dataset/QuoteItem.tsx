@@ -51,7 +51,7 @@ export const scoreTheme: Record<
   }
 };
 
-export const formatScore = (score: ScoreItemType[]) => {
+export const formatScore = (score?: ScoreItemType[] | number) => {
   if (!Array.isArray(score)) {
     return {
       primaryScore: undefined,
