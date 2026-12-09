@@ -28,3 +28,19 @@ description: 仅在 FastGPT 内部开发者显式调用 `$regression-test` 或 `
 ## Step 1：委托执行
 
 读取并严格按 `./test-case/.agents/skills/fastgpt-dev-regression/SKILL.md` 执行后续全部流程（包括首次初始化、版本对齐、`skip-worktree` 防误提交、本地/远程环境探查、按 diff 选例、聚焦回归执行与失败初查）。
+
+## Step 2：生成可视化 HTML 报告
+
+每次实际执行回归测试完成后，直接按 `./test-case/.agents/skills/fastgpt-pass-module-report/SKILL.md` 调用测试仓自带的报告生成脚本产出可视化 HTML 报告，不重复手写 HTML 报告脚本：
+
+1. **生成报告**：基于本次运行结果目录（默认 `./test-case/FastGPT-QA/reports/<space>/latest`；分批执行时可先归档到非控制面临时目录并多次传 `--results` 合并），附加 `--allow-focused`（按需附 `--include-technical` 供内部排查）：
+   ```bash
+   ./test-case/FastGPT-QA/venv/bin/python \
+     ./test-case/.agents/skills/fastgpt-pass-module-report/scripts/build_pass_report.py \
+     --results <结果目录> \
+     --env <env> \
+     --allow-focused \
+     --include-technical
+   ```
+2. **交付给用户**：向用户返回生成的 `index.html`（及内部技术明细 `index.technical.html`）可点击路径；若本次运行存在失败用例（或全部失败导致退出码 `3` 无通过检查点可收录），同步基于 `failures.json` 给出三类归因摘要（产品改动回归 / 测试脚本未对齐或需求变化 / 个人环境缺口），不把未通过项混入正向报告。
+3. **边界约束**：报告产物保留在本地输出目录（如 `test-case/FastGPT-QA/reports/pass-reports/` 或个人临时目录），禁止提交到 Git，禁止改动 `test-case` 子模块指针。
