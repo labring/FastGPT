@@ -15,7 +15,7 @@ import { formatAppChatLogList, getAuthenticatedAppChatLogFilter } from '@/servic
 async function handler(req: ApiRequestProps): Promise<GetAppChatLogRowResponse> {
   const { body } = parseApiInput({ req, bodySchema: GetAppChatLogRowBodySchema });
   const { teamId, appId, empty, where } = await getAuthenticatedAppChatLogFilter({ req, body });
-  if (empty) return null;
+  if (empty) return GetAppChatLogRowResponseSchema.parse(null);
 
   const list = await getAppChatLogList({
     appId,

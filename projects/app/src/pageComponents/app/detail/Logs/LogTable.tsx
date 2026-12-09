@@ -406,6 +406,28 @@ const LogTable = ({
     { target: virtualContainerRef, passive: true }
   );
 
+  React.useEffect(() => {
+    const container = virtualContainerRef.current;
+    // 反馈筛选隐藏行后，列表可能无法滚动，需要主动用当前游标续页。
+    if (
+      logs.length < searchResult.rows.size &&
+      searchResult.nextCursor &&
+      !searchResult.loading &&
+      !searchResult.error &&
+      container &&
+      container.scrollHeight <= container.clientHeight
+    ) {
+      void loadSearchPage();
+    }
+  }, [
+    logs.length,
+    searchResult.rows.size,
+    searchResult.nextCursor,
+    searchResult.loading,
+    searchResult.error,
+    loadSearchPage
+  ]);
+
   const {
     selectedItems,
     toggleSelect,
@@ -876,9 +898,10 @@ const LogTable = ({
             )}
           </Box>
         )}
-        {logs.length === 0 && !searchResult.loading && !searchResult.error && (
-          <EmptyTip text={t('app:logs_empty')}></EmptyTip>
-        )}
+        {logs.length === 0 &&
+          !searchResult.nextCursor &&
+          !searchResult.loading &&
+          !searchResult.error && <EmptyTip text={t('app:logs_empty')}></EmptyTip>}
       </FixedTableContainer>
 
       {!!detailLogData && (

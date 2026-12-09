@@ -163,6 +163,9 @@ describe('updateFeedbackReadStatus api test', () => {
     const before = await readRow();
     expect(before.code).toBe(200);
     expect(before.data).toMatchObject({ _id: body.logId, userGoodFeedbackCount: 1 });
+    const noSelectedUsers = await readRow({ tmbIds: [], outLinkUids: [] });
+    expect(noSelectedUsers.code).toBe(200);
+    expect(noSelectedUsers.data).toBeNull();
 
     const saved = await Call<UpdateFeedbackReadStatusBodyType>(handler, {
       auth: testUser,

@@ -227,6 +227,7 @@ describe('LogTable identity columns UI', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     localStorage.clear();
     vi.clearAllMocks();
+    getLogRow.mockReset();
     translate.mockImplementation((key: string) => key);
     vi.mocked(getLogKeys).mockResolvedValue({ logKeys: [] });
     vi.mocked(searchAppChatLogs).mockImplementation(async () => ({ list: getLogRows() }));
@@ -528,6 +529,57 @@ describe('LogTable identity columns UI', () => {
       expect.objectContaining({ cursor: nextCursor, feedbackType: 'bad', unreadOnly: true }),
       expect.any(AbortController)
     );
+  });
+  it('loads the next unread page when feedback removals leave no room to scroll', async () => {
+    const { firstLog, nextLog } = createPagedLogs();
+    const firstPage = Array.from({ length: 50 }, (_, index) => ({
+      ...firstLog,
+      _id: (index + 1).toString(16).padStart(24, '0'),
+      chatId: `chat-${index + 1}`,
+      title: `Unread feedback #${String(index + 1).padStart(2, '0')}`
+    }));
+    const cursor = { timestamp: firstLog.updateTime.getTime(), id: firstPage[49]._id };
+    const nextPage = Promise.withResolvers<{ list: (typeof nextLog)[] }>();
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({ list: [] })
+      .mockResolvedValueOnce({ list: firstPage, nextCursor: cursor })
+      .mockReturnValueOnce(nextPage.promise);
+
+    const rowHeight = 57;
+    const viewportHeight = 10 * rowHeight;
+    let remainingRows = firstPage.length;
+    getLogRow.mockImplementation(async () => {
+      remainingRows -= 1;
+      return null;
+    });
+    await render();
+    await click(findButton('unread-dislikes'));
+    const scrollContainer = container.querySelector('table')!.parentElement!;
+    Object.defineProperties(scrollContainer, {
+      clientHeight: { value: viewportHeight },
+      scrollHeight: { get: () => Math.max(viewportHeight, remainingRows * rowHeight) }
+    });
+
+    for (const [index, row] of firstPage.entries()) {
+      await click(findLog(row.title));
+      await click(findButton('feedback-saved'));
+      await click(findButton('common:Close'));
+      if (index === 38) expect(searchAppChatLogs).toHaveBeenCalledTimes(2);
+      if (index === 39) {
+        expect(searchAppChatLogs).toHaveBeenLastCalledWith(
+          expect.objectContaining({ cursor, feedbackType: 'bad', unreadOnly: true }),
+          expect.any(AbortController)
+        );
+        expect(findLog(firstPage[40].title)).toBeDefined();
+      }
+    }
+
+    expect(scrollContainer.scrollTop).toBe(0);
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
+    expect(container.textContent).not.toContain('app:logs_empty');
+    await act(async () => nextPage.resolve({ list: [nextLog] }));
+    expect(findLog(nextLog.title)).toBeDefined();
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
   });
   it('restores a hidden log at its original position when feedback matches again', async () => {
     const { firstLog, nextLog, cursor } = createPagedLogs();
