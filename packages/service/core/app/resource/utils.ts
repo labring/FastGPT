@@ -7,7 +7,6 @@ import {
 } from '@fastgpt/global/common/workflow/model/parse';
 import {
   AppResourcesSchema,
-  type AppChatConfigType,
   type AppResource,
   type AppResourcesType
 } from '@fastgpt/global/core/app/type';
@@ -18,8 +17,7 @@ import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
-import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
-import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
+import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 
 import {
   getSelectedInputRenderType,
@@ -53,10 +51,10 @@ const getEntityId = (value: unknown, specificKey?: string) =>
 export const getAppResourceKey = (resource: AppResource) => `${resource.type}:${resource.id}`;
 
 /** 从应用资源快照读取规范化后的稳定模型 ID。 */
-export const getAppResourceModelIds = (resources: AppResourcesType | undefined): string[] =>
+export const getAppResourceModelIds = (resources: unknown): string[] =>
   Array.isArray(resources)
     ? resources.flatMap((resource) =>
-        resource?.type === 'model' && typeof resource.id === 'string'
+        isRecord(resource) && resource.type === 'model' && typeof resource.id === 'string'
           ? [normalizeEntityId(resource.id)]
           : []
       )
@@ -186,13 +184,38 @@ export const normalizeAppToolResource = (toolId: unknown) => {
   }
 };
 
+const flowNodeTypeSet = new Set<string>(Object.values(FlowNodeTypeEnum));
+const flowNodeInputTypeSet = new Set<string>(Object.values(FlowNodeInputTypeEnum));
+
+const isFlowNodeType = (value: unknown): value is FlowNodeTypeEnum =>
+  typeof value === 'string' && flowNodeTypeSet.has(value);
+
+const isFlowNodeInputType = (value: unknown): value is FlowNodeInputTypeEnum =>
+  typeof value === 'string' && flowNodeInputTypeSet.has(value);
+
+const toExtractableInput = (raw: unknown): FlowNodeInputItemType | undefined => {
+  if (!isRecord(raw) || typeof raw.key !== 'string') return undefined;
+  const renderTypeList = Array.isArray(raw.renderTypeList)
+    ? raw.renderTypeList.filter(isFlowNodeInputType)
+    : [];
+  const selectedType = isFlowNodeInputType(raw.selectedType) ? raw.selectedType : undefined;
+  return {
+    key: raw.key,
+    label: typeof raw.label === 'string' ? raw.label : raw.key,
+    renderTypeList,
+    ...(selectedType !== undefined ? { selectedType } : {}),
+    ...(Object.hasOwn(raw, 'value') ? { value: raw.value } : {}),
+    ...(Object.hasOwn(raw, 'defaultValue') ? { defaultValue: raw.defaultValue } : {})
+  };
+};
+
 /** 从工作流节点和对话配置提取稳定、扁平的资源快照。 */
 export const extractAppResources = ({
   nodes = [],
   chatConfig
 }: {
-  nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
-  chatConfig?: AppChatConfigType;
+  nodes?: readonly unknown[];
+  chatConfig?: unknown;
 }): AppResourcesType => {
   const resources: AppResource[] = [];
   const addResource = (resource: AppResource) => resources.push(resource);
@@ -242,32 +265,44 @@ export const extractAppResources = ({
     }
   };
 
-  nodes.forEach((node) => {
-    if (node.flowNodeType === FlowNodeTypeEnum.appModule && node.pluginId) {
-      addResource({ type: 'agent', id: node.pluginId });
+  nodes.forEach((rawNode) => {
+    if (!isRecord(rawNode) || !isFlowNodeType(rawNode.flowNodeType)) return;
+    const flowNodeType = rawNode.flowNodeType;
+    const pluginId =
+      typeof rawNode.pluginId === 'string' && rawNode.pluginId ? rawNode.pluginId : undefined;
+    const toolConfig = isRecord(rawNode.toolConfig) ? rawNode.toolConfig : undefined;
+
+    if (flowNodeType === FlowNodeTypeEnum.appModule && pluginId) {
+      addResource({ type: 'agent', id: pluginId });
     }
-    if (node.flowNodeType === FlowNodeTypeEnum.pluginModule) addTool(node.pluginId);
-    if (node.flowNodeType === FlowNodeTypeEnum.tool && node.pluginId) addTool(node.pluginId);
-    if (node.flowNodeType === FlowNodeTypeEnum.toolSet && node.pluginId) {
-      const mcpToolSet = node.toolConfig?.mcpToolSet;
-      const httpToolSet = node.toolConfig?.httpToolSet;
-      if (mcpToolSet) {
+    if (flowNodeType === FlowNodeTypeEnum.pluginModule) addTool(pluginId);
+    if (flowNodeType === FlowNodeTypeEnum.tool && pluginId) addTool(pluginId);
+    if (flowNodeType === FlowNodeTypeEnum.toolSet && pluginId) {
+      const mcpToolSet = toolConfig?.mcpToolSet;
+      const httpToolSet = toolConfig?.httpToolSet;
+      if (isRecord(mcpToolSet)) {
         if ('toolId' in mcpToolSet) addTool(mcpToolSet.toolId);
-      } else if (httpToolSet) {
+      } else if (isRecord(httpToolSet)) {
         if ('toolId' in httpToolSet) addTool(httpToolSet.toolId);
       } else {
-        addTool(node.pluginId);
+        addTool(pluginId);
       }
     }
-    const mcpTool = node.toolConfig?.mcpTool;
-    if (mcpTool && 'toolId' in mcpTool) addTool(mcpTool.toolId);
-    const httpTool = node.toolConfig?.httpTool;
-    if (httpTool && 'toolId' in httpTool) addTool(httpTool.toolId);
+    const mcpTool = toolConfig?.mcpTool;
+    if (isRecord(mcpTool) && 'toolId' in mcpTool) addTool(mcpTool.toolId);
+    const httpTool = toolConfig?.httpTool;
+    if (isRecord(httpTool) && 'toolId' in httpTool) addTool(httpTool.toolId);
 
-    const inputs = node.inputs ?? [];
+    const inputs = Array.isArray(rawNode.inputs)
+      ? rawNode.inputs.flatMap((rawInput) => {
+          const input = toExtractableInput(rawInput);
+          return input ? [input] : [];
+        })
+      : [];
+    const extractableNode = { flowNodeType, inputs };
     for (const slot of workflowSystemModelSlots) {
-      if (!isWorkflowModelSlotEnabled({ node, slot })) continue;
-      const { modelIdInputs } = getWorkflowNodeModelInputs({ node, slot });
+      if (!isWorkflowModelSlotEnabled({ node: extractableNode, slot })) continue;
+      const { modelIdInputs } = getWorkflowNodeModelInputs({ node: extractableNode, slot });
       modelIdInputs.forEach((input) => {
         if (nodeInputIsReference(input)) return;
         addModelReference(input.value);
@@ -278,7 +313,7 @@ export const extractAppResources = ({
       if (nodeInputIsReference(input)) return;
       if (
         getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.selectLLMModel &&
-        !isWorkflowSystemModelInput({ node, input })
+        !isWorkflowSystemModelInput({ node: extractableNode, input })
       ) {
         addModelReference(input.value ?? input.defaultValue);
       }
@@ -313,11 +348,13 @@ export const extractAppResources = ({
     });
   });
 
-  if (chatConfig?.questionGuide?.open === true) {
-    addModelReference(chatConfig.questionGuide.modelId);
-  }
-  if (chatConfig?.ttsConfig?.type === 'model') {
-    addModelReference(chatConfig.ttsConfig.modelId);
+  if (isRecord(chatConfig)) {
+    if (isRecord(chatConfig.questionGuide) && chatConfig.questionGuide.open === true) {
+      addModelReference(chatConfig.questionGuide.modelId);
+    }
+    if (isRecord(chatConfig.ttsConfig) && chatConfig.ttsConfig.type === 'model') {
+      addModelReference(chatConfig.ttsConfig.modelId);
+    }
   }
 
   return mergeAppResources(resources);
@@ -334,8 +371,8 @@ export const resolveStoredAppResources = ({
   resourceRefs
 }: {
   resources?: unknown;
-  nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
-  chatConfig?: AppChatConfigType;
+  nodes?: readonly unknown[];
+  chatConfig?: unknown;
   resourceRefs?: unknown;
 }): AppResourcesType => {
   if (Array.isArray(resources)) {

@@ -6,6 +6,7 @@ import type {
 } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { type AppResourcesType, type AppSchemaType } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
@@ -32,8 +33,7 @@ import { decodeToolSetNodesFromStorage } from '../jsonSchemaStorage';
 import { resolveStoredAppResources } from '../resource/utils';
 import { MongoApp } from '../schema';
 
-type VersionResourceSource = Pick<AppVersionDTO, 'nodes'> &
-  Partial<Pick<AppVersionDTO, 'chatConfig' | 'resources' | 'resourceRefs'>>;
+type VersionResourceSource = Partial<Pick<AppVersionDTO, 'resources' | 'resourceRefs'>>;
 export type AppVersionWorkflowInput = Pick<AppVersionDTO, '_id' | 'nodes' | 'edges'> &
   Partial<
     Pick<
@@ -51,8 +51,8 @@ export type AppPublishedWorkflow = Pick<AppVersionSchemaType, 'nodes'>;
 
 const getVersionResourceSnapshot = (
   version: VersionResourceSource,
-  nodes = version.nodes,
-  chatConfig = version.chatConfig
+  nodes: NormalizedWorkflow['nodes'],
+  chatConfig: NormalizedWorkflow['chatConfig']
 ): AppResourcesType =>
   resolveStoredAppResources({
     resources: version.resources,
@@ -492,7 +492,14 @@ export const getInteractiveAppIdSet = async (
     if (!version || normalizeEntityId(version.appId) !== normalizeEntityId(String(app._id))) {
       continue;
     }
-    if ((version.nodes ?? []).some((node) => isInteractiveNodeType(node.flowNodeType))) {
+    if (
+      (version.nodes ?? []).some(
+        (node) =>
+          isPlainRecord(node) &&
+          typeof node.flowNodeType === 'string' &&
+          isInteractiveNodeType(node.flowNodeType)
+      )
+    ) {
       ids.add(String(app._id));
     }
   }

@@ -1,6 +1,6 @@
 import type { FilterQuery, Types } from 'mongoose';
 import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/entityId';
-import type { AppResource } from '@fastgpt/global/core/app/type';
+import { AppResourcesSchema, type AppResource } from '@fastgpt/global/core/app/type';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
 import { dedupeNonEmptyStrings } from '../../../parse';
@@ -14,7 +14,6 @@ import {
   AppVersionReadSchema,
   AppVersionResourceMatcherSchema,
   AppVersionResourcesReadSchema,
-  AppVersionResourcesWriteSchema,
   AppVersionWorkflowReadSchema,
   CreateAppVersionWriteSchema,
   DEFAULT_APP_VERSION_PAGE_LIMIT,
@@ -88,9 +87,12 @@ const APP_VERSION_WORKFLOW_PROJECTION = {
 
 const MODEL_RESOURCE_COLLATION = { locale: 'en', strength: 2 } as const;
 
-const buildModelResourceFilter = (
-  modelIds?: readonly string[]
-): { filter: FilterQuery<AppVersionMongoDoc>; caseInsensitive: boolean } | null => {
+type ModelResourceFilter = {
+  filter: FilterQuery<AppVersionMongoDoc>;
+  caseInsensitive: boolean;
+};
+
+const buildModelResourceFilter = (modelIds?: readonly string[]): ModelResourceFilter | null => {
   if (modelIds === undefined) {
     return {
       filter: { resources: { $elemMatch: { type: 'model' } } },
@@ -546,6 +548,27 @@ export class MongoAppVersionRepository
     return this.parseNullable(doc, AppVersionResourcesReadSchema);
   }
 
+  /** 构造模型资源快照单分片查询，统一复用过滤、投影与大小写不敏感 collation。 */
+  private buildModelResourceChunkQuery({
+    chunk,
+    modelFilter,
+    readOpts
+  }: {
+    chunk: readonly Types.ObjectId[];
+    modelFilter: ModelResourceFilter;
+    readOpts: ReturnType<MongoAppVersionRepository['readOpts']>;
+  }) {
+    const query = this.model.find(
+      { _id: buildEqOrInFilter(chunk), ...modelFilter.filter },
+      APP_VERSION_RESOURCES_PROJECTION,
+      readOpts
+    );
+    if (modelFilter.caseInsensitive) {
+      query.collation(MODEL_RESOURCE_COLLATION);
+    }
+    return query;
+  }
+
   async findModelResourcesByIds({
     ids,
     modelIds,
@@ -564,15 +587,11 @@ export class MongoAppVersionRepository
 
     const parsedRows: AppVersionResourcesDTO[] = [];
     for (const chunk of this.chunkBatch(idOids)) {
-      const query = this.model.find(
-        { _id: buildEqOrInFilter(chunk), ...modelFilter.filter },
-        APP_VERSION_RESOURCES_PROJECTION,
+      const docs = await this.buildModelResourceChunkQuery({
+        chunk,
+        modelFilter,
         readOpts
-      );
-      if (modelFilter.caseInsensitive) {
-        query.collation(MODEL_RESOURCE_COLLATION);
-      }
-      const docs = await query.lean();
+      }).lean();
       for (const row of this.parseList(docs, AppVersionResourcesReadSchema)) {
         parsedRows.push(row);
       }
@@ -603,15 +622,13 @@ export class MongoAppVersionRepository
         }
 
         for (const chunk of self.chunkBatch(idOids)) {
-          const query = self.model.find(
-            { _id: buildEqOrInFilter(chunk), ...modelFilter.filter },
-            APP_VERSION_RESOURCES_PROJECTION,
-            readOpts
-          );
-          if (modelFilter.caseInsensitive) {
-            query.collation(MODEL_RESOURCE_COLLATION);
-          }
-          const docs = await query.lean();
+          const docs = await self
+            .buildModelResourceChunkQuery({
+              chunk,
+              modelFilter,
+              readOpts
+            })
+            .lean();
           for (const row of self.parseList(docs, AppVersionResourcesReadSchema)) {
             yield row;
           }
@@ -627,15 +644,14 @@ export class MongoAppVersionRepository
       }
 
       for (const chunk of self.chunkBatch(idOids)) {
-        const query = self.model.find(
-          { _id: buildEqOrInFilter(chunk), ...modelFilter.filter },
-          APP_VERSION_RESOURCES_PROJECTION,
-          nonTxReadOpts
-        );
-        if (modelFilter.caseInsensitive) {
-          query.collation(MODEL_RESOURCE_COLLATION);
-        }
-        const cursor = query.lean().cursor();
+        const cursor = self
+          .buildModelResourceChunkQuery({
+            chunk,
+            modelFilter,
+            readOpts: nonTxReadOpts
+          })
+          .lean()
+          .cursor();
         try {
           for await (const rawDoc of cursor) {
             const [parsed] = self.parseList([rawDoc], AppVersionResourcesReadSchema);
@@ -737,7 +753,7 @@ export class MongoAppVersionRepository
     tx?: DbSession;
   }): Promise<boolean> {
     const txOpts = this.txOpts(tx);
-    const validResources = AppVersionResourcesWriteSchema.parse(resources);
+    const validResources = AppResourcesSchema.parse(resources);
     const idOid = this.tryOid(id);
     const appOid = this.tryOid(appId);
     if (idOid === null || appOid === null) {

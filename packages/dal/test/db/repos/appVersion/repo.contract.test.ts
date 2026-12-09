@@ -20,7 +20,12 @@ import {
   type ContractBackendContext
 } from '@fastgpt/dal/testing';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
-import { MAX_APP_VERSION_PAGE_LIMIT } from '@fastgpt/dal/db/repos/appVersion/repo.type';
+import {
+  CreateAppVersionWriteSchema,
+  MAX_APP_VERSION_PAGE_LIMIT,
+  UpdateAppVersionNodesAndResourcesWriteSchema,
+  UpsertAutoSaveAppVersionWriteSchema
+} from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import {
   AppVersionCollectionName,
   appVersionMongoCollection,
@@ -213,7 +218,7 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
         ).toBe(false);
         expect(await repo.deleteByAppId({ appId: 'bad-id' })).toBe(0);
 
-        // 2. 写契约校验
+        // 2. 写契约校验（强校验成员 ID、节点骨架、连线、快照与资源，拒绝 null/原始值脏写入，保留编码后工具集节点）
         await expect(
           repo.create({ data: { id: 'bad-id', appId: appId1, tmbId: tmbId1 } })
         ).rejects.toThrow();
@@ -224,6 +229,196 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
             data: { appId: 'bad-id', tmbId: tmbId1, nodes: [], edges: [], resources: [] }
           })
         ).rejects.toThrow();
+        for (const invalidCreatePayload of [
+          { appId: appId1 },
+          { appId: appId1, tmbId: tmbId1, nodes: [null] },
+          { appId: appId1, tmbId: tmbId1, nodes: [{}] },
+          {
+            appId: appId1,
+            tmbId: tmbId1,
+            nodes: [
+              {
+                nodeId: 'n1',
+                name: 'bad-type',
+                flowNodeType: 'not-a-valid-node-type',
+                inputs: [],
+                outputs: []
+              }
+            ]
+          },
+          {
+            appId: appId1,
+            tmbId: tmbId1,
+            nodes: [
+              {
+                ...makeNode('bad-toolset'),
+                flowNodeType: FlowNodeTypeEnum.toolSet,
+                toolConfig: {
+                  mcpToolSet: { url: 'https://mcp.example.com', toolList: [] },
+                  httpToolSet: { toolList: [] }
+                }
+              }
+            ]
+          },
+          {
+            appId: appId1,
+            tmbId: tmbId1,
+            nodes: [
+              {
+                ...makeNode('bad-secret-toolset'),
+                flowNodeType: FlowNodeTypeEnum.toolSet,
+                toolConfig: {
+                  httpToolSet: {
+                    toolList: [],
+                    headerSecret: 'not-an-object'
+                  }
+                }
+              }
+            ]
+          },
+          { appId: appId1, tmbId: tmbId1, edges: [false] },
+          { appId: appId1, tmbId: tmbId1, referenceSnapshots: ['invalid'] },
+          { appId: appId1, tmbId: tmbId1, resources: [42] },
+          { appId: appId1, tmbId: tmbId1, chatConfig: 'invalid-chat-config' }
+        ]) {
+          expect(CreateAppVersionWriteSchema.safeParse(invalidCreatePayload).success).toBe(false);
+          await expect(
+            Promise.resolve(Reflect.apply(repo.create, repo, [{ data: invalidCreatePayload }]))
+          ).rejects.toThrow();
+        }
+        expect(
+          UpsertAutoSaveAppVersionWriteSchema.safeParse({
+            appId: appId1,
+            tmbId: tmbId1,
+            nodes: [null],
+            edges: [false],
+            referenceSnapshots: ['invalid'],
+            resources: [42]
+          }).success
+        ).toBe(false);
+        expect(
+          UpdateAppVersionNodesAndResourcesWriteSchema.safeParse({
+            nodes: [null],
+            resources: [42]
+          }).success
+        ).toBe(false);
+        await expect(
+          Promise.resolve(
+            Reflect.apply(repo.updateResourcesByIdAndAppId, repo, [
+              { id: createEntityId(), appId: appId1, resources: [42] }
+            ])
+          )
+        ).rejects.toThrow();
+
+        // 编码后的 MCP/HTTP 工具集节点与历史发布回写形态（null position/toolConfig、lafModule、布尔 customHeaders、旧双字段 headerSecret）应通过写契约并原样持久化
+        const encodedMcpInputSchema = JSON.stringify({
+          $schema: 'https://json-schema.org/draft/2020-12/schema',
+          type: 'object',
+          properties: { query: { type: 'string' } }
+        });
+        const encodedToolSetVersion = await repo.create({
+          data: {
+            appId: appId2,
+            tmbId: tmbId1,
+            nodes: [
+              {
+                nodeId: 'encoded-mcp-root',
+                name: 'Encoded MCP',
+                flowNodeType: FlowNodeTypeEnum.toolSet,
+                position: null,
+                inputs: [],
+                outputs: [],
+                toolConfig: {
+                  mcpToolSet: {
+                    url: 'https://mcp.example.com/sse',
+                    headerSecret: { 'X-Key': { value: null } },
+                    toolList: [
+                      {
+                        name: 'search',
+                        description: null,
+                        inputSchema: encodedMcpInputSchema
+                      }
+                    ]
+                  },
+                  httpToolSet: null
+                }
+              },
+              {
+                nodeId: 'legacy-laf',
+                name: 'Legacy Laf',
+                flowNodeType: 'lafModule',
+                position: null,
+                toolConfig: null,
+                inputs: [],
+                outputs: []
+              },
+              {
+                nodeId: 'legacy-http-toolset',
+                name: 'Legacy HTTP ToolSet',
+                flowNodeType: FlowNodeTypeEnum.toolSet,
+                inputs: [],
+                outputs: [],
+                toolConfig: {
+                  httpToolSet: {
+                    toolList: [{ name: 'fetch', description: null }],
+                    customHeaders: false,
+                    headerSecret: { Authorization: { value: '', secret: 'enc-secret' } }
+                  }
+                }
+              }
+            ],
+            edges: [],
+            resources: []
+          }
+        });
+        expect(encodedToolSetVersion.nodes).toEqual([
+          {
+            nodeId: 'encoded-mcp-root',
+            name: 'Encoded MCP',
+            flowNodeType: FlowNodeTypeEnum.toolSet,
+            position: null,
+            inputs: [],
+            outputs: [],
+            toolConfig: {
+              mcpToolSet: {
+                url: 'https://mcp.example.com/sse',
+                headerSecret: { 'X-Key': { value: null } },
+                toolList: [
+                  {
+                    name: 'search',
+                    description: null,
+                    inputSchema: encodedMcpInputSchema
+                  }
+                ]
+              },
+              httpToolSet: null
+            }
+          },
+          {
+            nodeId: 'legacy-laf',
+            name: 'Legacy Laf',
+            flowNodeType: 'lafModule',
+            position: null,
+            toolConfig: null,
+            inputs: [],
+            outputs: []
+          },
+          {
+            nodeId: 'legacy-http-toolset',
+            name: 'Legacy HTTP ToolSet',
+            flowNodeType: FlowNodeTypeEnum.toolSet,
+            inputs: [],
+            outputs: [],
+            toolConfig: {
+              httpToolSet: {
+                toolList: [{ name: 'fetch', description: null }],
+                customHeaders: false,
+                headerSecret: { Authorization: { value: '', secret: 'enc-secret' } }
+              }
+            }
+          }
+        ]);
+        await repo.deleteByAppId({ appId: appId2 });
 
         // 3. 创建（大写实体 ID 归一化、空对象保真）并核对底层 BSON 类型
         const preassignedId = createEntityId(Date.now() - 4000);
@@ -660,13 +855,16 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
         ).toHaveLength(505);
       });
 
-      it('preserves legacy dirty documents and isolates corrupted rows by Fail-Fast vs Warn & Skip', async () => {
+      it('preserves legacy dirty documents (missing tmbId, non-array resources fallback, explicit empty array) and isolates corrupted rows', async () => {
         const appId = createEntityId();
         const tmbId = createEntityId();
         const legacyOidTmbId = createEntityId();
         const legacyMissingFieldsId = createEntityId();
+        const legacyNoAuthorId = createEntityId();
         const corruptedTimeId = createEntityId();
         const corruptedResourcesId = createEntityId();
+        const explicitEmptyResourcesId = createEntityId();
+        const corruptedArrayResourcesId = createEntityId();
 
         // 1. 历史原始写入：tmbId 为 ObjectId、缺失 time/versionName/chatConfig/resources、保留 resourceRefs
         await ctx.insertRawRow({
@@ -677,11 +875,23 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
             tmbId: new Types.ObjectId(legacyOidTmbId),
             nodes: [{ nodeId: 'legacy-node', legacyExtra: true }],
             edges: [],
-            resourceRefs: [{ type: 'dataset', id: 'legacy-ref' }]
+            resourceRefs: { skillIds: ['legacy-skill-ref'] }
           }
         });
 
-        // 2. 损坏 time 字段（非 Date 字符串）
+        // 2. 历史 v4.8.6 发布版本：仅含 appId 与工作流（无 tmbId / time / resources）
+        await ctx.insertRawRow({
+          table: AppVersionCollectionName,
+          row: {
+            _id: new Types.ObjectId(legacyNoAuthorId),
+            appId: new Types.ObjectId(appId),
+            nodes: [makeNode('v486-start')],
+            edges: [],
+            isPublish: true
+          }
+        });
+
+        // 3. 损坏 time 字段（非 Date 字符串）
         await ctx.insertRawRow({
           table: AppVersionCollectionName,
           row: {
@@ -696,7 +906,7 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
-        // 3. 损坏 resources 字段（非数组），但 versionName/time 正常
+        // 4. 损坏 resources 字段（非数组），但带有有效节点与 resourceRefs.skillIds，应交由已有回退恢复而不是抛错或丢行
         await ctx.insertRawRow({
           table: AppVersionCollectionName,
           row: {
@@ -704,10 +914,43 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
             appId: new Types.ObjectId(appId),
             tmbId,
             time: new Date('2026-06-05T00:00:00.000Z'),
+            nodes: [makeNode('valid-node-with-bad-resources')],
+            edges: [],
+            isPublish: true,
+            versionName: 'bad-resources-row',
+            resources: 'corrupted-not-array',
+            resourceRefs: { skillIds: ['recovered-skill-id'] }
+          }
+        });
+
+        // 5. 显式空数组 resources: []（与缺失/非数组严格区分，不触发回退提取）
+        await ctx.insertRawRow({
+          table: AppVersionCollectionName,
+          row: {
+            _id: new Types.ObjectId(explicitEmptyResourcesId),
+            appId: new Types.ObjectId(appId),
+            tmbId,
+            time: new Date('2026-06-04T00:00:00.000Z'),
+            nodes: [makeNode('explicit-empty-node')],
+            edges: [],
+            versionName: 'empty-resources-row',
+            resources: [],
+            resourceRefs: { skillIds: ['ignored-skill-id'] }
+          }
+        });
+
+        // 6. 含非法项的数组 resources：历史工作流读视图保留数组形态（供草稿基线判空防提权），资源窄视图过滤保留合法项
+        await ctx.insertRawRow({
+          table: AppVersionCollectionName,
+          row: {
+            _id: new Types.ObjectId(corruptedArrayResourcesId),
+            appId: new Types.ObjectId(appId),
+            tmbId,
+            time: new Date('2026-06-03T00:00:00.000Z'),
             nodes: [],
             edges: [],
-            versionName: 'bad-resources-row',
-            resources: 'corrupted-not-array'
+            versionName: 'mixed-resources-array-row',
+            resources: [{ invalid: true }, { type: 'model', id: 'valid-m1' }]
           }
         });
 
@@ -726,37 +969,143 @@ describe('AppVersionRepository live contract (Phase 1A MongoDB)', () => {
           isAutoSave: undefined,
           versionName: undefined,
           resources: undefined,
-          resourceRefs: [{ type: 'dataset', id: 'legacy-ref' }]
+          resourceRefs: { skillIds: ['legacy-skill-ref'] }
         });
 
-        // 单条宽读 Fail-Fast
+        // v4.8.6 无作者版本：所有工作流读路径均正常读取，tmbId 为 undefined
+        const legacyNoAuthorDoc = await repo.findByIdAndAppId({ id: legacyNoAuthorId, appId });
+        expect(legacyNoAuthorDoc).toEqual({
+          _id: legacyNoAuthorId,
+          appId,
+          tmbId: undefined,
+          time: undefined,
+          nodes: [makeNode('v486-start')],
+          edges: [],
+          chatConfig: undefined,
+          referenceSnapshots: undefined,
+          isPublish: true,
+          isAutoSave: undefined,
+          versionName: undefined,
+          resources: undefined,
+          resourceRefs: undefined
+        });
+
+        // 损坏 time 单条宽读仍 Fail-Fast
         await expect(repo.findByIdAndAppId({ id: corruptedTimeId, appId })).rejects.toBeInstanceOf(
           DbRecordCorruptedError
         );
-        await expect(
-          repo.findByIdAndAppId({ id: corruptedResourcesId, appId })
-        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+        // 非数组 resources 不提前抛错：宽读与工作流读均将 resources 归一为 undefined 并保留 nodes / resourceRefs 交由回退逻辑恢复
+        const recoveredDoc = await repo.findByIdAndAppId({ id: corruptedResourcesId, appId });
+        expect(recoveredDoc).toMatchObject({
+          _id: corruptedResourcesId,
+          appId,
+          tmbId,
+          nodes: [makeNode('valid-node-with-bad-resources')],
+          resources: undefined,
+          resourceRefs: { skillIds: ['recovered-skill-id'] }
+        });
+        const recoveredWorkflow = await repo.findWorkflowByIdAndAppId({
+          id: corruptedResourcesId,
+          appId
+        });
+        expect(recoveredWorkflow).toMatchObject({
+          _id: corruptedResourcesId,
+          nodes: [makeNode('valid-node-with-bad-resources')],
+          resources: undefined
+        });
+        const recoveredResNarrow = await repo.findResourcesByIdAndAppId({
+          id: corruptedResourcesId,
+          appId
+        });
+        expect(recoveredResNarrow).toEqual({
+          _id: corruptedResourcesId,
+          resources: undefined
+        });
+
+        // 显式空数组 resources: [] 严格保留为 []，不与 undefined 混淆
+        const emptyResDoc = await repo.findByIdAndAppId({ id: explicitEmptyResourcesId, appId });
+        expect(emptyResDoc?.resources).toEqual([]);
+        const emptyResNarrow = await repo.findResourcesByIdAndAppId({
+          id: explicitEmptyResourcesId,
+          appId
+        });
+        expect(emptyResNarrow).toEqual({ _id: explicitEmptyResourcesId, resources: [] });
+
+        // 含非法项数组：宽读保留原始数组供草稿基线防提权，资源窄视图过滤保留合法项
+        const mixedArrayDoc = await repo.findByIdAndAppId({ id: corruptedArrayResourcesId, appId });
+        expect(mixedArrayDoc?.resources).toEqual([
+          { invalid: true },
+          { type: 'model', id: 'valid-m1' }
+        ]);
+        const mixedArrayNarrow = await repo.findResourcesByIdAndAppId({
+          id: corruptedArrayResourcesId,
+          appId
+        });
+        expect(mixedArrayNarrow).toEqual({
+          _id: corruptedArrayResourcesId,
+          resources: [{ type: 'model', id: 'valid-m1' }]
+        });
 
         // 窄投影隔离：不投损坏字段时不受影响
         const names = await repo.findNamesByIds({
-          ids: [legacyMissingFieldsId, corruptedTimeId, corruptedResourcesId]
+          ids: [
+            legacyMissingFieldsId,
+            legacyNoAuthorId,
+            corruptedTimeId,
+            corruptedResourcesId,
+            explicitEmptyResourcesId,
+            corruptedArrayResourcesId
+          ]
         });
-        expect(names).toHaveLength(3);
+        expect(names).toHaveLength(6);
 
-        // 列表读 Warn & Skip：findPageByAppId 跳过 corruptedTimeId，保留其余两条（含 corruptedResourcesId 因未投 resources）
+        // 列表读 Warn & Skip：findPageByAppId 跳过 corruptedTimeId 与无 tmbId 的 legacyNoAuthorId，保留其余 4 条
         const page = await repo.findPageByAppId({ appId });
-        expect(page.total).toBe(3);
+        expect(page.total).toBe(6);
         expect(page.list.map((item) => item._id).sort()).toEqual(
-          [legacyMissingFieldsId, corruptedResourcesId].sort()
+          [
+            legacyMissingFieldsId,
+            corruptedResourcesId,
+            explicitEmptyResourcesId,
+            corruptedArrayResourcesId
+          ].sort()
         );
 
-        // findWorkflowsByIds 跳过 corruptedResourcesId，保留 legacyMissingFieldsId 与 corruptedTimeId（未投 time）
+        // 批量工作流读取不再因非数组 resources 或缺失 tmbId 丢行，全部有效工作流均可返回
         const workflows = await repo.findWorkflowsByIds({
-          ids: [legacyMissingFieldsId, corruptedTimeId, corruptedResourcesId]
+          ids: [
+            legacyMissingFieldsId,
+            legacyNoAuthorId,
+            corruptedTimeId,
+            corruptedResourcesId,
+            explicitEmptyResourcesId
+          ]
         });
         expect(workflows.map((item) => item._id).sort()).toEqual(
-          [legacyMissingFieldsId, corruptedTimeId].sort()
+          [
+            legacyMissingFieldsId,
+            legacyNoAuthorId,
+            corruptedTimeId,
+            corruptedResourcesId,
+            explicitEmptyResourcesId
+          ].sort()
         );
+        expect(
+          workflows.find((item) => item._id === corruptedResourcesId)?.resources
+        ).toBeUndefined();
+        expect(workflows.find((item) => item._id === explicitEmptyResourcesId)?.resources).toEqual(
+          []
+        );
+
+        // findLatestPublishedWorkflowsByAppIds 对非数组 resources 的最新正式版本同样不丢行
+        const latestPublished = await repo.findLatestPublishedWorkflowsByAppIds({
+          appIds: [appId]
+        });
+        expect(latestPublished).toHaveLength(1);
+        expect(latestPublished[0]?._id).toBe(corruptedResourcesId);
+        expect(latestPublished[0]?.nodes).toEqual([makeNode('valid-node-with-bad-resources')]);
+        expect(latestPublished[0]?.resources).toBeUndefined();
       });
 
       it('commits with afterCommit, supports ordinary ClientSession, and rolls back active tx writes', async () => {

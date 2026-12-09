@@ -1,16 +1,18 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { isPlainRecord } from '@fastgpt/global/common/system/utils';
-import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { NumSchema, optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { strictEnum } from '@fastgpt/global/common/zod/enum';
 import {
+  AppResourceSchema,
+  AppResourcesSchema,
   AppResourceTypeSchema,
-  type AppChatConfigType,
   type AppResource,
   type AppResourceType
 } from '@fastgpt/global/core/app/type';
-import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
-import type { WorkflowReferenceSnapshot } from '@fastgpt/global/core/workflow/type/io';
-import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { StoreEdgeItemTypeSchema } from '@fastgpt/global/core/workflow/type/edge';
+import { WorkflowReferenceSnapshotsSchema } from '@fastgpt/global/core/workflow/type/io';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
 
@@ -19,50 +21,65 @@ export const DEFAULT_APP_VERSION_PAGE_LIMIT = 20;
 /** 应用版本分页查询单页最大条数上限（与 `PaginationPageSizeLimit` 保持一致）。 */
 export const MAX_APP_VERSION_PAGE_LIMIT = 500;
 
+/** 非数组普通对象守卫（仅声明 `Record<string, unknown>`，不把未校验结构伪装为业务类型）。 */
+const PlainRecordSchema = z.custom<Record<string, unknown>>(isPlainRecord);
+
 /**
- * 历史版本 `nodes` / `edges` / `chatConfig` / `referenceSnapshots` / `resources` 保持开放透传：
- * - 旧版本节点与对话配置包含待 `normalizeAppWorkflow` 迁移的遗留结构（如 `userGuide`、编码后 ToolSet Schema）；
- * - 缺失或损坏的 `resources` 需交由 `resolveStoredAppResources` 按节点与 `resourceRefs` 回退提取；
- * - 因此在 DAL 边界仅守住顶层容器形态（数组 / 非数组对象），避免阻断历史版本读取与迁移。
+ * 历史工作流读路径的原始 `resources` 契约：
+ * - 数组形态（含显式空数组 `[]` 与含坏项数组）原样保留为 `unknown[]`，交由 `resolveStoredAppResources`
+ *   与 `resolveBaselineFromDraft` 维持「显式空快照」「合法快照」与「非法数组」区分；
+ * - 非数组脏值（如字符串/对象/`null`）归一化为 `undefined`，不提前抛 `DbRecordCorruptedError`
+ *   也不在批量工作流读取中静默丢行，继续走节点与 `resourceRefs` 回退逻辑。
  */
-const StoredNodeItemSchema = z.custom<StoreNodeItemType>(() => true);
-const StoredEdgeItemSchema = z.custom<StoreEdgeItemType>(() => true);
-const StoredChatConfigSchema = z.custom<AppChatConfigType>(isPlainRecord);
-const StoredReferenceSnapshotSchema = z.custom<WorkflowReferenceSnapshot>(() => true);
-const StoredAppResourceSchema = z.custom<AppResource>(() => true);
+const StoredResourcesReadSchema = z.preprocess(
+  (value) => (Array.isArray(value) ? value : undefined),
+  z.array(z.unknown()).optional()
+);
+
+/** 资源快照反查与单查读契约：非数组归一化为 `undefined`，数组逐项过滤保留合法 `AppResource`。 */
+const ValidatedAppResourcesReadSchema = z.preprocess(
+  (value) => (Array.isArray(value) ? value : undefined),
+  z
+    .array(AppResourceSchema.optional().catch(undefined))
+    .transform((items) => items.filter((item): item is AppResource => item !== undefined))
+    .optional()
+);
 
 /**
  * AppVersion 领域读模型契约：
- * - `tmbId` 兼容物理 String 与历史原始写入的 ObjectId；
- * - `time` / `versionName` / `chatConfig` / `referenceSnapshots` / `resources` / `isPublish` / `isAutoSave` / `resourceRefs`
+ * - `tmbId` 兼容物理 String、历史 ObjectId 以及 v4.8.6 无作者版本（缺省/`null` 归约为 `undefined`）；
+ * - `nodes` / `edges` / `chatConfig` / `resources` 保留历史原始形态（`unknown[]` / `Record<string, unknown>`），
+ *   由现有迁移与资源解析函数（`normalizeAppWorkflow` / `resolveStoredAppResources`）收窄与回退；
+ * - `time` / `versionName` / `referenceSnapshots` / `isPublish` / `isAutoSave` / `resourceRefs`
  *   均保留缺省 `undefined` 语义，确保版本回退提取、详情时间回显及列表映射与原行为 1:1 一致。
  */
 export const AppVersionReadSchema = z.object({
   _id: EntityIdSchema,
-  tmbId: EntityIdSchema,
+  tmbId: optionalNullToUndefined(EntityIdSchema),
   appId: EntityIdSchema,
   time: optionalNullToUndefined(PersistedDateSchema),
-  nodes: nullishToDefault(z.array(StoredNodeItemSchema), () => []),
-  edges: nullishToDefault(z.array(StoredEdgeItemSchema), () => []),
-  chatConfig: optionalNullToUndefined(StoredChatConfigSchema),
-  referenceSnapshots: optionalNullToUndefined(z.array(StoredReferenceSnapshotSchema)),
+  nodes: nullishToDefault(z.array(z.unknown()), () => []),
+  edges: nullishToDefault(z.array(z.unknown()), () => []),
+  chatConfig: optionalNullToUndefined(PlainRecordSchema),
+  referenceSnapshots: optionalNullToUndefined(WorkflowReferenceSnapshotsSchema),
   isPublish: optionalNullToUndefined(z.boolean()),
   isAutoSave: optionalNullToUndefined(z.boolean()),
   versionName: optionalNullToUndefined(z.string()),
-  resources: optionalNullToUndefined(z.array(StoredAppResourceSchema)),
-  /** 历史废弃字段，仍由 `getVersionResourceSnapshot` 在 `resources` 缺失时读取。 */
+  resources: StoredResourcesReadSchema,
+  /** 历史废弃字段，仍由 `getVersionResourceSnapshot` 在 `resources` 缺失或损坏时读取。 */
   resourceRefs: optionalNullToUndefined(z.unknown())
 });
 export type AppVersionDTO = z.infer<typeof AppVersionReadSchema>;
 
-/** 版本列表分页接口窄读契约（排除 `nodes` / `edges` / `chatConfig` / `resources` 等大字段）。 */
+/** 版本列表分页接口窄读契约（排除大字段；列表展示需关联作者成员，保留 `tmbId` 必填）。 */
 export const AppVersionListItemReadSchema = AppVersionReadSchema.pick({
   _id: true,
   appId: true,
-  tmbId: true,
   versionName: true,
   time: true,
   isPublish: true
+}).extend({
+  tmbId: EntityIdSchema
 });
 export type AppVersionListItemDTO = z.infer<typeof AppVersionListItemReadSchema>;
 
@@ -74,9 +91,9 @@ export const AppVersionNameReadSchema = AppVersionReadSchema.pick({
 export type AppVersionNameDTO = z.infer<typeof AppVersionNameReadSchema>;
 
 /** 仅读取版本 ID 与资源快照的窄读契约（供发布冲突重读、模型影响统计与资源反查复用）。 */
-export const AppVersionResourcesReadSchema = AppVersionReadSchema.pick({
-  _id: true,
-  resources: true
+export const AppVersionResourcesReadSchema = z.object({
+  _id: EntityIdSchema,
+  resources: ValidatedAppResourcesReadSchema
 });
 export type AppVersionResourcesDTO = z.infer<typeof AppVersionResourcesReadSchema>;
 
@@ -110,20 +127,134 @@ export type AppVersionResourceMatcher = {
   ids: readonly string[];
 };
 
-/** 创建应用版本记录写契约（保持可选字段省略语义，不比已发布 API 更严）。 */
+const StoredFlowNodeTypeWriteSchema = z.union([
+  strictEnum(FlowNodeTypeEnum, {
+    reason: '应用版本写契约校验合法工作流节点类型，拒绝任意非法类型写入'
+  }),
+  z.literal('userGuide'),
+  z.literal('pluginConfig'),
+  z.literal('lafModule')
+]);
+
+/** MCP/HTTP 工具集落库 JSON Schema 字段：兼容运行态对象与 `encode*ToolSetNodesForStorage` 编码后的 JSON 字符串。 */
+const StoredToolJsonSchemaWriteSchema = z.union([z.string(), PlainRecordSchema]);
+
+const StoredMcpToolItemWriteSchema = z.looseObject({
+  name: z.string(),
+  description: z.string().nullish(),
+  inputSchema: StoredToolJsonSchemaWriteSchema.nullish()
+});
+
+const StoredHttpToolItemWriteSchema = z.looseObject({
+  name: z.string(),
+  description: z.string().nullish(),
+  inputSchema: StoredToolJsonSchemaWriteSchema.nullish(),
+  outputSchema: StoredToolJsonSchemaWriteSchema.nullish(),
+  requestSchema: StoredToolJsonSchemaWriteSchema.nullish(),
+  responseSchema: StoredToolJsonSchemaWriteSchema.nullish(),
+  secretSchema: StoredToolJsonSchemaWriteSchema.nullish()
+});
+
+const StoredMcpToolSetConfigWriteSchema = z.union([
+  z.looseObject({
+    toolId: z.string().min(1),
+    toolList: z.array(StoredMcpToolItemWriteSchema).optional()
+  }),
+  z.looseObject({
+    url: z.string(),
+    headerSecret: PlainRecordSchema.nullish(),
+    toolList: z.array(StoredMcpToolItemWriteSchema)
+  })
+]);
+
+const StoredHttpToolSetConfigWriteSchema = z.union([
+  z.looseObject({
+    toolId: z.string().min(1),
+    toolList: z.array(StoredHttpToolItemWriteSchema).optional()
+  }),
+  z.looseObject({
+    toolList: z.array(StoredHttpToolItemWriteSchema),
+    baseUrl: z.string().nullish(),
+    apiSchemaUrl: z.string().nullish(),
+    apiSchemaStr: z.string().nullish(),
+    customHeaders: z.union([z.string(), z.boolean()]).nullish(),
+    headerSecret: PlainRecordSchema.nullish()
+  })
+]);
+
+const StoredNodeToolConfigWriteSchema = z.looseObject({
+  mcpToolSet: StoredMcpToolSetConfigWriteSchema.nullish(),
+  httpToolSet: StoredHttpToolSetConfigWriteSchema.nullish(),
+  mcpTool: PlainRecordSchema.nullish(),
+  httpTool: PlainRecordSchema.nullish(),
+  systemTool: PlainRecordSchema.nullish(),
+  systemToolSet: PlainRecordSchema.nullish()
+});
+
+const StoredNodeInputWriteSchema = z.looseObject({
+  key: z.string()
+});
+
+const StoredNodeOutputWriteSchema = z.looseObject({
+  id: z.string().nullish(),
+  key: z.string()
+});
+
+/**
+ * 应用版本节点落库写契约：
+ * - 按实际落库形态强校验节点骨架（`nodeId`/`name`/`flowNodeType`/`inputs`/`outputs`/`position`/`toolConfig`），
+ *   拒绝 `null`、原始值、缺骨架字段及非法节点/工具集配置；
+ * - 保留 `encodeMcpToolSetNodesForStorage` / `encodeHttpToolSetNodesForStorage` 产生的字符串 JSON Schema
+ *   以及模型原地替换回写需保留的历史兼容形态（`position: null`、`toolConfig: null`、`lafModule`、
+ *   历史 `customHeaders` 布尔值与未迁移 `headerSecret` 对象，`z.looseObject`）。
+ */
+export const PersistedAppVersionNodeWriteSchema = z
+  .looseObject({
+    nodeId: z.string().min(1),
+    name: z.string(),
+    flowNodeType: StoredFlowNodeTypeWriteSchema,
+    parentNodeId: z.string().nullish(),
+    position: z
+      .object({
+        x: NumSchema,
+        y: NumSchema
+      })
+      .nullish(),
+    inputs: z.array(StoredNodeInputWriteSchema),
+    outputs: z.array(StoredNodeOutputWriteSchema),
+    toolConfig: StoredNodeToolConfigWriteSchema.nullish()
+  })
+  .superRefine((node, ctx) => {
+    if (
+      node.flowNodeType !== FlowNodeTypeEnum.toolSet ||
+      !node.toolConfig?.mcpToolSet ||
+      !node.toolConfig.httpToolSet
+    ) {
+      return;
+    }
+
+    ctx.addIssue({
+      code: 'custom',
+      path: ['toolConfig', 'httpToolSet'],
+      message: '工具集节点只能配置 MCP 或 HTTP 工具集'
+    });
+  });
+export type PersistedAppVersionNodeWriteInput = z.input<typeof PersistedAppVersionNodeWriteSchema>;
+
+/** 创建应用版本记录写契约（强校验写入成员与落库结构，保留可选字段省略语义）。 */
 export const CreateAppVersionWriteSchema = z.object({
   id: EntityIdStringSchema.optional(),
   tmbId: EntityIdStringSchema,
   appId: EntityIdStringSchema,
   time: PersistedDateSchema.optional(),
-  nodes: z.array(StoredNodeItemSchema).optional(),
-  edges: z.array(StoredEdgeItemSchema).optional(),
-  chatConfig: StoredChatConfigSchema.optional(),
-  referenceSnapshots: z.array(StoredReferenceSnapshotSchema).optional(),
+  nodes: z.array(PersistedAppVersionNodeWriteSchema).optional(),
+  edges: z.array(StoreEdgeItemTypeSchema).optional(),
+  chatConfig: PlainRecordSchema.optional(),
+  referenceSnapshots: WorkflowReferenceSnapshotsSchema.optional(),
   isPublish: z.boolean().optional(),
   isAutoSave: z.boolean().optional(),
   versionName: z.string().optional(),
-  resources: z.array(StoredAppResourceSchema).optional()
+  resources: AppResourcesSchema.optional()
 });
 export type CreateAppVersionWriteInput = z.input<typeof CreateAppVersionWriteSchema>;
 
@@ -132,12 +263,12 @@ export const UpsertAutoSaveAppVersionWriteSchema = z.object({
   tmbId: EntityIdStringSchema,
   appId: EntityIdStringSchema,
   time: PersistedDateSchema.optional(),
-  nodes: z.array(StoredNodeItemSchema),
-  edges: z.array(StoredEdgeItemSchema),
-  chatConfig: StoredChatConfigSchema.optional(),
-  referenceSnapshots: z.array(StoredReferenceSnapshotSchema).optional(),
+  nodes: z.array(PersistedAppVersionNodeWriteSchema),
+  edges: z.array(StoreEdgeItemTypeSchema),
+  chatConfig: PlainRecordSchema.optional(),
+  referenceSnapshots: WorkflowReferenceSnapshotsSchema.optional(),
   versionName: z.string().optional(),
-  resources: z.array(StoredAppResourceSchema)
+  resources: AppResourcesSchema
 });
 export type UpsertAutoSaveAppVersionWriteInput = z.input<
   typeof UpsertAutoSaveAppVersionWriteSchema
@@ -146,13 +277,10 @@ export type UpsertAutoSaveAppVersionWriteInput = z.input<
 /** 更新版本名称写契约。 */
 export const AppVersionNameWriteSchema = z.string();
 
-/** 原地更新资源快照写契约。 */
-export const AppVersionResourcesWriteSchema = z.array(StoredAppResourceSchema);
-
 /** 原地更新工具集节点与资源快照写契约。 */
 export const UpdateAppVersionNodesAndResourcesWriteSchema = z.object({
-  nodes: z.array(StoredNodeItemSchema),
-  resources: z.array(StoredAppResourceSchema)
+  nodes: z.array(PersistedAppVersionNodeWriteSchema),
+  resources: AppResourcesSchema
 });
 export type UpdateAppVersionNodesAndResourcesWriteInput = z.input<
   typeof UpdateAppVersionNodesAndResourcesWriteSchema

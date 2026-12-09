@@ -1,9 +1,9 @@
 import type { FilterQuery, PipelineStage } from 'mongoose';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppVersionRepoToken } from '@fastgpt/dal/db/repos/appVersion/repo';
+import type { CreateAppVersionWriteInput } from '@fastgpt/dal/db/repos/appVersion/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { AppResourcesType, AppSchemaType } from '@fastgpt/global/core/app/type';
-import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { AppListSortEnum, appListSortMongoMap } from '@fastgpt/global/core/app/constants';
 import { bridgeDbSessionToClientSession } from '../../common/mongo/sessionRun';
 import { MongoApp } from './schema';
@@ -108,10 +108,9 @@ export const createPublishedAppVersionIfCurrent = async ({
   appId: string;
   expectedVersionId: string;
   version: Pick<
-    AppVersionSchemaType,
-    'tmbId' | 'nodes' | 'edges' | 'referenceSnapshots' | 'versionName'
-  > &
-    Partial<Pick<AppVersionSchemaType, 'chatConfig'>>;
+    CreateAppVersionWriteInput,
+    'tmbId' | 'nodes' | 'edges' | 'chatConfig' | 'referenceSnapshots' | 'versionName'
+  >;
   updateResources: (currentResources: AppResourcesType | undefined) => AppResourcesType;
   tx: DbSession;
 }): Promise<Pick<AppSchemaType, '_id' | 'name' | 'avatar' | 'type'>> => {

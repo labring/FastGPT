@@ -270,13 +270,15 @@ describe('Copy', () => {
         ?.getActiveModels()
         .find((model) => model.type === ModelTypeEnum.llm)?.modelId;
     expect(copiedVersion?.referenceSnapshots).toEqual(referenceSnapshots);
-    expect(copiedVersion?.nodes[0].nodeId).toBe('autosave-chat-node');
-    expect(copiedVersion?.nodes[0].inputs).toEqual([
-      expect.objectContaining({
-        key: NodeInputKeyEnum.aiModelId,
-        value: expectedFallbackModelId
-      })
-    ]);
+    expect(copiedVersion?.nodes[0]).toMatchObject({
+      nodeId: 'autosave-chat-node',
+      inputs: [
+        expect.objectContaining({
+          key: NodeInputKeyEnum.aiModelId,
+          value: expectedFallbackModelId
+        })
+      ]
+    });
     expect(copiedVersion?.resources).toEqual([{ type: 'model', id: expectedFallbackModelId }]);
   });
 

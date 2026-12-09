@@ -1574,4 +1574,84 @@ describe('replace team model references', () => {
     expect(disabledFeature.version.chatConfig?.questionGuide?.modelId).toBe(activeLlm.modelId);
     expect(disabledFeature.version.resources).toEqual([{ type: 'model', id: textLlm.modelId }]);
   });
+
+  it('replaces models in published versions carrying legacy null fields, lafModule, and legacy HTTP toolset metadata', async () => {
+    const { activeLlm, invalidTargets } = createModels();
+    const { appId, published } = await createPublishedApp({
+      nodes: [chatNode('legacy-chat', 'expired-llm')],
+      modelIds: ['expired-llm']
+    });
+
+    await updateOneAppVersionDoc(
+      { _id: published._id },
+      {
+        $set: {
+          nodes: [
+            {
+              ...chatNode('legacy-chat', 'expired-llm'),
+              position: null,
+              toolConfig: null
+            },
+            {
+              nodeId: 'legacy-laf-node',
+              name: 'Legacy Laf',
+              flowNodeType: 'lafModule',
+              position: null,
+              toolConfig: null,
+              inputs: [],
+              outputs: []
+            },
+            {
+              nodeId: 'legacy-http-toolset',
+              name: 'Legacy HTTP ToolSet',
+              flowNodeType: FlowNodeTypeEnum.toolSet,
+              inputs: [],
+              outputs: [],
+              toolConfig: {
+                httpToolSet: {
+                  toolList: [{ name: 'search', description: 'Search tool' }],
+                  customHeaders: false,
+                  headerSecret: { Authorization: { value: '', secret: 'enc-token' } }
+                }
+              }
+            }
+          ]
+        }
+      }
+    );
+
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+    ).resolves.toEqual({ completed: true });
+    await expect(hasTeamModelImpact({ teamId: actor.teamId })).resolves.toEqual({ exists: false });
+
+    const saved = await readPublished(appId);
+    expect(String(saved.version._id)).not.toBe(String(published._id));
+    expect(saved.version.nodes[0].inputs[0].value).toBe(activeLlm.modelId);
+    expect(saved.version.nodes).toMatchObject([
+      {
+        nodeId: 'legacy-chat',
+        position: null,
+        toolConfig: null
+      },
+      {
+        nodeId: 'legacy-laf-node',
+        flowNodeType: 'lafModule',
+        position: null,
+        toolConfig: null
+      },
+      {
+        nodeId: 'legacy-http-toolset',
+        flowNodeType: FlowNodeTypeEnum.toolSet,
+        toolConfig: {
+          httpToolSet: {
+            toolList: [{ name: 'search', description: 'Search tool' }],
+            customHeaders: false,
+            headerSecret: { Authorization: { value: '', secret: 'enc-token' } }
+          }
+        }
+      }
+    ]);
+    expect(saved.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+  });
 });
