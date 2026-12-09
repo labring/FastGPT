@@ -2,14 +2,14 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { Types } from '@fastgpt/service/common/mongo';
 import { getSkillNameAndDeletedMap } from '@fastgpt/service/core/ai/skill/manage/query';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { deleteAgentSkillDocs, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 
 describe('getSkillNameAndDeletedMap', () => {
   const createdSkillIds: Types.ObjectId[] = [];
 
   afterAll(async () => {
     if (createdSkillIds.length > 0) {
-      await MongoAgentSkills.deleteMany({ _id: { $in: createdSkillIds } });
+      await deleteAgentSkillDocs({ _id: { $in: createdSkillIds } });
     }
   });
 
@@ -19,14 +19,14 @@ describe('getSkillNameAndDeletedMap', () => {
   });
 
   it('resolves active and soft-deleted skills across teams and ignores missing ids', async () => {
-    const activeSkill = await MongoAgentSkills.create({
+    const activeSkill = await insertAgentSkillDoc({
       teamId: new Types.ObjectId(),
       tmbId: new Types.ObjectId(),
       source: AgentSkillSourceEnum.personal,
       type: AgentSkillTypeEnum.skill,
       name: 'Active Skill'
     });
-    const deletedSkill = await MongoAgentSkills.create({
+    const deletedSkill = await insertAgentSkillDoc({
       teamId: new Types.ObjectId(),
       tmbId: new Types.ObjectId(),
       source: AgentSkillSourceEnum.personal,

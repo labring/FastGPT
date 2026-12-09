@@ -11,7 +11,7 @@ import type {
   StopV2ChatParams,
   StopV2ChatResponse
 } from '@fastgpt/global/openapi/core/chat/controler/api';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { setAgentRuntimeStop } from '@fastgpt/service/core/chat/stop';
 import { getUser } from '@test/datas/users';
@@ -30,7 +30,7 @@ describe('v2 chat stop skill edit target', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     testUser = await getUser(`skill-stop-${getNanoid(6)}`);
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Stop Skill',
       source: AgentSkillSourceEnum.personal,
       teamId: testUser.teamId,

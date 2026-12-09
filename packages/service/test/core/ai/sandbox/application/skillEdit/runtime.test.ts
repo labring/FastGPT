@@ -1,3 +1,8 @@
+import {
+  AgentSkillCreationStatusEnum,
+  AgentSkillSourceEnum,
+  AgentSkillTypeEnum
+} from '@fastgpt/global/core/ai/skill/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { createDefaultInstanceConfig } from '@test/utils/instanceConfigSnapshot';
@@ -6,6 +11,10 @@ import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
+import type {
+  AgentSkillDTO,
+  AgentSkillRepository
+} from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import type {
   AgentSkillsVersionDTO,
   AgentSkillsVersionRepository
@@ -16,6 +25,9 @@ import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const encodeTarZst = (entries: TarEntry[]) => buffer(createTarZstStream(entries));
 
+const agentSkillRepoOverrides = vi.hoisted(
+  (): Partial<Pick<AgentSkillRepository, 'findActiveById'>> => ({})
+);
 const versionRepoOverrides = vi.hoisted(
   (): Partial<Pick<AgentSkillsVersionRepository, 'findByIdAndSkillId'>> => ({})
 );
@@ -30,7 +42,7 @@ const sandboxRepoOverrides = vi.hoisted(
 
 const mocks = vi.hoisted(() => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  mongoSkillFindOne: vi.fn(),
+  findActiveSkillById: vi.fn<AgentSkillRepository['findActiveById']>(),
   packSandboxDirectory: vi.fn(),
   uploadSkillPackageStream: vi.fn(),
   connectToOpenSandbox: vi.fn(),
@@ -51,17 +63,18 @@ const mocks = vi.hoisted(() => ({
   withSandboxLease: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/core/ai/skill/model/schema', () => ({
-  MongoAgentSkills: { findOne: mocks.mongoSkillFindOne }
-}));
-
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const [{ createDalRepoContainerMock }, actual] = await Promise.all([
     import('@fastgpt/service/test/utils/dalRepoMock'),
     importOriginal<typeof import('@fastgpt/dal/db/container')>()
   ]);
-  const withVersionMock = createDalRepoContainerMock({
+  const withSkillMock = createDalRepoContainerMock({
     actual,
+    tokenName: 'AgentSkillRepository',
+    overrides: agentSkillRepoOverrides
+  });
+  const withVersionMock = createDalRepoContainerMock({
+    actual: withSkillMock,
     tokenName: 'AgentSkillsVersionRepository',
     overrides: versionRepoOverrides
   });
@@ -592,19 +605,37 @@ describe('skill edit runtime initialization', () => {
 });
 
 describe('skill edit runtime context and read-only query', () => {
+  const createMockSkill = (overrides: Partial<AgentSkillDTO> = {}): AgentSkillDTO => ({
+    _id: 'skill-1',
+    parentId: null,
+    type: AgentSkillTypeEnum.skill,
+    inheritPermission: true,
+    source: AgentSkillSourceEnum.personal,
+    name: 'Test skill',
+    description: '',
+    teamId: 'team-1',
+    tmbId: 'tmb-1',
+    category: [],
+    createTime: new Date('2026-01-01T00:00:00.000Z'),
+    updateTime: new Date('2026-01-01T00:00:00.000Z'),
+    deleteTime: null,
+    currentVersionId: 'version-1',
+    currentRuntimeSkills: [],
+    creationStatus: AgentSkillCreationStatusEnum.ready,
+    ...overrides
+  });
+
   beforeEach(() => {
+    resetDalRepoOverrides(agentSkillRepoOverrides);
     resetDalRepoOverrides(versionRepoOverrides);
     resetDalRepoOverrides(sandboxRepoOverrides);
+    agentSkillRepoOverrides.findActiveById = mocks.findActiveSkillById;
     sandboxRepoOverrides.findBySandboxIdAndSource = mocks.findSandboxInstanceBySandboxIdAndSource;
     sandboxRepoOverrides.findBySource = mocks.findSandboxInstanceBySource;
     sandboxRepoOverrides.updateRunningBySandboxId = mocks.updateSandboxInstanceRecordBySandboxId;
     vi.clearAllMocks();
     mocks.assertSandboxAvailable.mockResolvedValue(undefined);
-    mocks.mongoSkillFindOne.mockResolvedValue({
-      _id: 'skill-1',
-      name: 'Test skill',
-      currentVersionId: 'version-1'
-    });
+    mocks.findActiveSkillById.mockResolvedValue(createMockSkill());
     versionRepoOverrides.findByIdAndSkillId = vi
       .fn<AgentSkillsVersionRepository['findByIdAndSkillId']>()
       .mockResolvedValue(createMockVersion());
@@ -618,7 +649,7 @@ describe('skill edit runtime context and read-only query', () => {
     await expect(
       getSkillEditRuntimeContext({ skillId: 'skill-1', teamId: 'team-1' })
     ).rejects.toThrow('denied');
-    expect(mocks.mongoSkillFindOne).not.toHaveBeenCalled();
+    expect(mocks.findActiveSkillById).not.toHaveBeenCalled();
   });
 
   it('throws 409 migration in progress error when v3 is empty and v2 has a pending legacy edit instance', async () => {

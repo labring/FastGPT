@@ -6,7 +6,15 @@ import * as imageController from '@fastgpt/service/common/file/image/controller'
 import { getS3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import * as skillUpdateModule from '@fastgpt/service/core/ai/skill/manage/update';
+import {
+  countAgentSkillDocs,
+  deleteAgentSkillDocs,
+  deleteOneAgentSkillDoc,
+  findAgentSkillById,
+  findAgentSkillDocs,
+  insertAgentSkillDoc
+} from '@test/utils/agentSkillFixture';
 import {
   createSkill,
   createSkillFolder,
@@ -48,9 +56,9 @@ describe('AgentSkill Controller', () => {
 
   beforeEach(async () => {
     // Clean up test data before each test
-    const skillIds = await MongoAgentSkills.find({ teamId: testTeamId }, { _id: 1 }).lean();
+    const skillIds = await findAgentSkillDocs({ teamId: testTeamId });
     await Promise.all([
-      MongoAgentSkills.deleteMany({ teamId: testTeamId }),
+      deleteAgentSkillDocs({ teamId: testTeamId }),
       injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({
         skillIds: skillIds.map((skill) => String(skill._id))
       }),
@@ -63,9 +71,9 @@ describe('AgentSkill Controller', () => {
 
   afterAll(async () => {
     // Clean up all test data
-    const skillIds = await MongoAgentSkills.find({ teamId: testTeamId }, { _id: 1 }).lean();
+    const skillIds = await findAgentSkillDocs({ teamId: testTeamId });
     await Promise.all([
-      MongoAgentSkills.deleteMany({ teamId: testTeamId }),
+      deleteAgentSkillDocs({ teamId: testTeamId }),
       injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({
         skillIds: skillIds.map((skill) => String(skill._id))
       }),
@@ -93,7 +101,7 @@ describe('AgentSkill Controller', () => {
       expect(typeof skillId).toBe('string');
 
       // Verify skill was created
-      const skill = await MongoAgentSkills.findById(skillId);
+      const skill = await findAgentSkillById(skillId);
       expect(skill).toBeDefined();
       expect(skill?.name).toBe(skillData.name);
       expect(skill?.source).toBe(AgentSkillSourceEnum.personal);
@@ -110,7 +118,7 @@ describe('AgentSkill Controller', () => {
       };
 
       const skillId = await createSkill(skillData);
-      const skill = await MongoAgentSkills.findById(skillId);
+      const skill = await findAgentSkillById(skillId);
 
       expect(skill).toBeDefined();
       expect(skill?.category).toEqual([]);
@@ -142,7 +150,7 @@ describe('AgentSkill Controller', () => {
         packageStream: Readable.from('opaque')
       })
     ).rejects.toBe(CommonErrEnum.invalidParams);
-    expect(await MongoAgentSkills.countDocuments({ parentId })).toBe(0);
+    expect(await countAgentSkillDocs({ parentId })).toBe(0);
   });
 
   // ==================== Get Skill ====================
@@ -202,7 +210,7 @@ describe('AgentSkill Controller', () => {
 
       await updateSkill({ skillId, data: { name: 'Updated Name' } });
 
-      const updatedSkill = await MongoAgentSkills.findById(skillId);
+      const updatedSkill = await findAgentSkillById(skillId);
       expect(updatedSkill?.name).toBe('Updated Name');
       expect(updatedSkill?.description).toBe(skillData.description); // Unchanged
     });
@@ -225,7 +233,7 @@ describe('AgentSkill Controller', () => {
         }
       });
 
-      const updatedSkill = await MongoAgentSkills.findById(skillId);
+      const updatedSkill = await findAgentSkillById(skillId);
       expect(updatedSkill?.description).toBe('Updated description');
     });
 
@@ -239,7 +247,7 @@ describe('AgentSkill Controller', () => {
       };
 
       const skillId = await createSkill(skillData);
-      const originalSkill = await MongoAgentSkills.findById(skillId);
+      const originalSkill = await findAgentSkillById(skillId);
       const originalUpdateTime = originalSkill?.updateTime;
 
       // Wait a bit to ensure time difference
@@ -247,7 +255,7 @@ describe('AgentSkill Controller', () => {
 
       await updateSkill({ skillId, data: { name: 'Time Updated' } });
 
-      const updatedSkill = await MongoAgentSkills.findById(skillId);
+      const updatedSkill = await findAgentSkillById(skillId);
       expect(updatedSkill?.updateTime?.getTime()).toBeGreaterThan(
         originalUpdateTime?.getTime() || 0
       );
@@ -268,14 +276,14 @@ describe('AgentSkill Controller', () => {
       const skillId = await createSkill(skillData);
 
       // Verify skill exists
-      let skill = await MongoAgentSkills.findById(skillId);
+      let skill = await findAgentSkillById(skillId);
       expect(skill?.deleteTime).toBeNull();
 
       // Delete skill
       await deleteSkill(skillId);
 
       // Verify soft delete
-      skill = await MongoAgentSkills.findById(skillId);
+      skill = await findAgentSkillById(skillId);
       expect(skill?.deleteTime).toBeDefined();
       expect(skill?.deleteTime).not.toBeNull();
     });
@@ -308,8 +316,8 @@ describe('AgentSkill Controller', () => {
       await deleteSkill(folder._id.toString());
 
       const [deletedFolder, deletedChild, childVersionsPage] = await Promise.all([
-        MongoAgentSkills.findById(folder._id),
-        MongoAgentSkills.findById(childSkillId),
+        findAgentSkillById(folder._id),
+        findAgentSkillById(childSkillId),
         injectRepo(AgentSkillsVersionRepoToken).findPageBySkillId({ skillId: childSkillId })
       ]);
 
@@ -325,26 +333,22 @@ describe('AgentSkill Controller', () => {
 
     it('should throw error when deleting system skill', async () => {
       // Create a system skill directly
-      const [systemSkill] = await MongoAgentSkills.create([
-        {
-          source: AgentSkillSourceEnum.system,
-          name: 'System Skill',
-          description: 'A system skill',
-          category: [],
-          teamId: null,
-          tmbId: null,
-          createTime: new Date(),
-          updateTime: new Date(),
-          deleteTime: null
-        }
-      ]);
+      const systemSkill = await insertAgentSkillDoc({
+        source: AgentSkillSourceEnum.system,
+        name: 'System Skill',
+        description: 'A system skill',
+        category: [],
+        createTime: new Date(),
+        updateTime: new Date(),
+        deleteTime: null
+      });
 
       await expect(deleteSkill(systemSkill._id.toString())).rejects.toThrow(
         'Cannot delete system skill'
       );
 
       // Cleanup
-      await MongoAgentSkills.deleteOne({ _id: systemSkill._id });
+      await deleteOneAgentSkillDoc({ _id: systemSkill._id });
     });
   });
 
@@ -381,25 +385,21 @@ describe('AgentSkill Controller', () => {
     });
 
     it('should return false for system skill', async () => {
-      const [systemSkill] = await MongoAgentSkills.create([
-        {
-          source: AgentSkillSourceEnum.system,
-          name: 'System Permission Test',
-          description: 'A system skill',
-          category: [],
-          teamId: null,
-          tmbId: null,
-          createTime: new Date(),
-          updateTime: new Date(),
-          deleteTime: null
-        }
-      ]);
+      const systemSkill = await insertAgentSkillDoc({
+        source: AgentSkillSourceEnum.system,
+        name: 'System Permission Test',
+        description: 'A system skill',
+        category: [],
+        createTime: new Date(),
+        updateTime: new Date(),
+        deleteTime: null
+      });
 
       const canModify = await canModifySkill(systemSkill._id.toString(), testTmbId);
       expect(canModify).toBe(false);
 
       // Cleanup
-      await MongoAgentSkills.deleteOne({ _id: systemSkill._id });
+      await deleteOneAgentSkillDoc({ _id: systemSkill._id });
     });
   });
 
@@ -429,7 +429,7 @@ describe('AgentSkill Controller', () => {
 
       expect(skillId).toBeDefined();
 
-      const skill = await MongoAgentSkills.findById(skillId);
+      const skill = await findAgentSkillById(skillId);
       expect(skill?.name).toBe(skillData.name);
       expect(skill?.description).toBe(skillData.description);
       expect(skill?.source).toBe(AgentSkillSourceEnum.personal);
@@ -522,14 +522,14 @@ describe('AgentSkill Controller', () => {
     it('constructs a fresh skill document on transaction retry after save rollback', async () => {
       const packageContent = await createValidSkillZipBuffer();
       const updateSpy = vi
-        .spyOn(MongoAgentSkills, 'updateOne')
+        .spyOn(skillUpdateModule, 'updateCurrentVersion')
         .mockRejectedValueOnce(new Error('Simulated TransientTransactionError'));
       vi.mocked(sessionRunModule.mongoSessionRun).mockImplementationOnce(async (fn) => {
         try {
           return await fn(null as any);
         } catch {
           await Promise.all([
-            MongoAgentSkills.deleteMany({ teamId: testTeamId }),
+            deleteAgentSkillDocs({ teamId: testTeamId }),
             deleteResourcePermissionDocs({
               teamId: testTeamId,
               resourceType: PerResourceTypeEnum.agentSkill
@@ -553,7 +553,7 @@ describe('AgentSkill Controller', () => {
         });
 
         expect(skillId).toBeDefined();
-        const saved = await MongoAgentSkills.findById(skillId).lean();
+        const saved = await findAgentSkillById(skillId);
         expect(saved?.name).toBe('Retried Import Skill');
         expect(updateSpy).toHaveBeenCalledTimes(2);
       } finally {
@@ -582,7 +582,7 @@ describe('AgentSkill Controller', () => {
       });
 
       const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
-      const readySkill = await MongoAgentSkills.findById(skillId).lean();
+      const readySkill = await findAgentSkillById(skillId);
       expect(readySkill?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
       expect(readySkill?.currentVersionId).toBeTruthy();
 
@@ -611,7 +611,7 @@ describe('AgentSkill Controller', () => {
 
         expect(removeAvatarSpy).toHaveBeenCalledExactlyOnceWith(avatar, expect.anything());
         expect((await versionRepo.findPageBySkillId({ skillId })).total).toBe(0);
-        expect(await MongoAgentSkills.findById(skillId).lean()).toBeNull();
+        expect(await findAgentSkillById(skillId)).toBeNull();
       } finally {
         removeAvatarSpy.mockRestore();
         sessionRunSpy.mockRestore();
@@ -651,7 +651,7 @@ describe('AgentSkill Controller', () => {
         expect(deleteObjectSpy).not.toHaveBeenCalled();
 
         const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
-        const committedSkill = await MongoAgentSkills.findById(skillId).lean();
+        const committedSkill = await findAgentSkillById(skillId);
         expect(committedSkill?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
         expect(committedSkill?.currentVersionId).toBeTruthy();
         expect(committedSkill?.creationError).toBeUndefined();
@@ -664,7 +664,7 @@ describe('AgentSkill Controller', () => {
           tmbId: testTmbId
         });
 
-        const skillAfterRetry = await MongoAgentSkills.findById(skillId).lean();
+        const skillAfterRetry = await findAgentSkillById(skillId);
         expect(skillAfterRetry?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
         expect(String(skillAfterRetry?.currentVersionId)).toBe(
           String(committedSkill?.currentVersionId)
@@ -702,7 +702,7 @@ describe('AgentSkill Controller', () => {
 
         expect(deleteObjectSpy).not.toHaveBeenCalled();
 
-        const failedSkill = await MongoAgentSkills.findById(skillId).lean();
+        const failedSkill = await findAgentSkillById(skillId);
         expect(failedSkill?.creationStatus).toBe(AgentSkillCreationStatusEnum.failed);
         expect(failedSkill?.creationError).toBe('tx aborted before commit');
         expect(failedSkill?.currentVersionId).toBeUndefined();

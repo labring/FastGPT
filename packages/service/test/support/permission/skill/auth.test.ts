@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import {
+  AgentSkillCreationStatusEnum,
+  AgentSkillSourceEnum,
+  AgentSkillTypeEnum
+} from '@fastgpt/global/core/ai/skill/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import {
   ManagePermissionVal,
@@ -9,15 +13,33 @@ import {
   WritePermissionVal
 } from '@fastgpt/global/support/permission/constant';
 
-const { mockFindOne, mockGetTmbInfoByTmbId, mockGetTmbPermission } = vi.hoisted(() => ({
-  mockFindOne: vi.fn(),
+import type {
+  AgentSkillDTO,
+  AgentSkillRepository
+} from '@fastgpt/dal/db/repos/agentSkill/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+
+const agentSkillRepoOverrides = vi.hoisted(
+  (): Partial<Pick<AgentSkillRepository, 'findActiveById'>> => ({})
+);
+
+const { mockFindActiveById, mockGetTmbInfoByTmbId, mockGetTmbPermission } = vi.hoisted(() => ({
+  mockFindActiveById: vi.fn<AgentSkillRepository['findActiveById']>(),
   mockGetTmbInfoByTmbId: vi.fn(),
   mockGetTmbPermission: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/core/ai/skill/model/schema', () => ({
-  MongoAgentSkills: { findOne: mockFindOne }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AgentSkillRepository',
+    overrides: agentSkillRepoOverrides
+  });
+});
 
 vi.mock('@fastgpt/service/support/user/team/controller', () => ({
   getTmbInfoByTmbId: mockGetTmbInfoByTmbId
@@ -31,22 +53,43 @@ import { authSkillByTmbId } from '@fastgpt/service/support/permission/skill/auth
 
 const skillId = '507f1f77bcf86cd799439011';
 
-const systemSkill = {
+const createSkillDto = (overrides: Partial<AgentSkillDTO> = {}): AgentSkillDTO => ({
+  _id: skillId,
+  parentId: null,
+  type: AgentSkillTypeEnum.skill,
+  inheritPermission: true,
+  source: AgentSkillSourceEnum.personal,
+  name: 'Personal skill',
+  description: '',
+  teamId: 'team-a',
+  tmbId: 'owner-tmb',
+  category: [],
+  createTime: new Date('2026-01-01T00:00:00.000Z'),
+  updateTime: new Date('2026-01-01T00:00:00.000Z'),
+  deleteTime: null,
+  currentRuntimeSkills: [],
+  creationStatus: AgentSkillCreationStatusEnum.ready,
+  ...overrides
+});
+
+const systemSkill: AgentSkillDTO = createSkillDto({
   _id: 'system-skill',
   source: AgentSkillSourceEnum.system,
   type: AgentSkillTypeEnum.skill,
   name: 'System skill',
   description: '',
-  teamId: null,
-  tmbId: null,
+  teamId: undefined,
+  tmbId: undefined,
   inheritPermission: true
-};
+});
 
-const mockSkillQuery = (skill: Record<string, unknown> | null) => {
-  mockFindOne.mockReturnValue({ lean: vi.fn().mockResolvedValue(skill) });
+const mockSkillQuery = (skill: Partial<AgentSkillDTO> | null) => {
+  mockFindActiveById.mockResolvedValue(skill ? createSkillDto(skill) : null);
 };
 
 const setup = () => {
+  resetDalRepoOverrides(agentSkillRepoOverrides);
+  agentSkillRepoOverrides.findActiveById = mockFindActiveById;
   mockGetTmbInfoByTmbId.mockResolvedValue({
     teamId: 'team-a',
     permission: { isOwner: false }
@@ -159,7 +202,7 @@ describe('authSkillByTmbId', () => {
     await expect(
       authSkillByTmbId({ tmbId: 'member-tmb', skillId, per: ReadPermissionVal })
     ).rejects.toBe(SkillErrEnum.unExist);
-    expect(mockFindOne).toHaveBeenCalledWith({ _id: skillId, deleteTime: null });
+    expect(mockFindActiveById).toHaveBeenCalledWith({ id: skillId });
   });
 
   it('reuses provided tmbInfo without querying getTmbInfoByTmbId', async () => {

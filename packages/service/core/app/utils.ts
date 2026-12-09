@@ -44,9 +44,9 @@ import {
   type StoredSelectedAgentSkillItemType,
   type SelectedAgentSkillItemType
 } from '@fastgpt/global/core/app/formEdit/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { authSkillByTmbId } from '../../support/permission/skill/auth';
-import { MongoAgentSkills } from '../ai/skill/model/schema';
-import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { getAppResourceKey, normalizeAppToolResource } from './resource/utils';
@@ -259,11 +259,10 @@ export async function rewriteAppWorkflowToDetail({
           })
         ).skill,
       fetchLiveFromDb: () =>
-        MongoAgentSkills.findOne({
-          _id: skillId,
-          deleteTime: null,
-          ...(isRoot ? {} : { $or: [{ teamId }, { source: AgentSkillSourceEnum.system }] })
-        }).lean(),
+        injectRepo(AgentSkillRepoToken).findActiveById({
+          id: skillId,
+          ...(isRoot ? {} : { teamId, allowSystem: true })
+        }),
       unAuthError: SkillErrEnum.unAuthSkill,
       formatLive: (skill): SelectedAgentSkillItemType => ({
         skillId: String(skill._id),

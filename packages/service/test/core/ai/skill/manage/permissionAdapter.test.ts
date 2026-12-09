@@ -1,0 +1,227 @@
+import { describe, expect, it, vi } from 'vitest';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import type {
+  AgentSkillNodeDTO,
+  AgentSkillRepository
+} from '@fastgpt/dal/db/repos/agentSkill/repo.type';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
+import { bridgeClientSessionToDbSession } from '@fastgpt/service/common/mongo/sessionRun';
+import { markSkillSubtreeDeleted } from '@fastgpt/service/core/ai/skill/manage/delete';
+import { createAgentSkillTreePermissionAdapter } from '@fastgpt/service/core/ai/skill/manage/permissionAdapter';
+import { transferMemberSkills } from '@fastgpt/service/core/ai/skill/manage/transfer';
+import { updateSkill } from '@fastgpt/service/core/ai/skill/manage/update';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+
+const agentSkillRepoOverrides = vi.hoisted(
+  (): Partial<
+    Pick<AgentSkillRepository, 'listTeamNodes' | 'reassignOwnerByIds' | 'updateMetadataById'>
+  > => ({})
+);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AgentSkillRepository',
+    overrides: agentSkillRepoOverrides
+  });
+});
+
+const createNode = (overrides: Partial<AgentSkillNodeDTO> = {}): AgentSkillNodeDTO => ({
+  _id: '68ad85a7463006c963799a01',
+  teamId: '68ad85a7463006c963799a00',
+  tmbId: '68ad85a7463006c963799a10',
+  parentId: null,
+  type: AgentSkillTypeEnum.skill,
+  source: AgentSkillSourceEnum.personal,
+  name: 'Skill A',
+  inheritPermission: true,
+  deleteTime: null,
+  ...overrides
+});
+
+describe('createAgentSkillTreePermissionAdapter', () => {
+  it('short-circuits empty parentIds and forwards findDirectChildren / setInheritPermission with tx', async () => {
+    const { session: tx } = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    const findChildrenNodesByParentIds = vi
+      .fn<AgentSkillRepository['findChildrenNodesByParentIds']>()
+      .mockResolvedValue([
+        createNode({
+          _id: '68ad85a7463006c963799a02',
+          parentId: '68ad85a7463006c963799a01',
+          inheritPermission: false
+        })
+      ]);
+    const setInheritPermission = vi
+      .fn<AgentSkillRepository['setInheritPermission']>()
+      .mockResolvedValue(true);
+
+    const adapter = createAgentSkillTreePermissionAdapter({
+      agentSkillRepo: {
+        findChildrenNodesByParentIds,
+        setInheritPermission
+      }
+    });
+
+    await expect(
+      adapter.findDirectChildren({ teamId: '68ad85a7463006c963799a00', parentIds: [], tx })
+    ).resolves.toEqual([]);
+    expect(findChildrenNodesByParentIds).not.toHaveBeenCalled();
+
+    const children = await adapter.findDirectChildren({
+      teamId: '68ad85a7463006c963799a00',
+      parentIds: ['68ad85a7463006c963799a01'],
+      tx
+    });
+    expect(findChildrenNodesByParentIds).toHaveBeenCalledExactlyOnceWith({
+      teamId: '68ad85a7463006c963799a00',
+      parentIds: ['68ad85a7463006c963799a01'],
+      includeDeleted: true,
+      tx
+    });
+    expect(children).toEqual([
+      {
+        _id: '68ad85a7463006c963799a02',
+        parentId: '68ad85a7463006c963799a01',
+        inheritPermission: false
+      }
+    ]);
+
+    await adapter.setInheritPermission({
+      teamId: '68ad85a7463006c963799a00',
+      resourceId: '68ad85a7463006c963799a02',
+      inheritPermission: true,
+      tx
+    });
+    expect(setInheritPermission).toHaveBeenCalledExactlyOnceWith({
+      id: '68ad85a7463006c963799a02',
+      teamId: '68ad85a7463006c963799a00',
+      inheritPermission: true,
+      tx
+    });
+  });
+});
+
+describe('skill manage dual-session fail-closed guard', () => {
+  it('rejects mismatched ClientSession and DbSession before writing', async () => {
+    resetDalRepoOverrides(agentSkillRepoOverrides);
+    const updateMetadataById = vi.fn<AgentSkillRepository['updateMetadataById']>();
+    agentSkillRepoOverrides.updateMetadataById = updateMetadataById;
+
+    const sessionA = await connectionMongo.startSession();
+    const sessionB = await connectionMongo.startSession();
+    try {
+      const txA = bridgeClientSessionToDbSession(sessionA, 'main')!;
+      const { session: nonMongoTx } = createManagedDbSession({
+        dialect: 'oceanbase',
+        datasource: 'main',
+        nativeTx: {}
+      });
+
+      await expect(
+        updateSkill({
+          skillId: '68ad85a7463006c963799a01',
+          data: { name: 'Mismatch' },
+          tx: txA,
+          session: sessionB
+        })
+      ).rejects.toThrow(DbConfigurationError);
+
+      await expect(
+        markSkillSubtreeDeleted({
+          skillId: '68ad85a7463006c963799a01',
+          tx: nonMongoTx,
+          session: sessionA
+        })
+      ).rejects.toThrow(DbConfigurationError);
+
+      expect(updateMetadataById).not.toHaveBeenCalled();
+    } finally {
+      await sessionA.endSession();
+      await sessionB.endSession();
+    }
+  });
+});
+
+describe('transferMemberSkills', () => {
+  it('transfers owned skill rows in transaction and reports active skills and folders', async () => {
+    resetDalRepoOverrides(agentSkillRepoOverrides);
+    const { session: tx } = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    const listTeamNodes = vi.fn<AgentSkillRepository['listTeamNodes']>().mockResolvedValue([
+      createNode({ _id: '68ad85a7463006c963799a01', name: 'Active Skill' }),
+      createNode({
+        _id: '68ad85a7463006c963799a02',
+        type: AgentSkillTypeEnum.folder,
+        name: 'Owned Folder'
+      }),
+      createNode({
+        _id: '68ad85a7463006c963799a03',
+        name: 'Soft Deleted Skill',
+        deleteTime: new Date('2026-01-01T00:00:00.000Z')
+      })
+    ]);
+    const reassignOwnerByIds = vi
+      .fn<AgentSkillRepository['reassignOwnerByIds']>()
+      .mockResolvedValue(3);
+    agentSkillRepoOverrides.listTeamNodes = listTeamNodes;
+    agentSkillRepoOverrides.reassignOwnerByIds = reassignOwnerByIds;
+
+    const result = await transferMemberSkills({
+      teamId: '68ad85a7463006c963799a00',
+      fromTmbId: '68ad85a7463006c963799a10',
+      toTmbId: '68ad85a7463006c963799a20',
+      tx
+    });
+
+    expect(listTeamNodes).toHaveBeenCalledExactlyOnceWith({
+      teamId: '68ad85a7463006c963799a00',
+      tmbId: '68ad85a7463006c963799a10',
+      includeDeleted: true,
+      tx
+    });
+    expect(reassignOwnerByIds).toHaveBeenCalledExactlyOnceWith({
+      teamId: '68ad85a7463006c963799a00',
+      ids: ['68ad85a7463006c963799a01', '68ad85a7463006c963799a02', '68ad85a7463006c963799a03'],
+      fromTmbId: '68ad85a7463006c963799a10',
+      toTmbId: '68ad85a7463006c963799a20',
+      tx
+    });
+    expect(result).toEqual({
+      ids: ['68ad85a7463006c963799a01', '68ad85a7463006c963799a02', '68ad85a7463006c963799a03'],
+      resources: [
+        { kind: 'skill', name: 'Active Skill' },
+        { kind: 'skillFolder', name: 'Owned Folder' }
+      ]
+    });
+  });
+
+  it('short-circuits write when member owns no skills', async () => {
+    resetDalRepoOverrides(agentSkillRepoOverrides);
+    const listTeamNodes = vi.fn<AgentSkillRepository['listTeamNodes']>().mockResolvedValue([]);
+    const reassignOwnerByIds = vi.fn<AgentSkillRepository['reassignOwnerByIds']>();
+    agentSkillRepoOverrides.listTeamNodes = listTeamNodes;
+    agentSkillRepoOverrides.reassignOwnerByIds = reassignOwnerByIds;
+
+    await expect(
+      transferMemberSkills({
+        teamId: '68ad85a7463006c963799a00',
+        fromTmbId: '68ad85a7463006c963799a10',
+        toTmbId: '68ad85a7463006c963799a20'
+      })
+    ).resolves.toEqual({ ids: [], resources: [] });
+    expect(reassignOwnerByIds).not.toHaveBeenCalled();
+  });
+});

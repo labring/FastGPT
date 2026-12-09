@@ -4,7 +4,7 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { RawSandboxOpsInstanceItem } from '@fastgpt/service/core/ai/sandbox/application/ops';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { deleteAgentSkillDocs, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
@@ -25,7 +25,7 @@ const cleanup = async () => {
     createdIds.users.length && MongoUser.deleteMany({ _id: { $in: createdIds.users } }),
     createdIds.tmbs.length && MongoTeamMember.deleteMany({ _id: { $in: createdIds.tmbs } }),
     createdIds.apps.length && MongoApp.deleteMany({ _id: { $in: createdIds.apps } }),
-    createdIds.skills.length && MongoAgentSkills.deleteMany({ _id: { $in: createdIds.skills } })
+    createdIds.skills.length && deleteAgentSkillDocs({ _id: { $in: createdIds.skills } })
   ]);
   Object.values(createdIds).forEach((arr) => {
     arr.length = 0;
@@ -64,7 +64,7 @@ describe('admin agentSandboxOps enrichment service', () => {
       name: 'Research Agent',
       type: AppTypeEnum.simple
     });
-    const softDeletedSkill = await MongoAgentSkills.create({
+    const softDeletedSkill = await insertAgentSkillDoc({
       teamId: team._id,
       tmbId: member._id,
       source: AgentSkillSourceEnum.personal,

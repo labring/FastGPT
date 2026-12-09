@@ -5,8 +5,10 @@ import {
   ManagePermissionVal,
   PerResourceTypeEnum
 } from '@fastgpt/global/support/permission/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { resumeInheritPermission } from '@fastgpt/service/support/permission/inheritPermission';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { agentSkillTreePermissionAdapter } from '@fastgpt/service/core/ai/skill/manage/permissionAdapter';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import {
   ResumeSkillInheritPermissionQuerySchema,
@@ -37,26 +39,28 @@ async function handler(
     per: ManagePermissionVal
   });
 
+  const agentSkillRepo = injectRepo(AgentSkillRepoToken);
   const parentSkill = skill.parentId
-    ? await MongoAgentSkills.findById(skill.parentId, 'name').lean()
+    ? await agentSkillRepo.findNodeById({
+        id: skill.parentId,
+        teamId,
+        includeDeleted: true
+      })
     : undefined;
   const parentResourceName = parentSkill?.name;
   if (skill.parentId) {
     await resumeInheritPermission({
-      resource: skill,
+      resource: { ...skill, teamId: skill.teamId ?? teamId },
       folderTypeList: [AgentSkillTypeEnum.folder],
       resourceType: PerResourceTypeEnum.agentSkill,
-      resourceModel: MongoAgentSkills
+      resourceTreeAdapter: agentSkillTreePermissionAdapter
     });
   } else {
-    await MongoAgentSkills.updateOne(
-      {
-        _id: skillId
-      },
-      {
-        inheritPermission: true
-      }
-    );
+    await agentSkillRepo.setInheritPermission({
+      id: skillId,
+      teamId,
+      inheritPermission: true
+    });
   }
 
   addAuditLog({

@@ -13,7 +13,7 @@ import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import {
@@ -292,7 +292,7 @@ describe('delete chat record api', () => {
   });
 
   it('should delete skill edit chat item by skillId without touching legacy skill debug rows', async () => {
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Delete Skill Chat Item',
       source: AgentSkillSourceEnum.personal,
       teamId: testUser.teamId,
@@ -377,7 +377,7 @@ describe('delete chat record api', () => {
 
   it('should reject read-only skill collaborator when deleting skill edit chat item', async () => {
     const readonlyUser = await getUser(`readonly-record-delete-${getNanoid(6)}`, testUser.teamId);
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Readonly Delete Skill Chat Item',
       source: AgentSkillSourceEnum.personal,
       teamId: testUser.teamId,

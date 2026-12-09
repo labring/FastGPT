@@ -1,11 +1,11 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import {
@@ -24,7 +24,13 @@ async function handler(
     req,
     bodySchema: SwitchSkillVersionBodySchema
   }).body;
-  await authSkill({ skillId, req, per: WritePermissionVal, authToken: true, authApiKey: true });
+  const { teamId } = await authSkill({
+    skillId,
+    req,
+    per: WritePermissionVal,
+    authToken: true,
+    authApiKey: true
+  });
 
   const targetVersion = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
     id: versionId,
@@ -35,23 +41,26 @@ async function handler(
     return Promise.reject(SkillErrEnum.invalidSkillId);
   }
 
-  await mongoSessionRun(async (session) => {
-    const result = await MongoAgentSkills.updateOne(
-      { _id: skillId, deleteTime: null },
-      {
-        $set: {
+  await runInTransaction(
+    async (tx) => {
+      const updated = await injectRepo(AgentSkillRepoToken).bindCurrentVersion({
+        id: skillId,
+        teamId,
+        data: {
           currentVersionId: targetVersion._id,
-          currentRuntimeSkills: targetVersion.runtimeSkills,
+          runtimeSkills: targetVersion.runtimeSkills,
+          markReady: false,
           updateTime: new Date()
-        }
-      },
-      { session }
-    );
+        },
+        tx
+      });
 
-    if (result.matchedCount === 0) {
-      throw new UserError('Skill not found');
-    }
-  });
+      if (!updated) {
+        throw new UserError('Skill not found');
+      }
+    },
+    { repos: [AgentSkillRepoToken] }
+  );
   return;
 }
 

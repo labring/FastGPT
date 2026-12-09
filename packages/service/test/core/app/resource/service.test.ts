@@ -26,7 +26,7 @@ import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
@@ -109,13 +109,13 @@ describe('resource snapshots stay within their team', () => {
       teamId: otherTeamId,
       tmbId
     });
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Foreign Skill',
       source: AgentSkillSourceEnum.personal,
       teamId: otherTeamId,
       tmbId
     });
-    const systemSkill = await MongoAgentSkills.create({
+    const systemSkill = await insertAgentSkillDoc({
       name: 'System Skill',
       source: AgentSkillSourceEnum.system,
       tmbId

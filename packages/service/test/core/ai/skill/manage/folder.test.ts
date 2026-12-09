@@ -5,7 +5,12 @@ import {
   findSkillAndAllChildren,
   getSkillFolderPath
 } from '@fastgpt/service/core/ai/skill/manage/folder';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import {
+  countAgentSkillDocs,
+  findAgentSkillById,
+  insertAgentSkillDoc,
+  updateOneAgentSkillDoc
+} from '@test/utils/agentSkillFixture';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
@@ -25,7 +30,7 @@ describe('createSkillFolder', () => {
     await expect(
       createSkillFolder({ ...local, name: 'invalid-child', parentId: String(parent._id) })
     ).rejects.toBe(CommonErrEnum.invalidParams);
-    expect(await MongoAgentSkills.countDocuments({ teamId: local.teamId })).toBe(0);
+    expect(await countAgentSkillDocs({ teamId: local.teamId })).toBe(0);
   });
 
   it('uses the caller transaction when the parent has just been created', async () => {
@@ -47,7 +52,7 @@ describe('createSkillFolder', () => {
       expect(inTxSubtree.map((item) => item.name)).toEqual(['parent', 'child']);
       return createdChild;
     });
-    expect(await MongoAgentSkills.countDocuments({ _id: child._id })).toBe(1);
+    expect(await countAgentSkillDocs({ _id: child._id })).toBe(1);
     const committedSubtree = await findSkillAndAllChildren({
       teamId: scope.teamId,
       skillId: String(child.parentId)
@@ -65,14 +70,14 @@ describe('createSkillFolder', () => {
       inheritPermission: false
     });
     expect(independent.inheritPermission).toBe(false);
-    await expect(MongoAgentSkills.findById(independent._id).lean()).resolves.toMatchObject({
+    await expect(findAgentSkillById(independent._id)).resolves.toMatchObject({
       inheritPermission: false
     });
   });
 
   it('rejects leaf parents and enforces the folder creation depth boundary', async () => {
     const scope = fixture();
-    const leaf = await MongoAgentSkills.create({
+    const leaf = await insertAgentSkillDoc({
       ...scope,
       name: 'leaf',
       source: AgentSkillSourceEnum.personal,
@@ -89,9 +94,7 @@ describe('createSkillFolder', () => {
     await expect(createSkillFolder({ ...scope, name: 'overflow', parentId })).rejects.toBe(
       CommonErrEnum.folderDepthLimit
     );
-    expect(await MongoAgentSkills.countDocuments({ name: { $in: ['invalid', 'overflow'] } })).toBe(
-      0
-    );
+    expect(await countAgentSkillDocs({ name: { $in: ['invalid', 'overflow'] } })).toBe(0);
   });
 });
 
@@ -128,7 +131,7 @@ describe('getSkillFolderPath', () => {
       cycle === 'self'
         ? a
         : await createSkillFolder({ ...scope, name: 'B', parentId: String(a._id) });
-    await MongoAgentSkills.updateOne({ _id: a._id }, { parentId: b._id });
+    await updateOneAgentSkillDoc({ filter: { _id: a._id }, update: { parentId: b._id } });
     const paths = await getSkillFolderPath({
       skillId: String(a._id),
       type: 'current',
@@ -143,7 +146,7 @@ describe('getSkillFolderPath', () => {
     const scope = fixture();
     const ids: string[] = [];
     for (let i = 0; i < defaultSubtreeMaxDepth + 1; i++) {
-      const folder = await MongoAgentSkills.create({
+      const folder = await insertAgentSkillDoc({
         ...scope,
         name: `level-${i}`,
         source: AgentSkillSourceEnum.personal,

@@ -1,26 +1,25 @@
-import { MongoAgentSkills } from '../model/schema';
-import { SkillPermission } from '@fastgpt/global/support/permission/skill/controller';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import type { AgentSkillParentScope } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
+import { normalizeParentId } from '@fastgpt/global/common/parentFolder/depth';
+import { getVisibleChildren } from '@fastgpt/global/common/parentFolder/visibleChildren';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import type { AgentSkillCreationStatusEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import type { ListSkillsV2Query } from '@fastgpt/global/openapi/core/ai/skill/api';
 import {
   NullRoleVal,
   PerResourceTypeEnum,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
-import { resourcePermissionService } from '../../../../support/permission/resourcePermissionService';
-import { normalizeParentId } from '@fastgpt/global/common/parentFolder/depth';
-import { parseParentIdInMongo } from '@fastgpt/global/common/parentFolder/utils';
-import { getVisibleChildren } from '@fastgpt/global/common/parentFolder/visibleChildren';
-import { replaceRegChars } from '@fastgpt/global/common/string/tools';
+import { SkillPermission } from '@fastgpt/global/support/permission/skill/controller';
+import { sumPer } from '@fastgpt/global/support/permission/utils';
+import { normalizePagination } from '../../../../common/api/pagination';
 import { getGroupsByTmbId } from '../../../../support/permission/memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '../../../../support/permission/org/controllers';
+import { resourcePermissionService } from '../../../../support/permission/resourcePermissionService';
 import { addSourceMember } from '../../../../support/user/utils';
-import { sumPer } from '@fastgpt/global/support/permission/utils';
-import type { AgentSkillCreationStatusEnum } from '@fastgpt/global/core/ai/skill/constants';
-import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
-import type { ListSkillsV2Query } from '@fastgpt/global/openapi/core/ai/skill/api';
-import { AppListSortEnum, appListSortMongoMap } from '@fastgpt/global/core/app/constants';
-import { normalizePagination } from '../../../../common/api/pagination';
 import { countTeamAppsByPublishedResourceGroups } from '../../../app/resourceLookup';
 import { getSkillFolderListScope } from './folder';
 
@@ -41,18 +40,6 @@ type ListReadableAgentSkillsParams = ListSkillsV2Query & {
    * V1 仍只返回直接子项，搜索也不按目录收窄。
    */
   browseDescendants?: boolean;
-};
-
-const mergeMongoAndQuery = (...queries: Record<string, unknown>[]) => {
-  const validQueries = queries.filter((query) => Object.keys(query).length > 0);
-
-  if (validQueries.length === 0) return {};
-  if (validQueries.length === 1) return validQueries[0];
-
-  // 多个过滤条件都可能包含 $or，用 $and 合并避免对象展开时覆盖同名键。
-  return {
-    $and: validQueries
-  };
 };
 
 /** 根据成员、用户组和组织 ACL 汇总当前成员可读取的 Skill ID。 */
@@ -109,15 +96,11 @@ export const getAgentSkillFolderAccess = async ({
   const hasReadPermission = readableResourceIds.includes(folderId);
   const canBrowse =
     hasReadPermission ||
-    Boolean(
-      await MongoAgentSkills.exists({
-        teamId,
-        source: AgentSkillSourceEnum.personal,
-        deleteTime: null,
-        _id: { $in: readableResourceIds },
-        parentId: { $in: folderScope.folderIds }
-      })
-    );
+    (await injectRepo(AgentSkillRepoToken).existsActivePersonalSkillInFolders({
+      teamId,
+      skillIds: readableResourceIds,
+      parentIds: folderScope.folderIds
+    }));
 
   return { folderScope, folder, hasReadPermission, canBrowse };
 };
@@ -194,84 +177,64 @@ export const listReadableAgentSkills = async (params: ListReadableAgentSkillsPar
       ? await getSkillFolderListScope({ teamId, currentFolderId })
       : undefined;
 
-  const findSkillQuery = (() => {
-    const sourceQuery = (() => {
-      if (source === 'store') return { source: AgentSkillSourceEnum.system };
-      if (source === 'mine') return { source: AgentSkillSourceEnum.personal };
-      return {};
-    })();
-    const typeQuery = {
-      ...(category ? { category: { $in: [category] } } : {}),
-      ...(type ? { type } : {})
-    };
-    const baseQuery = {
-      deleteTime: null,
-      ...sourceQuery,
-      ...typeQuery,
-      ...(tmbIds ? { tmbId: { $in: tmbIds } } : {}),
-      ...(creationStatus ? { creationStatus } : {})
-    };
-    const searchMatch = searchKey
-      ? {
-          $or: [
-            { name: { $regex: new RegExp(`${replaceRegChars(searchKey)}`, 'i') } },
-            { description: { $regex: new RegExp(`${replaceRegChars(searchKey)}`, 'i') } }
-          ]
-        }
-      : {};
+  const resolvedSource = (() => {
+    if (source === 'store') return AgentSkillSourceEnum.system;
+    if (source === 'mine') return AgentSkillSourceEnum.personal;
+    return undefined;
+  })();
 
+  const allowedIds = teamPer.isOwner || source === 'store' ? undefined : readableResourceIds;
+  const parentScope: AgentSkillParentScope | undefined = (() => {
     if (isSkillIdsQuery) {
-      const scopeQuery = source
-        ? source === 'store'
-          ? {}
-          : { teamId }
-        : {
-            $or: [{ teamId }, { source: AgentSkillSourceEnum.system }]
-          };
-      const readPermissionQuery =
-        teamPer.isOwner || source === 'store' ? {} : { _id: { $in: readableResourceIds } };
-
-      return mergeMongoAndQuery(baseQuery, scopeQuery, readPermissionQuery, {
-        _id: { $in: skillIds },
-        ...searchMatch
-      });
+      return undefined;
     }
-
-    // 子树搜索和普通列表都限制在当前父目录下；根目录搜索仍匹配整个团队。
-    const skillPerQuery =
-      teamPer.isOwner || source === 'store' ? {} : { _id: { $in: readableResourceIds } };
-    const teamIdQuery = source === 'store' ? {} : { teamId };
-    const parentQuery = (() => {
-      if (folderScope) {
-        return currentFolderId
-          ? { parentId: { $in: folderScope.folderIds } }
-          : {
-              $or: [{ parentId: null }, { parentId: { $in: folderScope.folderIds } }]
-            };
-      }
-      return searchKey ? {} : parseParentIdInMongo(parentId);
-    })();
-
-    return mergeMongoAndQuery(skillPerQuery, teamIdQuery, baseQuery, parentQuery, searchMatch);
+    if (folderScope) {
+      return currentFolderId
+        ? { mode: 'in', parentIds: folderScope.folderIds }
+        : { mode: 'in', parentIds: folderScope.folderIds, includeRoot: true };
+    }
+    if (searchKey) {
+      return undefined;
+    }
+    if (parentId === undefined) {
+      return undefined;
+    }
+    if (parentId === null || parentId === '') {
+      return { mode: 'exact', parentId: null };
+    }
+    return isValidEntityId(parentId) ? { mode: 'exact', parentId } : undefined;
   })();
 
   const paged = offset !== undefined || (page !== undefined && pageSize !== undefined);
   const skip = paged ? normalizePagination({ offset, pageNum: page, pageSize }).offset : 0;
-  const skillQuery = MongoAgentSkills.find(findSkillQuery)
-    .sort({ ...appListSortMongoMap[sort ?? AppListSortEnum.updateTimeDesc], _id: -1 })
-    .skip(paged && !shouldMergeNavigationFolders ? skip : 0);
-  if (paged && !shouldMergeNavigationFolders && pageSize !== undefined) skillQuery.limit(pageSize);
-  const [mySkills, dbTotal] = await Promise.all([
-    skillQuery.lean(),
-    paged && !shouldMergeNavigationFolders
-      ? MongoAgentSkills.countDocuments(findSkillQuery)
-      : Promise.resolve(undefined)
-  ]);
+  const shouldPaginatePrimary = paged && !shouldMergeNavigationFolders;
+  const agentSkillRepo = injectRepo(AgentSkillRepoToken);
+
+  const primaryRes = await agentSkillRepo.listActive({
+    teamId: source === 'store' ? undefined : teamId,
+    allowSystem: isSkillIdsQuery && source === undefined,
+    source: resolvedSource,
+    ids: isSkillIdsQuery ? skillIds : undefined,
+    allowedIds,
+    category,
+    type,
+    tmbIds,
+    creationStatus,
+    searchKey,
+    parentScope,
+    sort,
+    offset: shouldPaginatePrimary ? skip : undefined,
+    limit: shouldPaginatePrimary ? pageSize : undefined,
+    paged: shouldPaginatePrimary,
+    includeRuntimeSkills: withCurrentRuntimeSkills
+  });
+  const mySkills = primaryRes.list;
+  const dbTotal = shouldPaginatePrimary ? primaryRes.total : undefined;
 
   const pageRoleList = await injectRepo(ResourcePermissionRepoToken).findByResourceIds({
     resourceType: PerResourceTypeEnum.agentSkill,
     teamId: String(teamId),
-    resourceIds: mySkills.map((skill) => String(skill._id))
+    resourceIds: mySkills.map((skill) => skill._id)
   });
   const pageRoleListMap = new Map<string, (typeof pageRoleList)[number][]>();
   pageRoleList.forEach((item) => {
@@ -284,7 +247,7 @@ export const listReadableAgentSkills = async (params: ListReadableAgentSkillsPar
   const formatSkills = mySkills
     .map((skill) => {
       const { Per, privateSkill } = (() => {
-        const resourceClbs = pageRoleListMap.get(String(skill._id)) ?? [];
+        const resourceClbs = pageRoleListMap.get(skill._id) ?? [];
         const getPer = () => {
           if (skill.source === AgentSkillSourceEnum.system) {
             return new SkillPermission({ role: 0b100 });
@@ -322,12 +285,12 @@ export const listReadableAgentSkills = async (params: ListReadableAgentSkillsPar
         source: skill.source,
         category: skill.category,
         inheritPermission: skill.inheritPermission,
-        currentVersionId: skill.currentVersionId ? String(skill.currentVersionId) : undefined,
+        currentVersionId: skill.currentVersionId,
         ...(withCurrentRuntimeSkills
           ? { currentRuntimeSkills: skill.currentRuntimeSkills ?? [] }
           : {}),
         creationStatus: skill.creationStatus,
-        tmbId: skill.tmbId,
+        tmbId: skill.tmbId ?? '',
         parentId: skill.parentId,
         createTime: skill.createTime,
         updateTime: skill.updateTime,
@@ -347,8 +310,8 @@ export const listReadableAgentSkills = async (params: ListReadableAgentSkillsPar
     const visibleChildren = getVisibleChildren({
       currentFolderId,
       readableResources: formatSkills.map((skill) => ({
-        _id: String(skill._id),
-        parentId: skill.parentId ? String(skill.parentId) : null,
+        _id: skill._id,
+        parentId: skill.parentId,
         type: skill.type
       })),
       folders: folderScope.folders,
@@ -362,16 +325,24 @@ export const listReadableAgentSkills = async (params: ListReadableAgentSkillsPar
     });
     total = visibleIds.length;
 
-    const visiblePageQuery = MongoAgentSkills.find({ _id: { $in: visibleIds } })
-      .sort({ ...appListSortMongoMap[sort ?? AppListSortEnum.updateTimeDesc], _id: -1 })
-      .skip(skip);
-    if (paged) visiblePageQuery.limit(pageSize!);
-    const visiblePage = await visiblePageQuery.lean();
-    const readableSkillById = new Map(formatSkills.map((skill) => [String(skill._id), skill]));
+    const visiblePageRes =
+      visibleIds.length > 0
+        ? await agentSkillRepo.listActive({
+            teamId,
+            ids: visibleIds,
+            sort,
+            offset: paged ? skip : undefined,
+            limit: paged ? pageSize : undefined,
+            paged,
+            includeRuntimeSkills: withCurrentRuntimeSkills
+          })
+        : { list: [], total: 0 };
+    const visiblePage = visiblePageRes.list;
+    const readableSkillById = new Map(formatSkills.map((skill) => [skill._id, skill]));
     const visibleFolderById = new Map(folderScope.folders.map((folder) => [folder._id, folder]));
 
     pagedSkills = visiblePage.map((skill) => {
-      const id = String(skill._id);
+      const id = skill._id;
       const folderAccessMode = folderAccessModeById.get(id);
       const readableSkill = readableSkillById.get(id);
       if (readableSkill) {
@@ -412,20 +383,17 @@ export const listReadableAgentSkills = async (params: ListReadableAgentSkillsPar
           teamId,
           resourceGroups: pagedSkills
             .filter((skill) => skill.type !== AgentSkillTypeEnum.folder)
-            .map((skill) => {
-              const id = String(skill._id);
-              return {
-                id,
-                isOwner: skill.permission.isOwner,
-                resources: [{ type: 'skill', id }]
-              };
-            })
+            .map((skill) => ({
+              id: skill._id,
+              isOwner: skill.permission.isOwner,
+              resources: [{ type: 'skill', id: skill._id }]
+            }))
         });
 
   const listWithAppCount = pagedSkills.map((skill) => ({
     ...skill,
-    ...(skill.permission.isOwner && appCountMap?.has(skill._id.toString())
-      ? { appCount: appCountMap.get(skill._id.toString()) ?? 0 }
+    ...(skill.permission.isOwner && appCountMap?.has(skill._id)
+      ? { appCount: appCountMap.get(skill._id) ?? 0 }
       : {})
   }));
   const skillsWithSourceMember = withSourceMember
@@ -433,10 +401,8 @@ export const listReadableAgentSkills = async (params: ListReadableAgentSkillsPar
         list: listWithAppCount.filter((skill) => skill.folderAccessMode !== 'navigate')
       })
     : [];
-  const sourceMemberById = new Map(
-    skillsWithSourceMember.map((skill) => [String(skill._id), skill])
-  );
-  const list = listWithAppCount.map((skill) => sourceMemberById.get(String(skill._id)) ?? skill);
+  const sourceMemberById = new Map(skillsWithSourceMember.map((skill) => [skill._id, skill]));
+  const list = listWithAppCount.map((skill) => sourceMemberById.get(skill._id) ?? skill);
 
   return { list, total };
 };

@@ -1,27 +1,28 @@
-import { MongoAgentSkills } from '../../../core/ai/skill/model/schema';
-import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
-import type { AgentSkillSchemaType } from '@fastgpt/global/core/ai/skill/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
-import { SkillPermission } from '@fastgpt/global/support/permission/skill/controller';
+import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import {
   AuthUserTypeEnum,
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
+import { SkillPermission } from '@fastgpt/global/support/permission/skill/controller';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
-import type { AuthModeType, AuthResponseType } from '../type';
+import { sumPer } from '@fastgpt/global/support/permission/utils';
+import type { TeamTmbItemType } from '@fastgpt/global/support/user/team/type';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
 import { parseHeaderCert } from '../auth/common';
 import { getTmbPermission } from '../controller';
-import { sumPer } from '@fastgpt/global/support/permission/utils';
 import {
   shouldInheritResourcePermission,
   toInheritedPermissionValue
 } from '../resourcePermissionPolicy';
-import type { TeamTmbItemType } from '@fastgpt/global/support/user/team/type';
+import type { AuthModeType, AuthResponseType } from '../type';
 
 export type AuthSkillResponse = AuthResponseType<SkillPermission> & {
-  skill: AgentSkillSchemaType & { permission: SkillPermission };
+  skill: AgentSkillDTO & { permission: SkillPermission };
 };
 
 /**
@@ -47,12 +48,12 @@ export const authSkillByTmbId = async ({
   tmbInfo?: Pick<TeamTmbItemType, 'teamId' | 'permission'>;
   allowPendingLeave?: boolean;
 }): Promise<{
-  skill: AgentSkillSchemaType & { permission: SkillPermission };
+  skill: AgentSkillDTO & { permission: SkillPermission };
 }> => {
   const skill = await (async () => {
     const [{ teamId, permission: tmbPer }, skill] = await Promise.all([
       tmbInfo ?? getTmbInfoByTmbId({ tmbId, allowPendingLeave }),
-      MongoAgentSkills.findOne({ _id: skillId, deleteTime: null }).lean()
+      injectRepo(AgentSkillRepoToken).findActiveById({ id: skillId })
     ]);
 
     if (!skill) {

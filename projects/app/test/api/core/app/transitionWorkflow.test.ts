@@ -14,7 +14,7 @@ import type {
 import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -94,7 +94,7 @@ describe('Transition workflow', () => {
 
   it.each([false, true])('writes canonical workflow when createNew is %s', async (createNew) => {
     const [user] = (await getFakeUsers(1)).members;
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'Transition skill',
       type: AgentSkillTypeEnum.skill,
       source: AgentSkillSourceEnum.personal,

@@ -5,7 +5,7 @@ import {
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { findAgentSkillById, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { findOneTeamAuditDoc } from '@test/utils/teamAuditFixture';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import {
@@ -21,7 +21,7 @@ vi.unmock('@fastgpt/service/support/user/audit/util');
 describe('resume agent skill inherit permission api', () => {
   it('restores inheritance for a root skill and persists the flag', async () => {
     const users = await getFakeUsers(1);
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'resume-skill',
       type: AgentSkillTypeEnum.skill,
       source: AgentSkillSourceEnum.personal,
@@ -36,7 +36,7 @@ describe('resume agent skill inherit permission api', () => {
     });
 
     expect(res.code).toBe(200);
-    await expect(MongoAgentSkills.findById(skill._id).lean()).resolves.toMatchObject({
+    await expect(findAgentSkillById(skill._id)).resolves.toMatchObject({
       inheritPermission: true
     });
 
@@ -51,7 +51,7 @@ describe('resume agent skill inherit permission api', () => {
 
   it('rejects a caller without skill manage permission', async () => {
     const users = await getFakeUsers(1);
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       name: 'protected-resume-skill',
       type: AgentSkillTypeEnum.skill,
       source: AgentSkillSourceEnum.personal,
@@ -66,21 +66,21 @@ describe('resume agent skill inherit permission api', () => {
     });
 
     expect(res.code).not.toBe(200);
-    await expect(MongoAgentSkills.findById(skill._id).lean()).resolves.toMatchObject({
+    await expect(findAgentSkillById(skill._id)).resolves.toMatchObject({
       inheritPermission: false
     });
   });
 
   it('restores inheritance for a child skill and materializes the parent ACL', async () => {
     const users = await getFakeUsers(2);
-    const parent = await MongoAgentSkills.create({
+    const parent = await insertAgentSkillDoc({
       name: 'resume-child-skill-parent',
       type: AgentSkillTypeEnum.folder,
       source: AgentSkillSourceEnum.personal,
       teamId: users.owner.teamId,
       tmbId: users.owner.tmbId
     });
-    const child = await MongoAgentSkills.create({
+    const child = await insertAgentSkillDoc({
       name: 'resume-child-skill',
       type: AgentSkillTypeEnum.skill,
       source: AgentSkillSourceEnum.personal,
@@ -119,7 +119,7 @@ describe('resume agent skill inherit permission api', () => {
     });
 
     expect(res.code).toBe(200);
-    await expect(MongoAgentSkills.findById(child._id).lean()).resolves.toMatchObject({
+    await expect(findAgentSkillById(child._id)).resolves.toMatchObject({
       inheritPermission: true
     });
     await expect(

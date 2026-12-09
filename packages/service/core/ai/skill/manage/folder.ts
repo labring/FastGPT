@@ -1,14 +1,20 @@
-import { checkCreateResourceParent } from '../../../../common/parentFolder/depth';
-import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
-import type { AgentSkillSchemaType } from '@fastgpt/global/core/ai/skill/type';
-import { getFolderParentPathItems } from '../../../../common/parentFolder/ancestorIds';
-import { getFolderPathIndex } from '@fastgpt/global/common/parentFolder/tree';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
-import type { ClientSession } from '../../../../common/mongo';
-import { mongoSessionRun } from '../../../../common/mongo/sessionRun';
-import { runMongoSessionTasks } from '../../../../common/mongo/sessionTasks';
+import { getFolderPathIndex } from '@fastgpt/global/common/parentFolder/tree';
+import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { getLogger, LogCategories } from '../../../../common/logger';
-import { MongoAgentSkills } from '../model/schema';
+import type { ClientSession } from '../../../../common/mongo';
+import {
+  bridgeClientSessionToDbSession,
+  bridgeDbSessionToClientSession
+} from '../../../../common/mongo/sessionRun';
+import { getFolderParentPathItems } from '../../../../common/parentFolder/ancestorIds';
+import { checkCreateResourceParent } from '../../../../common/parentFolder/depth';
 
 const logger = getLogger(LogCategories.MODULE.AGENT_SKILLS.CREATION);
 
@@ -29,18 +35,10 @@ export const getSkillFolderListScope = async ({
   teamId: string;
   currentFolderId: string | null;
 }): Promise<{ folders: SkillFolderPathItem[]; folderIds: string[] }> => {
-  const folderDocs = await MongoAgentSkills.find(
-    {
-      teamId,
-      source: AgentSkillSourceEnum.personal,
-      type: AgentSkillTypeEnum.folder,
-      deleteTime: null
-    },
-    '_id parentId name avatar'
-  ).lean();
+  const folderDocs = await injectRepo(AgentSkillRepoToken).listActivePersonalFolders({ teamId });
   const folderNodes = folderDocs.map((folder) => ({
-    id: String(folder._id),
-    parentId: folder.parentId ? String(folder.parentId) : null
+    id: folder._id,
+    parentId: folder.parentId
   }));
   const paths = getFolderPathIndex({
     folders: folderNodes,
@@ -49,14 +47,13 @@ export const getSkillFolderListScope = async ({
     maxDepth: defaultSubtreeMaxDepth
   });
   const folders = folderDocs.flatMap((folder) => {
-    const id = String(folder._id);
-    const ancestorIds = paths.get(id);
+    const ancestorIds = paths.get(folder._id);
     return ancestorIds === undefined
       ? []
       : [
           {
-            _id: id,
-            parentId: folder.parentId ? String(folder.parentId) : null,
+            _id: folder._id,
+            parentId: folder.parentId,
             ancestorIds,
             type: AgentSkillTypeEnum.folder as const,
             name: folder.name,
@@ -71,63 +68,44 @@ export const getSkillFolderListScope = async ({
 /**
  * 递归查询一个 skill/folder 及其所有子节点。
  *
- * 删除、移动和权限同步都会依赖这个子树快照。传入 session 时，整棵树的读取会参与同一个
- * Mongo transaction，避免删除流程在事务内写入、事务外读子节点造成不一致。
+ * 删除、移动和权限同步都会依赖这个子树快照。传入 session / tx 时，整棵树的读取会参与同一个
+ * 数据库事务，避免删除流程在事务内写入、事务外读子节点造成不一致。
  */
 export async function findSkillAndAllChildren({
   teamId,
   skillId,
-  fields,
   includeDeleted = false,
-  session
+  session,
+  tx
 }: {
   teamId: string;
   skillId: string;
-  fields?: string;
   includeDeleted?: boolean;
   session?: ClientSession;
-}): Promise<AgentSkillSchemaType[]> {
-  const deleteFilter = includeDeleted ? {} : { deleteTime: null };
-
-  const find = async (id: string): Promise<AgentSkillSchemaType[]> => {
-    const childrenQuery = MongoAgentSkills.find(
-      {
-        teamId,
-        parentId: id,
-        ...deleteFilter
-      },
-      fields
+  tx?: DbSession;
+}): Promise<AgentSkillDTO[]> {
+  if (
+    session !== undefined &&
+    tx !== undefined &&
+    session !== bridgeDbSessionToClientSession(tx, 'main')
+  ) {
+    throw new DbConfigurationError(
+      'findSkillAndAllChildren received mismatched ClientSession and DbSession'
     );
-    if (session) childrenQuery.session(session);
-    const children = await childrenQuery.lean();
+  }
+  const effectiveTx = tx ?? bridgeClientSessionToDbSession(session, 'main');
+  const subtree = await injectRepo(AgentSkillRepoToken).findSubtree({
+    teamId,
+    skillId,
+    includeDeleted,
+    tx: effectiveTx
+  });
 
-    let skills: AgentSkillSchemaType[] = children as AgentSkillSchemaType[];
-
-    for (const child of children) {
-      const grandChildren = await find(child._id);
-      skills = skills.concat(grandChildren);
-    }
-
-    return skills;
-  };
-
-  const [skill, childSkills] = await runMongoSessionTasks(session, [
-    () => {
-      const skillQuery = MongoAgentSkills.findOne(
-        { _id: skillId, teamId, ...deleteFilter },
-        fields
-      );
-      if (session) skillQuery.session(session);
-      return skillQuery.lean();
-    },
-    () => find(skillId)
-  ]);
-
-  if (!skill) {
+  if (subtree.length === 0) {
     throw new Error('Skill not found');
   }
 
-  return [skill as AgentSkillSchemaType, ...childSkills];
+  return subtree;
 }
 
 /**
@@ -143,35 +121,46 @@ export async function createSkillFolder(
     inheritPermission?: boolean;
   },
   session?: ClientSession
-): Promise<AgentSkillSchemaType> {
+): Promise<AgentSkillDTO & { teamId: string; tmbId: string }> {
+  const effectiveTx = bridgeClientSessionToDbSession(session, 'main');
+  const repo = injectRepo(AgentSkillRepoToken);
   const { name, description, parentId, teamId, tmbId, inheritPermission } = data;
 
   await checkCreateResourceParent({
     parentId,
     findResource: (id) =>
-      MongoAgentSkills.findOne({ _id: id, teamId: teamId, deleteTime: null }, '_id parentId type')
-        .session(session ?? null)
-        .lean(),
+      repo.findNodeById({
+        id,
+        teamId,
+        tx: effectiveTx
+      }),
     isFolder: true,
     isFolderType: (type) => type === AgentSkillTypeEnum.folder
   });
 
-  const folder = new MongoAgentSkills({
-    type: AgentSkillTypeEnum.folder,
-    source: AgentSkillSourceEnum.personal,
-    parentId: parentId || null,
-    name,
-    description: description || '',
-    category: [],
-    teamId,
-    tmbId,
-    inheritPermission: inheritPermission ?? true,
-    createTime: new Date(),
-    updateTime: new Date()
+  const now = new Date();
+  const folder = await repo.create({
+    data: {
+      type: AgentSkillTypeEnum.folder,
+      source: AgentSkillSourceEnum.personal,
+      parentId: parentId || null,
+      name,
+      description: description || '',
+      category: [],
+      teamId,
+      tmbId,
+      inheritPermission: inheritPermission ?? true,
+      createTime: now,
+      updateTime: now
+    },
+    tx: effectiveTx
   });
 
-  await folder.save({ session });
-  return folder.toObject() as AgentSkillSchemaType;
+  return {
+    ...folder,
+    teamId: folder.teamId ?? teamId,
+    tmbId: folder.tmbId ?? tmbId
+  };
 }
 
 /**
@@ -190,28 +179,25 @@ export async function getSkillFolderPath({
     return [];
   }
 
-  const skill = await MongoAgentSkills.findOne(
-    { _id: skillId, teamId, deleteTime: null },
-    'name parentId type'
-  );
+  const repo = injectRepo(AgentSkillRepoToken);
+  const skill = await repo.findNodeById({
+    id: skillId,
+    teamId
+  });
   if (!skill) {
     return [];
   }
 
-  const targetId = type === 'current' ? skillId : (skill.parentId ?? null);
+  const targetId = type === 'current' ? skillId : skill.parentId;
   return getFolderParentPathItems({
-    folderId: targetId ? String(targetId) : null,
+    folderId: targetId,
     findFolder: (id) =>
-      MongoAgentSkills.findOne(
-        {
-          _id: id,
-          teamId,
-          type: AgentSkillTypeEnum.folder,
-          source: AgentSkillSourceEnum.personal,
-          deleteTime: null
-        },
-        'name parentId'
-      ).lean()
+      repo.findNodeById({
+        id,
+        teamId,
+        type: AgentSkillTypeEnum.folder,
+        source: AgentSkillSourceEnum.personal
+      })
   });
 }
 
@@ -222,23 +208,32 @@ export async function getSkillFolderPath({
  * skill mutations should not fail because ancestor timestamp refresh fails.
  */
 export const updateParentFoldersUpdateTime = ({ parentId }: { parentId?: string | null }) => {
-  mongoSessionRun(async (session) => {
-    const existsId = new Set<string>();
-    let currentId: string | null | undefined = parentId;
-    while (true) {
-      if (!currentId || existsId.has(currentId)) return;
+  if (!parentId) {
+    return;
+  }
 
-      existsId.add(currentId);
+  const repo = injectRepo(AgentSkillRepoToken);
+  runInTransaction(
+    async (tx) => {
+      const existsId = new Set<string>();
+      let currentId: string | null | undefined = parentId;
+      while (true) {
+        if (!currentId || existsId.has(currentId)) return;
 
-      const parentSkill = await MongoAgentSkills.findById(currentId, 'parentId updateTime');
-      if (!parentSkill) return;
+        existsId.add(currentId);
 
-      parentSkill.updateTime = new Date();
-      await parentSkill.save({ session });
+        const parentSkill = await repo.touchUpdateTimeById({
+          id: currentId,
+          updateTime: new Date(),
+          tx
+        });
+        if (!parentSkill) return;
 
-      currentId = parentSkill.parentId ?? null;
-    }
-  }).catch((err) => {
+        currentId = parentSkill.parentId;
+      }
+    },
+    { repos: [AgentSkillRepoToken] }
+  ).catch((err) => {
     logger.error('Failed to update parent folder updateTime', { error: err });
   });
 };

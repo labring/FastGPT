@@ -1,18 +1,14 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
-import type { AgentSkillSchemaType } from '@fastgpt/global/core/ai/skill/type';
-import { MongoAgentSkills } from '../model/schema';
 
 /**
  * Get a live skill by ID.
  */
-export async function getSkillById(skillId: string): Promise<AgentSkillSchemaType | null> {
-  const skill = await MongoAgentSkills.findOne({
-    _id: skillId,
-    deleteTime: null
-  }).lean();
-
-  return skill as AgentSkillSchemaType | null;
+export async function getSkillById(skillId: string): Promise<AgentSkillDTO | null> {
+  return injectRepo(AgentSkillRepoToken).findActiveById({ id: skillId });
 }
 
 /**
@@ -25,17 +21,17 @@ export async function getSkillNameAndDeletedMap(
   const uniqueIds = toUniqueEntityIds(ids);
   if (uniqueIds.length === 0) return new Map();
 
-  const skills = await MongoAgentSkills.find(
-    { _id: { $in: uniqueIds } },
-    { _id: 1, name: 1, deleteTime: 1 }
-  ).lean<Array<{ _id: unknown; name?: string; deleteTime?: Date | null }>>();
+  const skills = await injectRepo(AgentSkillRepoToken).findNodesByIds({
+    ids: uniqueIds,
+    includeDeleted: true
+  });
 
   return new Map(
     skills.map((skill) => [
-      String(skill._id),
+      skill._id,
       {
-        name: skill.name ?? '',
-        deleted: skill.deleteTime !== null && skill.deleteTime !== undefined
+        name: skill.name,
+        deleted: skill.deleteTime !== null
       }
     ])
   );
@@ -48,10 +44,7 @@ export async function getSkillNameAndDeletedMap(
  * full permission and inheritance semantics.
  */
 export async function canModifySkill(skillId: string, tmbId: string): Promise<boolean> {
-  const skill = await MongoAgentSkills.findOne({
-    _id: skillId,
-    deleteTime: null
-  });
+  const skill = await injectRepo(AgentSkillRepoToken).findNodeById({ id: skillId });
 
   if (!skill) {
     return false;
@@ -61,5 +54,5 @@ export async function canModifySkill(skillId: string, tmbId: string): Promise<bo
     return false;
   }
 
-  return skill.tmbId?.toString() === tmbId;
+  return skill.tmbId === tmbId;
 }

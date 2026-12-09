@@ -3,7 +3,11 @@ import handler from '@/pages/api/core/ai/skill/update';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
-import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import {
+  findAgentSkillById,
+  insertAgentSkillDoc,
+  updateOneAgentSkillDoc
+} from '@test/utils/agentSkillFixture';
 import * as skillAuth from '@fastgpt/service/support/permission/skill/auth';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { getFakeUsers } from '@test/datas/users';
@@ -36,7 +40,7 @@ describe('skill update avatar lifecycle', () => {
   ])('$title', async ({ bodyAvatar, expectedRefreshArg, expectedStored }) => {
     const { owner } = await getFakeUsers(1);
     const oldAvatar = '/api/system/img/avatar/team-1/old-skill.png';
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'Avatar Skill',
@@ -72,7 +76,7 @@ describe('skill update avatar lifecycle', () => {
           expect.anything()
         );
       }
-      expect((await MongoAgentSkills.findById(skill._id).lean())?.avatar).toBe(expectedStored);
+      expect((await findAgentSkillById(skill._id))?.avatar).toBe(expectedStored);
     } finally {
       vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
     }
@@ -83,7 +87,7 @@ describe('skill update avatar lifecycle', () => {
     const avatarA = `/api/system/img/avatar/${owner.teamId}/skill-a.png`;
     const avatarB = `/api/system/img/avatar/${owner.teamId}/skill-b.png`;
     const avatarC = `/api/system/img/avatar/${owner.teamId}/skill-c.png`;
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'Concurrent Skill',
@@ -96,7 +100,10 @@ describe('skill update avatar lifecycle', () => {
     const authSpy = vi.spyOn(skillAuth, 'authSkill').mockImplementationOnce(async (params) => {
       const authResult = await originalAuthSkill(params);
       // 模拟鉴权后、当前事务执行前，另一笔并发保存已把头像 A 替换为 B。
-      await MongoAgentSkills.updateOne({ _id: skill._id }, { $set: { avatar: avatarB } });
+      await updateOneAgentSkillDoc({
+        filter: { _id: skill._id },
+        update: { $set: { avatar: avatarB } }
+      });
       return authResult;
     });
 
@@ -115,7 +122,7 @@ describe('skill update avatar lifecycle', () => {
 
       expect(res.code).toBe(200);
       expect(refreshAvatarSpy).toHaveBeenCalledExactlyOnceWith(avatarC, avatarB, expect.anything());
-      expect((await MongoAgentSkills.findById(skill._id).lean())?.avatar).toBe(avatarC);
+      expect((await findAgentSkillById(skill._id))?.avatar).toBe(avatarC);
     } finally {
       authSpy.mockRestore();
       vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
@@ -126,7 +133,7 @@ describe('skill update avatar lifecycle', () => {
     const { owner } = await getFakeUsers(1);
     const oldAvatar = `/api/system/img/avatar/${owner.teamId}/del-skill-old.png`;
     const newAvatar = `/api/system/img/avatar/${owner.teamId}/del-skill-new.png`;
-    const skill = await MongoAgentSkills.create({
+    const skill = await insertAgentSkillDoc({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'Deleting Skill',
@@ -138,7 +145,10 @@ describe('skill update avatar lifecycle', () => {
     const originalAuthSkill = skillAuth.authSkill;
     const authSpy = vi.spyOn(skillAuth, 'authSkill').mockImplementationOnce(async (params) => {
       const authResult = await originalAuthSkill(params);
-      await MongoAgentSkills.updateOne({ _id: skill._id }, { $set: { deleteTime: new Date() } });
+      await updateOneAgentSkillDoc({
+        filter: { _id: skill._id },
+        update: { $set: { deleteTime: new Date() } }
+      });
       return authResult;
     });
 
@@ -159,7 +169,7 @@ describe('skill update avatar lifecycle', () => {
       expect(res.error).toBe(SkillErrEnum.unExist);
       expect(refreshAvatarSpy).not.toHaveBeenCalled();
       expect(addAuditLog).not.toHaveBeenCalled();
-      expect((await MongoAgentSkills.findById(skill._id).lean())?.avatar).toBe(oldAvatar);
+      expect((await findAgentSkillById(skill._id))?.avatar).toBe(oldAvatar);
     } finally {
       authSpy.mockRestore();
       vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
