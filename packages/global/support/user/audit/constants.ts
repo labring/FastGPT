@@ -2,6 +2,13 @@ import type { ApiKeyAuditParams } from '../../openapi/schema';
 import { DatasetAuditEventEnum } from '../../../core/dataset/audit/constants/event';
 import type { DatasetConfigAuditValueSource } from '../../../core/dataset/audit/constants/config';
 
+/**
+ * 系统级管理员审计日志隔离占位 teamId（非任何真实团队 ID）。
+ * 新增管理员事件使用该值落库，确保滚动升级/回滚期间不会落入旧版团队审计（按旧枚举 $nin 过滤）的读边界，
+ * 同时避免被普通团队的定时清理或删团队任务误删。
+ */
+export const SYSTEM_ADMIN_AUDIT_TEAM_ID = '000000000000000000000000';
+
 export enum AdminAuditEventEnum {
   ADMIN_LOGIN = 'ADMIN_LOGIN',
   ADMIN_EXPORT_AUDIT_LOGS = 'ADMIN_EXPORT_AUDIT_LOGS',
