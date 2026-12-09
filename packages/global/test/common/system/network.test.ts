@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  createInternalAddressChecker,
-  PRIVATE_URL_TEXT
-} from '../../../common/system/network';
+import { createInternalAddressChecker, PRIVATE_URL_TEXT } from '../../../common/system/network';
 
 /**
  * SSRF 边界回归（MCP OAuth 真实 AS E2E 依赖）。
@@ -37,9 +34,9 @@ describe('internal address checker (production defaults)', () => {
     const { isInternalAddress } = production(false);
 
     await expect(isInternalAddress('http://169.254.169.254/latest/meta-data')).resolves.toBe(true);
-    await expect(isInternalAddress('http://metadata.google.internal/computeMetadata')).resolves.toBe(
-      true
-    );
+    await expect(
+      isInternalAddress('http://metadata.google.internal/computeMetadata')
+    ).resolves.toBe(true);
     await expect(isInternalAddress('http://100.100.100.200/latest/meta-data')).resolves.toBe(true);
   });
 
