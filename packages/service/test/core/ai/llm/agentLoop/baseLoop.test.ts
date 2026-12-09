@@ -561,7 +561,7 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
         toolCall({
           id: `call_search_${index}`,
           name: 'search',
-          args: { q: `query ${index}` }
+          args: { q: 'identical query' }
         })
       ),
       text({ requestId: 'req_forced_answer', content: 'forced answer' })
@@ -695,6 +695,50 @@ describe('runAgentLoop with mocked createLLMResponse', () => {
     expect(createLLMResponseMock).toHaveBeenCalledTimes(10);
     expect(createLLMResponseMock.mock.calls.map(([{ body }]) => body.tool_choice)).toEqual(
       Array.from({ length: 10 }, () => 'auto')
+    );
+  });
+
+  it('does not disable tools for equal-length paginated calls with different arguments', async () => {
+    const onRunTool = vi.fn(async () => ({
+      response: 'page result',
+      assistantMessages: [],
+      usages: []
+    }));
+
+    mockCreateLLMResponseQueue(createLLMResponseMock, [
+      ...Array.from({ length: 8 }, (_, index) =>
+        toolCall({
+          id: `call_page_${index}`,
+          name: 'read_tool_output',
+          args: `{"spillId":"sp_123456","startLine":${10 + index},"lineCount":50}`
+        })
+      ),
+      text({ requestId: 'req_paginated_final', content: 'done reading all pages' })
+    ]);
+
+    const result = await runAgentLoop({
+      teamId: 'team-1',
+      maxRunAgentTimes: 10,
+      body: {
+        model: modelData,
+        stream: true,
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.User,
+            content: 'read paginated output'
+          }
+        ],
+        tools: [searchTool]
+      },
+      isAborted: () => false,
+      onRunTool,
+      onRunInteractiveTool: vi.fn()
+    });
+
+    expect(result.error).toBeUndefined();
+    expect(createLLMResponseMock).toHaveBeenCalledTimes(9);
+    expect(createLLMResponseMock.mock.calls.map(([{ body }]) => body.tool_choice)).toEqual(
+      Array.from({ length: 9 }, () => 'auto')
     );
   });
 

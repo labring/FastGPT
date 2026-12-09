@@ -17,6 +17,10 @@ import { normalizeAgentLoopUsages, type AgentLoopUsage } from '../../../domain';
 import { getToolsForFastAgentLoop, normalizeToolCatalog } from '../tools';
 import { toSandboxToolName } from '../../../domain/systemTool/sandbox';
 import { patchDatasetSearchParams } from '../../../domain/systemTool/datasetSearch';
+import {
+  createPerLoopSpillReader,
+  executeReadToolOutputTool
+} from '../../../domain/systemTool/toolOutput';
 import { AgentUsageModuleName } from '../../../domain/usage';
 import { runSandboxTools } from '../../../../../sandbox/application/toolCall';
 import {
@@ -139,6 +143,10 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
   const updatePlanToolName = runtime.toolCatalog.updatePlanTool?.function.name;
   const readFileToolName = runtime.toolCatalog.readFileTool?.function.name;
   const datasetSearchToolName = runtime.toolCatalog.datasetSearchTool?.function.name;
+  const readToolOutputToolName = runtime.toolCatalog.readToolOutputTool?.function.name;
+  const spillReader = runtime.toolOutputSpillStore
+    ? createPerLoopSpillReader({ store: runtime.toolOutputSpillStore })
+    : undefined;
   const sandboxToolNames = new Set(
     (runtime.toolCatalog.sandboxTools ?? []).map((tool) => tool.function.name)
   );
@@ -152,6 +160,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       updatePlanToolName,
       readFileToolName,
       datasetSearchToolName,
+      readToolOutputToolName,
       ...sandboxToolNames
     ].filter(Boolean)
   );
@@ -238,11 +247,21 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
     enterChildScheduler: runtime.enterChildScheduler,
     runInToolSchedulerScope: runtime.runInToolSchedulerScope,
     getActivePlan: () => activePlan,
-    // 内置工具会修改本地状态或依赖串行上下文，不能参与普通 runtime tool 的批量并发。
-    canBatchTool: (call) => !internalToolNames.has(call.function.name),
+    toolOutputSpillStore: runtime.toolOutputSpillStore,
+    getToolVisibility: runtime.getToolVisibility,
+    onPrimeSpillCache: spillReader?.prime,
+    // read_tool_output 是无状态只读工具且内部有并发去重，允许并发批处理；其他内置工具保持串行。
+    canBatchTool: (call) =>
+      call.function.name === readToolOutputToolName || !internalToolNames.has(call.function.name),
     onReasoning: ({ text }) => runtime.emitEvent?.({ type: 'reasoning_delta', text }),
     onStreaming: ({ text }) => runtime.emitEvent?.({ type: 'answer_delta', text }),
-    onAfterCompressContext: ({ usage, requestIds, seconds, contextCheckpoint }) => {
+    onAfterCompressContext: ({
+      usage,
+      requestIds,
+      seconds,
+      contextCheckpoint,
+      contextCheckpointTail
+    }) => {
       pushAgentLoopUsages(runtime, [usage]);
       emitAgentLoopEvent(runtime, {
         type: 'after_message_compress',
@@ -250,7 +269,24 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
         usages: normalizeAgentLoopUsages([usage]),
         requestIds,
         seconds,
-        contextCheckpoint
+        contextCheckpoint,
+        contextCheckpointTail
+      });
+    },
+    onAfterContextPrune: ({
+      prunedToolCount,
+      offloadedMediaCount,
+      beforeTokens,
+      afterTokens,
+      prunedToolCalls
+    }) => {
+      emitAgentLoopEvent(runtime, {
+        type: 'after_context_prune',
+        prunedToolCount,
+        offloadedMediaCount,
+        beforeTokens,
+        afterTokens,
+        prunedToolCalls
       });
     },
     onLLMRequestStart: ({ requestIndex, modelName, responseId }) =>
@@ -338,6 +374,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       toolResponseCompress,
       metadata,
       hideInUI,
+      internalOnly,
       resumed,
       interactive
     }) => {
@@ -347,6 +384,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
         type: 'tool_run_end',
         resumed,
         hideInUI: hideInUI || controlToolNames.has(call.function.name),
+        ...(internalOnly ? { internalOnly: true } : {}),
         call,
         response,
         content,
@@ -467,9 +505,32 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
 
           return createToolResponse(fileResult.response, {
             usages: fileResult.usages,
-            skipResponseCompress: true,
+            // 启用外置快照后允许超大 read_files 结果进入 L1 落盘+预览，避免单次大文件直接撑爆上下文。
+            skipResponseCompress: !runtime.toolOutputSpillStore,
             errorMessage: fileResult.error ? getErrText(fileResult.error) : undefined,
             metadata: fileResult.metadata
+          });
+        }
+
+        if (call.function.name === readToolOutputToolName) {
+          if (!spillReader) {
+            const response = 'Tool output snapshot store is not available.';
+            return createToolResponse(response, {
+              skipResponseCompress: true,
+              errorMessage: response
+            });
+          }
+
+          const readResult = await executeReadToolOutputTool({
+            rawArgs: call.function.arguments ?? '',
+            reader: spillReader
+          });
+
+          return createToolResponse(readResult.response, {
+            skipResponseCompress: true,
+            errorMessage: readResult.errorMessage,
+            ...(readResult.internalOnly ? { internalOnly: true } : {}),
+            ...(readResult.hideInUI ? { hideInUI: true } : {})
           });
         }
 
@@ -544,7 +605,8 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       llmTotalPoints: result.llmTotalPoints,
       finishReason: result.finish_reason,
       requestIds: result.requestIds,
-      contextCheckpoint: result.contextCheckpoint
+      contextCheckpoint: result.contextCheckpoint,
+      contextCheckpointTail: result.contextCheckpointTail
     };
   }
 
@@ -562,7 +624,8 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       llmTotalPoints: result.llmTotalPoints,
       finishReason: result.finish_reason,
       requestIds: result.requestIds,
-      contextCheckpoint: result.contextCheckpoint
+      contextCheckpoint: result.contextCheckpoint,
+      contextCheckpointTail: result.contextCheckpointTail
     };
   }
 
@@ -580,7 +643,8 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       llmTotalPoints: result.llmTotalPoints,
       finishReason: result.finish_reason,
       requestIds: result.requestIds,
-      contextCheckpoint: result.contextCheckpoint
+      contextCheckpoint: result.contextCheckpoint,
+      contextCheckpointTail: result.contextCheckpointTail
     };
   }
 
@@ -596,6 +660,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
     llmTotalPoints: result.llmTotalPoints,
     finishReason: result.finish_reason,
     requestIds: result.requestIds,
-    contextCheckpoint: result.contextCheckpoint
+    contextCheckpoint: result.contextCheckpoint,
+    contextCheckpointTail: result.contextCheckpointTail
   };
 };

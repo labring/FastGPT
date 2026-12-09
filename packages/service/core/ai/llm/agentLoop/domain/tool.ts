@@ -9,6 +9,7 @@ import { maxToolImagePartAmount } from '@fastgpt/global/common/file/constants';
 import type { SandboxClient } from '../../../sandbox/application/runtime/client';
 import type { SandboxToolCallValidator } from '../../../sandbox/application/toolCall/type';
 import type { AgentLoopDatasetSearchExecutor } from './systemTool/datasetSearch';
+import type { AgentToolOutputSpillStore } from './systemTool/toolOutput/store';
 import type { AgentAskPayload } from '@fastgpt/global/core/ai/agent/type';
 import type { LLMAttachedMediaMap } from '../../request/types';
 import type { AgentLoopUsage } from './usage';
@@ -18,22 +19,33 @@ export type AgentLoopToolCatalog = {
   batchToolSize?: number;
 };
 
-/** 保留完整模型内容，校验 parts 并限制单次工具返回的图片数量。 */
+/** 保留完整模型内容，校验 parts 并限制单次工具返回的图片数量；压缩文本时可仅替换 text part 并保留图片。 */
 export const buildToolMessageContent = ({
   content,
-  text
+  text,
+  replaceText = false
 }: {
   content?: ChatCompletionToolMessageContentPart[];
   text: string;
+  replaceText?: boolean;
 }): string | ChatCompletionToolMessageContentPart[] => {
   if (!content?.length) return text;
   let imageCount = 0;
-  const parts = content.flatMap((part) => {
+  const parts: ChatCompletionToolMessageContentPart[] = [];
+  for (const part of content) {
     const parsed = ChatCompletionToolMessageContentPartSchema.safeParse(part);
-    if (!parsed.success) return [];
-    if (parsed.data.type === 'image_url' && ++imageCount > maxToolImagePartAmount) return [];
-    return [parsed.data];
-  });
+    if (!parsed.success) continue;
+    if (parsed.data.type === 'image_url') {
+      if (++imageCount > maxToolImagePartAmount) continue;
+      parts.push(parsed.data);
+      continue;
+    }
+    if (replaceText) continue;
+    parts.push(parsed.data);
+  }
+  if (replaceText) {
+    return parts.length > 0 ? [{ type: 'text', text }, ...parts] : text;
+  }
   return parts.length ? parts : text;
 };
 
@@ -78,6 +90,8 @@ export type AgentLoopToolExecutionResult<TChildrenResponse = unknown> = {
   errorMessage?: string;
   /** 隐藏工具卡，但调用和结果仍完整进入模型上下文。 */
   hideInUI?: boolean;
+  /** 仅内部可读的工具结果（例如回查内部目录快照），对外只公开活动状态，历史记录隐藏参数与响应。 */
+  internalOnly?: boolean;
   /** 由调用方透传并在 agent-loop 外部解释的工具运行元数据。 */
   metadata?: unknown;
   /**
@@ -128,5 +142,9 @@ export type AgentLoopSystemTools = {
     enabled: boolean;
     execute: AgentLoopDatasetSearchExecutor;
     currentInputFiles?: string[];
+  };
+  toolOutputSpill?: {
+    enabled: boolean;
+    store: AgentToolOutputSpillStore;
   };
 };

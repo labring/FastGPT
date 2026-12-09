@@ -1,4 +1,7 @@
-import type { ChatCompletionCreateParams } from '@fastgpt/global/core/ai/llm/type';
+import type {
+  ChatCompletionCreateParams,
+  ChatCompletionMessageToolCall
+} from '@fastgpt/global/core/ai/llm/type';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type { OpenaiAccountType } from '@fastgpt/global/support/user/team/type';
 import type { FileClassificationContext } from '../../../../../common/file/classification';
@@ -77,6 +80,10 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   executeInteractiveTool?: (
     params: AgentLoopInteractiveToolExecuteParams
   ) => Promise<AgentLoopToolExecutionResult<TChildrenResponse>>;
+  /** 由顶层应用可见性策略注入，供快照外置与 L2 归档继承原工具的隐藏/内部可见性。 */
+  getToolVisibility?: (
+    call: ChatCompletionMessageToolCall
+  ) => { internalOnly?: boolean; hideInUI?: boolean } | undefined;
   usagePush?: (usages: AgentLoopUsage[]) => void;
   emitEvent?: (event: AgentLoopEvent) => void;
   /** 可信服务端持久化事件，不受对外展示裁剪影响。 */

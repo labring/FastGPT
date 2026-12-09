@@ -12,6 +12,7 @@ import type { SandboxClient } from '../../../../../sandbox/application/runtime/c
 import type { SandboxToolCallValidator } from '../../../../../sandbox/application/toolCall/type';
 import type { AgentLoopToolCatalog } from '../tools';
 import type { AgentLoopDatasetSearchExecutor } from '../../../domain/systemTool/datasetSearch';
+import type { AgentToolOutputSpillStore } from '../../../domain/systemTool/toolOutput/store';
 import type { AgentLoopSystemTools } from '../../../domain/tool';
 import type { StopChildSchedulerTracker } from '../../../../../../../common/system/abort';
 import type {
@@ -81,6 +82,10 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   executeReadFileTool?: AgentLoopReadFileExecutor;
   executeDatasetSearchTool?: AgentLoopDatasetSearchExecutor;
   datasetSearchCurrentInputFiles?: string[];
+  toolOutputSpillStore?: AgentToolOutputSpillStore;
+  getToolVisibility?: (
+    call: ChatCompletionMessageToolCall
+  ) => { internalOnly?: boolean; hideInUI?: boolean } | undefined;
   usagePush?: (usages: AgentLoopUsage[]) => void;
   emitEvent?: (event: AgentLoopEvent) => void;
 };
@@ -104,6 +109,7 @@ export type FastAgentLoopResultBase = {
   finishReason?: CompletionFinishReason;
   requestIds: string[];
   contextCheckpoint?: string;
+  contextCheckpointTail?: ChatCompletionMessageParam[];
 };
 
 export type FastAgentLoopResult<TChildrenResponse = unknown> =

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { AgentLoopPause, AgentLoopPausedTool } from '../../../domain/result';
 import type { AgentAskInteractive, AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
 import type {
@@ -18,8 +19,22 @@ import type { CreateLLMResponseProps } from '../../../../request';
 import { createLLMResponse } from '../../../../request';
 import type { LLMAttachedMediaMap } from '../../../../request/types';
 import { compressRequestMessages, compressToolResponse } from '../../../../compress';
+import {
+  calculateContextBudget,
+  createTokenCalibrationTracker,
+  estimateMediaHeuristicTokens,
+  hasMultimodalMediaParts
+} from '../../../../compress/budget';
+import { isContextOverflowError } from '../../../../compress/overflow';
+import { pruneHistoryMessages, stripCompletedTurnReasoning } from '../../../../compress/prune';
+import { attachSpillReference } from '../../../domain/systemTool/toolOutput/query';
+import type {
+  AgentToolOutputSpillMetadata,
+  AgentToolOutputSpillStore
+} from '../../../domain/systemTool/toolOutput/store';
 import { filterEmptyAssistantMessages } from './message';
 import { countGptMessagesTokens } from '../../../../../../../common/string/tiktoken';
+import { getLogger, LogCategories } from '../../../../../../../common/logger';
 import { formatModelChars2Points } from '../../../../../../../support/wallet/usage/utils';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import type { AgentLoopAssistantResponse } from '../../../domain/tool';
@@ -77,12 +92,26 @@ type RunAgentCallProps<TChildrenResponse = unknown> = {
   childrenInteractiveParams?: AgentLoopChildrenInteractiveParams;
   /** 每轮压缩时读取最新 plan，避免传入 loop 启动时的过期快照。 */
   getActivePlan?: () => AgentPlanType | undefined;
+  toolOutputSpillStore?: AgentToolOutputSpillStore;
+  getToolVisibility?: (
+    call: ChatCompletionMessageToolCall
+  ) => { internalOnly?: boolean; hideInUI?: boolean } | undefined;
+  onPrimeSpillCache?: (params: { content: string; metadata: AgentToolOutputSpillMetadata }) => void;
   // LLM 压缩后回调
   onAfterCompressContext?: (e: {
     usage?: AgentLoopUsage;
     requestIds: string[];
     seconds: number;
     contextCheckpoint?: string;
+    contextCheckpointTail?: ChatCompletionMessageParam[];
+  }) => void;
+  // L2 零成本剪枝后回调（独立事件，不产生伪 LLM 压缩节点卡片）
+  onAfterContextPrune?: (e: {
+    prunedToolCount: number;
+    offloadedMediaCount: number;
+    beforeTokens: number;
+    afterTokens: number;
+    prunedToolCalls?: Record<string, string>;
   }) => void;
   // 处理交互工具
   onRunInteractiveTool: (
@@ -124,6 +153,7 @@ type RunAgentCallProps<TChildrenResponse = unknown> = {
   onToolRunEnd?: (e: {
     resumed?: boolean;
     hideInUI?: boolean;
+    internalOnly?: boolean;
     call: ChatCompletionMessageToolCall;
     response: string;
     content?: string | ChatCompletionToolMessageContentPart[];
@@ -165,51 +195,103 @@ type RunAgentResponse<TChildrenResponse = unknown> = {
   cacheCreationTokens?: number;
   llmTotalPoints: number; // 每次 LLM 调用单独计价后的累计价格（用于梯度计费）
   contextCheckpoint?: string;
+  contextCheckpointTail?: ChatCompletionMessageParam[];
 
   finish_reason: CompletionFinishReason | undefined;
 };
+
+const logger = getLogger(LogCategories.MODULE.AI.LLM);
+
+/** 粗估消息文本字符总长，用于首轮 L2 预检（避免小请求多一次 tiktoken 统计）。 */
+const estimateRoughMessageChars = (messages: ChatCompletionMessageParam[]): number => {
+  let total = 0;
+  for (const message of messages) {
+    if (typeof message.content === 'string') {
+      total += message.content.length;
+    } else if (Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (part.type === 'text') {
+          total += part.text.length;
+        }
+      }
+    }
+    if (message.role === ChatCompletionRequestMessageRoleEnum.Assistant && message.tool_calls) {
+      for (const call of message.tool_calls) {
+        total += (call.function?.name?.length ?? 0) + (call.function?.arguments?.length ?? 0);
+      }
+    }
+  }
+  return total;
+};
+
+/** 基于工具名和参数内容哈希生成反循环签名，避免相同长度的分页参数被误判为死循环。 */
+const buildToolCallSignature = (toolCalls: ChatCompletionMessageToolCall[]): string =>
+  toolCalls
+    .map((toolCall) => {
+      const argHash = createHash('sha256')
+        .update(toolCall.function.arguments ?? '')
+        .digest('hex')
+        .slice(0, 16);
+      return `${toolCall.function.name}:${argHash}`;
+    })
+    .join(',');
 
 /**
  * 上下文压缩，内部会判断是否需要压缩
  */
 export const onCompressContext = async ({
   activePlan,
+  activeSpillRefs,
   getCheckpointContext,
   isAborted,
   stopSignal,
   messageTokens,
   requestMessages,
   modelData,
+  maxTokens,
   reasoningEffort,
   tools,
   userKey,
-  teamId
+  teamId,
+  retainTail = false,
+  force = false,
+  aggressive = false
 }: {
   activePlan?: AgentPlanType;
+  activeSpillRefs?: readonly AgentToolOutputSpillMetadata[];
   getCheckpointContext?: () => Promise<string>;
   isAborted: RunAgentCallProps['isAborted'];
   stopSignal?: AbortSignal;
   messageTokens?: number;
   requestMessages: ChatCompletionMessageParam[];
   modelData: LLMModelDataType;
+  maxTokens?: number;
   reasoningEffort?: CreateLLMResponseProps['body']['reasoning_effort'];
   tools?: ChatCompletionTool[];
   userKey: RunAgentCallProps['userKey'];
   teamId: RunAgentCallProps['teamId'];
+  retainTail?: boolean;
+  force?: boolean;
+  aggressive?: boolean;
 }) => {
   const compressStartTime = Date.now();
   const result = await compressRequestMessages({
     activePlan,
+    activeSpillRefs,
     getCheckpointContext,
     checkIsStopping: isAborted,
     signal: stopSignal,
     messageTokens,
     messages: requestMessages,
     model: modelData,
+    maxTokens,
     reasoningEffort,
     tools,
     userKey,
-    teamId
+    teamId,
+    retainTail,
+    force,
+    aggressive
   });
   if (result.usage || result.contextCheckpoint || result.messages !== requestMessages) {
     return {
@@ -219,7 +301,8 @@ export const onCompressContext = async ({
       usage: result.usage,
       requestIds: result.requestIds ?? [],
       seconds: +((Date.now() - compressStartTime) / 1000).toFixed(2),
-      contextCheckpoint: result.contextCheckpoint
+      contextCheckpoint: result.contextCheckpoint,
+      contextCheckpointTail: result.contextCheckpointTail
     };
   }
 
@@ -259,6 +342,10 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
   runInToolSchedulerScope,
 
   onAfterCompressContext,
+  onAfterContextPrune,
+  toolOutputSpillStore,
+  getToolVisibility,
+  onPrimeSpillCache,
   getActivePlan,
   childrenInteractiveParams,
   onRunInteractiveTool,
@@ -279,6 +366,20 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
   const modelData = model;
   const isStopping = () => isStopRequested({ stopSignal, checkIsStopping: isAborted });
   const exitScheduler = enterChildScheduler?.();
+  // 记录本轮动态返回 hideInUI/internalOnly 的工具实例，确保 L1 外置与后续 L2 归档均完整继承原可见性。
+  const runtimeToolVisibility = new WeakMap<
+    ChatCompletionMessageToolCall,
+    { internalOnly?: boolean; hideInUI?: boolean }
+  >();
+  const resolveToolVisibility = (call: ChatCompletionMessageToolCall) => {
+    const policy = getToolVisibility?.(call);
+    const dynamic = runtimeToolVisibility.get(call);
+    if (!policy && !dynamic) return undefined;
+    return {
+      ...(policy?.internalOnly || dynamic?.internalOnly ? { internalOnly: true } : {}),
+      ...(policy?.hideInUI || dynamic?.hideInUI ? { hideInUI: true } : {})
+    };
+  };
 
   const runWithToolLeafGrace = async <T>(execute: () => Promise<T>) => {
     if (isStopping()) {
@@ -385,20 +486,28 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
     // 本轮产生的 assistantMessages，包括 tool 内产生的
     const assistantMessages: ChatCompletionMessageParam[] = [];
     // 多轮运行时候的请求 messages
-    let requestMessages = messages.map((item) => {
-      if (item.role === 'assistant' && item.tool_calls) {
-        return {
-          ...item,
-          tool_calls: item.tool_calls.map((tool) => ({
-            id: tool.id,
-            type: tool.type,
-            function: tool.function
-          }))
-        };
-      }
-      return item;
-    });
+    let requestMessages = stripCompletedTurnReasoning({
+      messages: messages.map((item) => {
+        if (item.role === 'assistant' && item.tool_calls) {
+          return {
+            ...item,
+            tool_calls: item.tool_calls.map((tool) => ({
+              id: tool.id,
+              type: tool.type,
+              function: tool.function
+            }))
+          };
+        }
+        return item;
+      })
+    }).messages;
     let requestMessagesTokenCount: number | undefined;
+    const contextBudget = calculateContextBudget({
+      maxContext: modelData.config.maxContext,
+      maxTokens: max_tokens ?? undefined,
+      maxResponse: modelData.config.maxResponse
+    });
+    const tokenCalibration = createTokenCalibrationTracker();
 
     /**
      * requestMessages 在未压缩时主要是 append-only。
@@ -432,8 +541,111 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
     let llmTotalPoints: number = 0; // 每次 LLM 调用单独计价后累加，避免梯度计费错误
     let finish_reason: CompletionFinishReason | undefined;
     let requestError: any;
-    // Latest checkpoint text generated in this loop; caller persists it as hidden history.
+    // Latest checkpoint text & retained tail generated in this loop; caller persists them as hidden history.
     let contextCheckpoint: string | undefined;
+    let contextCheckpointTail: ChatCompletionMessageParam[] | undefined;
+
+    /**
+     * 统一 L1 工具输出压缩与外置快照落盘（覆盖普通工具与交互恢复工具两条路径）。
+     */
+    const compressAndSpillToolResponse = async ({
+      tool,
+      response,
+      skipResponseCompress,
+      hideInUI,
+      internalOnly
+    }: {
+      tool: ChatCompletionMessageToolCall;
+      response: string;
+      skipResponseCompress?: boolean;
+      hideInUI?: boolean;
+      internalOnly?: boolean;
+    }): Promise<{
+      toolFinalResponse: string;
+      isCompressed: boolean;
+      toolResponseCompress?: {
+        response: string;
+        modelName: string;
+        usage: AgentLoopUsage;
+        requestIds: string[];
+        seconds: number;
+      };
+    }> => {
+      const normalizedRaw = normalizeToolResponseContent(response);
+      if (skipResponseCompress || isStopping()) {
+        return {
+          toolFinalResponse: normalizedRaw,
+          isCompressed: false
+        };
+      }
+
+      const compressStartTime = Date.now();
+      const compressionResult = await compressToolResponse({
+        response: normalizedRaw,
+        model: modelData,
+        reasoningEffort: body.reasoning_effort,
+        userKey,
+        teamId,
+        checkIsStopping: isAborted,
+        signal: stopSignal,
+        ...(toolOutputSpillStore ? { spillEnabled: true } : {})
+      });
+      const { compressed: compressedContext, usage: compressionUsage } = compressionResult;
+      let normalizedCompressedContext = normalizeToolResponseContent(compressedContext);
+
+      if (compressionResult.isLossy === true && toolOutputSpillStore && !isStopping()) {
+        const inheritedVisibility = resolveToolVisibility(tool);
+        const effectiveInternalOnly = Boolean(internalOnly || inheritedVisibility?.internalOnly);
+        const effectiveHideInUI = Boolean(hideInUI || inheritedVisibility?.hideInUI);
+        const saveResult = await toolOutputSpillStore.save({
+          content: normalizedRaw,
+          toolName: tool.function.name || 'tool',
+          callId: tool.id,
+          format: compressionResult.sourceFormat ?? 'text',
+          ...(effectiveInternalOnly ? { internalOnly: true } : {}),
+          ...(effectiveHideInUI ? { hideInUI: true } : {})
+        });
+        if (saveResult.ok) {
+          onPrimeSpillCache?.({
+            content: normalizedRaw,
+            metadata: saveResult.ref
+          });
+        }
+        logger.info('Agent L1 tool output spilled', {
+          toolName: tool.function.name || 'tool',
+          compressionKind: compressionResult.compressionKind,
+          rawChars: normalizedRaw.length,
+          compressedChars: normalizedCompressedContext.length,
+          spillSaved: saveResult.ok,
+          ...(saveResult.ok
+            ? { spillId: saveResult.ref.spillId, spillBytes: saveResult.ref.byteLength }
+            : { failReason: saveResult.reason })
+        });
+        normalizedCompressedContext = attachSpillReference({
+          compressed: normalizedCompressedContext,
+          saveResult
+        });
+      }
+
+      if (compressionUsage) {
+        return {
+          toolFinalResponse: normalizedCompressedContext,
+          isCompressed: true,
+          toolResponseCompress: {
+            response: normalizedCompressedContext,
+            modelName: modelData.name,
+            usage: compressionUsage,
+            requestIds: compressionResult.requestIds ?? [],
+            seconds: +((Date.now() - compressStartTime) / 1000).toFixed(2)
+          }
+        };
+      }
+
+      return {
+        toolFinalResponse: normalizedCompressedContext,
+        isCompressed: normalizedCompressedContext !== normalizedRaw
+      };
+    };
 
     // 处理 tool 里的交互
     if (childrenInteractiveParams) {
@@ -462,6 +674,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           usages: toolUsages,
           interactive,
           stop,
+          skipResponseCompress: interactiveSkipResponseCompress,
           errorMessage,
           metadata,
           content: toolContentParts
@@ -475,20 +688,35 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         })
       );
 
+      const {
+        toolFinalResponse: interactiveFinalResponse,
+        isCompressed: interactiveIsCompressed,
+        toolResponseCompress: interactiveToolCompress
+      } = await compressAndSpillToolResponse({
+        tool: resumedToolCall,
+        response,
+        skipResponseCompress: interactiveSkipResponseCompress
+      });
+
       const toolContent = buildToolMessageContent({
         content: toolContentParts,
-        text: normalizeToolResponseContent(response)
+        text: interactiveFinalResponse,
+        replaceText: interactiveIsCompressed
       });
       onToolRunEnd?.({
         resumed: true,
         call: resumedToolCall,
-        response: normalizeToolResponseContent(response),
+        response: interactiveFinalResponse,
         content: toolContent,
         assistantMessages: toolAssistantMessages,
         assistantResponses: toolAssistantResponses,
         errorMessage: interactiveToolErrorMessage || errorMessage,
         seconds: +((Date.now() - toolStartTime) / 1000).toFixed(2),
-        usages: toolUsages,
+        usages: [
+          ...toolUsages,
+          ...(interactiveToolCompress ? [interactiveToolCompress.usage] : [])
+        ],
+        toolResponseCompress: interactiveToolCompress,
         metadata,
         interactive: isStopping() ? undefined : interactive
       });
@@ -557,43 +785,139 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       // 费用限制由 workflow 入口统一校验；这里保留单轮 usage 明细，便于上层累计。
       runTimes++;
 
-      // 1. Compress request messages
+      // 1. Context budget governance: L2 light prune (0 LLM) -> L3 sliding-window checkpoint
       {
-        const compressRace = await raceWithLeafStopGrace({
-          task: () =>
-            onCompressContext({
-              activePlan: getActivePlan?.(),
-              getCheckpointContext,
-              isAborted,
-              stopSignal,
-              messageTokens: requestMessagesTokenCount,
-              requestMessages,
-              modelData,
-              reasoningEffort: body.reasoning_effort,
-              tools: body.tools,
-              userKey,
-              teamId
-            }),
-          stopSignal,
-          checkIsStopping: isAborted,
-          graceMs: leafStopGraceMs
-        });
-        if (compressRace.status === 'detached') {
-          finish_reason = 'close';
-          break;
+        const mediaTokens = estimateMediaHeuristicTokens(requestMessages);
+        const mightExceedL2OnInitialRound =
+          requestMessagesTokenCount === undefined &&
+          estimateRoughMessageChars(requestMessages) * 2 + mediaTokens >
+            contextBudget.l2TriggerTokens;
+
+        if (mightExceedL2OnInitialRound) {
+          requestMessagesTokenCount = await countGptMessagesTokens({
+            messages: requestMessages,
+            ...(body.tools?.length ? { tools: body.tools } : {})
+          });
         }
-        const compressResult = compressRace.value;
-        if (compressResult) {
-          requestMessagesTokenCount = compressResult.messageTokens ?? requestMessagesTokenCount;
-          if (compressResult.hasCompressedContext) {
-            requestMessages = compressResult.messages;
-            contextCheckpoint = compressResult.contextCheckpoint ?? contextCheckpoint;
-            onAfterCompressContext?.({
-              usage: compressResult.usage,
-              requestIds: compressResult.requestIds,
-              seconds: compressResult.seconds,
-              contextCheckpoint: compressResult.contextCheckpoint
+
+        let skipL3AfterPrune = false;
+        const knownEffectiveTokens =
+          requestMessagesTokenCount !== undefined
+            ? tokenCalibration.estimateEffectiveTokens({
+                localTextTokens: requestMessagesTokenCount,
+                mediaHeuristicTokens: mediaTokens
+              })
+            : undefined;
+
+        if (
+          knownEffectiveTokens !== undefined &&
+          knownEffectiveTokens > contextBudget.l2TriggerTokens
+        ) {
+          const pruneRace = await raceWithLeafStopGrace({
+            task: () =>
+              pruneHistoryMessages({
+                messages: requestMessages,
+                tools: body.tools,
+                triggerTokens: contextBudget.l2TriggerTokens,
+                targetTokens: contextBudget.l2TargetTokens,
+                currentTextTokens: requestMessagesTokenCount,
+                calibrationRatio: tokenCalibration.getRatio(),
+                spillStore: toolOutputSpillStore,
+                getToolVisibility: resolveToolVisibility
+              }),
+            stopSignal,
+            checkIsStopping: isAborted,
+            graceMs: leafStopGraceMs
+          });
+          if (pruneRace.status === 'detached') {
+            finish_reason = 'close';
+            break;
+          }
+          const pruneResult = pruneRace.value;
+          if (pruneResult?.pruned) {
+            requestMessages = pruneResult.messages;
+            requestMessagesTokenCount = pruneResult.afterTextTokens;
+            tokenCalibration.reset();
+            onAfterContextPrune?.({
+              prunedToolCount: pruneResult.prunedToolCount,
+              offloadedMediaCount: pruneResult.offloadedMediaCount,
+              beforeTokens: pruneResult.beforeTokens,
+              afterTokens: pruneResult.afterTokens,
+              prunedToolCalls:
+                Object.keys(pruneResult.prunedToolCalls).length > 0
+                  ? pruneResult.prunedToolCalls
+                  : undefined
             });
+            if (pruneResult.afterTokens <= contextBudget.effectiveInputLimit) {
+              skipL3AfterPrune = true;
+            }
+            logger.info('Agent L2 context prune completed', {
+              model: modelData.model,
+              beforeTokens: pruneResult.beforeTokens,
+              afterTokens: pruneResult.afterTokens,
+              prunedToolCount: pruneResult.prunedToolCount,
+              offloadedMediaCount: pruneResult.offloadedMediaCount,
+              skippedL3: skipL3AfterPrune
+            });
+          }
+        }
+
+        if (!skipL3AfterPrune) {
+          const calibratedTokensForL3 =
+            requestMessagesTokenCount !== undefined
+              ? tokenCalibration.estimateEffectiveTokens({
+                  localTextTokens: requestMessagesTokenCount,
+                  mediaHeuristicTokens: estimateMediaHeuristicTokens(requestMessages)
+                })
+              : undefined;
+          const activeSpillRefs = toolOutputSpillStore?.listActiveRefs?.();
+          const compressRace = await raceWithLeafStopGrace({
+            task: () =>
+              onCompressContext({
+                activePlan: getActivePlan?.(),
+                ...(activeSpillRefs?.length ? { activeSpillRefs } : {}),
+                getCheckpointContext,
+                isAborted,
+                stopSignal,
+                messageTokens: calibratedTokensForL3,
+                requestMessages,
+                modelData,
+                ...(typeof max_tokens === 'number' ? { maxTokens: max_tokens } : {}),
+                reasoningEffort: body.reasoning_effort,
+                tools: body.tools,
+                userKey,
+                teamId,
+                retainTail: true
+              }),
+            stopSignal,
+            checkIsStopping: isAborted,
+            graceMs: leafStopGraceMs
+          });
+          if (compressRace.status === 'detached') {
+            finish_reason = 'close';
+            break;
+          }
+          const compressResult = compressRace.value;
+          if (compressResult) {
+            if (compressResult.hasCompressedContext) {
+              requestMessages = compressResult.messages;
+              requestMessagesTokenCount = compressResult.messageTokens ?? requestMessagesTokenCount;
+              contextCheckpoint = compressResult.contextCheckpoint ?? contextCheckpoint;
+              contextCheckpointTail = compressResult.contextCheckpointTail ?? contextCheckpointTail;
+              tokenCalibration.reset();
+              onAfterCompressContext?.({
+                usage: compressResult.usage,
+                requestIds: compressResult.requestIds,
+                seconds: compressResult.seconds,
+                contextCheckpoint: compressResult.contextCheckpoint,
+                contextCheckpointTail: compressResult.contextCheckpointTail
+              });
+            } else if (
+              requestMessagesTokenCount === undefined &&
+              compressResult.messageTokens !== undefined
+            ) {
+              requestMessagesTokenCount = compressResult.messageTokens;
+            }
           }
         }
       }
@@ -602,10 +926,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         break;
       }
 
-      // 工具执行使用本轮请求快照，工具结果随后单独追加到 requestMessages。
-      const cloneRequestMessages = requestMessages.slice();
-
-      // 2. Request LLM
+      // 2. Request LLM (含 L4 真实上下文溢出静默自愈，同一 responseId 最多无感重试一次)
       const requestStartTime = Date.now();
       const responseId = getNanoid();
       let firstTokenTime: number | undefined;
@@ -614,45 +935,192 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         requestIndex: runTimes,
         modelName: modelData.name
       });
-      const llmRace = await raceWithLeafStopGrace({
-        task: () =>
-          createLLMResponse({
-            throwError: false,
-            fileContext,
-            body: {
-              ...body,
-              max_tokens,
-              model: modelData,
-              messages: requestMessages,
-              tool_choice: consecutiveSameToolRequestTimes >= 5 ? 'none' : 'auto',
-              toolCallMode: modelData.config.toolChoice ? 'toolChoice' : 'prompt',
-              parallel_tool_calls: body.parallel_tool_calls ?? true
-            },
-            userKey,
-            teamId,
-            isAborted,
-            signal: stopSignal,
-            onReasoning: (event) => {
-              if (isStopping()) return;
-              firstTokenTime ??= Date.now();
-              onReasoning?.(event);
-            },
-            onStreaming: (event) => {
-              if (isStopping()) return;
-              firstTokenTime ??= Date.now();
-              onStreaming?.(event);
-            },
-            onToolCall,
-            onToolParam
-          }),
-        stopSignal,
-        checkIsStopping: isAborted,
-        graceMs: leafStopGraceMs
-      });
-      if (llmRace.status === 'detached') {
+
+      let llmValue: Awaited<ReturnType<typeof createLLMResponse>> | undefined;
+      let overflowRetried = false;
+      let detachedDuringLLM = false;
+
+      while (true) {
+        const llmRequestLocalTextTokens = requestMessagesTokenCount;
+        const llmRequestHadMedia = hasMultimodalMediaParts(requestMessages);
+        const llmRace = await raceWithLeafStopGrace({
+          task: () =>
+            createLLMResponse({
+              throwError: false,
+              fileContext,
+              body: {
+                ...body,
+                max_tokens,
+                model: modelData,
+                messages: requestMessages,
+                tool_choice: consecutiveSameToolRequestTimes >= 5 ? 'none' : 'auto',
+                toolCallMode: modelData.config.toolChoice ? 'toolChoice' : 'prompt',
+                parallel_tool_calls: body.parallel_tool_calls ?? true
+              },
+              userKey,
+              teamId,
+              isAborted,
+              signal: stopSignal,
+              onReasoning: (event) => {
+                if (isStopping()) return;
+                firstTokenTime ??= Date.now();
+                onReasoning?.(event);
+              },
+              onStreaming: (event) => {
+                if (isStopping()) return;
+                firstTokenTime ??= Date.now();
+                onStreaming?.(event);
+              },
+              onToolCall,
+              onToolParam
+            }),
+          stopSignal,
+          checkIsStopping: isAborted,
+          graceMs: leafStopGraceMs
+        });
+        if (llmRace.status === 'detached') {
+          detachedDuringLLM = true;
+          break;
+        }
+
+        const attempt = llmRace.value;
+        const hasVisibleOutput =
+          firstTokenTime !== undefined ||
+          Boolean(attempt.answerText) ||
+          Boolean(attempt.reasoningText) ||
+          Boolean(attempt.toolCalls?.length);
+
+        if (
+          attempt.error &&
+          !overflowRetried &&
+          !hasVisibleOutput &&
+          !isStopping() &&
+          isContextOverflowError(attempt.error)
+        ) {
+          overflowRetried = true;
+          if (attempt.requestId) {
+            requestIds.push(attempt.requestId);
+          }
+          if (attempt.usage.inputTokens > 0 || attempt.usage.outputTokens > 0) {
+            const failedPoints = attempt.usage.usedUserOpenAIKey
+              ? 0
+              : formatModelChars2Points({
+                  model: modelData,
+                  inputTokens: attempt.usage.inputTokens,
+                  outputTokens: attempt.usage.outputTokens,
+                  cacheReadTokens: attempt.usage.cacheReadTokens,
+                  cacheCreationTokens: attempt.usage.cacheCreationTokens
+                }).totalPoints;
+            inputTokens += attempt.usage.inputTokens;
+            outputTokens += attempt.usage.outputTokens;
+            cacheReadTokens += attempt.usage.cacheReadTokens ?? 0;
+            cacheCreationTokens += attempt.usage.cacheCreationTokens ?? 0;
+            llmTotalPoints += failedPoints;
+          }
+
+          // L4 静默恢复：先执行激进 L2 剪枝，再执行强制激进 L3（含零成本紧急兜底），然后复用同一 responseId 重试。
+          logger.info('Agent L4 context overflow recovery triggered', {
+            model: modelData.model,
+            runTimes,
+            previousRequestId: attempt.requestId,
+            estimatedTokens: requestMessagesTokenCount
+          });
+          const l4Prune = await pruneHistoryMessages({
+            messages: requestMessages,
+            tools: body.tools,
+            triggerTokens: 0,
+            targetTokens: Math.floor(contextBudget.l2TargetTokens * 0.7),
+            currentTextTokens: requestMessagesTokenCount,
+            calibrationRatio: tokenCalibration.getRatio(),
+            spillStore: toolOutputSpillStore,
+            getToolVisibility: resolveToolVisibility,
+            aggressive: true
+          });
+          if (l4Prune.pruned) {
+            requestMessages = l4Prune.messages;
+            requestMessagesTokenCount = l4Prune.afterTextTokens;
+            onAfterContextPrune?.({
+              prunedToolCount: l4Prune.prunedToolCount,
+              offloadedMediaCount: l4Prune.offloadedMediaCount,
+              beforeTokens: l4Prune.beforeTokens,
+              afterTokens: l4Prune.afterTokens,
+              prunedToolCalls:
+                Object.keys(l4Prune.prunedToolCalls).length > 0
+                  ? l4Prune.prunedToolCalls
+                  : undefined
+            });
+          }
+
+          const activeSpillRefs = toolOutputSpillStore?.listActiveRefs?.();
+          const l4CompressRace = await raceWithLeafStopGrace({
+            task: () =>
+              onCompressContext({
+                activePlan: getActivePlan?.(),
+                ...(activeSpillRefs?.length ? { activeSpillRefs } : {}),
+                getCheckpointContext,
+                isAborted,
+                stopSignal,
+                messageTokens: requestMessagesTokenCount,
+                requestMessages,
+                modelData,
+                ...(typeof max_tokens === 'number' ? { maxTokens: max_tokens } : {}),
+                reasoningEffort: body.reasoning_effort,
+                tools: body.tools,
+                userKey,
+                teamId,
+                retainTail: true,
+                force: true,
+                aggressive: true
+              }),
+            stopSignal,
+            checkIsStopping: isAborted,
+            graceMs: leafStopGraceMs
+          });
+          if (l4CompressRace.status === 'detached') {
+            detachedDuringLLM = true;
+            break;
+          }
+          const l4Compress = l4CompressRace.value;
+          if (l4Compress?.hasCompressedContext) {
+            requestMessages = l4Compress.messages;
+            requestMessagesTokenCount = l4Compress.messageTokens ?? requestMessagesTokenCount;
+            contextCheckpoint = l4Compress.contextCheckpoint ?? contextCheckpoint;
+            contextCheckpointTail = l4Compress.contextCheckpointTail ?? contextCheckpointTail;
+            tokenCalibration.reset();
+            onAfterCompressContext?.({
+              usage: l4Compress.usage,
+              requestIds: l4Compress.requestIds,
+              seconds: l4Compress.seconds,
+              contextCheckpoint: l4Compress.contextCheckpoint,
+              contextCheckpointTail: l4Compress.contextCheckpointTail
+            });
+          } else {
+            tokenCalibration.reset();
+          }
+          continue;
+        }
+
+        if (!attempt.error && attempt.rawUsage?.prompt_tokens && llmRequestLocalTextTokens) {
+          tokenCalibration.recordUpstreamUsage({
+            rawPromptTokens: attempt.rawUsage.prompt_tokens,
+            localTextTokens: llmRequestLocalTextTokens,
+            hadContinuations: attempt.finish_reason === 'length',
+            hadMedia: llmRequestHadMedia
+          });
+        }
+
+        llmValue = attempt;
+        break;
+      }
+
+      if (detachedDuringLLM || !llmValue) {
         finish_reason = 'close';
         break;
       }
+
+      // 工具执行使用本轮最终发出（含可能的 L4 自愈）的请求快照，工具结果随后单独追加到 requestMessages。
+      const cloneRequestMessages = requestMessages.slice();
+
       const {
         requestId,
         answerText: answer,
@@ -665,7 +1133,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         attachedMediaUrls,
         finish_reason: finishReason,
         error
-      } = llmRace.value;
+      } = llmValue;
       const totalPoints = usage.usedUserOpenAIKey
         ? 0
         : formatModelChars2Points({
@@ -719,9 +1187,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           lastConsecutiveToolSignature = undefined;
           consecutiveSameToolRequestTimes = 0;
         } else if (toolCalls.length) {
-          const currentToolSignature = toolCalls
-            .map((toolCall) => `${toolCall.function.name}:${toolCall.function.arguments.length}`)
-            .join(',');
+          const currentToolSignature = buildToolCallSignature(toolCalls);
 
           if (currentToolSignature === lastConsecutiveToolSignature) {
             consecutiveSameToolRequestTimes++;
@@ -807,6 +1273,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
               skipResponseCompress,
               errorMessage,
               hideInUI,
+              internalOnly,
               continuationMessage,
               metadata,
               content: toolContent
@@ -822,52 +1289,29 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
               }),
             { skipResponseCompressOnFallback: true }
           );
-          // Compress tool response
-          const { toolFinalResponse, toolResponseCompress, isCompressed } = await (async () => {
-            if (skipResponseCompress || isStopping()) {
-              return {
-                toolFinalResponse: normalizeToolResponseContent(response),
-                isCompressed: false
-              };
-            }
-
-            const compressStartTime = Date.now();
-            const compressionResult = await compressToolResponse({
-              response,
-              model: modelData,
-              reasoningEffort: body.reasoning_effort,
-              userKey,
-              teamId,
-              checkIsStopping: isAborted,
-              signal: stopSignal
+          if (hideInUI || internalOnly) {
+            runtimeToolVisibility.set(tool, {
+              ...(hideInUI ? { hideInUI: true } : {}),
+              ...(internalOnly ? { internalOnly: true } : {})
             });
-            const { compressed: compressed_context, usage: compressionUsage } = compressionResult;
-            const normalizedCompressedContext = normalizeToolResponseContent(compressed_context);
-            if (compressionUsage) {
-              return {
-                toolFinalResponse: normalizedCompressedContext,
-                isCompressed: true,
-                toolResponseCompress: {
-                  response: normalizedCompressedContext,
-                  modelName: modelData.name,
-                  usage: compressionUsage,
-                  requestIds: compressionResult.requestIds ?? [],
-                  seconds: +((Date.now() - compressStartTime) / 1000).toFixed(2)
-                }
-              };
-            }
-
-            return {
-              toolFinalResponse: normalizedCompressedContext,
-              isCompressed: normalizedCompressedContext !== normalizeToolResponseContent(response)
-            };
-          })();
+          }
+          // Compress & spill tool response
+          const { toolFinalResponse, toolResponseCompress, isCompressed } =
+            await compressAndSpillToolResponse({
+              tool,
+              response,
+              skipResponseCompress,
+              hideInUI,
+              internalOnly
+            });
 
           // 工具返回结构化 content 时，保留最终展示/计费文本作为 text part，
-          // 事件、聊天记录和下一轮模型请求必须使用同一份内容。
-          const toolMessageContent = isCompressed
-            ? toolFinalResponse
-            : buildToolMessageContent({ content: toolContent, text: toolFinalResponse });
+          // 即使文本已被压缩，也完整保留 image_url 等非文本多模态 part。
+          const toolMessageContent = buildToolMessageContent({
+            content: toolContent,
+            text: toolFinalResponse,
+            replaceText: isCompressed
+          });
 
           onToolRunEnd?.({
             call: tool,
@@ -883,6 +1327,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             toolResponseCompress,
             metadata,
             hideInUI,
+            ...(internalOnly ? { internalOnly: true } : {}),
             interactive: isStopping() ? undefined : interactive
           });
 
@@ -1042,6 +1487,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
       cacheCreationTokens,
       llmTotalPoints,
       contextCheckpoint,
+      contextCheckpointTail,
       completeMessages: requestMessages,
       assistantMessages,
       pause,

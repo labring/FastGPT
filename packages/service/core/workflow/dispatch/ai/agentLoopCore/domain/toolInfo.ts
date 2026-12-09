@@ -7,7 +7,7 @@ export type AgentLoopCoreToolDisplayInfo = {
   toolDescription?: string;
 };
 
-export type AgentLoopCoreSystemToolType = 'file' | 'sandbox' | 'datasetSearch';
+export type AgentLoopCoreSystemToolType = 'file' | 'sandbox' | 'datasetSearch' | 'toolOutput';
 
 export type AgentLoopCoreSystemToolInfo = AgentLoopCoreToolDisplayInfo & {
   type: AgentLoopCoreSystemToolType;

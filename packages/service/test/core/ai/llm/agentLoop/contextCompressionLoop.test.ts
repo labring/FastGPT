@@ -1,0 +1,330 @@
+import {
+  ChatCompletionRequestMessageRoleEnum,
+  ModelTypeEnum
+} from '@fastgpt/global/core/ai/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import type {
+  ChatCompletionMessageParam,
+  ChatCompletionTool
+} from '@fastgpt/global/core/ai/llm/type';
+import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mockCreateLLMResponseQueue, text } from './_mocks/llmQueue';
+
+const { createLLMResponseMock, compressRequestMessagesMock } = vi.hoisted(() => ({
+  createLLMResponseMock: vi.fn(),
+  compressRequestMessagesMock: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/common/string/tiktoken/index', () => {
+  const estimateTextTokens = (text: string) => Math.ceil((text?.length ?? 0) / 3);
+  return {
+    countPromptTokens: vi.fn(async (text = '') => estimateTextTokens(String(text))),
+    countGptMessagesTokens: vi.fn(
+      async ({ messages = [], tools = [] }: { messages?: unknown[]; tools?: unknown[] }) =>
+        estimateTextTokens(JSON.stringify(messages) + JSON.stringify(tools))
+    )
+  };
+});
+
+vi.mock('@fastgpt/service/core/ai/llm/request', () => ({
+  createLLMResponse: createLLMResponseMock
+}));
+
+vi.mock('@fastgpt/service/core/ai/llm/compress', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/core/ai/llm/compress')>();
+  return {
+    ...actual,
+    compressRequestMessages: compressRequestMessagesMock
+  };
+});
+
+vi.mock('@fastgpt/service/support/wallet/usage/utils', () => ({
+  formatModelChars2Points: vi.fn(() => ({
+    totalPoints: 1
+  }))
+}));
+
+import { runFastAgentLoop } from '@fastgpt/service/core/ai/llm/agentLoop/provider/fastAgent';
+import type { AgentLoopEvent } from '@fastgpt/service/core/ai/llm/agentLoop/domain/event';
+import { createInMemoryToolOutputSpillStore } from '@fastgpt/service/core/ai/llm/agentLoop/domain/systemTool/toolOutput/store';
+import { createAgentLoopCoreAssistantEventCollector } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/adapter/assistantResponses/eventCollector';
+import { createAgentLoopCoreNodeResponseEventCollector } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/adapter/nodeResponse/eventCollector';
+
+const tightModel = {
+  modelId: '68ad85a7463006c963799a05',
+  type: ModelTypeEnum.llm,
+  provider: 'openai',
+  model: 'gpt-4o-mini',
+  name: 'GPT-4o-mini',
+  isActive: true,
+  scope: 'system' as const,
+  config: {
+    maxContext: 8192,
+    maxResponse: 1024,
+    quoteMaxToken: 4000,
+    functionCall: true,
+    toolChoice: true,
+    reasoning: false
+  }
+} as LLMModelDataType;
+
+const searchTool: ChatCompletionTool = {
+  type: 'function',
+  function: {
+    name: 'search',
+    description: 'Search',
+    parameters: { type: 'object', properties: {} }
+  }
+};
+
+describe('Context Compression Loop (L2 Prune, L3 Tail, L4 Silent Overflow Recovery)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    createLLMResponseMock.mockReset();
+    compressRequestMessagesMock.mockReset();
+    compressRequestMessagesMock.mockImplementation(async ({ messages }) => ({
+      messages
+    }));
+  });
+
+  it('L2 prune brings tokens below threshold, skips L3, emits no fake LLM compression node card, and records contextPrunedToolCalls', async () => {
+    const spillStore = createInMemoryToolOutputSpillStore();
+    const events: AgentLoopEvent[] = [];
+    const assistantCollector = createAgentLoopCoreAssistantEventCollector();
+    const nodeResponses: ChatHistoryItemResType[] = [];
+    const nodeCollector = createAgentLoopCoreNodeResponseEventCollector({
+      node: { nodeId: 'agent-1', flowNodeType: FlowNodeTypeEnum.agent },
+      nodeResponses,
+      getToolInfo: (name) => ({ name })
+    });
+
+    const hugeOldToolOutput = JSON.stringify({
+      logs: Array.from({ length: 120 }, (_, i) => `old log entry ${i} `.repeat(15))
+    });
+
+    mockCreateLLMResponseQueue(createLLMResponseMock, [
+      ({ body }) => {
+        const oldToolMsg = body.messages.find(
+          (m) =>
+            m.role === ChatCompletionRequestMessageRoleEnum.Tool && m.tool_call_id === 'call_old_1'
+        );
+        expect(String(oldToolMsg?.content)).toContain('[Tool output pruned to save context.');
+        expect(String(oldToolMsg?.content)).toContain('spillId=sp_');
+        return text({ requestId: 'req_after_l2', content: 'Answered after L2 prune.' });
+      }
+    ]);
+
+    const historyMessages: ChatCompletionMessageParam[] = [
+      { role: ChatCompletionRequestMessageRoleEnum.User, content: 'turn 1 question' },
+      {
+        role: ChatCompletionRequestMessageRoleEnum.Assistant,
+        reasoning_content: 'turn 1 old reasoning that should be stripped',
+        tool_calls: [
+          { id: 'call_old_1', type: 'function', function: { name: 'search', arguments: '{}' } }
+        ]
+      },
+      {
+        role: ChatCompletionRequestMessageRoleEnum.Tool,
+        tool_call_id: 'call_old_1',
+        content: hugeOldToolOutput
+      },
+      { role: ChatCompletionRequestMessageRoleEnum.Assistant, content: 'turn 1 answer' },
+      { role: ChatCompletionRequestMessageRoleEnum.User, content: 'turn 2 question' },
+      { role: ChatCompletionRequestMessageRoleEnum.Assistant, content: 'turn 2 answer' },
+      { role: ChatCompletionRequestMessageRoleEnum.User, content: 'turn 3 current question' }
+    ];
+
+    const result = await runFastAgentLoop({
+      input: { messages: historyMessages },
+      runtime: {
+        teamId: 'team-1',
+        llmParams: { model: tightModel, stream: false },
+        systemTools: {
+          toolOutputSpill: { enabled: true, store: spillStore }
+        },
+        toolCatalog: { runtimeTools: [searchTool] },
+        executeTool: vi.fn(),
+        emitEvent: (event) => {
+          events.push(event);
+          assistantCollector.emitEvent(event);
+          nodeCollector.emitEvent(event);
+        }
+      }
+    });
+
+    expect(result.status).toBe('done');
+    // L2 dropped effective tokens below effectiveInputLimit -> L3 must be skipped completely!
+    expect(compressRequestMessagesMock).not.toHaveBeenCalled();
+    expect(events.some((e) => e.type === 'after_context_prune')).toBe(true);
+    expect(events.some((e) => e.type === 'after_message_compress')).toBe(false);
+    // Node response must NOT contain a fake 0-token context compression card.
+    expect(nodeResponses.some((n) => n.id.includes('compress'))).toBe(false);
+    // Assistant responses persist lightweight hidden contextPrunedToolCalls for cross-turn replay.
+    const pruneRecord = assistantCollector.assistantResponses.find((v) => v.contextPrunedToolCalls);
+    expect(pruneRecord).toMatchObject({
+      hideInUI: true,
+      contextPrunedToolCalls: {
+        't:1:call_old_1#0': expect.stringContaining('spillId=sp_')
+      }
+    });
+  });
+
+  it('L4 silently recovers once on real pre-stream context overflow reusing the same responseId', async () => {
+    const events: AgentLoopEvent[] = [];
+    const assistantCollector = createAgentLoopCoreAssistantEventCollector();
+
+    compressRequestMessagesMock.mockImplementation(async ({ messages, force }) => {
+      if (!force) return { messages };
+      const checkpoint = '<context_checkpoint>Recovered summary</context_checkpoint>';
+      const tail: ChatCompletionMessageParam[] = [
+        { role: ChatCompletionRequestMessageRoleEnum.User, content: 'current request' }
+      ];
+      return {
+        messages: [
+          { role: ChatCompletionRequestMessageRoleEnum.User, content: checkpoint, hideInUI: true },
+          ...tail
+        ],
+        messageTokens: 300,
+        requestIds: ['req_l4_compress'],
+        contextCheckpoint: checkpoint,
+        contextCheckpointTail: tail
+      };
+    });
+
+    createLLMResponseMock
+      .mockResolvedValueOnce({
+        requestId: 'req_overflow_fail',
+        isStreamResponse: false,
+        answerText: '',
+        reasoningText: '',
+        toolCalls: [],
+        finish_reason: 'error',
+        error: new Error('prompt is too long: 12000 tokens > 8192 maximum'),
+        usage: { inputTokens: 0, outputTokens: 0, usedUserOpenAIKey: false },
+        requestMessages: [],
+        completeMessages: []
+      })
+      .mockResolvedValueOnce({
+        requestId: 'req_overflow_recovered',
+        isStreamResponse: false,
+        answerText: 'Silently recovered answer!',
+        reasoningText: '',
+        toolCalls: [],
+        finish_reason: 'stop',
+        assistantMessage: {
+          role: ChatCompletionRequestMessageRoleEnum.Assistant,
+          content: 'Silently recovered answer!'
+        },
+        usage: { inputTokens: 320, outputTokens: 20, usedUserOpenAIKey: false },
+        requestMessages: [],
+        completeMessages: []
+      });
+
+    const result = await runFastAgentLoop({
+      input: {
+        messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'current request' }]
+      },
+      runtime: {
+        teamId: 'team-1',
+        llmParams: { model: tightModel, stream: false },
+        toolCatalog: { runtimeTools: [] },
+        executeTool: vi.fn(),
+        emitEvent: (event) => {
+          events.push(event);
+          assistantCollector.emitEvent(event);
+        }
+      }
+    });
+
+    expect(result.status).toBe('done');
+    expect(createLLMResponseMock).toHaveBeenCalledTimes(2);
+    // Single llm_request_start + single llm_request_end with identical responseId -> zero duplicate bubble / error flash!
+    const starts = events.filter((e) => e.type === 'llm_request_start');
+    const ends = events.filter((e) => e.type === 'llm_request_end');
+    expect(starts).toHaveLength(1);
+    expect(ends).toHaveLength(1);
+    expect(starts[0].responseId).toBe(ends[0].responseId);
+    expect(ends[0].error).toBeUndefined();
+    expect(result.contextCheckpoint).toBe(
+      '<context_checkpoint>Recovered summary</context_checkpoint>'
+    );
+    expect(result.contextCheckpointTail).toEqual([
+      { role: ChatCompletionRequestMessageRoleEnum.User, content: 'current request' }
+    ]);
+    expect(assistantCollector.assistantResponses).toContainEqual(
+      expect.objectContaining({
+        contextCheckpoint: '<context_checkpoint>Recovered summary</context_checkpoint>',
+        contextCheckpointTail: [
+          { role: ChatCompletionRequestMessageRoleEnum.User, content: 'current request' }
+        ],
+        hideInUI: true
+      })
+    );
+  });
+
+  it('L4 does NOT retry on HTTP 429 rate-limit errors or after partial streaming output', async () => {
+    createLLMResponseMock.mockResolvedValueOnce({
+      requestId: 'req_429',
+      isStreamResponse: false,
+      answerText: '',
+      reasoningText: '',
+      toolCalls: [],
+      finish_reason: 'error',
+      error: Object.assign(new Error('Rate limit reached for tokens per min (TPM)'), {
+        status: 429
+      }),
+      usage: { inputTokens: 0, outputTokens: 0, usedUserOpenAIKey: false },
+      requestMessages: [],
+      completeMessages: []
+    });
+
+    const rateLimitedResult = await runFastAgentLoop({
+      input: {
+        messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'hello' }]
+      },
+      runtime: {
+        teamId: 'team-1',
+        llmParams: { model: tightModel, stream: false },
+        toolCatalog: { runtimeTools: [] },
+        executeTool: vi.fn()
+      }
+    });
+
+    expect(rateLimitedResult.status).toBe('error');
+    expect(createLLMResponseMock).toHaveBeenCalledTimes(1);
+
+    // Partial output already streamed before error -> must NOT silently retry.
+    createLLMResponseMock.mockImplementationOnce(async ({ onStreaming }) => {
+      onStreaming?.({ text: 'partial output ' });
+      return {
+        requestId: 'req_partial',
+        isStreamResponse: true,
+        answerText: 'partial output ',
+        reasoningText: '',
+        toolCalls: [],
+        finish_reason: 'error',
+        error: new Error('prompt is too long'),
+        usage: { inputTokens: 100, outputTokens: 5, usedUserOpenAIKey: false },
+        requestMessages: [],
+        completeMessages: []
+      };
+    });
+
+    const partialResult = await runFastAgentLoop({
+      input: {
+        messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'hello' }]
+      },
+      runtime: {
+        teamId: 'team-1',
+        llmParams: { model: tightModel, stream: true },
+        toolCatalog: { runtimeTools: [] },
+        executeTool: vi.fn()
+      }
+    });
+
+    expect(partialResult.status).toBe('error');
+    expect(createLLMResponseMock).toHaveBeenCalledTimes(2);
+  });
+});

@@ -10,6 +10,41 @@ export const CONTEXT_CHECKPOINT_START_TAG = '<context_checkpoint>';
  */
 export const CONTEXT_CHECKPOINT_END_TAG = '</context_checkpoint>';
 
+const LEADING_CHECKPOINT_PREAMBLE_TAGS = [
+  ['<active_plan>', '</active_plan>'],
+  ['<active_tool_output_refs>', '</active_tool_output_refs>']
+] as const;
+
+/**
+ * 判断字符串正文是否为合法的 `<context_checkpoint>...</context_checkpoint>` 结构。
+ * 仅允许 `<active_plan>` 与 `<active_tool_output_refs>` 作为受控前导块，拒绝任意自由前缀文本。
+ */
+export const hasContextCheckpointTags = (content: string): boolean => {
+  let cursor = content.trim();
+
+  // 逐段剥离受控前导块（顺序无关，每类最多剥离一次以防恶意重复）。
+  const consumed = new Set<string>();
+  let advanced = true;
+  while (advanced) {
+    advanced = false;
+    for (const [startTag, endTag] of LEADING_CHECKPOINT_PREAMBLE_TAGS) {
+      if (consumed.has(startTag) || !cursor.startsWith(startTag)) continue;
+      const endIndex = cursor.indexOf(endTag, startTag.length);
+      if (endIndex < 0) return false;
+      consumed.add(startTag);
+      cursor = cursor.slice(endIndex + endTag.length).trimStart();
+      advanced = true;
+      break;
+    }
+  }
+
+  if (!cursor.startsWith(CONTEXT_CHECKPOINT_START_TAG)) {
+    return false;
+  }
+  const endIndex = cursor.indexOf(CONTEXT_CHECKPOINT_END_TAG, CONTEXT_CHECKPOINT_START_TAG.length);
+  return endIndex >= CONTEXT_CHECKPOINT_START_TAG.length;
+};
+
 /**
  * Agent active plan 的起始标签。
  * active plan 由运行时根据结构化 plan 状态生成，不由上下文压缩模型生成。
@@ -20,6 +55,13 @@ export const ACTIVE_PLAN_START_TAG = '<active_plan>';
  * Agent active plan 的结束标签。
  */
 export const ACTIVE_PLAN_END_TAG = '</active_plan>';
+
+/**
+ * 活跃工具输出快照引用清单的起止标签。
+ * 由运行时确定性注入在 <context_checkpoint> 之前，避免摘要模型漏抄或改写 spillId。
+ */
+export const ACTIVE_TOOL_OUTPUT_REFS_START_TAG = '<active_tool_output_refs>';
+export const ACTIVE_TOOL_OUTPUT_REFS_END_TAG = '</active_tool_output_refs>';
 
 /**
  * token 预算转字符预算时使用的近似换算比例。

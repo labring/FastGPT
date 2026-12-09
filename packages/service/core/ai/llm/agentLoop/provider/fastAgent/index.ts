@@ -12,6 +12,7 @@ import { createSetPlanAgentTool, createUpdatePlanAgentTool } from '../../domain/
 import { createReadFilesTool } from '../../domain/systemTool/readFile';
 import { createAgentLoopSandboxTools } from '../../domain/systemTool/sandbox';
 import { createDatasetSearchTool } from '../../domain/systemTool/datasetSearch';
+import { createReadToolOutputTool } from '../../domain/systemTool/toolOutput';
 import { AgentUsageModuleName } from '../../domain/usage';
 
 /**
@@ -61,6 +62,12 @@ export const runFastAgentLoop = async <TChildrenResponse = unknown>({
   input: AgentLoopInput<TChildrenResponse>;
   runtime: AgentLoopRuntime<TChildrenResponse>;
 }): Promise<AgentLoopResult<TChildrenResponse>> => {
+  const hasSpillableTools =
+    runtime.toolCatalog.runtimeTools.length > 0 ||
+    Boolean(runtime.systemTools?.readFile?.enabled) ||
+    Boolean(runtime.systemTools?.datasetSearch?.enabled) ||
+    Boolean(runtime.systemTools?.sandbox?.enabled);
+
   const fastAgentRuntime: FastAgentInternalRuntime<TChildrenResponse> = {
     teamId: runtime.teamId,
     model: runtime.llmParams.model,
@@ -110,6 +117,9 @@ export const runFastAgentLoop = async <TChildrenResponse = unknown>({
         : {}),
       ...(runtime.systemTools?.datasetSearch?.enabled
         ? { datasetSearchTool: createDatasetSearchTool() }
+        : {}),
+      ...(runtime.systemTools?.toolOutputSpill?.enabled && hasSpillableTools
+        ? { readToolOutputTool: createReadToolOutputTool() }
         : {})
     },
     executeTool: runtime.executeTool,
@@ -120,6 +130,10 @@ export const runFastAgentLoop = async <TChildrenResponse = unknown>({
     executeReadFileTool: runtime.systemTools?.readFile?.execute,
     executeDatasetSearchTool: runtime.systemTools?.datasetSearch?.execute,
     datasetSearchCurrentInputFiles: runtime.systemTools?.datasetSearch?.currentInputFiles,
+    toolOutputSpillStore: runtime.systemTools?.toolOutputSpill?.enabled
+      ? runtime.systemTools.toolOutputSpill.store
+      : undefined,
+    getToolVisibility: runtime.getToolVisibility,
     usagePush: runtime.usagePush,
     emitEvent: runtime.emitEvent
   };
@@ -140,6 +154,7 @@ export const runFastAgentLoop = async <TChildrenResponse = unknown>({
     assistantMessages: result.assistantMessages,
     requestIds: result.requestIds,
     contextCheckpoint: result.contextCheckpoint,
+    contextCheckpointTail: result.contextCheckpointTail,
     finishReason: result.finishReason ?? 'stop',
     usages: buildFastAgentResultUsages({
       inputTokens: result.inputTokens,

@@ -17,6 +17,7 @@ import {
   buildAgentLoopCoreInput,
   runAgentLoopCoreWithSummary
 } from '../agentLoopCore/interface';
+import { createAgentLoopCoreToolOutputSpill } from '../agentLoopCore/application/runtime/systemTools';
 import { filterAgentLoopCoreHistoryTools } from '../agentLoopCore/application/context/messages';
 import { createToolCallToolProvider } from './toolProvider';
 import { runtimeSummaryToNodeSummary, stripNodeSummaryErrorFields } from '../../utils/summary';
@@ -161,7 +162,14 @@ export const runToolCall = async (props: DispatchToolModuleProps): Promise<Respo
             currentInputFiles: fileUrlList,
             execute: toolProvider.datasetSearchExecutor
           }
-        : undefined
+        : undefined,
+      toolOutputSpill: createAgentLoopCoreToolOutputSpill({
+        teamId: workflowProps.runningAppInfo?.teamId ?? workflowProps.runningUserInfo.teamId,
+        sourceType: workflowProps.runningAppInfo?.sourceType,
+        sourceId: workflowProps.runningAppInfo?.sourceId,
+        chatId: workflowProps.chatId,
+        signal: stopSignal
+      })
     },
     maxRunAgentTimes: 50,
     checkIsStopping,

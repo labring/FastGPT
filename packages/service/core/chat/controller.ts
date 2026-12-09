@@ -194,7 +194,11 @@ export async function getChatItems({
 
       item.value.forEach((value) => {
         if (!isPlainRecord(value)) return;
-        if (!includeInternalContext) delete value.inputContext;
+        if (!includeInternalContext) {
+          delete value.inputContext;
+          delete value.contextCheckpointTail;
+          delete value.contextPrunedToolCalls;
+        }
         if (!includeInternalContext && Array.isArray(value.tools)) {
           value.tools = value.tools.map((tool) => {
             if (!isPlainRecord(tool) || !tool.internalOnly) return tool;

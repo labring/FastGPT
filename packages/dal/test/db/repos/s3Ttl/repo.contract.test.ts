@@ -996,6 +996,69 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
     expect(deleteKeySummary.usesIndex('bucketName_1_minioKey_1')).toBe(true);
     expect(deleteKeySummary.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
 
+    // 验证 findKeysByPrefix 严格隔离相邻前缀与批量 Outbox 记录、有界分页且 100% 走覆盖索引（totalDocsExamined === 0）。
+    await repo.create({
+      bucketName: 'fastgpt-private',
+      minioKey: 'tool-spill/app/a1/chat1/sp_00000001.json.gz',
+      expiredTime: new Date('2026-05-01T00:00:00.000Z')
+    });
+    await repo.create({
+      bucketName: 'fastgpt-private',
+      minioKey: 'tool-spill/app/a1/chat1/sp_00000002.json.gz',
+      expiredTime: new Date('2026-05-01T00:00:00.000Z')
+    });
+    await repo.create({
+      bucketName: 'fastgpt-private',
+      minioKey: 'tool-spill/app/a1/chat1/sp_00000003.json.gz',
+      expiredTime: new Date('2026-05-01T00:00:00.000Z')
+    });
+    // 相邻前缀 chat10/ 与另一桶绝不能命中 chat1/ 前缀。
+    await repo.create({
+      bucketName: 'fastgpt-private',
+      minioKey: 'tool-spill/app/a1/chat10/sp_99999999.json.gz',
+      expiredTime: new Date('2026-05-01T00:00:00.000Z')
+    });
+    await repo.create({
+      bucketName: 'fastgpt-public',
+      minioKey: 'tool-spill/app/a1/chat1/sp_public.json.gz',
+      expiredTime: new Date('2026-05-01T00:00:00.000Z')
+    });
+    await repo.createBatchKeys({
+      bucketName: 'fastgpt-private',
+      keys: ['tool-spill/app/a1/chat1/sp_batch_only.json.gz'],
+      expiredTime: new Date('2026-05-01T00:00:00.000Z')
+    });
+
+    const { result: prefixPage1, explained: prefixPage1Explained } = await explainActualFindQuery(
+      () =>
+        repo.findKeysByPrefix({
+          bucketName: 'fastgpt-private',
+          prefix: 'tool-spill/app/a1/chat1/',
+          limit: 2
+        })
+    );
+    expect(prefixPage1Explained.hasCollscan).toBe(false);
+    expect(prefixPage1Explained.hasSort).toBe(false);
+    expect(prefixPage1Explained.usesIndex('bucketName_1_minioKey_1')).toBe(true);
+    expect(prefixPage1Explained.explain.executionStats.totalDocsExamined).toBe(0);
+    expect(prefixPage1).toEqual({
+      keys: [
+        'tool-spill/app/a1/chat1/sp_00000001.json.gz',
+        'tool-spill/app/a1/chat1/sp_00000002.json.gz'
+      ],
+      nextAfterKey: 'tool-spill/app/a1/chat1/sp_00000002.json.gz'
+    });
+
+    const prefixPage2 = await repo.findKeysByPrefix({
+      bucketName: 'fastgpt-private',
+      prefix: 'tool-spill/app/a1/chat1/',
+      afterKey: prefixPage1.nextAfterKey,
+      limit: 2
+    });
+    expect(prefixPage2).toEqual({
+      keys: ['tool-spill/app/a1/chat1/sp_00000003.json.gz']
+    });
+
     // 验证 5,000 条同一毫秒到期记录全程保留且按默认 500 分页（共 10 页）时：
     // 1) 首/中/末页均按真实投影与 limit 走 fg_s3_ttls_expired_time_id IXSCAN、零内存 SORT，且 totalKeysExamined 与 totalDocsExamined 均有界（<= 501）；
     // 2) 游标大小固定为 { expiredTime, id } 且全量 5,000 条无重不漏。

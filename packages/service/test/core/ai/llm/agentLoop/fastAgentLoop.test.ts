@@ -885,7 +885,7 @@ describe('runFastAgentMainLoop', () => {
     ]);
   });
 
-  it('uses only compressed text in the next round when tool compression runs', async () => {
+  it('preserves image parts while replacing text when tool compression runs', async () => {
     const events: any[] = [];
     const imagePart = {
       type: 'image_url' as const,
@@ -921,14 +921,17 @@ describe('runFastAgentMainLoop', () => {
     const toolMessage = (secondRequest.body.messages as ChatCompletionMessageParam[]).find(
       (message) => message.role === ChatCompletionRequestMessageRoleEnum.Tool
     );
-    expect(toolMessage?.content).toBe('compressed tool result');
+    expect(toolMessage?.content).toEqual([
+      { type: 'text', text: 'compressed tool result' },
+      imagePart
+    ]);
     expect(
       events.find(
         (event) => event.type === 'tool_run_end' && event.call.id === 'call_compressed_image'
       )
     ).toMatchObject({
       response: 'compressed tool result',
-      content: 'compressed tool result'
+      content: [{ type: 'text', text: 'compressed tool result' }, imagePart]
     });
   });
 
@@ -936,7 +939,7 @@ describe('runFastAgentMainLoop', () => {
     { label: 'unchanged', compressed: '{"jobId":"task-123"}' },
     { label: 'rewritten without usage', compressed: 'locally shortened' }
   ])(
-    'preserves image parts only when compression leaves text unchanged: $label',
+    'preserves image parts regardless of text compression rewriting: $label',
     async ({ compressed }) => {
       const imagePart = {
         type: 'image_url' as const,
@@ -965,11 +968,7 @@ describe('runFastAgentMainLoop', () => {
       const toolMessage = (
         createLLMResponseMock.mock.calls[1][0].body.messages as ChatCompletionMessageParam[]
       ).find((message) => message.role === ChatCompletionRequestMessageRoleEnum.Tool);
-      expect(toolMessage?.content).toEqual(
-        compressed === '{"jobId":"task-123"}'
-          ? [{ type: 'text', text: compressed }, imagePart]
-          : compressed
-      );
+      expect(toolMessage?.content).toEqual([{ type: 'text', text: compressed }, imagePart]);
     }
   );
 

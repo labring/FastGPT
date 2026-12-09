@@ -120,6 +120,15 @@ export type AgentLoopEvent =
       requestIds: string[];
       seconds: number;
       contextCheckpoint?: string;
+      contextCheckpointTail?: ChatCompletionMessageParam[];
+    }
+  | {
+      type: 'after_context_prune';
+      prunedToolCount: number;
+      offloadedMediaCount: number;
+      beforeTokens: number;
+      afterTokens: number;
+      prunedToolCalls?: Record<string, string>;
     }
   | AgentLoopPlanOperationEvent
   | {

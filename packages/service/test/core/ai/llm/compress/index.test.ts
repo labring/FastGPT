@@ -1686,7 +1686,12 @@ describe('compressToolResponse', () => {
       model
     });
 
-    expect(result).toEqual({ compressed: '' });
+    expect(result).toEqual({
+      compressed: '',
+      compressionKind: 'none',
+      isLossy: false,
+      sourceFormat: 'text'
+    });
     expect(countPromptTokensMock).not.toHaveBeenCalled();
     expect(createLLMResponseMock).not.toHaveBeenCalled();
   });
@@ -1711,7 +1716,12 @@ describe('compressToolResponse', () => {
       model
     });
 
-    expect(result).toEqual({ compressed: response });
+    expect(result).toEqual({
+      compressed: response,
+      compressionKind: 'none',
+      isLossy: false,
+      sourceFormat: 'text'
+    });
     expect(countPromptTokensMock).toHaveBeenCalledTimes(1);
     expect(createLLMResponseMock).not.toHaveBeenCalled();
   });
@@ -1924,7 +1934,12 @@ describe('compressToolResponse', () => {
       model: toolCompressionModel,
       signal: preAborted.signal
     });
-    expect(skipped).toEqual({ compressed: 'large tool response' });
+    expect(skipped).toEqual({
+      compressed: 'large tool response',
+      compressionKind: 'none',
+      isLossy: false,
+      sourceFormat: 'text'
+    });
     expect(createLLMResponseMock).not.toHaveBeenCalled();
 
     const midRun = new AbortController();

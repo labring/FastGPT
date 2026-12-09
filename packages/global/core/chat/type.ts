@@ -28,6 +28,7 @@ import { WorkflowBuilderVersionSchema } from '../workflow/builder/type';
 import { ChatAgentBuilderVersionSchema } from '../ai/auxiliaryGeneration/chatAgentBuilderVersion';
 import { UserChatSelectSchema } from './input/type';
 import {
+  ChatCompletionMessageParamSchema,
   ChatCompletionToolMessageContentPartSchema,
   ChatCompletionUserMessageParamSchema
 } from '../ai/llm/type';
@@ -319,6 +320,13 @@ export const AIChatItemValueSchema = z.object({
     description: '旧版 Ask 副本，新消息仅保存 interactive'
   }),
   contextCheckpoint: ContextCheckpointValueSchema.nullish(),
+  contextCheckpointTail: z.array(ChatCompletionMessageParamSchema).optional().meta({
+    description: '压缩检查点后保留的原始热尾消息（仅内部上下文恢复使用，对外接口剥离）'
+  }),
+  contextPrunedToolCalls: z.record(z.string(), z.string()).optional().meta({
+    description:
+      'L2 上下文裁剪记录的 toolCallId 到占位文本映射（仅内部上下文恢复使用，对外接口剥离）'
+  }),
   workflowBuilderVersion: WorkflowBuilderVersionSchema.optional(),
   chatAgentBuilderVersion: ChatAgentBuilderVersionSchema.optional(),
   tool: ToolModuleResponseItemSchema.nullish().meta({ deprecated: true }),
