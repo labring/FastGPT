@@ -14,7 +14,7 @@ description: "在 FastGPT 自部署环境中接入 MiniMax 大语言模型与语
 
 ## 2. 新增模型
 
-在**模型配置**中搜索并启用 `MiniMax-M4`。如果当前模型目录中没有该模型，请[新增自定义语言模型](/self-host/config/model/intro#新增自定义模型)，模型 ID 填写 `MiniMax-M4`。渠道会使用此 ID 向 MiniMax 转发请求。
+在**模型配置**中搜索并启用 `MiniMax-M4`。如果当前模型目录中没有该模型，请[新增自定义语言模型](/self-host/config/model/intro#新增自定义模型)，模型 ID 填写 `MiniMax-M4`。渠道会使用此 ID 向 MiniMax 转发请求。保存自定义模型前，打开**启用**、**支持图片识别**、**支持工具调用**和**模型支持思考**。最后一项让 FastGPT 在多轮工具调用时回传 MiniMax 的 `reasoning_content`。
 
 直连 MiniMax API 时，上下文长度填写 **1,000,000 token**。M4 支持图片输入和工具调用，具体参数见 [MiniMax 的 OpenAI 兼容接口文档](https://platform.minimax.cn/docs/api-reference/text-openai-api)。
 

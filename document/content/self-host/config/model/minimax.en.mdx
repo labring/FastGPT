@@ -14,7 +14,7 @@ Before reading this guide, make sure you've read the [Model Configuration Guide]
 
 ## 2. Add Models
 
-Search for `MiniMax-M4` in **Model Configuration** and enable it. If the installed model catalog does not list it, [add a custom language model](/en/self-host/config/model/intro#add-a-custom-model) with `MiniMax-M4` as the model ID. The channel uses this ID when forwarding requests to MiniMax.
+Search for `MiniMax-M4` in **Model Configuration** and enable it. If the installed model catalog does not list it, [add a custom language model](/en/self-host/config/model/intro#add-a-custom-model) with `MiniMax-M4` as the model ID. The channel uses this ID when forwarding requests to MiniMax. Before saving the custom model, turn on **Active**, **Vision model**, **Supports tool calling**, and **Model supports thinking**. The last setting lets FastGPT send MiniMax’s `reasoning_content` back on subsequent tool-call turns.
 
 For the direct MiniMax API, set the context window to **1,000,000 tokens**. M4 supports image input and tool calling. [MiniMax's OpenAI-compatible API guide](https://platform.minimax.io/docs/api-reference/text-openai-api) lists the supported inputs and options.
 
