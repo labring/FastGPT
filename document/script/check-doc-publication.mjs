@@ -7,6 +7,56 @@ import matter from 'gray-matter';
 import docsLocale from '../lib/docs-locale.js';
 
 const { resolveDocsSiteVariant } = docsLocale;
+// RFC 9309 §2.5 要求爬虫至少能解析 500 KiB；验收最多读取 512 KiB。
+const MAX_ROBOTS_BYTES = 512 * 1024;
+
+/** Fetch the production URL as crawlers do, without bypassing the existing cache key. */
+export async function checkPublishedRobots(baseUrl) {
+  const url = new URL('/robots.txt', baseUrl);
+  const response = await fetch(url, {
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15000)
+  });
+  const cacheControl = response.headers.get('cache-control') ?? '';
+  const cacheStatus = response.headers.get('cf-cache-status');
+  const age = response.headers.get('age');
+  const detail = `${url} (CF-Cache-Status: ${cacheStatus ?? '-'}, Age: ${age ?? '-'})`;
+  const reader = response.body?.getReader();
+  const decoder = new TextDecoder();
+  let body = '';
+  let bytes = 0;
+  try {
+    const contentType = response.headers.get('content-type') ?? '';
+    assert.equal(response.status, 200, `非预期 HTTP 状态 ${response.status}: ${detail}`);
+    assert.match(contentType, /^text\/plain(?:;|$)/i, `非预期 Content-Type ${contentType || '-'}: ${detail}`);
+    assert.ok(reader, `爬虫规则响应缺少正文: ${detail}`);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      // 按实际解压后的字节数限流，不依赖 Content-Length 或字符数。
+      bytes += value.byteLength;
+      assert.ok(bytes <= MAX_ROBOTS_BYTES, `爬虫规则响应超过 512 KiB: ${detail}`);
+      body += decoder.decode(value, { stream: true });
+    }
+    body += decoder.decode();
+  } finally {
+    if (reader) {
+      // 在状态、类型、超限或读取失败时释放连接，不覆盖原始错误。
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
+
+  const directives = body
+    .split(/\r\n|\r|\n/) // RFC 9309 §2.2：CR、LF 和 CRLF 都是有效换行。
+    .map((line) => line.split('#', 1)[0].trim());
+  assert.ok(directives.some((line) => /^user-agent\s*:\s*\*$/i.test(line)), `缺少默认爬虫规则: ${detail}`);
+  assert.ok(!directives.some((line) => /^disallow\s*:\s*\/\*?$/i.test(line)), `仍有全站禁止抓取规则: ${detail}`);
+
+  const sharedTtl = cacheControl.match(/(?:^|,)\s*s-maxage\s*=\s*"?([0-9]+)"?\s*(?=,|$)/i);
+  assert.ok(sharedTtl && Number(sharedTtl[1]) <= 3600, `共享缓存有效期未限制在 1 小时内: ${detail} (${cacheControl})`);
+  return { route: url.pathname, status: response.status, label: '公开爬虫规则', cacheStatus, age, cacheControl };
+}
 
 /**
  * 对真实文档服务检查公开页、草稿与发现入口。
@@ -35,7 +85,7 @@ export async function checkDocumentPublication({ baseUrl, siteVariant }) {
   })();
   const toRoute = (locale, routePath) => (isPreview ? `/${locale}${routePath}` : routePath);
 
-  const checks = [];
+  const checks = isPreview ? [] : [await checkPublishedRobots(base)];
   const targets = [];
   const request = async (route, { status, label, localeCookie }) => {
     const response = await fetch(base + route, {
@@ -105,9 +155,12 @@ export async function checkDocumentPublication({ baseUrl, siteVariant }) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({ options: { 'base-url': { type: 'string' } } });
-  const result = await checkDocumentPublication({
-    baseUrl: values['base-url'] ?? process.env.DOCS_BASE_URL ?? 'http://127.0.0.1:3005'
+  const { values } = parseArgs({
+    options: { 'base-url': { type: 'string' }, 'robots-only': { type: 'boolean' } }
   });
+  const baseUrl = values['base-url'] ?? process.env.DOCS_BASE_URL ?? 'http://127.0.0.1:3005';
+  const result = values['robots-only']
+    ? await checkPublishedRobots(baseUrl)
+    : await checkDocumentPublication({ baseUrl });
   console.log(JSON.stringify(result, null, 2));
 }
