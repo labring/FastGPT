@@ -19,6 +19,7 @@ import {
   type OutLinkUpdateResponseType
 } from '@fastgpt/global/openapi/support/outLink/api';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { McpOutLinkAppSchema } from '@fastgpt/global/support/outLink/type';
 
 // {
 // _id?: string; // Outlink 的 ID
@@ -67,6 +68,24 @@ export async function handler(
   });
 
   const isShareLink = outLink.type === PublishChannelEnum.share;
+  const isMcpLink = outLink.type === PublishChannelEnum.mcp;
+
+  let nextApp = app;
+  if (isMcpLink && app !== undefined) {
+    const parsedApp = McpOutLinkAppSchema.safeParse(app);
+    if (!parsedApp.success) {
+      return Promise.reject(CommonErrEnum.invalidParams);
+    }
+    nextApp = parsedApp.data;
+  }
+
+  const nextLimit =
+    isMcpLink && limit !== undefined
+      ? (() => {
+          const { hookUrl: _ignoredHookUrl, ...restLimit } = limit;
+          return restLimit;
+        })()
+      : limit;
 
   const brandUpdate = await getOutLinkBrandUpdate({
     outLink,
@@ -82,9 +101,9 @@ export async function handler(
     ...(showRunningStatus !== undefined ? { showRunningStatus } : {}),
     ...(showSkillReferences !== undefined ? { showSkillReferences } : {}),
     ...(showFullText !== undefined ? { showFullText } : {}),
-    ...(limit !== undefined ? { limit } : {}),
+    ...(nextLimit !== undefined ? { limit: nextLimit } : {}),
     // 微信连接由扫码和轮询维护。旧客户端可能回传整个 app，编辑时不能覆盖连接状态。
-    ...(outLink.type !== PublishChannelEnum.wechat && app !== undefined ? { app } : {})
+    ...(outLink.type !== PublishChannelEnum.wechat && nextApp !== undefined ? { app: nextApp } : {})
   };
   const updated =
     Object.keys(updateData).length > 0

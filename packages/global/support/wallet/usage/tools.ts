@@ -55,6 +55,8 @@ export const getUsageSourceByPublishChannel = (publishchannel: PublishChannelEnu
       return UsageSourceEnum.shareLink;
     case PublishChannelEnum.apikey:
       return UsageSourceEnum.api;
+    case PublishChannelEnum.mcp:
+      return UsageSourceEnum.mcpPublish;
     case PublishChannelEnum.feishu:
       return UsageSourceEnum.feishu;
     case PublishChannelEnum.wecom:

@@ -19,3 +19,16 @@ export const callTool = (
       }
     }
   });
+
+export const getOutLinkTools = (shareId: string) =>
+  GET<Tool[]>({ url: '/support/outLink/mcp/toolList', params: { shareId } });
+
+export const callOutLinkTool = (data: {
+  shareId: string;
+  toolName: string;
+  inputs: Record<string, any>;
+}) =>
+  POST({
+    url: '/support/outLink/mcp/toolCall',
+    data
+  });

@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Box, Button, Flex, HStack } from '@chakra-ui/react';
 import { useQuery } from '@tanstack/react-query';
 
-import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { McpOutLinkAppTypes, PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type { OutLinkCountResponseType } from '@fastgpt/global/openapi/support/outLink/api';
 import dynamic from 'next/dynamic';
 
@@ -20,6 +20,7 @@ import { getOutLinkCounts } from '@/web/support/outLink/api';
 
 const Link = dynamic(() => import('./Link'));
 const API = dynamic(() => import('./API'), { ssr: false });
+const MCP = dynamic(() => import('./MCP'));
 const FeiShu = dynamic(() => import('./FeiShu'));
 const DingTalk = dynamic(() => import('./DingTalk'));
 const Wecom = dynamic(() => import('./Wecom'));
@@ -42,6 +43,11 @@ const OutLink = () => {
   const { userInfo } = useUserStore();
 
   const appId = useContextSelector(AppContext, (v) => v.appId);
+  const appName = useContextSelector(AppContext, (v) => v.appDetail.name);
+  const appIntro = useContextSelector(AppContext, (v) => v.appDetail.intro);
+  const showMcpPublish = useContextSelector(AppContext, (v) =>
+    McpOutLinkAppTypes.includes(v.appDetail.type)
+  );
   const isPro = !!feConfigs.isPlus;
   const { data: outLinkCounts, refetch: refetchOutLinkCounts } = useQuery(
     ['outLinkCounts', appId],
@@ -66,6 +72,18 @@ const OutLink = () => {
         isProFn: false,
         group: 'native'
       },
+      ...(showMcpPublish
+        ? [
+            {
+              icon: 'mcp',
+              title: t('publish:mcp_publish'),
+              value: PublishChannelEnum.mcp,
+              isProFn: false,
+              group: 'native' as const,
+              countKey: PublishChannelEnum.mcp as PublishChannelEnum.mcp
+            }
+          ]
+        : []),
       {
         icon: 'core/chat/sidebar/home',
         title: (
@@ -161,10 +179,14 @@ const OutLink = () => {
           ]
         : [])
     ],
-    [t, feConfigs, isPro, userInfo?.tags]
+    [t, feConfigs, isPro, userInfo?.tags, showMcpPublish]
   );
 
-  const [linkType, setLinkType] = useState<PublishChannelEnum>(PublishChannelEnum.share);
+  const [selectedChannel, setLinkType] = useState<PublishChannelEnum>(PublishChannelEnum.share);
+  const linkType =
+    selectedChannel === PublishChannelEnum.mcp && !showMcpPublish
+      ? PublishChannelEnum.share
+      : selectedChannel;
   const [isNativeChannelOpen, setIsNativeChannelOpen] = useState(true);
   const [isThirdPartyChannelOpen, setIsThirdPartyChannelOpen] = useState(true);
 
@@ -337,6 +359,15 @@ const OutLink = () => {
           />
         )}
         {linkType === PublishChannelEnum.apikey && <API appId={appId} />}
+        {linkType === PublishChannelEnum.mcp && (
+          <MCP
+            key={appId}
+            appId={appId}
+            appName={appName}
+            appIntro={appIntro}
+            onRefreshOutLinkCounts={refetchOutLinkCounts}
+          />
+        )}
         {linkType === PublishChannelEnum.feishu && (
           <FeiShu appId={appId} onRefreshOutLinkCounts={refetchOutLinkCounts} />
         )}

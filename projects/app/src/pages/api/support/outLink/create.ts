@@ -9,6 +9,8 @@ import { NextAPI } from '@/service/middleware/entry';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { McpOutLinkAppTypes, PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -32,6 +34,10 @@ export async function handler(
     appId,
     per: ManagePermissionVal
   });
+
+  if (props.type === PublishChannelEnum.mcp && !McpOutLinkAppTypes.includes(app.type)) {
+    return Promise.reject(CommonErrEnum.invalidResource);
+  }
 
   const shareId = getNanoid(24);
   const brandConfig = await getOutLinkBrandCreate({

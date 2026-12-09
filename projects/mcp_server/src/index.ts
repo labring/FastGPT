@@ -6,7 +6,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import express from 'express';
 
-import { callTool, getTools } from './api/fastgpt';
+import { callOutLinkTool, callTool, getOutLinkTools, getTools } from './api/fastgpt';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { configureLogger, getLogger, LogCategories } from './logger';
 import { mcpServerEnv } from './env';
@@ -16,6 +16,101 @@ const app = express();
 const logger = getLogger(LogCategories.MODULE.MCP.SERVER);
 
 const transportMap: Record<string, SSEServerTransport> = {};
+const outLinkTransportMap: Record<string, SSEServerTransport> = {};
+
+app.get('/outLink/:shareId/sse', async (req, res) => {
+  const { shareId } = req.params;
+  const transport = new SSEServerTransport(`/outLink/${shareId}/messages`, res);
+
+  outLinkTransportMap[transport.sessionId] = transport;
+
+  const server = new Server(
+    {
+      name: 'fastgpt-outlink-mcp-server',
+      version: '1.0.0'
+    },
+    {
+      capabilities: {
+        tools: {}
+      }
+    }
+  );
+
+  transport.onclose = () => {
+    logger.info(`OutLink transport closed ${transport.sessionId}`);
+    delete outLinkTransportMap[transport.sessionId];
+  };
+  transport.onerror = (err) => {
+    logger.error(`OutLink transport error ${transport.sessionId}`, { error: err });
+  };
+  server.onclose = () => {
+    logger.info(`OutLink server closed ${transport.sessionId}`);
+    delete outLinkTransportMap[transport.sessionId];
+  };
+  server.onerror = (err) => {
+    logger.error(`OutLink server error ${transport.sessionId}`, { error: err });
+  };
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: await getOutLinkTools(shareId)
+  }));
+
+  server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
+    const { name, arguments: args = {} } = request.params;
+    try {
+      logger.info(`OutLink call tool: ${name}`);
+      const result = await callOutLinkTool({ shareId, toolName: name, inputs: args });
+      return {
+        content: [
+          {
+            type: 'text',
+            text: typeof result === 'string' ? result : JSON.stringify(result)
+          }
+        ],
+        isError: false
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: getErrText(error)
+          }
+        ],
+        message: getErrText(error),
+        isError: true
+      };
+    }
+  });
+
+  await server.connect(transport);
+  logger.info(`OutLink server connected: ${transport.sessionId}`);
+});
+
+app.post('/outLink/:shareId/messages', (req, res) => {
+  const { sessionId } = req.query as { sessionId?: string };
+
+  const transport = sessionId ? outLinkTransportMap[sessionId] : undefined;
+  if (!transport) {
+    res.status(404).json({
+      jsonrpc: '2.0',
+      error: { code: -32001, message: 'Session not found' },
+      id: null
+    });
+    return;
+  }
+
+  void transport.handlePostMessage(req, res).catch((error) => {
+    logger.error(`Failed to handle OutLink MCP message for session ${sessionId}`, { error });
+    if (!res.headersSent) {
+      res.status(500).json({
+        jsonrpc: '2.0',
+        error: { code: -32603, message: 'Internal error' },
+        id: null
+      });
+    }
+  });
+});
 
 app.get('/:key/sse', async (req, res) => {
   const { key } = req.params;
