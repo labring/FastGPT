@@ -1,11 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  pluginNodes2InputSchema,
+  pluginInputs2InputSchema,
   workflow2InputSchema,
   getMcpServerTools,
   callMcpServerTool
 } from '@/service/support/mcp/utils';
 import type { McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
+import type { AppSchemaType } from '@fastgpt/global/core/app/type';
+import {
+  VariableInputEnum,
+  WorkflowIOValueTypeEnum
+} from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -19,8 +24,10 @@ import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
 import { finalizeChatRound } from '@fastgpt/service/core/chat/saveChat';
 
-const { mockMcpKeyFindByKey } = vi.hoisted(() => ({
-  mockMcpKeyFindByKey: vi.fn<McpKeyRepository['findByKey']>()
+const { mockMcpKeyFindByKey, mockMongoAppFindLean } = vi.hoisted(() => ({
+  mockMcpKeyFindByKey: vi.fn<McpKeyRepository['findByKey']>(),
+  mockMongoAppFindLean:
+    vi.fn<() => Promise<Pick<AppSchemaType, '_id' | 'name' | 'type' | 'teamId' | 'tmbId'>[]>>()
 }));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -41,7 +48,7 @@ vi.mock('@fastgpt/service/core/app/schema', async (importOriginal) => {
     ...actual,
     MongoApp: {
       find: vi.fn().mockReturnValue({
-        lean: vi.fn()
+        lean: mockMongoAppFindLean
       })
     }
   };
@@ -59,14 +66,6 @@ vi.mock('@fastgpt/service/support/user/team/utils', () => ({
   getUserChatInfo: vi.fn(),
   getRunningUserInfoByTmbId: vi.fn(),
   getUserIdByTmbId: vi.fn()
-}));
-
-vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
-  MongoTeam: { exists: vi.fn() }
-}));
-
-vi.mock('@fastgpt/service/support/user/team/teamMemberSchema', () => ({
-  MongoTeamMember: { findOne: vi.fn() }
 }));
 
 vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({
@@ -101,32 +100,33 @@ vi.mock('@fastgpt/service/common/profiling', async (importOriginal) => {
   };
 });
 
+let publisherQuery: ReturnType<typeof MongoTeamMember.findOne>;
+
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(MongoTeam.exists).mockResolvedValue({ _id: 'test-team' } as any);
-  vi.mocked(MongoTeamMember.findOne).mockReturnValue({
-    lean: vi.fn().mockResolvedValue({ userId: '507f1f77bcf86cd799439011' })
-  } as any);
+  vi.spyOn(MongoTeam, 'exists').mockResolvedValue({ _id: 'test-team' });
+  publisherQuery = MongoTeamMember.findOne();
+  vi.spyOn(publisherQuery, 'exec').mockResolvedValue(
+    new MongoTeamMember({ userId: '507f1f77bcf86cd799439011' })
+  );
+  vi.spyOn(MongoTeamMember, 'findOne').mockReturnValue(publisherQuery);
 });
 
-describe('pluginNodes2InputSchema', () => {
-  it('should generate input schema from plugin nodes', () => {
-    const nodes = [
-      {
-        flowNodeType: FlowNodeTypeEnum.pluginInput,
-        inputs: [
-          {
-            key: 'testKey',
-            valueType: 'string',
-            description: 'test description',
-            required: true,
-            enum: 'a\nb\nc'
-          }
-        ]
-      }
-    ];
+afterEach(() => vi.restoreAllMocks());
 
-    const schema = pluginNodes2InputSchema(nodes);
+describe('pluginInputs2InputSchema', () => {
+  it('should generate input schema from plugin inputs', () => {
+    const schema = pluginInputs2InputSchema([
+      {
+        key: 'testKey',
+        label: 'Test input',
+        renderTypeList: [],
+        valueType: WorkflowIOValueTypeEnum.string,
+        description: 'test description',
+        required: true,
+        enum: 'a\nb\nc'
+      }
+    ]);
 
     expect(schema).toEqual({
       type: 'object',
@@ -141,15 +141,8 @@ describe('pluginNodes2InputSchema', () => {
     });
   });
 
-  it('should handle empty plugin input nodes', () => {
-    const nodes = [
-      {
-        flowNodeType: FlowNodeTypeEnum.pluginInput,
-        inputs: []
-      }
-    ];
-
-    const schema = pluginNodes2InputSchema(nodes);
+  it('should handle empty plugin inputs', () => {
+    const schema = pluginInputs2InputSchema([]);
 
     expect(schema).toEqual({
       type: 'object',
@@ -169,10 +162,15 @@ describe('workflow2InputSchema', () => {
       variables: [
         {
           key: 'var1',
-          valueType: 'string',
+          label: 'Variable 1',
+          type: VariableInputEnum.input,
+          valueType: WorkflowIOValueTypeEnum.string,
           description: 'test var',
           required: true,
-          enums: [{ value: 'a' }, { value: 'b' }]
+          enums: [
+            { value: 'a', label: 'A' },
+            { value: 'b', label: 'B' }
+          ]
         }
       ]
     };
@@ -205,6 +203,34 @@ describe('workflow2InputSchema', () => {
 });
 
 describe('getMcpServerTools', () => {
+  const app = {
+    _id: 'test-app',
+    name: 'Test App',
+    type: AppTypeEnum.workflowTool,
+    teamId: 'test-team',
+    tmbId: 'test-tmb'
+  };
+
+  beforeEach(() => {
+    mockMongoAppFindLean.mockResolvedValue([app]);
+    vi.mocked(getAppLatestVersion).mockResolvedValue({
+      versionId: 'v1',
+      nodes: [
+        {
+          nodeId: 'plugin-input',
+          name: 'Plugin input',
+          flowNodeType: FlowNodeTypeEnum.pluginInput,
+          inputs: [],
+          outputs: []
+        }
+      ],
+      edges: [],
+      chatConfig: {},
+      referenceSnapshots: [],
+      resources: []
+    });
+  });
+
   it('should return tools list', async () => {
     const mockMcp = {
       _id: 'test-mcp-id',
@@ -223,29 +249,6 @@ describe('getMcpServerTools', () => {
     };
 
     mockMcpKeyFindByKey.mockResolvedValue(mockMcp);
-
-    vi.mocked(MongoApp.find).mockReturnValue({
-      lean: () => [
-        {
-          _id: 'test-app',
-          name: 'Test App',
-          type: AppTypeEnum.workflowTool
-        }
-      ]
-    });
-
-    vi.mocked(authAppByTmbId).mockResolvedValue(undefined);
-
-    vi.mocked(getAppLatestVersion).mockResolvedValue({
-      nodes: [
-        {
-          flowNodeType: FlowNodeTypeEnum.pluginInput,
-          inputs: []
-        }
-      ],
-      edges: [],
-      chatConfig: {}
-    });
 
     const tools = await getMcpServerTools('test-key');
 
@@ -272,28 +275,7 @@ describe('getMcpServerTools', () => {
 
     mockMcpKeyFindByKey.mockResolvedValue(mockMcp);
 
-    vi.mocked(MongoApp.find).mockReturnValue({
-      lean: () => [
-        {
-          _id: 'test-app',
-          name: 'Test App',
-          type: AppTypeEnum.workflowTool
-        }
-      ]
-    });
-
     vi.mocked(authAppByTmbId).mockRejectedValue(new Error('unAuthApp'));
-
-    vi.mocked(getAppLatestVersion).mockResolvedValue({
-      nodes: [
-        {
-          flowNodeType: FlowNodeTypeEnum.pluginInput,
-          inputs: []
-        }
-      ],
-      edges: [],
-      chatConfig: {}
-    });
 
     const tools = await getMcpServerTools('test-key');
 
@@ -330,26 +312,7 @@ describe('getMcpServerTools', () => {
       ]
     });
 
-    vi.mocked(MongoApp.find).mockReturnValue({
-      lean: () => [
-        {
-          _id: 'valid-app',
-          name: 'Valid App',
-          type: AppTypeEnum.workflowTool
-        }
-      ]
-    });
-
-    vi.mocked(getAppLatestVersion).mockResolvedValue({
-      nodes: [
-        {
-          flowNodeType: FlowNodeTypeEnum.pluginInput,
-          inputs: []
-        }
-      ],
-      edges: [],
-      chatConfig: {}
-    });
+    mockMongoAppFindLean.mockResolvedValue([{ ...app, _id: 'valid-app', name: 'Valid App' }]);
 
     const tools = await getMcpServerTools('test-key');
     expect(tools).toHaveLength(1);
@@ -383,17 +346,15 @@ describe('callMcpServerTool profiling', () => {
       apps: [{ appId: 'test-app', toolName: 'test-tool', description: 'desc' }]
     });
 
-    vi.mocked(MongoApp.find).mockReturnValue({
-      lean: () => [
-        {
-          _id: 'test-app',
-          name: 'Test App',
-          type: AppTypeEnum.workflow,
-          teamId: 'test-team',
-          tmbId: 'test-tmb'
-        }
-      ]
-    });
+    mockMongoAppFindLean.mockResolvedValue([
+      {
+        _id: 'test-app',
+        name: 'Test App',
+        type: AppTypeEnum.workflow,
+        teamId: 'test-team',
+        tmbId: 'test-tmb'
+      }
+    ]);
 
     vi.mocked(authAppByTmbId).mockResolvedValue(undefined as any);
     vi.mocked(getAppLatestVersion).mockResolvedValue({
@@ -461,9 +422,7 @@ describe('callMcpServerTool profiling', () => {
       authProxy: true,
       apps: [{ appId: 'test-app', toolName: 'test-tool', description: 'desc' }]
     });
-    vi.mocked(MongoTeamMember.findOne).mockReturnValue({
-      lean: vi.fn().mockResolvedValue(null)
-    } as any);
+    vi.mocked(publisherQuery.exec).mockResolvedValue(null);
 
     await expect(getMcpServerTools('test-key')).rejects.toBe(ERROR_ENUM.unAuthorization);
     await expect(
@@ -483,7 +442,7 @@ describe('callMcpServerTool profiling', () => {
           { status: 'pendingLeave', forbiddenBeforePendingLeave: { $ne: true } }
         ]
       },
-      'userId'
+      { userId: 1 }
     );
     expect(MongoApp.find).not.toHaveBeenCalled();
     expect(dispatchWorkFlow).not.toHaveBeenCalled();
