@@ -11,11 +11,16 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { runtimePrompt2ChatsValue } from '@fastgpt/global/core/chat/adapt';
 
-// add value to tool input node when run tool
-export const updateWorkflowToolInputByVariables = (
-  nodes: RuntimeNodeItemType[],
-  variables: Record<string, any>
-) => {
+/** 将工具参数写入入口节点，只有历史表单值需要兼容 JSON 文本和加密值。 */
+export const updateWorkflowToolInputByVariables = ({
+  nodes,
+  variables,
+  inputFormat
+}: {
+  nodes: RuntimeNodeItemType[];
+  variables: Record<string, unknown>;
+  inputFormat: 'json' | 'legacyForm';
+}) => {
   return nodes.map((node) =>
     node.flowNodeType === FlowNodeTypeEnum.pluginInput
       ? {
@@ -28,13 +33,21 @@ export const updateWorkflowToolInputByVariables = (
               };
             }
 
-            const inputValue = variables[input.key];
+            const inputValue = Object.hasOwn(variables, input.key)
+              ? variables[input.key]
+              : undefined;
+            if (inputFormat === 'json') {
+              return {
+                ...input,
+                value: inputValue === undefined ? input.value : inputValue
+              };
+            }
+
             const parseValue = (() => {
               try {
                 if (input.renderTypeList.includes(FlowNodeInputTypeEnum.password)) {
                   return anyValueDecrypt(inputValue);
                 }
-                // 仅兼容历史表单传入的 JSON 文本，已解码的工具入参直接保留。
                 if (
                   typeof inputValue !== 'string' ||
                   input.valueType === WorkflowIOValueTypeEnum.string ||
