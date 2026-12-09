@@ -354,6 +354,7 @@ export default NextAPI(handler);
 - [ ] **出参验证**: 返回实际业务数据时使用 `Schema.parse(responseData)`；空成功响应无需 Schema 和 parse
 - [ ] **函数返回类型**: 函数返回值声明为导出的类型
 - [ ] **权限验证**: API 路由有相应的权限检查 (如需要)
+- [ ] **审计记录评估**: 关键写操作已按[代码规范 · 关键操作须考虑审计记录](../../../code/syntax.md#权限凭据与输入安全)评估并接入结构化审计日志；非关键或不确定的操作已与用户确认
 
 **OpenAPI Path 与 SDK 同步** (`packages/global/openapi/.../index.ts`):
 - [ ] **对外开放接口已声明与同步**: 挂 `SystemOpenApiTagMap` 且非 `deprecated` 的接口已手动声明 `'x-fastgpt-sdk'`，并已执行 `pnpm sdk:gen` 与 `pnpm sdk:check`（通过 `sdkContract.test.ts`）
