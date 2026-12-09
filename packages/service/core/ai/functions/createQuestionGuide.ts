@@ -66,13 +66,18 @@ export async function createQuestionGuide({
     };
   }
 
-  const jsonStr = answer
-    .substring(start, end + 1)
-    .replace(/(\\n|\\)/g, '')
-    .replace(/  /g, '');
+  const jsonStr = answer.substring(start, end + 1);
 
   try {
-    const parsed = json5.parse(jsonStr);
+    // 优先原样解析，保留问题中的转义引号、反斜杠和连续空格；
+    // 解析失败时（如模型把整段引号转义成 [\"a\"]），沿用旧的清理方式去掉转义符和连续空格后再解析。
+    const parsed: unknown = (() => {
+      try {
+        return json5.parse(jsonStr);
+      } catch {
+        return json5.parse(jsonStr.replace(/(\\n|\\)/g, '').replace(/  /g, ''));
+      }
+    })();
     const rawList = Array.isArray(parsed)
       ? parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
       : [];
