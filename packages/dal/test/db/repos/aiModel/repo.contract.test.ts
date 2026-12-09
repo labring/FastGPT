@@ -19,8 +19,11 @@ import {
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import {
   AIModelConfigPatchSchema,
+  AIModelDeprecationConfigReadSchema,
   AIModelDomainReadSchema,
   AIModelScopeFilterSchema,
+  AIModelSortOrderReadSchema,
+  AIModelStatusSummaryReadSchema,
   CreateAIModelWriteSchema,
   type CreateAIModelWriteInput
 } from '@fastgpt/dal/db/repos/aiModel/repo.type';
@@ -93,7 +96,8 @@ describe('AIModelRepository Phase 1A purity, schema & OceanBase guards', () => {
       expect(idx.options?.name).toBeUndefined();
     }
 
-    // ReadSchema 保留历史非标 type、旧 pricing、原始 config（含 null/缺省与内部历史字段）及显式写入的 tmbId/teamId: null
+    // ReadSchema 保留历史非标 type、旧 pricing、原始 config（含 null/缺省与内部历史字段）、
+    // 显式写入的 tmbId/teamId: null 以及 6 个可选顶层字段的显式 null（交由上层文档合约拒绝或区分）
     const oid = new Types.ObjectId();
     const parsedLegacy = AIModelDomainReadSchema.parse({
       _id: oid,
@@ -120,17 +124,39 @@ describe('AIModelRepository Phase 1A purity, schema & OceanBase guards', () => {
       provider: 'OpenAI',
       name: 'Legacy STT',
       scope: ModelScopeEnum.system,
-      sortOrder: undefined,
+      sortOrder: null,
       teamId: null,
       tmbId: null,
-      isActive: undefined,
-      isUpcomingDeprecation: undefined,
-      requestUrl: undefined,
-      requestAuth: undefined,
-      testMode: undefined,
+      isActive: null,
+      isUpcomingDeprecation: null,
+      requestUrl: null,
+      requestAuth: null,
+      testMode: null,
       pricing: { unitPrice: 0.2, tiers: [{ maxInputTokens: 0.128, inputPrice: 1 }] },
       config: { maxTemperature: null, reasoningEffortList: null, futureFlag: true }
     });
+    // 窄读视图继续保持各自 null -> undefined 的归约契约
+    expect(
+      AIModelSortOrderReadSchema.parse({ _id: oid, sortOrder: null }).sortOrder
+    ).toBeUndefined();
+    expect(
+      AIModelStatusSummaryReadSchema.parse({
+        _id: oid,
+        name: 'Legacy STT',
+        model: 'legacy-stt',
+        provider: 'OpenAI',
+        isActive: null
+      }).isActive
+    ).toBeUndefined();
+    expect(
+      AIModelDeprecationConfigReadSchema.parse({
+        _id: oid,
+        name: 'Legacy STT',
+        scope: ModelScopeEnum.system,
+        isUpcomingDeprecation: null
+      }).isUpcomingDeprecation
+    ).toBeUndefined();
+
     const parsedOmitted = AIModelDomainReadSchema.parse({
       _id: oid,
       model: 'omitted-owner',
@@ -139,10 +165,19 @@ describe('AIModelRepository Phase 1A purity, schema & OceanBase guards', () => {
       name: 'Omitted Owner',
       config: {}
     });
-    expect(Object.hasOwn(parsedOmitted, 'teamId')).toBe(false);
-    expect(Object.hasOwn(parsedOmitted, 'tmbId')).toBe(false);
-    expect(parsedOmitted.teamId).toBeUndefined();
-    expect(parsedOmitted.tmbId).toBeUndefined();
+    for (const key of [
+      'teamId',
+      'tmbId',
+      'sortOrder',
+      'isActive',
+      'isUpcomingDeprecation',
+      'requestUrl',
+      'requestAuth',
+      'testMode'
+    ] as const) {
+      expect(Object.hasOwn(parsedOmitted, key)).toBe(false);
+      expect(parsedOmitted[key]).toBeUndefined();
+    }
     expect(
       AIModelDomainReadSchema.parse({
         _id: oid,
@@ -647,6 +682,85 @@ describe('AIModelRepository live contract (Phase 1A MongoDB)', () => {
         ).toBeNull();
         expect(
           rawConfigRows.find((row) => row._id === missingConfigId.toHexString())?.config
+        ).toBeUndefined();
+
+        // 完整读取保留 6 个顶层可选字段的显式 null 与缺省差异；窄读视图各自维持原归约契约
+        await ctx.clearAll();
+        const explicitNullFieldsId = new Types.ObjectId();
+        const omittedFieldsId = new Types.ObjectId();
+        await ctx.insertRawRow({
+          table: AI_MODEL_COLLECTION_NAME,
+          row: {
+            _id: explicitNullFieldsId,
+            model: 'rerank-explicit-null-fields',
+            type: ModelTypeEnum.rerank,
+            provider: 'OpenAI',
+            name: 'Rerank Explicit Null Fields',
+            scope: ModelScopeEnum.system,
+            sortOrder: null,
+            isActive: null,
+            isUpcomingDeprecation: null,
+            requestUrl: null,
+            requestAuth: null,
+            testMode: null,
+            config: {}
+          }
+        });
+        await ctx.insertRawRow({
+          table: AI_MODEL_COLLECTION_NAME,
+          row: {
+            _id: omittedFieldsId,
+            model: 'rerank-omitted-fields',
+            type: ModelTypeEnum.rerank,
+            provider: 'OpenAI',
+            name: 'Rerank Omitted Fields',
+            scope: ModelScopeEnum.system,
+            config: {}
+          }
+        });
+        const fullRows = await repo.listByScope({ scope: { scope: ModelScopeEnum.system } });
+        const explicitNullRow = fullRows.find(
+          (row) => row._id === explicitNullFieldsId.toHexString()
+        );
+        const omittedRow = fullRows.find((row) => row._id === omittedFieldsId.toHexString());
+        expect(explicitNullRow).toMatchObject({
+          sortOrder: null,
+          isActive: null,
+          isUpcomingDeprecation: null,
+          requestUrl: null,
+          requestAuth: null,
+          testMode: null
+        });
+        for (const key of [
+          'sortOrder',
+          'isActive',
+          'isUpcomingDeprecation',
+          'requestUrl',
+          'requestAuth',
+          'testMode'
+        ] as const) {
+          expect(omittedRow && Object.hasOwn(omittedRow, key)).toBe(false);
+          expect(omittedRow?.[key]).toBeUndefined();
+        }
+        expect(
+          (await repo.listSortOrdersInScope({ scope: { scope: ModelScopeEnum.system } })).find(
+            (row) => row._id === explicitNullFieldsId.toHexString()
+          )?.sortOrder
+        ).toBeUndefined();
+        expect(
+          (
+            await repo.listStatusSummariesByIdsInScope({
+              modelIds: [explicitNullFieldsId.toHexString()],
+              scope: { scope: ModelScopeEnum.system }
+            })
+          )[0]?.isActive
+        ).toBeUndefined();
+        expect(
+          (
+            await repo.listSystemDeprecationConfigsByIds({
+              modelIds: [explicitNullFieldsId.toHexString()]
+            })
+          )[0]?.isUpcomingDeprecation
         ).toBeUndefined();
       });
 

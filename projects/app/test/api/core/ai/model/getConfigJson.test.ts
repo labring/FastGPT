@@ -166,6 +166,71 @@ describe('GET /api/core/ai/model/getConfigJson', () => {
     expect(missingResponse.data).toBeUndefined();
   });
 
+  it('exports a rerank model when optional top-level fields are omitted', async () => {
+    const root = await getRootUser();
+    const { _id: modelId } = await insertAIModelRawDoc({
+      model: 'omitted-optional-rerank',
+      type: ModelTypeEnum.rerank,
+      provider: 'OpenAI',
+      name: 'Omitted Optional Rerank',
+      scope: ModelScopeEnum.system,
+      config: {}
+    });
+
+    const response = await Call<string>(getConfigJsonApi, { auth: root });
+    expect(response.code).toBe(200);
+    const exported = JSON.parse(response.data);
+    expect(exported).toEqual([
+      {
+        modelId: String(modelId),
+        model: 'omitted-optional-rerank',
+        type: ModelTypeEnum.rerank,
+        provider: 'OpenAI',
+        name: 'Omitted Optional Rerank',
+        scope: ModelScopeEnum.system,
+        config: {}
+      }
+    ]);
+    for (const field of [
+      'requestUrl',
+      'requestAuth',
+      'testMode',
+      'sortOrder',
+      'isActive',
+      'isUpcomingDeprecation'
+    ]) {
+      expect(Object.hasOwn(exported[0], field)).toBe(false);
+    }
+  });
+
+  it.each([
+    'requestUrl',
+    'requestAuth',
+    'testMode',
+    'sortOrder',
+    'isActive',
+    'isUpcomingDeprecation'
+  ] as const)(
+    'rejects export when optional top-level field %s is explicitly persisted as null',
+    async (field) => {
+      const root = await getRootUser();
+      await insertAIModelRawDoc({
+        model: `explicit-null-${field}`,
+        type: ModelTypeEnum.rerank,
+        provider: 'OpenAI',
+        name: `Explicit Null ${field}`,
+        scope: ModelScopeEnum.system,
+        isActive: true,
+        config: {},
+        [field]: null
+      });
+
+      const response = await Call<string>(getConfigJsonApi, { auth: root });
+      expect(response.code).not.toBe(200);
+      expect(response.data).toBeUndefined();
+    }
+  );
+
   it('rejects unauthenticated configuration exports', async () => {
     await createAIModel({
       model: 'private-model',

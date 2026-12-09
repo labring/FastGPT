@@ -83,6 +83,10 @@ const pluginLlmDocument = {
   config: { maxContext: 128000, maxResponse: 32000, quoteMaxToken: 100000 }
 };
 
+afterEach(() => {
+  resetDalRepoOverrides(catalogRepoOverrides);
+});
+
 describe('loadSystemModels', () => {
   beforeEach(async () => {
     pluginMocks.listModels.mockReset().mockResolvedValue([]);
@@ -93,7 +97,6 @@ describe('loadSystemModels', () => {
   });
 
   afterEach(() => {
-    resetDalRepoOverrides(catalogRepoOverrides);
     vi.restoreAllMocks();
   });
 

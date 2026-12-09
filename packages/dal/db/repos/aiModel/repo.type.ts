@@ -43,8 +43,9 @@ const AIModelScopeWriteSchema = strictEnum(ModelScopeEnum, {
 
 /**
  * `ai_models` 完整文档读契约（宽出归一化）：
- * 保留原始 `type`、未规整历史 `pricing`（缺 type 的旧 STT/TTS、废弃 `maxInputTokens` 阶梯）、原始 `config`（含 `null`/缺省/非法值及内部历史字段）
- * 及显式写入的 `tmbId`/`teamId: null`，交由业务边界 `formatDbModelToDocumentData` 统一规整或校验（防 `parseList` 静默丢行或静默补齐非法配置）。
+ * 保留原始 `type`、未规整历史 `pricing`（缺 type 的旧 STT/TTS、废弃 `maxInputTokens` 阶梯）、原始 `config`（含 `null`/缺省/非法值及内部历史字段）、
+ * 显式写入的 `tmbId`/`teamId: null`，以及可选顶层字段（`sortOrder`/`isActive`/`isUpcomingDeprecation`/`requestUrl`/`requestAuth`/`testMode`）的原始 `null` 与缺省区分，
+ * 交由业务边界 `formatDbModelToDocumentData` 统一规整或按文档合约校验（防 `parseList` 静默丢行，也防仓储层将显式非法 `null` 静默吞成缺省）。
  */
 export const AIModelDomainReadSchema = z.object({
   _id: EntityIdSchema,
@@ -53,14 +54,14 @@ export const AIModelDomainReadSchema = z.object({
   provider: z.string(),
   name: z.string(),
   scope: nullishToDefault(fallbackEnum(ModelScopeEnum), ModelScopeEnum.system),
-  sortOrder: optionalNullToUndefined(z.number()),
+  sortOrder: z.number().nullish(),
   tmbId: EntityIdSchema.nullish(),
   teamId: EntityIdSchema.nullish(),
-  isActive: optionalNullToUndefined(z.boolean()),
-  isUpcomingDeprecation: optionalNullToUndefined(z.boolean()),
-  requestUrl: optionalNullToUndefined(z.string()),
-  requestAuth: optionalNullToUndefined(z.string()),
-  testMode: optionalNullToUndefined(z.boolean()),
+  isActive: z.boolean().nullish(),
+  isUpcomingDeprecation: z.boolean().nullish(),
+  requestUrl: z.string().nullish(),
+  requestAuth: z.string().nullish(),
+  testMode: z.boolean().nullish(),
   pricing: z.unknown().optional(),
   config: z.unknown().optional()
 });
@@ -100,20 +101,16 @@ export const AIModelSummaryReadSchema = AIModelDomainReadSchema.pick({
 });
 export type AIModelSummaryDTO = z.infer<typeof AIModelSummaryReadSchema>;
 
-/** 状态启停审计专用窄读视图（仅投影 `_id/name/model/provider/isActive`）。 */
-export const AIModelStatusSummaryReadSchema = AIModelDomainReadSchema.pick({
-  _id: true,
-  name: true,
-  model: true,
-  provider: true,
-  isActive: true
+/** 状态启停审计专用窄读视图（仅投影 `_id/name/model/provider/isActive`，保留窄投影空值归约契约）。 */
+export const AIModelStatusSummaryReadSchema = AIModelSummaryReadSchema.extend({
+  isActive: optionalNullToUndefined(z.boolean())
 });
 export type AIModelStatusSummaryDTO = z.infer<typeof AIModelStatusSummaryReadSchema>;
 
-/** 管理端排序窄读视图（仅投影 `_id/sortOrder`）。 */
-export const AIModelSortOrderReadSchema = AIModelDomainReadSchema.pick({
-  _id: true,
-  sortOrder: true
+/** 管理端排序窄读视图（仅投影 `_id/sortOrder`，保留窄投影空值归约契约）。 */
+export const AIModelSortOrderReadSchema = z.object({
+  _id: EntityIdSchema,
+  sortOrder: optionalNullToUndefined(z.number())
 });
 export type AIModelSortOrderDTO = z.infer<typeof AIModelSortOrderReadSchema>;
 
@@ -131,12 +128,13 @@ export const AIModelDisplayNameReadSchema = z.object({
 });
 export type AIModelDisplayNameDTO = z.infer<typeof AIModelDisplayNameReadSchema>;
 
-/** 模型下架计划校验窄读视图（仅投影 `_id/name/scope/isUpcomingDeprecation`）。 */
+/** 模型下架计划校验窄读视图（仅投影 `_id/name/scope/isUpcomingDeprecation`，保留窄投影空值归约契约）。 */
 export const AIModelDeprecationConfigReadSchema = AIModelDomainReadSchema.pick({
   _id: true,
   name: true,
-  scope: true,
-  isUpcomingDeprecation: true
+  scope: true
+}).extend({
+  isUpcomingDeprecation: optionalNullToUndefined(z.boolean())
 });
 export type AIModelDeprecationConfigDTO = z.infer<typeof AIModelDeprecationConfigReadSchema>;
 
