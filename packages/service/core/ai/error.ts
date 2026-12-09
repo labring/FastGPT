@@ -766,7 +766,7 @@ export const classifyModelUpstreamError = (
   }
 
   if (
-    /unsupported image|invalid image|invalid base64 url|image format|corrupt(ed)? image|cannot decode image|decode image|failed to process image|unidentifiedimageerror|image size|image resolution|image dimensions?|does not support image|multimodal.*not support|image_url.*not support|不支持图片|图片格式/i.test(
+    /unsupported image|invalid image|invalid base64 url|image format|corrupt(ed)? image|cannot decode image|decode image|failed to process image|unidentifiedimageerror|image (?:size|resolution|dimensions?|length|width|height|aspect ratio|pixels?)|does not support image|multimodal.*not support|image_url.*not support|不支持图片|图片(?:格式|尺寸|分辨率|宽高|长宽|像素)/i.test(
       signals.payloadText
     )
   ) {

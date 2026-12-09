@@ -534,6 +534,15 @@ describe('createChatCompletion', () => {
       expectedCode: ModelErrEnum.invalidImage
     },
     {
+      name: 'DashScope image length and width restriction',
+      status: 400,
+      code: 'InvalidParameter',
+      type: 'invalid_request_error',
+      message:
+        '400 <400> InternalError.Algo.InvalidParameter: The image length and width do not meet the model restrictions. [height:1 or width:1 must be larger than 10]',
+      expectedCode: ModelErrEnum.invalidImage
+    },
+    {
       name: 'input token limit exceeded',
       status: 400,
       code: 'invalid_argument',
