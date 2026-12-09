@@ -5,6 +5,7 @@ import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { getErrText, UserError } from '@fastgpt/global/common/error/utils';
 import {
+  ModelStatusProbeConfigDefaults,
   ModelStatusProbeConfigSchema,
   type ModelStatusProbeConfig
 } from '@fastgpt/global/common/system/config/modelStatus';
@@ -149,26 +150,35 @@ export const updateModelStatusProbeConfig = async (
   });
 
   if (options?.audit) {
+    const prevEnabled =
+      typeof current.enabled === 'boolean'
+        ? current.enabled
+        : ModelStatusProbeConfigDefaults.enabled;
+    const prevIntervalMinutes =
+      typeof current.intervalMinutes === 'number'
+        ? current.intervalMinutes
+        : ModelStatusProbeConfigDefaults.intervalMinutes;
+    const prevWebhookUrl = typeof currentWebhookUrl === 'string' ? currentWebhookUrl.trim() : '';
+    const nextWebhookUrl = typeof value.webhookUrl === 'string' ? value.webhookUrl.trim() : '';
     const webhookUrlAction =
-      input.webhookUrl === undefined
+      prevWebhookUrl === nextWebhookUrl
         ? undefined
-        : input.webhookUrl === ''
-          ? currentWebhookUrl
-            ? ('cleared' as const)
-            : undefined
-          : input.webhookUrl !== currentWebhookUrl
-            ? ('updated' as const)
-            : undefined;
-    const webhookTokenAction = input.clearWebhookToken
-      ? currentWebhookToken
-        ? ('cleared' as const)
-        : undefined
-      : input.webhookToken !== undefined && input.webhookToken !== ''
-        ? ('updated' as const)
-        : undefined;
+        : nextWebhookUrl
+          ? ('updated' as const)
+          : ('cleared' as const);
+    const prevWebhookToken =
+      typeof currentWebhookToken === 'string' ? currentWebhookToken.trim() : '';
+    const nextWebhookToken =
+      typeof value.webhookToken === 'string' ? value.webhookToken.trim() : '';
+    const webhookTokenAction =
+      prevWebhookToken === nextWebhookToken
+        ? undefined
+        : nextWebhookToken
+          ? ('updated' as const)
+          : ('cleared' as const);
     const changed =
-      current.enabled !== value.enabled ||
-      current.intervalMinutes !== value.intervalMinutes ||
+      prevEnabled !== value.enabled ||
+      prevIntervalMinutes !== value.intervalMinutes ||
       webhookUrlAction !== undefined ||
       webhookTokenAction !== undefined;
     if (changed) {

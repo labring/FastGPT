@@ -22,6 +22,7 @@ vi.mock('@fastgpt/service/core/ai/model/provider/controller', () => ({
 }));
 
 import {
+  diffChannelUpdateAudit,
   diffModelUpdateAudit,
   recordChannelUpdateAudit,
   recordDefaultModelUpdateAudit,
@@ -82,6 +83,78 @@ describe('model and channel audit helper', () => {
     expect(JSON.stringify(diff)).not.toContain('sk-new-secret');
     expect(JSON.stringify(diff)).not.toContain('secret-new');
     expect(JSON.stringify(diff)).not.toContain('new.example.com');
+
+    // 省略 isActive / isUpcomingDeprecation / provider / name / config 时 DB 会保留原值，不应误报变更
+    expect(
+      diffModelUpdateAudit({
+        existing,
+        next: {
+          model: existing.model,
+          testMode: existing.testMode,
+          pricing: existing.pricing,
+          requestUrl: existing.requestUrl,
+          requestAuth: existing.requestAuth
+        }
+      })
+    ).toBeUndefined();
+
+    // 省略属于 optionalModelConfigFields 的 testMode / pricing / requestUrl / requestAuth 时会被 $unset，应计入变更
+    expect(
+      diffModelUpdateAudit({
+        existing: { ...existing, testMode: true },
+        next: { model: existing.model }
+      })
+    ).toEqual({
+      changedFields: ['testMode', 'pricing', 'requestUrl', 'requestAuth']
+    });
+  });
+
+  it('diffs channel updates against the current snapshot without reporting unchanged values or leaking secrets', () => {
+    const existing = {
+      name: 'OpenAI Primary',
+      type: 1,
+      key: 'sk-current-secret',
+      base_url: 'https://api.openai.com/v1',
+      models: ['gpt-4o'],
+      model_mapping: { 'gpt-4o': 'gpt-4o' },
+      priority: 10,
+      status: 1 as const,
+      sets: ['default'],
+      configs: { chat_upstream_protocol: 'auto' }
+    };
+
+    expect(
+      diffChannelUpdateAudit({
+        existing,
+        patch: {
+          name: '  OpenAI Primary ',
+          type: 1,
+          key: 'sk-current-secret',
+          base_url: 'https://api.openai.com/v1 ',
+          models: ['gpt-4o'],
+          model_mapping: { 'gpt-4o': 'gpt-4o' },
+          priority: 10,
+          status: 1,
+          sets: ['default'],
+          configs: { chat_upstream_protocol: 'auto' }
+        }
+      })
+    ).toBeUndefined();
+
+    const changed = diffChannelUpdateAudit({
+      existing,
+      patch: {
+        name: 'OpenAI Backup',
+        key: 'sk-rotated-secret',
+        priority: 20
+      }
+    });
+    expect(changed).toEqual({
+      oldName: 'OpenAI Primary',
+      newName: 'OpenAI Backup',
+      changedFields: ['key', 'priority']
+    });
+    expect(JSON.stringify(changed)).not.toContain('sk-rotated-secret');
   });
 
   it('routes system scope to SYSTEM_ADMIN_AUDIT_TEAM_ID with persistent tmbId and team scope to caller team', async () => {

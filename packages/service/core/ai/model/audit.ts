@@ -1,4 +1,5 @@
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
+import type { AiproxyChannel, UpdateChannelData } from '../../../thirdProvider/aiproxy/type';
 import {
   AdminAuditEventEnum,
   AuditEventEnum,
@@ -145,16 +146,28 @@ export const diffModelUpdateAudit = ({
   const oldModel = existing.model;
   const newModel = next.model;
   const oldName = normalizeOptionalString(existing.name);
-  const newName = normalizeOptionalString(next.name);
+  const newName = next.name !== undefined ? normalizeOptionalString(next.name) : oldName;
   const changedFields: string[] = [];
 
-  if (normalizeOptionalString(existing.provider) !== normalizeOptionalString(next.provider)) {
+  // 与 getModelConfigUpdate 语义对齐：非 optionalModelConfigFields 缺省时数据库保留原值，不计为变更；
+  // optionalModelConfigFields（testMode/pricing/requestUrl/requestAuth）缺省或空白会被 $unset 清除。
+  const nextProvider =
+    next.provider !== undefined
+      ? normalizeOptionalString(next.provider)
+      : normalizeOptionalString(existing.provider);
+  if (normalizeOptionalString(existing.provider) !== nextProvider) {
     changedFields.push('provider');
   }
-  if (Boolean(existing.isActive) !== Boolean(next.isActive)) {
+  const nextIsActive =
+    next.isActive !== undefined ? Boolean(next.isActive) : Boolean(existing.isActive);
+  if (Boolean(existing.isActive) !== nextIsActive) {
     changedFields.push('isActive');
   }
-  if (Boolean(existing.isUpcomingDeprecation) !== Boolean(next.isUpcomingDeprecation)) {
+  const nextIsUpcomingDeprecation =
+    next.isUpcomingDeprecation !== undefined
+      ? Boolean(next.isUpcomingDeprecation)
+      : Boolean(existing.isUpcomingDeprecation);
+  if (Boolean(existing.isUpcomingDeprecation) !== nextIsUpcomingDeprecation) {
     changedFields.push('isUpcomingDeprecation');
   }
   if (Boolean(existing.testMode) !== Boolean(next.testMode)) {
@@ -163,7 +176,7 @@ export const diffModelUpdateAudit = ({
   if (!isJsonEqual(existing.pricing ?? null, next.pricing ?? null)) {
     changedFields.push('pricing');
   }
-  if (!isJsonEqual(existing.config ?? {}, next.config ?? {})) {
+  if (next.config !== undefined && !isJsonEqual(existing.config ?? {}, next.config ?? {})) {
     changedFields.push('config');
   }
   if (normalizeOptionalString(existing.requestUrl) !== normalizeOptionalString(next.requestUrl)) {
@@ -182,6 +195,75 @@ export const diffModelUpdateAudit = ({
   return {
     ...(modelChanged ? { oldModel, newModel } : {}),
     ...(nameChanged ? { oldName, newName } : {}),
+    ...(changedFields.length > 0 ? { changedFields } : {})
+  };
+};
+
+/** 对比更新前后的模型渠道快照，仅输出真正发生变化的名称与安全字段名，永不落库密钥或地址原文。 */
+export const diffChannelUpdateAudit = ({
+  existing,
+  patch
+}: {
+  existing: Pick<
+    AiproxyChannel,
+    | 'name'
+    | 'type'
+    | 'key'
+    | 'base_url'
+    | 'models'
+    | 'model_mapping'
+    | 'priority'
+    | 'status'
+    | 'sets'
+    | 'configs'
+  >;
+  patch: UpdateChannelData;
+}): ModelChannelUpdateAuditParams | undefined => {
+  const oldName = normalizeOptionalString(existing.name);
+  const nextName = patch.name !== undefined ? normalizeOptionalString(patch.name) : oldName;
+  const renamed = Boolean(patch.name !== undefined && nextName && nextName !== oldName);
+  const changedFields: string[] = [];
+
+  if (patch.type !== undefined && patch.type !== existing.type) {
+    changedFields.push('type');
+  }
+  if (patch.key !== undefined && patch.key !== (existing.key ?? '')) {
+    changedFields.push('key');
+  }
+  if (
+    patch.base_url !== undefined &&
+    normalizeOptionalString(patch.base_url) !== normalizeOptionalString(existing.base_url)
+  ) {
+    changedFields.push('base_url');
+  }
+  if (patch.models !== undefined && !isJsonEqual(existing.models ?? [], patch.models)) {
+    changedFields.push('models');
+  }
+  if (
+    patch.model_mapping !== undefined &&
+    !isJsonEqual(existing.model_mapping ?? {}, patch.model_mapping ?? {})
+  ) {
+    changedFields.push('model_mapping');
+  }
+  if (patch.priority !== undefined && patch.priority !== existing.priority) {
+    changedFields.push('priority');
+  }
+  if (patch.status !== undefined && patch.status !== existing.status) {
+    changedFields.push('status');
+  }
+  if (patch.sets !== undefined && !isJsonEqual(existing.sets ?? [], patch.sets ?? [])) {
+    changedFields.push('sets');
+  }
+  if (patch.configs !== undefined && !isJsonEqual(existing.configs ?? {}, patch.configs ?? {})) {
+    changedFields.push('configs');
+  }
+
+  if (!renamed && changedFields.length === 0) {
+    return undefined;
+  }
+
+  return {
+    ...(renamed ? { oldName, newName: nextName } : {}),
     ...(changedFields.length > 0 ? { changedFields } : {})
   };
 };

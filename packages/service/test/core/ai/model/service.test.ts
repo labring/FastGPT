@@ -1,5 +1,6 @@
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelStatusProbeStatusEnum } from '@fastgpt/global/core/ai/model/status';
 import { sortModelOrderItems } from '@fastgpt/global/core/ai/model/order';
 import {
   PerResourceTypeEnum,
@@ -26,6 +27,11 @@ import {
   updateModelStatus
 } from '@fastgpt/service/core/ai/model/service';
 import { modelStatusProbeRecordService } from '@fastgpt/service/core/ai/modelStatus/recordService';
+import * as auditUtil from '@fastgpt/service/support/user/audit/util';
+import {
+  AdminAuditEventEnum,
+  SYSTEM_ADMIN_AUDIT_TEAM_ID
+} from '@fastgpt/global/support/user/audit/constants';
 import {
   clearResourcePermissionCollection,
   countResourcePermissionDocs,
@@ -324,22 +330,184 @@ describe('model lifecycle', () => {
     });
     await createModel({ ...owner, modelData: { ...draft, model: 'removed' } });
     proxy.rename.mockRejectedValueOnce(new Error('first rename failed'));
-    await expect(
-      importSystemModels({
-        config: [
-          { ...draft, modelId: first.modelId, model: 'first-renamed' },
-          { ...draft, modelId: second.modelId, model: 'second-renamed' }
-        ]
-      })
-    ).rejects.toThrow('first rename failed');
-    expect((await MongoAIModel.findById(first.modelId).lean())?.model).toBe('original');
-    expect((await MongoAIModel.findById(second.modelId).lean())?.model).toBe('second-renamed');
-    expect(proxy.rename).toHaveBeenCalledTimes(2);
-    expect(proxy.remove).toHaveBeenCalledWith({
-      models: ['removed'],
-      channelType: 'system',
-      tmbId: ''
-    });
+    const audit = {
+      userId: new Types.ObjectId().toString(),
+      teamId: new Types.ObjectId().toString(),
+      tmbId: new Types.ObjectId().toString()
+    };
+    const addAuditSpy = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+    const resolveTmbSpy = vi
+      .spyOn(auditUtil, 'resolvePersistentAdminAuditTmbId')
+      .mockResolvedValue(audit.tmbId);
+    try {
+      await expect(
+        importSystemModels({
+          audit,
+          config: [
+            { ...draft, modelId: first.modelId, model: 'first-renamed' },
+            { ...draft, modelId: second.modelId, model: 'second-renamed' }
+          ]
+        })
+      ).rejects.toThrow('first rename failed');
+      expect((await MongoAIModel.findById(first.modelId).lean())?.model).toBe('original');
+      expect((await MongoAIModel.findById(second.modelId).lean())?.model).toBe('second-renamed');
+      expect(proxy.rename).toHaveBeenCalledTimes(2);
+      expect(proxy.remove).toHaveBeenCalledWith({
+        models: ['removed'],
+        channelType: 'system',
+        tmbId: ''
+      });
+      // 第一条改名已回滚，第二条改名与删除已保留，导入审计仍需落盘并只计入 1 条有效改名。
+      expect(addAuditSpy).toHaveBeenCalledTimes(1);
+      expect(addAuditSpy).toHaveBeenCalledWith({
+        teamId: SYSTEM_ADMIN_AUDIT_TEAM_ID,
+        tmbId: audit.tmbId,
+        event: AdminAuditEventEnum.ADMIN_IMPORT_MODELS_JSON,
+        params: {
+          totalCount: 2,
+          createdCount: 0,
+          updatedCount: 2,
+          removedCount: 1,
+          renamedCount: 1
+        }
+      });
+    } finally {
+      addAuditSpy.mockRestore();
+      resolveTmbSpy.mockRestore();
+    }
+  });
+
+  it('audits surviving field changes when updateModel rename fails and compensates, and tracks actual channel bindings on create/template install', async () => {
+    const audit = {
+      userId: new Types.ObjectId().toString(),
+      teamId: new Types.ObjectId().toString(),
+      tmbId: new Types.ObjectId().toString()
+    };
+    const addAuditSpy = vi.spyOn(auditUtil, 'addAuditLog').mockResolvedValue(undefined);
+    const resolveTmbSpy = vi
+      .spyOn(auditUtil, 'resolvePersistentAdminAuditTmbId')
+      .mockResolvedValue(audit.tmbId);
+    try {
+      // 1. 手动创建时绑定全部失败 -> channelCount 不计入请求数
+      proxy.append.mockRejectedValueOnce(new Error('proxy unavailable'));
+      const created = await createModel({
+        ...owner,
+        modelData: draft,
+        channelIds: [1, 2],
+        audit
+      });
+      expect(addAuditSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          event: AdminAuditEventEnum.ADMIN_CREATE_MODEL,
+          params: {
+            model: draft.model,
+            modelType: draft.type,
+            provider: draft.provider,
+            source: 'manual'
+          }
+        })
+      );
+
+      // 2. 编辑同时改 model 标识与 pricing，渠道改名失败回滚 model，仍须审计保留下来的 pricing 修改
+      addAuditSpy.mockClear();
+      proxy.rename.mockRejectedValueOnce(new Error('channel rename failed'));
+      await expect(
+        updateModel({
+          ...owner,
+          modelId: created.modelId,
+          modelData: {
+            ...draft,
+            model: 'renamed-fail',
+            pricing: { tiers: [{ inputPrice: 9, outputPrice: 18 }] }
+          },
+          audit
+        })
+      ).rejects.toThrow('channel rename failed');
+      expect((await MongoAIModel.findById(created.modelId).lean())?.model).toBe('original');
+      expect(addAuditSpy).toHaveBeenCalledTimes(1);
+      expect(addAuditSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL,
+          params: { changedFields: ['pricing'] }
+        })
+      );
+
+      // 3. 仅改 model 标识且回滚成功 -> 净变更为空，不记审计
+      addAuditSpy.mockClear();
+      proxy.rename.mockRejectedValueOnce(new Error('channel rename failed again'));
+      await expect(
+        updateModel({
+          ...owner,
+          modelId: created.modelId,
+          modelData: {
+            ...draft,
+            model: 'renamed-only-fail',
+            pricing: { tiers: [{ inputPrice: 9, outputPrice: 18 }] }
+          },
+          audit
+        })
+      ).rejects.toThrow('channel rename failed again');
+      expect(addAuditSpy).not.toHaveBeenCalled();
+
+      // 4. 模板安装混合已安装模型与新模型：已安装模型透传 auditModel 记录追加渠道，新模型按实际成功绑定数记录 channelCount
+      addAuditSpy.mockClear();
+      const second = { ...draft, model: 'template-new', name: 'Template New' };
+      const templates = await import('@fastgpt/service/core/ai/model/template');
+      const templateSpy = vi
+        .spyOn(templates, 'refreshModelTemplates')
+        .mockResolvedValue([draft, second]);
+      proxy.append.mockImplementation(async (args: any) => {
+        if (args.model === second.model) {
+          const partial = {
+            addedChannelIds: [1],
+            removedChannelIds: [],
+            addedChannels: ['Channel 1'],
+            removedChannels: []
+          };
+          args.onSettled?.(partial);
+          throw new Error('channel 2 failed');
+        }
+        return {
+          addedChannelIds: [1, 2],
+          removedChannelIds: [],
+          addedChannels: ['Channel 1', 'Channel 2'],
+          removedChannels: []
+        };
+      });
+      try {
+        await createModelsFromTemplates({
+          ...owner,
+          templates: [
+            { type: draft.type, model: draft.model },
+            { type: second.type, model: second.model }
+          ],
+          channelIds: [1, 2],
+          audit
+        });
+        expect(proxy.append).toHaveBeenCalledWith(
+          expect.objectContaining({
+            model: draft.model,
+            audit,
+            auditModel: expect.objectContaining({ modelId: created.modelId })
+          })
+        );
+        expect(addAuditSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            event: AdminAuditEventEnum.ADMIN_CREATE_MODEL,
+            params: expect.objectContaining({
+              model: second.model,
+              source: 'template',
+              channelCount: '1'
+            })
+          })
+        );
+      } finally {
+        templateSpy.mockRestore();
+      }
+    } finally {
+      addAuditSpy.mockRestore();
+      resolveTmbSpy.mockRestore();
+    }
   });
   it('cleans all teams ACL and probe history only for the deleted model', async () => {
     const removed = await createModel({ ...owner, modelData: draft });
@@ -363,8 +531,8 @@ describe('model lifecycle', () => {
           model: 'probe',
           name: 'Probe',
           provider: 'OpenAI',
-          type: 'llm',
-          status: 'green',
+          type: ModelTypeEnum.llm,
+          status: ModelStatusProbeStatusEnum.green,
           attempts: 1,
           requestStartedAt: new Date(),
           requestEndedAt: new Date()

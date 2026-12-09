@@ -1,8 +1,7 @@
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { ChannelStatusEnum } from '@fastgpt/global/core/ai/model/channel';
 import type { AuditListResourceType } from '@fastgpt/global/support/user/audit/type';
-
-export type ModelAuditTranslator = (key: any, options?: Record<string, any>) => string;
+import type { AuditTranslator } from './presenter';
 
 const asNonEmptyString = (value: unknown): string | undefined => {
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
@@ -34,7 +33,7 @@ const asNonEmptyStringArray = (value: unknown): string[] => {
     .filter((item): item is string => Boolean(item));
 };
 
-const translateModelType = (modelType: string, t: ModelAuditTranslator): string => {
+const translateModelType = (modelType: string, t: AuditTranslator): string => {
   switch (modelType) {
     case ModelTypeEnum.llm:
       return t('common:model.type.chat');
@@ -51,7 +50,7 @@ const translateModelType = (modelType: string, t: ModelAuditTranslator): string 
   }
 };
 
-const translateModelSource = (source: string, t: ModelAuditTranslator): string => {
+const translateModelSource = (source: string, t: AuditTranslator): string => {
   switch (source) {
     case 'manual':
       return t('account_team:audit_model_source_manual');
@@ -64,7 +63,7 @@ const translateModelSource = (source: string, t: ModelAuditTranslator): string =
   }
 };
 
-const translateModelField = (field: string, t: ModelAuditTranslator): string => {
+const translateModelField = (field: string, t: AuditTranslator): string => {
   switch (field) {
     case 'provider':
       return t('account_team:audit_model_field_provider');
@@ -87,7 +86,7 @@ const translateModelField = (field: string, t: ModelAuditTranslator): string => 
   }
 };
 
-const translateChannelField = (field: string, t: ModelAuditTranslator): string => {
+const translateChannelField = (field: string, t: AuditTranslator): string => {
   switch (field) {
     case 'name':
       return t('account_team:audit_channel_field_name');
@@ -114,7 +113,7 @@ const translateChannelField = (field: string, t: ModelAuditTranslator): string =
   }
 };
 
-const translateChannelStatus = (status: unknown, t: ModelAuditTranslator): string | undefined => {
+const translateChannelStatus = (status: unknown, t: AuditTranslator): string | undefined => {
   if (status === ChannelStatusEnum.ChannelStatusEnabled || status === '1') {
     return t('account_team:audit_status_enabled');
   }
@@ -127,7 +126,7 @@ const translateChannelStatus = (status: unknown, t: ModelAuditTranslator): strin
 /** 格式化新增模型（手动、模板或渠道导入）的审计详情，系统与团队审计共用。 */
 export const formatModelCreateSummary = (
   data: Record<string, unknown>,
-  t: ModelAuditTranslator
+  t: AuditTranslator
 ): string => {
   const lines: string[] = [];
   const source = asNonEmptyString(data.source);
@@ -168,7 +167,7 @@ export const formatModelCreateSummary = (
 /** 格式化编辑模型（配置更新与渠道绑定调整）的审计详情，系统与团队审计共用。 */
 export const formatModelUpdateSummary = (
   data: Record<string, unknown>,
-  t: ModelAuditTranslator
+  t: AuditTranslator
 ): string => {
   const lines: string[] = [];
   const oldModel = asNonEmptyString(data.oldModel);
@@ -206,7 +205,7 @@ export const formatModelUpdateSummary = (
 /** 格式化启停模型的审计详情，系统与团队审计共用。 */
 export const formatModelStatusSummary = (
   data: Record<string, unknown>,
-  t: ModelAuditTranslator
+  t: AuditTranslator
 ): string => {
   const lines: string[] = [];
   const isActive = asOptionalBoolean(data.isActive);
@@ -234,7 +233,7 @@ export const formatModelDeleteSummary = ({
 }: {
   data: Record<string, unknown>;
   resources?: AuditListResourceType[];
-  t: ModelAuditTranslator;
+  t: AuditTranslator;
 }): string => {
   const fromMeta = asNonEmptyStringArray(data.modelIds);
   const fromResources = (resources ?? [])
@@ -248,7 +247,7 @@ export const formatModelDeleteSummary = ({
 /** 格式化新增渠道的审计详情，不含任何密钥或代理凭据。 */
 export const formatModelChannelCreateSummary = (
   data: Record<string, unknown>,
-  t: ModelAuditTranslator
+  t: AuditTranslator
 ): string => {
   const lines: string[] = [];
   const modelCount = asPositiveInt(data.modelCount);
@@ -269,7 +268,7 @@ export const formatModelChannelCreateSummary = (
 /** 格式化编辑渠道的审计详情，仅展示改名与安全字段名列表。 */
 export const formatModelChannelUpdateSummary = (
   data: Record<string, unknown>,
-  t: ModelAuditTranslator
+  t: AuditTranslator
 ): string => {
   const lines: string[] = [];
   const oldName = asNonEmptyString(data.oldName);
@@ -290,7 +289,7 @@ export const formatModelChannelUpdateSummary = (
 /** 格式化启停渠道的审计详情，支持单条与批量。 */
 export const formatModelChannelStatusSummary = (
   data: Record<string, unknown>,
-  t: ModelAuditTranslator
+  t: AuditTranslator
 ): string => {
   const lines: string[] = [];
   const statusLabel = translateChannelStatus(data.status, t);
@@ -312,7 +311,7 @@ export const formatModelChannelDeleteSummary = ({
 }: {
   data: Record<string, unknown>;
   resources?: AuditListResourceType[];
-  t: ModelAuditTranslator;
+  t: AuditTranslator;
 }): string => {
   const lines: string[] = [];
   const fromMeta = asNonEmptyStringArray(data.channelIds);

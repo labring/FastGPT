@@ -22,6 +22,7 @@ import { withChannelWriteLock } from './lock';
 import { getChannelsAffectedModels } from './association';
 import { getModelProviderMetadata } from '../provider/controller';
 import {
+  diffChannelUpdateAudit,
   recordChannelCreateAudit,
   recordChannelDeleteAudit,
   recordChannelStatusAudit,
@@ -197,9 +198,7 @@ export const updateChannel = async ({
   let auditSnapshot:
     | {
         channelName: string;
-        oldName?: string;
-        newName?: string;
-        changedFields: string[];
+        params: NonNullable<ReturnType<typeof diffChannelUpdateAudit>>;
       }
     | undefined;
 
@@ -286,16 +285,14 @@ export const updateChannel = async ({
       }
 
       if (audit) {
-        const nextName = aiproxyPatch.name?.trim() || channel.name;
-        const renamed = Boolean(aiproxyPatch.name && nextName !== channel.name);
-        const changedFields = Object.keys(aiproxyPatch).filter(
-          (field) => !(renamed && field === 'name')
-        );
-        auditSnapshot = {
-          channelName: nextName,
-          ...(renamed ? { oldName: channel.name, newName: nextName } : {}),
-          changedFields
-        };
+        const diff = diffChannelUpdateAudit({ existing: channel, patch: aiproxyPatch });
+        if (diff) {
+          const nextName = aiproxyPatch.name?.trim() || channel.name;
+          auditSnapshot = {
+            channelName: nextName,
+            params: diff
+          };
+        }
       }
     }
   });
@@ -305,14 +302,7 @@ export const updateChannel = async ({
       channelType,
       audit,
       channel: { id, name: auditSnapshot.channelName },
-      params: {
-        ...(auditSnapshot.oldName && auditSnapshot.newName
-          ? { oldName: auditSnapshot.oldName, newName: auditSnapshot.newName }
-          : {}),
-        ...(auditSnapshot.changedFields.length > 0
-          ? { changedFields: auditSnapshot.changedFields }
-          : {})
-      }
+      params: auditSnapshot.params
     });
   }
 };

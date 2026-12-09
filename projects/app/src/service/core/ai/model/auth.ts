@@ -60,7 +60,7 @@ export const authModelScope = async ({
   });
   if (isTeam) await assertTeamModelEnabled();
   else if (!isRoot) throw ModelErrEnum.rootOnlyPermit;
-  return { ...(userId ? { userId } : {}), teamId, tmbId };
+  return { userId, teamId, tmbId };
 };
 
 /**
@@ -82,7 +82,7 @@ export const authModelConfig = async ({
   // 1. 登录鉴权 + 配置权限
   const { userId, teamId, tmbId, isRoot, tmb } = await authUserPer({ req, authToken: true });
   const actor = {
-    ...(userId ? { userId } : {}),
+    userId,
     teamId,
     tmbId,
     isRoot,

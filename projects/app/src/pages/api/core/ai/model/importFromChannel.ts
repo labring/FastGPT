@@ -24,7 +24,7 @@ async function handler(
     ...body,
     teamId,
     tmbId,
-    ...(userId ? { audit: { userId, teamId, tmbId } } : {})
+    audit: { userId, teamId, tmbId }
   });
 
   return ImportFromChannelResponseSchema.parse(result);
