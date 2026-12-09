@@ -9,20 +9,32 @@ import {
   OAUTH_CODE_CHALLENGE_METHOD_S256,
   OAUTH_DEFAULT_SCOPE,
   OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
-  OAUTH_GRANT_TYPE_DEVICE_CODE
+  OAUTH_GRANT_TYPE_DEVICE_CODE,
+  OAUTH_GRANT_TYPE_REFRESH_TOKEN,
+  OAUTH_RESPONSE_TYPE_CODE,
+  OAUTH_TOKEN_ENDPOINT_AUTH_METHOD_NONE
 } from '@fastgpt/global/support/user/oauth/constants';
+import {
+  OAuthMetadataResponseSchema,
+  OAuthTokenResponseSchema
+} from '@fastgpt/global/openapi/support/user/account/oauth/api';
 import {
   assertValidOAuthRedirectUri,
   BuiltInOAuthClientRegistry,
   resolveOAuthClientScopes
 } from '@fastgpt/service/support/user/oauth/clients';
 import { OAuthService, type OAuthGrantStore } from '@fastgpt/service/support/user/oauth/service';
-import { resolveOAuthPublicBaseUrl } from '@fastgpt/service/support/user/oauth';
+import {
+  authOAuthBrowserApproval,
+  mapOAuthProtocolError,
+  resolveOAuthPublicBaseUrl
+} from '@fastgpt/service/support/user/oauth';
 import { assertBrowserCookieSessionRequest } from '@fastgpt/service/support/user/session/http';
 import type {
   OAuthAuthCodeData,
   OAuthDeviceGrantData
 } from '@fastgpt/dal/redis/session/oauth/schema';
+import type { OAuthSessionMetadata } from '@fastgpt/global/support/user/oauth/type';
 
 /** 内存原子替身，精准复刻 OAuthGrantCache 的单次消费与轮询退避不变量。 */
 function createInMemoryOAuthGrantCache(): OAuthGrantStore {
@@ -118,10 +130,29 @@ const makePkcePair = () => {
 
 const createTestHarness = ({
   accountActive = true,
-  initialNow = 1_700_000_000_000
+  initialNow = 1_700_000_000_000,
+  verifyRefreshToken,
+  refreshSession
 }: {
   accountActive?: boolean;
   initialNow?: number;
+  verifyRefreshToken?: (refreshToken: string) => Promise<{ oauth?: OAuthSessionMetadata }>;
+  refreshSession?: (params: { refreshToken: string }) => Promise<{
+    credentials?: {
+      token: string;
+      refreshToken: string;
+      session: {
+        sessionId: string;
+        serverTime: number;
+        createdAt: number;
+        accessExpiresAt: number;
+        refreshExpiresAt: number;
+        absoluteExpiresAt: number;
+        generation: number;
+        contextVersion: number;
+      };
+    };
+  }>;
 } = {}) => {
   let currentNow = initialNow;
   let active = accountActive;
@@ -149,6 +180,8 @@ const createTestHarness = ({
     clientRegistry: registry,
     verifyAccount: async () => (active ? { username: 'zhangyan', avatar: '/avatar.png' } : null),
     createSession,
+    verifyRefreshToken,
+    refreshSession,
     withUserLock: async (_userId, fn) => fn({ assertValid: () => {} }),
     now: () => currentNow
   });
@@ -257,6 +290,171 @@ describe('OAuth client registry, security guards, and redirect policy', () => {
       )
     ).toBe('http://localhost:3000');
   });
+
+  it('enforces primary Refresh Cookie on single-step approval boundary (blocks AT-only and OAuth-derived sessions) and completes both flows', async () => {
+    const { service } = createTestHarness();
+    const { verifier, challenge } = makePkcePair();
+    const redirectUri = 'http://127.0.0.1:49220/callback';
+    const state = 'state_consent_bound_1234';
+    const accessToken = `at.u1:browser1.1.1.${'a'.repeat(43)}`;
+    const refreshToken = `rt.u1:browser1.1.1.${'r'.repeat(43)}`;
+
+    const makeBrowserReq = (cookie: string) => {
+      const req = new IncomingMessage(new Socket());
+      req.headers = {
+        'fastgpt-web-request': '1',
+        host: 'cloud.fastgpt.cn',
+        origin: 'https://cloud.fastgpt.cn',
+        cookie
+      };
+      return req;
+    };
+
+    const primaryAuthSession = async () => ({
+      userId: 'u1',
+      teamId: 't1',
+      tmbId: 'm1',
+      isRoot: false,
+      sessionId: 'u1:browser1',
+      session: { contextVersion: 1 }
+    });
+    const primaryVerifyRefresh = async (rt: string) => {
+      if (rt !== refreshToken) throw new Error(SessionErrEnum.refreshInvalid);
+      return {
+        sessionId: 'u1:browser1',
+        userId: 'u1',
+        teamId: 't1',
+        tmbId: 'm1',
+        contextVersion: 1
+      };
+    };
+
+    // 1. 仅携带短期 AT Cookie（无窄路径 Refresh Cookie）直接被批准边界拒绝。
+    const atOnlyReq = makeBrowserReq(`fastgpt_token=${accessToken}`);
+    await expect(
+      authOAuthBrowserApproval(atOnlyReq, {
+        authSession: primaryAuthSession,
+        verifyRefresh: primaryVerifyRefresh
+      })
+    ).rejects.toThrow(SessionErrEnum.refreshInvalid);
+
+    // 2. OAuth 派生会话（如 CLI 自己的 AT + RT）禁止再次批准新的 OAuth 会话。
+    const fullCookieReq = makeBrowserReq(
+      `fastgpt_token=${accessToken}; fastgpt_refresh_token=${refreshToken}`
+    );
+    await expect(
+      authOAuthBrowserApproval(fullCookieReq, {
+        authSession: primaryAuthSession,
+        verifyRefresh: async () => ({
+          sessionId: 'u1:browser1',
+          userId: 'u1',
+          teamId: 't1',
+          tmbId: 'm1',
+          contextVersion: 1,
+          oauth: { clientId: OAUTH_CLI_CLIENT_ID, source: 'cli', scopes: [OAUTH_DEFAULT_SCOPE] }
+        })
+      })
+    ).rejects.toThrow(OAuthErrEnum.accessDenied);
+
+    // 3. AT 与 RT 归属不同 sessionId 或不同 contextVersion 时拒绝批准。
+    await expect(
+      authOAuthBrowserApproval(fullCookieReq, {
+        authSession: primaryAuthSession,
+        verifyRefresh: async () => ({
+          sessionId: 'u1:other-session',
+          userId: 'u1',
+          teamId: 't1',
+          tmbId: 'm1',
+          contextVersion: 1
+        })
+      })
+    ).rejects.toThrow(SessionErrEnum.refreshInvalid);
+
+    await expect(
+      authOAuthBrowserApproval(fullCookieReq, {
+        authSession: primaryAuthSession,
+        verifyRefresh: async () => ({
+          sessionId: 'u1:browser1',
+          userId: 'u1',
+          teamId: 't1',
+          tmbId: 'm1',
+          contextVersion: 2
+        })
+      })
+    ).rejects.toThrow(SessionErrEnum.refreshInvalid);
+
+    // 4. 正常主浏览器会话（AT + 同会话非 OAuth RT Cookie）可单步通过批准边界并完成两种登录。
+    const approvedIdentity = await authOAuthBrowserApproval(fullCookieReq, {
+      authSession: primaryAuthSession,
+      verifyRefresh: primaryVerifyRefresh
+    });
+    expect(approvedIdentity).toEqual({ userId: 'u1', teamId: 't1', tmbId: 'm1', isRoot: false });
+
+    const { redirectTo } = await service.approveAuthorization({
+      clientId: OAUTH_CLI_CLIENT_ID,
+      redirectUri,
+      state,
+      codeChallenge: challenge,
+      codeChallengeMethod: OAUTH_CODE_CHALLENGE_METHOD_S256,
+      identity: approvedIdentity
+    });
+    const code = new URL(redirectTo).searchParams.get('code')!;
+    const pkceToken = OAuthTokenResponseSchema.parse(
+      await service.exchangeAuthorizationCode({
+        clientId: OAUTH_CLI_CLIENT_ID,
+        code,
+        redirectUri,
+        codeVerifier: verifier
+      })
+    );
+    expect(pkceToken.token_type).toBe('Bearer');
+    expect(pkceToken.access_token).toMatch(/^at\./);
+    expect(pkceToken.refresh_token).toMatch(/^rt\./);
+    expect(pkceToken.expires_in).toBe(900);
+
+    const initiated = await service.createDeviceCode({
+      clientId: OAUTH_CLI_CLIENT_ID,
+      publicBaseUrl: 'https://cloud.fastgpt.cn'
+    });
+    await service.approveDeviceCode({
+      userCode: initiated.user_code,
+      identity: approvedIdentity
+    });
+    const deviceToken = OAuthTokenResponseSchema.parse(
+      await service.exchangeDeviceCode({
+        clientId: OAUTH_CLI_CLIENT_ID,
+        deviceCode: initiated.device_code
+      })
+    );
+    expect(deviceToken.token_type).toBe('Bearer');
+    expect(deviceToken.refresh_token).toMatch(/^rt\./);
+  });
+
+  it('maps domain and input errors to strict RFC 6749 §5.2 / RFC 8628 §3.5 error responses', () => {
+    expect(mapOAuthProtocolError(new Error(OAuthErrEnum.authorizationPending))).toEqual({
+      status: 400,
+      body: { error: 'authorization_pending', error_description: 'Authorization pending' }
+    });
+    expect(mapOAuthProtocolError(new Error(OAuthErrEnum.slowDown))).toEqual({
+      status: 400,
+      body: { error: 'slow_down', error_description: 'Polling too frequently, slow down' }
+    });
+    expect(mapOAuthProtocolError(new Error(OAuthErrEnum.expiredToken))).toEqual({
+      status: 400,
+      body: { error: 'expired_token', error_description: 'OAuth token or device code has expired' }
+    });
+    expect(mapOAuthProtocolError(new Error(OAuthErrEnum.invalidGrant))).toEqual({
+      status: 400,
+      body: {
+        error: 'invalid_grant',
+        error_description: 'Invalid, expired, or already used OAuth grant'
+      }
+    });
+    expect(mapOAuthProtocolError(new Error('unexpected_db_boom'))).toEqual({
+      status: 500,
+      body: { error: 'server_error', error_description: 'Internal server error' }
+    });
+  });
 });
 
 describe('OAuthService Loopback PKCE and Device Code flows', () => {
@@ -294,17 +492,21 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
     expect(code).toMatch(/^fgac_/);
     expect(callbackUrl.searchParams.get('state')).toBe(state);
 
-    const tokenRes = await service.exchangeAuthorizationCode({
-      clientId: OAUTH_CLI_CLIENT_ID,
-      code,
-      redirectUri,
-      codeVerifier: verifier,
-      ip: '198.51.100.10'
-    });
-    expect(tokenRes.token).toMatch(/^at\./);
-    expect(tokenRes.refreshToken).toMatch(/^rt\./);
+    const tokenRes = OAuthTokenResponseSchema.parse(
+      await service.exchangeAuthorizationCode({
+        clientId: OAUTH_CLI_CLIENT_ID,
+        code,
+        redirectUri,
+        codeVerifier: verifier,
+        ip: '198.51.100.10'
+      })
+    );
+    expect(tokenRes.access_token).toMatch(/^at\./);
+    expect(tokenRes.token_type).toBe('Bearer');
+    expect(tokenRes.expires_in).toBe(900);
+    expect(tokenRes.refresh_token).toMatch(/^rt\./);
     expect(tokenRes.scope).toBe(OAUTH_DEFAULT_SCOPE);
-    expect(tokenRes.clientId).toBe(OAUTH_CLI_CLIENT_ID);
+    expect(tokenRes.session?.sessionId).toBe('u1:sess1');
     expect(createSession).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: 'u1',
@@ -433,12 +635,15 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
       identity
     });
 
-    const exchanged = await service.exchangeDeviceCode({
-      clientId: OAUTH_CLI_CLIENT_ID,
-      deviceCode: initiated.device_code
-    });
-    expect(exchanged.token).toMatch(/^at\./);
-    expect(exchanged.refreshToken).toMatch(/^rt\./);
+    const exchanged = OAuthTokenResponseSchema.parse(
+      await service.exchangeDeviceCode({
+        clientId: OAUTH_CLI_CLIENT_ID,
+        deviceCode: initiated.device_code
+      })
+    );
+    expect(exchanged.access_token).toMatch(/^at\./);
+    expect(exchanged.token_type).toBe('Bearer');
+    expect(exchanged.refresh_token).toMatch(/^rt\./);
     expect(exchanged.scope).toBe(OAUTH_DEFAULT_SCOPE);
 
     await expect(
@@ -449,17 +654,97 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
     ).rejects.toThrow(OAuthErrEnum.invalidGrant);
   });
 
-  it('generates RFC 8414 metadata preserving subpath prefix', () => {
+  it('supports RFC 6749 §6 refresh_token grant with client binding and rejects browser or cross-client refresh tokens', async () => {
+    const now = 1_700_000_000_000;
+    const rotated = {
+      token: `at.u1:cli1.1.2.${'x'.repeat(43)}`,
+      refreshToken: `rt.u1:cli1.1.2.${'y'.repeat(43)}`,
+      session: {
+        sessionId: 'u1:cli1',
+        serverTime: now,
+        createdAt: now - 60_000,
+        accessExpiresAt: now + 900_000,
+        refreshExpiresAt: now + 604_800_000,
+        absoluteExpiresAt: now + 2_592_000_000,
+        generation: 2,
+        contextVersion: 1
+      }
+    };
+
+    const { service } = createTestHarness({
+      initialNow: now,
+      verifyRefreshToken: async (rt) => {
+        if (rt === 'rt.browser') return { oauth: undefined };
+        if (rt === 'rt.other-client')
+          return { oauth: { clientId: 'other-client', source: 'ide', scopes: ['account:full'] } };
+        if (rt === 'rt.expired') throw new Error(SessionErrEnum.refreshExpired);
+        if (rt === 'rt.revoked') throw new Error(SessionErrEnum.revoked);
+        return {
+          oauth: { clientId: OAUTH_CLI_CLIENT_ID, source: 'cli', scopes: [OAUTH_DEFAULT_SCOPE] }
+        };
+      },
+      refreshSession: async () => ({ credentials: rotated })
+    });
+
+    const refreshed = OAuthTokenResponseSchema.parse(
+      await service.exchangeRefreshToken({
+        clientId: OAUTH_CLI_CLIENT_ID,
+        refreshToken: 'rt.cli.valid'
+      })
+    );
+    expect(refreshed.access_token).toBe(rotated.token);
+    expect(refreshed.refresh_token).toBe(rotated.refreshToken);
+    expect(refreshed.token_type).toBe('Bearer');
+    expect(refreshed.expires_in).toBe(900);
+    expect(refreshed.scope).toBe(OAUTH_DEFAULT_SCOPE);
+
+    // 浏览器主会话 RT 与其他客户端 RT 不得经 /api/oauth/token 刷新。
+    await expect(
+      service.exchangeRefreshToken({
+        clientId: OAUTH_CLI_CLIENT_ID,
+        refreshToken: 'rt.browser'
+      })
+    ).rejects.toThrow(OAuthErrEnum.invalidGrant);
+
+    await expect(
+      service.exchangeRefreshToken({
+        clientId: OAUTH_CLI_CLIENT_ID,
+        refreshToken: 'rt.other-client'
+      })
+    ).rejects.toThrow(OAuthErrEnum.invalidGrant);
+
+    await expect(
+      service.exchangeRefreshToken({
+        clientId: OAUTH_CLI_CLIENT_ID,
+        refreshToken: 'rt.expired'
+      })
+    ).rejects.toThrow(OAuthErrEnum.expiredToken);
+
+    await expect(
+      service.exchangeRefreshToken({
+        clientId: OAUTH_CLI_CLIENT_ID,
+        refreshToken: 'rt.revoked'
+      })
+    ).rejects.toThrow(OAuthErrEnum.invalidGrant);
+  });
+
+  it('generates strict RFC 8414 metadata preserving subpath prefix and required fields', () => {
     const { service } = createTestHarness();
-    const metadata = service.getMetadata({ publicBaseUrl: 'https://cloud.fastgpt.cn/fastgpt/' });
-    expect(metadata).toMatchObject({
+    const metadata = OAuthMetadataResponseSchema.parse(
+      service.getMetadata({ publicBaseUrl: 'https://cloud.fastgpt.cn/fastgpt/' })
+    );
+    expect(metadata).toEqual({
       issuer: 'https://cloud.fastgpt.cn/fastgpt',
       authorization_endpoint: 'https://cloud.fastgpt.cn/fastgpt/oauth/authorize',
-      device_verification_uri: 'https://cloud.fastgpt.cn/fastgpt/oauth/device',
-      device_authorization_endpoint:
-        'https://cloud.fastgpt.cn/fastgpt/api/support/user/account/oauth/device/code',
-      token_endpoint: 'https://cloud.fastgpt.cn/fastgpt/api/support/user/account/oauth/token',
-      grant_types_supported: [OAUTH_GRANT_TYPE_AUTHORIZATION_CODE, OAUTH_GRANT_TYPE_DEVICE_CODE],
+      token_endpoint: 'https://cloud.fastgpt.cn/fastgpt/api/oauth/token',
+      device_authorization_endpoint: 'https://cloud.fastgpt.cn/fastgpt/api/oauth/device/code',
+      response_types_supported: [OAUTH_RESPONSE_TYPE_CODE],
+      grant_types_supported: [
+        OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
+        OAUTH_GRANT_TYPE_DEVICE_CODE,
+        OAUTH_GRANT_TYPE_REFRESH_TOKEN
+      ],
+      token_endpoint_auth_methods_supported: [OAUTH_TOKEN_ENDPOINT_AUTH_METHOD_NONE],
       code_challenge_methods_supported: [OAUTH_CODE_CHALLENGE_METHOD_S256],
       scopes_supported: [OAUTH_DEFAULT_SCOPE]
     });

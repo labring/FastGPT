@@ -287,13 +287,22 @@ function unpackFastGptResponse<T>({
       statusText?: unknown;
       message?: unknown;
       data?: unknown;
+      error?: unknown;
+      error_description?: unknown;
     };
     const serverCode = typeof envelope.code === 'number' ? envelope.code : undefined;
-    const statusText = typeof envelope.statusText === 'string' ? envelope.statusText : undefined;
+    const statusText =
+      typeof envelope.statusText === 'string'
+        ? envelope.statusText
+        : typeof envelope.error === 'string'
+          ? envelope.error
+          : undefined;
     const serverMessage =
       typeof envelope.message === 'string' && envelope.message.length > 0
         ? envelope.message
-        : statusText || `Request failed (HTTP ${response.status})`;
+        : typeof envelope.error_description === 'string' && envelope.error_description.length > 0
+          ? envelope.error_description
+          : statusText || `Request failed (HTTP ${response.status})`;
 
     if (response.status >= 400 || (serverCode !== undefined && serverCode >= 400)) {
       throw mapServerError({
@@ -766,12 +775,18 @@ export function createFastGptHttpClient({
       const client = await buildKyClient({ timeout: requestTimeout, auth, extraHeaders });
 
       try {
+        const isFormBody = body instanceof URLSearchParams;
         const { response, finalUrl } = await executeWithRedirects({
           client,
           initialPath: relativePath,
           method,
           searchParams,
-          jsonBody: body
+          ...(isFormBody
+            ? {
+                rawBody: body.toString(),
+                contentType: 'application/x-www-form-urlencoded'
+              }
+            : { jsonBody: body })
         });
 
         const rawText = await readResponseTextOrThrow(response, finalUrl);

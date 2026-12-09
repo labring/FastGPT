@@ -826,4 +826,60 @@ describe('FastGptHttpClient (ky) & OutputRenderer (picocolors)', () => {
     const finalContent = await readFile(join(dir, 'workflow.json'), 'utf8');
     expect(payloads).toContain(finalContent);
   });
+
+  it('sends URLSearchParams as application/x-www-form-urlencoded and maps RFC 6749 error JSON on rawJson requests', async () => {
+    let seenContentType = '';
+    let seenBody = '';
+    const client = createFastGptHttpClient({
+      baseUrl: 'https://cloud.fastgpt.cn/api',
+      cliVersion: '0.1.0',
+      fetchFn: async (input, init) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        seenContentType = req.headers.get('content-type') ?? '';
+        seenBody = await req.text();
+        if (new URL(req.url).pathname === '/api/oauth/token') {
+          return new Response(
+            JSON.stringify({
+              error: 'authorization_pending',
+              error_description: 'Authorization pending'
+            }),
+            { status: 400, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({ issuer: 'https://cloud.fastgpt.cn' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        });
+      }
+    });
+
+    await expect(
+      client.request({
+        method: 'GET',
+        path: 'https://cloud.fastgpt.cn/.well-known/oauth-authorization-server',
+        rawJson: true
+      })
+    ).resolves.toEqual({ issuer: 'https://cloud.fastgpt.cn' });
+
+    await expect(
+      client.request({
+        method: 'POST',
+        path: 'https://cloud.fastgpt.cn/api/oauth/token',
+        rawJson: true,
+        body: new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+          client_id: 'fastgpt-cli',
+          device_code: 'fgdc_sample'
+        })
+      })
+    ).rejects.toMatchObject({
+      message: 'Authorization pending',
+      details: expect.objectContaining({
+        httpStatus: 400,
+        statusText: 'authorization_pending'
+      })
+    });
+    expect(seenContentType).toContain('application/x-www-form-urlencoded');
+    expect(seenBody).toContain('client_id=fastgpt-cli');
+  });
 });

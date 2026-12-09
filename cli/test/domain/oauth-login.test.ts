@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto';
+import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { OAuthErrEnum } from '@fastgpt/global/common/error/code/oauth';
 import {
-  OAUTH_API_PATH,
   OAUTH_CLI_CLIENT_ID,
   OAUTH_DEFAULT_SCOPE,
   OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
-  OAUTH_GRANT_TYPE_DEVICE_CODE
+  OAUTH_GRANT_TYPE_DEVICE_CODE,
+  OAUTH_GRANT_TYPE_REFRESH_TOKEN,
+  OAUTH_RESPONSE_TYPE_CODE,
+  OAUTH_TOKEN_ENDPOINT_AUTH_METHOD_NONE,
+  OAUTH_WELL_KNOWN_PATH
 } from '@fastgpt/global/support/user/oauth/constants';
 import { startOAuthLoopbackServer } from '../../src/infra/oauth/loopback-server';
 import { createOAuthLoginStrategy } from '../../src/domain/auth/strategies/oauth-login';
@@ -44,9 +47,12 @@ const createMockHttpClient = (
   streamSse: async function* () {}
 });
 
-const makeSessionResponse = () => ({
-  token: `at.u1:cli1.1.1.${'a'.repeat(43)}`,
-  refreshToken: `rt.u1:cli1.1.1.${'b'.repeat(43)}`,
+const makeTokenResponse = () => ({
+  access_token: `at.u1:cli1.1.1.${'a'.repeat(43)}`,
+  token_type: 'Bearer' as const,
+  expires_in: 900,
+  refresh_token: `rt.u1:cli1.1.1.${'b'.repeat(43)}`,
+  scope: OAUTH_DEFAULT_SCOPE,
   session: {
     sessionId: 'u1:cli1',
     serverTime: Date.now(),
@@ -56,21 +62,90 @@ const makeSessionResponse = () => ({
     absoluteExpiresAt: Date.now() + 2_592_000_000,
     generation: 1,
     contextVersion: 1
-  },
-  scope: OAUTH_DEFAULT_SCOPE,
-  clientId: OAUTH_CLI_CLIENT_ID
+  }
 });
 
-const makeMetadata = (origin: string) => ({
-  issuer: origin,
-  authorization_endpoint: `${origin}/oauth/authorize`,
-  device_verification_uri: `${origin}/oauth/device`,
-  device_authorization_endpoint: `${origin}/api/support/user/account/oauth/device/code`,
-  token_endpoint: `${origin}/api/support/user/account/oauth/token`,
-  grant_types_supported: [OAUTH_GRANT_TYPE_AUTHORIZATION_CODE, OAUTH_GRANT_TYPE_DEVICE_CODE],
+const makeMetadata = (issuer: string) => ({
+  issuer,
+  authorization_endpoint: `${issuer}/oauth/authorize`,
+  token_endpoint: `${issuer}/api/oauth/token`,
+  device_authorization_endpoint: `${issuer}/api/oauth/device/code`,
+  response_types_supported: [OAUTH_RESPONSE_TYPE_CODE],
+  grant_types_supported: [
+    OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
+    OAUTH_GRANT_TYPE_DEVICE_CODE,
+    OAUTH_GRANT_TYPE_REFRESH_TOKEN
+  ],
+  token_endpoint_auth_methods_supported: [OAUTH_TOKEN_ENDPOINT_AUTH_METHOD_NONE],
   code_challenge_methods_supported: ['S256'],
   scopes_supported: [OAUTH_DEFAULT_SCOPE]
 });
+
+/** 剥离内联 <script> 双语词典后解析可见 HTML 节点，确保错误语言不会因脚本内嵌文案而误通过。 */
+const parseVisibleCallbackHtml = (html: string) => {
+  const withoutScripts = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+  const lang = /<html\b[^>]*\blang="([^"]+)"/i.exec(withoutScripts)?.[1] ?? '';
+  const title = /<title>([\s\S]*?)<\/title>/i.exec(withoutScripts)?.[1]?.trim() ?? '';
+  const pageTitle = /<h1\b[^>]*id="pageTitle"[^>]*>([\s\S]*?)<\/h1>/i
+    .exec(withoutScripts)?.[1]
+    ?.trim();
+  const primaryDesc = /<p\b[^>]*id="primaryDesc"[^>]*>([\s\S]*?)<\/p>/i
+    .exec(withoutScripts)?.[1]
+    ?.trim();
+  const hintDesc = /<p\b[^>]*id="hintDesc"[^>]*>([\s\S]*?)<\/p>/i.exec(withoutScripts)?.[1]?.trim();
+  return {
+    withoutScripts,
+    lang,
+    title,
+    pageTitle,
+    primaryDesc,
+    hintDesc
+  };
+};
+
+/** 在隔离沙箱中执行回调页真实内联脚本，验证 #lang= 片段对可见 DOM 与 history.replaceState 的最高优先级。 */
+const runInlineLocaleScript = ({
+  html,
+  hash,
+  pathname = '/callback',
+  search = '?code=fgac_test&state=state123'
+}: {
+  html: string;
+  hash: string;
+  pathname?: string;
+  search?: string;
+}) => {
+  const scriptSource = /<script\b[^>]*>([\s\S]*?)<\/script>/i.exec(html)?.[1];
+  expect(scriptSource).toBeTruthy();
+
+  const initial = parseVisibleCallbackHtml(html);
+  const elements: Record<string, { textContent: string }> = {
+    pageTitle: { textContent: initial.pageTitle ?? '' },
+    primaryDesc: { textContent: initial.primaryDesc ?? '' },
+    hintDesc: { textContent: initial.hintDesc ?? '' }
+  };
+  const replaceState = vi.fn();
+  const document = {
+    documentElement: { lang: initial.lang },
+    title: initial.title,
+    getElementById: (id: string) => elements[id]
+  };
+  const window = {
+    location: { hash, pathname, search },
+    history: { replaceState }
+  };
+
+  vm.runInNewContext(scriptSource!, { window, document });
+
+  return {
+    lang: document.documentElement.lang,
+    title: document.title,
+    pageTitle: elements.pageTitle.textContent,
+    primaryDesc: elements.primaryDesc.textContent,
+    hintDesc: elements.hintDesc.textContent,
+    replaceState
+  };
+};
 
 const makeStrategy = (openExternalUrl = vi.fn(async () => false)) =>
   createOAuthLoginStrategy({
@@ -79,35 +154,51 @@ const makeStrategy = (openExternalUrl = vi.fn(async () => false)) =>
   });
 
 describe('OAuth loopback server', () => {
-  it('accepts valid callback, localizes by explicit locale or Accept-Language, and renders Figma UI on errors', async () => {
-    const server1 = await startOAuthLoopbackServer({
+  it('verifies visible locale rendering and precedence (#lang > explicit CLI locale > Accept-Language > en) plus error UI', async () => {
+    // 1. 默认无显式语言且无 Accept-Language 时，可见 HTML 必须渲染英文，不含中文可见文案。
+    const serverDefault = await startOAuthLoopbackServer({
       expectedState: 'valid-state-1234',
       timeoutMs: 5_000
     });
-    const wait1 = server1.waitForCallback();
-    const res1 = await fetch(`${server1.redirectUri}?code=fgac_test123&state=valid-state-1234`);
-    expect(res1.status).toBe(200);
-    const html1 = await res1.text();
-    expect(html1).toContain('Authorization Successful');
-    expect(html1).toContain('FastGPT CLI is now authorized');
-    expect(html1).not.toContain('$ fastgpt login');
-    await expect(wait1).resolves.toEqual({ code: 'fgac_test123' });
+    const waitDefault = serverDefault.waitForCallback();
+    const resDefault = await fetch(
+      `${serverDefault.redirectUri}?code=fgac_test123&state=valid-state-1234`
+    );
+    expect(resDefault.status).toBe(200);
+    const htmlDefault = await resDefault.text();
+    const visibleDefault = parseVisibleCallbackHtml(htmlDefault);
+    expect(visibleDefault.lang).toBe('en');
+    expect(visibleDefault.title).toBe('Authorization Successful - FastGPT');
+    expect(visibleDefault.pageTitle).toBe('Authorization Successful');
+    expect(visibleDefault.primaryDesc).toContain('FastGPT CLI is now authorized');
+    expect(visibleDefault.withoutScripts).not.toContain('授权成功');
+    expect(visibleDefault.withoutScripts).not.toContain('$ fastgpt login');
+    await expect(waitDefault).resolves.toEqual({ code: 'fgac_test123' });
 
-    const serverZh = await startOAuthLoopbackServer({
+    // 2. 浏览器 Accept-Language 按 q 权重决定语言：zh-CN 权重更高时可见 HTML 为中文。
+    const serverZhWeight = await startOAuthLoopbackServer({
       expectedState: 'valid-state-zh',
       timeoutMs: 5_000
     });
-    const waitZh = serverZh.waitForCallback();
-    const resZh = await fetch(`${serverZh.redirectUri}?code=fgac_zh123&state=valid-state-zh`, {
-      headers: { 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' }
-    });
-    expect(resZh.status).toBe(200);
-    const htmlZh = await resZh.text();
-    expect(htmlZh).toContain('授权成功');
-    expect(htmlZh).toContain('已允许 FastGPT CLI 使用您的 FastGPT 账号登录');
-    expect(htmlZh).toContain('您可以关闭此页面并返回终端');
-    await expect(waitZh).resolves.toEqual({ code: 'fgac_zh123' });
+    const waitZhWeight = serverZhWeight.waitForCallback();
+    const resZhWeight = await fetch(
+      `${serverZhWeight.redirectUri}?code=fgac_zh123&state=valid-state-zh`,
+      {
+        headers: { 'Accept-Language': 'en-US;q=0.5,zh-CN;q=0.9,en;q=0.4' }
+      }
+    );
+    expect(resZhWeight.status).toBe(200);
+    const htmlZhWeight = await resZhWeight.text();
+    const visibleZh = parseVisibleCallbackHtml(htmlZhWeight);
+    expect(visibleZh.lang).toBe('zh-CN');
+    expect(visibleZh.title).toBe('授权成功 - FastGPT');
+    expect(visibleZh.pageTitle).toBe('授权成功');
+    expect(visibleZh.primaryDesc).toBe('已允许 FastGPT CLI 使用您的 FastGPT 账号登录');
+    expect(visibleZh.hintDesc).toBe('您可以关闭此页面并返回终端');
+    expect(visibleZh.withoutScripts).not.toContain('Authorization Successful');
+    await expect(waitZhWeight).resolves.toEqual({ code: 'fgac_zh123' });
 
+    // 3. 显式 CLI --language 优先级高于浏览器 Accept-Language（中覆盖英、英覆盖中）。
     const serverExplicitZh = await startOAuthLoopbackServer({
       expectedState: 'valid-state-explicit-zh',
       timeoutMs: 5_000,
@@ -121,46 +212,106 @@ describe('OAuth loopback server', () => {
       }
     );
     expect(resExplicitZh.status).toBe(200);
-    expect(await resExplicitZh.text()).toContain('授权成功');
+    const visibleExplicitZh = parseVisibleCallbackHtml(await resExplicitZh.text());
+    expect(visibleExplicitZh.lang).toBe('zh-CN');
+    expect(visibleExplicitZh.pageTitle).toBe('授权成功');
     await expect(waitExplicitZh).resolves.toEqual({ code: 'fgac_exp_zh' });
 
-    const server2 = await startOAuthLoopbackServer({
+    const serverExplicitEn = await startOAuthLoopbackServer({
+      expectedState: 'valid-state-explicit-en',
+      timeoutMs: 5_000,
+      locale: 'en'
+    });
+    const waitExplicitEn = serverExplicitEn.waitForCallback();
+    const resExplicitEn = await fetch(
+      `${serverExplicitEn.redirectUri}?code=fgac_exp_en&state=valid-state-explicit-en`,
+      {
+        headers: { 'Accept-Language': 'zh-CN,zh;q=0.9' }
+      }
+    );
+    expect(resExplicitEn.status).toBe(200);
+    const htmlExplicitEn = await resExplicitEn.text();
+    const visibleExplicitEn = parseVisibleCallbackHtml(htmlExplicitEn);
+    expect(visibleExplicitEn.lang).toBe('en');
+    expect(visibleExplicitEn.pageTitle).toBe('Authorization Successful');
+    await expect(waitExplicitEn).resolves.toEqual({ code: 'fgac_exp_en' });
+
+    // 4. 授权页回跳携带的 #lang= 片段优先级最高（可覆盖显式 CLI 语言与 Accept-Language）并清理 URL hash。
+    const overriddenToZh = runInlineLocaleScript({
+      html: htmlExplicitEn,
+      hash: '#lang=zh-CN'
+    });
+    expect(overriddenToZh.lang).toBe('zh-CN');
+    expect(overriddenToZh.title).toBe('授权成功 - FastGPT');
+    expect(overriddenToZh.pageTitle).toBe('授权成功');
+    expect(overriddenToZh.primaryDesc).toBe('已允许 FastGPT CLI 使用您的 FastGPT 账号登录');
+    expect(overriddenToZh.hintDesc).toBe('您可以关闭此页面并返回终端');
+    expect(overriddenToZh.replaceState).toHaveBeenCalledWith(
+      null,
+      '',
+      '/callback?code=fgac_test&state=state123'
+    );
+
+    const overriddenToEn = runInlineLocaleScript({
+      html: htmlZhWeight,
+      hash: '#lang=en'
+    });
+    expect(overriddenToEn.lang).toBe('en');
+    expect(overriddenToEn.pageTitle).toBe('Authorization Successful');
+
+    // 无 #lang= 时保持 SSR 渲染语言不变。
+    const untouchedZh = runInlineLocaleScript({
+      html: htmlZhWeight,
+      hash: ''
+    });
+    expect(untouchedZh.lang).toBe('zh-CN');
+    expect(untouchedZh.pageTitle).toBe('授权成功');
+    expect(untouchedZh.replaceState).not.toHaveBeenCalled();
+
+    // 5. state 不匹配（Login CSRF）拒绝回调并按可见语言渲染失败页与重试命令。
+    const serverErr = await startOAuthLoopbackServer({
       expectedState: 'expected-state-9999',
       timeoutMs: 5_000
     });
-    const wait2 = expect(server2.waitForCallback()).rejects.toThrow(/state mismatch/i);
-    const res2 = await fetch(`${server2.redirectUri}?code=fgac_evil&state=wrong-state`, {
+    const waitErr = expect(serverErr.waitForCallback()).rejects.toThrow(/state mismatch/i);
+    const resErr = await fetch(`${serverErr.redirectUri}?code=fgac_evil&state=wrong-state`, {
       headers: { 'Accept-Language': 'zh-CN' }
     });
-    expect(res2.status).toBe(400);
-    const errHtml = await res2.text();
-    expect(errHtml).toContain('授权失败');
-    expect(errHtml).toContain('$ fastgpt login');
-    await wait2;
+    expect(resErr.status).toBe(400);
+    const visibleErr = parseVisibleCallbackHtml(await resErr.text());
+    expect(visibleErr.lang).toBe('zh-CN');
+    expect(visibleErr.pageTitle).toBe('授权失败');
+    expect(visibleErr.withoutScripts).toContain('$ fastgpt login');
+    expect(visibleErr.withoutScripts).not.toContain('Authorization Failed');
+    await waitErr;
   });
 });
 
 describe('OAuth login strategy', () => {
-  it('completes Loopback PKCE flow, verifies S256 verifier, and passes allowInsecureHttp', async () => {
+  it('discovers RFC 8414 metadata (including subpath issuer), uses discovered endpoints with form-urlencoded, and verifies PKCE S256', async () => {
     const strategy = makeStrategy();
-    const tokenResponse = makeSessionResponse();
+    const tokenResponse = makeTokenResponse();
     let capturedChallenge = '';
     let capturedVerifier = '';
     let capturedAllowInsecureHttp: boolean | undefined;
 
     const client = createMockHttpClient(
-      'https://cloud.fastgpt.cn/api',
+      'https://cloud.fastgpt.cn/fastgpt/api',
       async ({ method, path, body }) => {
-        if (method === 'GET' && path === `${OAUTH_API_PATH}/metadata`) {
-          return makeMetadata('https://cloud.fastgpt.cn');
+        if (
+          method === 'GET' &&
+          path === `https://cloud.fastgpt.cn${OAUTH_WELL_KNOWN_PATH}/fastgpt`
+        ) {
+          return makeMetadata('https://cloud.fastgpt.cn/fastgpt');
         }
-        if (method === 'POST' && path === `${OAUTH_API_PATH}/token`) {
-          const payload = body as Record<string, string>;
-          expect(payload.grant_type).toBe(OAUTH_GRANT_TYPE_AUTHORIZATION_CODE);
-          expect(payload.client_id).toBe(OAUTH_CLI_CLIENT_ID);
-          expect(payload.code).toBe('fgac_loopback_ok');
-          expect(payload).not.toHaveProperty('source');
-          capturedVerifier = payload.code_verifier;
+        if (method === 'POST' && path === 'https://cloud.fastgpt.cn/fastgpt/api/oauth/token') {
+          expect(body).toBeInstanceOf(URLSearchParams);
+          const payload = body as URLSearchParams;
+          expect(payload.get('grant_type')).toBe(OAUTH_GRANT_TYPE_AUTHORIZATION_CODE);
+          expect(payload.get('client_id')).toBe(OAUTH_CLI_CLIENT_ID);
+          expect(payload.get('code')).toBe('fgac_loopback_ok');
+          expect(payload.has('source')).toBe(false);
+          capturedVerifier = payload.get('code_verifier') ?? '';
           return tokenResponse;
         }
         throw new Error(`Unexpected request: ${method} ${path}`);
@@ -177,6 +328,7 @@ describe('OAuth login strategy', () => {
       openExternalUrl: async (url, options) => {
         capturedAllowInsecureHttp = options?.allowInsecureHttp;
         const parsed = new URL(url);
+        expect(parsed.pathname).toBe('/fastgpt/oauth/authorize');
         capturedChallenge = parsed.searchParams.get('code_challenge') ?? '';
         const redirectUri = parsed.searchParams.get('redirect_uri')!;
         const state = parsed.searchParams.get('state')!;
@@ -187,8 +339,8 @@ describe('OAuth login strategy', () => {
 
     expect(auth).toEqual({
       authType: 'token',
-      secret: tokenResponse.token,
-      refreshToken: tokenResponse.refreshToken,
+      secret: tokenResponse.access_token,
+      refreshToken: tokenResponse.refresh_token,
       session: tokenResponse.session
     });
     expect(capturedAllowInsecureHttp).toBe(true);
@@ -197,7 +349,7 @@ describe('OAuth login strategy', () => {
     );
   });
 
-  it('rejects cross-origin authorization_endpoint returned by untrusted server metadata', async () => {
+  it('rejects cross-origin discovered authorization_endpoint or token_endpoint', async () => {
     const strategy = makeStrategy();
     const openExternalUrl = vi.fn(async () => true);
     const client = createMockHttpClient('https://cloud.fastgpt.cn/api', async () => ({
@@ -216,21 +368,39 @@ describe('OAuth login strategy', () => {
       })
     ).rejects.toMatchObject({ code: 'TLS_OR_URL_INVALID' });
     expect(openExternalUrl).not.toHaveBeenCalled();
+
+    const evilTokenClient = createMockHttpClient('https://cloud.fastgpt.cn/api', async () => ({
+      ...makeMetadata('https://cloud.fastgpt.cn'),
+      token_endpoint: 'https://steal.attacker.example/api/oauth/token'
+    }));
+    await expect(
+      strategy.authenticate({
+        input: { oauth: true, language: 'zh-CN' },
+        client: evilTokenClient,
+        prompter: makeMockPrompter(true),
+        readStdin: vi.fn(),
+        env: { DISPLAY: ':0' },
+        openExternalUrl
+      })
+    ).rejects.toMatchObject({ code: 'TLS_OR_URL_INVALID' });
   });
 
-  it('auto-routes SSH to Device Code flow with pending, slow_down cap, and transient network retry', async () => {
+  it('auto-routes SSH to RFC 8628 Device Code flow using discovered endpoints, form-urlencoded, and standard RFC error codes', async () => {
     const strategy = makeStrategy();
-    const tokenResponse = makeSessionResponse();
+    const tokenResponse = makeTokenResponse();
     let pollAttempt = 0;
     const sleepCalls: number[] = [];
 
     const client = createMockHttpClient(
       'https://cloud.fastgpt.cn/api',
-      async ({ method, path }) => {
-        if (method === 'GET' && path === `${OAUTH_API_PATH}/metadata`) {
+      async ({ method, path, body }) => {
+        if (method === 'GET' && path === `https://cloud.fastgpt.cn${OAUTH_WELL_KNOWN_PATH}`) {
           return makeMetadata('https://cloud.fastgpt.cn');
         }
-        if (method === 'POST' && path === `${OAUTH_API_PATH}/device/code`) {
+        if (method === 'POST' && path === 'https://cloud.fastgpt.cn/api/oauth/device/code') {
+          expect(body).toBeInstanceOf(URLSearchParams);
+          const payload = body as URLSearchParams;
+          expect(payload.get('client_id')).toBe(OAUTH_CLI_CLIENT_ID);
           return {
             device_code: 'fgdc_test_device',
             user_code: 'K7M2-P9QX',
@@ -240,27 +410,28 @@ describe('OAuth login strategy', () => {
             interval: 25
           };
         }
-        if (method === 'POST' && path === `${OAUTH_API_PATH}/token`) {
+        if (method === 'POST' && path === 'https://cloud.fastgpt.cn/api/oauth/token') {
+          expect(body).toBeInstanceOf(URLSearchParams);
           pollAttempt += 1;
           if (pollAttempt === 1) {
             throw new CliApiError({
               code: 'API_ERROR',
               message: 'Authorization pending',
-              details: { statusText: OAuthErrEnum.authorizationPending, httpStatus: 400 }
+              details: { statusText: 'authorization_pending', httpStatus: 400 }
             });
           }
           if (pollAttempt === 2) {
             throw new CliApiError({
               code: 'API_ERROR',
               message: 'Slow down',
-              details: { statusText: OAuthErrEnum.slowDown, httpStatus: 429 }
+              details: { statusText: 'slow_down', httpStatus: 400 }
             });
           }
           if (pollAttempt === 3) {
             throw new CliApiError({
               code: 'API_ERROR',
               message: 'Slow down again',
-              details: { statusText: OAuthErrEnum.slowDown, httpStatus: 429 }
+              details: { statusText: 'slow_down', httpStatus: 400 }
             });
           }
           if (pollAttempt === 4) {
@@ -283,8 +454,7 @@ describe('OAuth login strategy', () => {
       }
     });
 
-    expect(auth.secret).toBe(tokenResponse.token);
-    // interval: 25s -> pending -> 25s -> slow_down -> capped 30s -> slow_down -> still 30s -> network error -> 30s -> ok
+    expect(auth.secret).toBe(tokenResponse.access_token);
     expect(sleepCalls).toEqual([25_000, 25_000, 30_000, 30_000, 30_000]);
   });
 

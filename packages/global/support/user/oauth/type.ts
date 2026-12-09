@@ -2,15 +2,21 @@ import { z } from 'zod';
 import {
   OAUTH_CODE_CHALLENGE_METHOD_S256,
   OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
-  OAUTH_GRANT_TYPE_DEVICE_CODE
+  OAUTH_GRANT_TYPE_DEVICE_CODE,
+  OAUTH_GRANT_TYPE_REFRESH_TOKEN,
+  OAUTH_RESPONSE_TYPE_CODE,
+  OAUTH_TOKEN_ENDPOINT_AUTH_METHOD_NONE
 } from './constants';
 
 export const OAuthGrantTypeEnum = z.enum([
   OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
-  OAUTH_GRANT_TYPE_DEVICE_CODE
+  OAUTH_GRANT_TYPE_DEVICE_CODE,
+  OAUTH_GRANT_TYPE_REFRESH_TOKEN
 ]);
 export type OAuthGrantType = z.infer<typeof OAuthGrantTypeEnum>;
 
+export const OAuthResponseTypeEnum = z.enum([OAUTH_RESPONSE_TYPE_CODE]);
+export const OAuthTokenEndpointAuthMethodEnum = z.enum([OAUTH_TOKEN_ENDPOINT_AUTH_METHOD_NONE]);
 export const OAuthCodeChallengeMethodEnum = z.enum([OAUTH_CODE_CHALLENGE_METHOD_S256]);
 
 const OAuthClientTrustLevelEnum = z.enum(['first_party', 'third_party']);

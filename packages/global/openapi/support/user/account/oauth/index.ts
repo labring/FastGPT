@@ -6,31 +6,74 @@ import {
   CreateOAuthDeviceCodeBodySchema,
   CreateOAuthDeviceCodeResponseSchema,
   ExchangeOAuthTokenBodySchema,
-  ExchangeOAuthTokenResponseSchema,
   GetOAuthAuthorizeQuerySchema,
   GetOAuthAuthorizeResponseSchema,
   GetOAuthDeviceQuerySchema,
   GetOAuthDeviceResponseSchema,
-  OAuthMetadataResponseSchema
+  OAuthMetadataResponseSchema,
+  OAuthTokenResponseSchema
 } from './api';
 
 export const OAuthPath: OpenAPIPath = {
-  '/support/user/account/oauth/metadata': {
+  '/oauth/wellKnown': {
     get: {
-      summary: '获取 OAuth 2.0 发现元数据',
-      description: '返回 FastGPT OAuth 授权与换票端点能力信息（兼容 RFC 8414）。',
+      summary: 'RFC 8414 OAuth 2.0 授权服务器元数据发现',
+      description:
+        '通过 /.well-known/oauth-authorization-server 对外提供标准 RFC 8414 平铺 JSON 元数据。',
       tags: [DevApiTagsMap.userLogin],
       responses: {
         200: {
-          description: '返回 OAuth 服务端能力元数据',
+          description: '返回 RFC 8414 平铺 JSON 元数据',
           content: { 'application/json': { schema: OAuthMetadataResponseSchema } }
         }
       }
     }
   },
-  '/support/user/account/oauth/authorize': {
+  '/oauth/device/code': {
+    post: {
+      summary: 'RFC 8628 发起 Device Code 设备授权',
+      description:
+        '接受 application/x-www-form-urlencoded 或 application/json，返回 RFC 8628 平铺 JSON 设备码与 8 位用户核对码。',
+      tags: [DevApiTagsMap.userLogin],
+      requestBody: {
+        required: true,
+        content: {
+          'application/x-www-form-urlencoded': { schema: CreateOAuthDeviceCodeBodySchema },
+          'application/json': { schema: CreateOAuthDeviceCodeBodySchema }
+        }
+      },
+      responses: {
+        200: {
+          description: '返回 device_code、user_code、验证页地址与轮询间隔',
+          content: { 'application/json': { schema: CreateOAuthDeviceCodeResponseSchema } }
+        }
+      }
+    }
+  },
+  '/oauth/token': {
+    post: {
+      summary: 'RFC 6749 / 8628 换票与刷新端点',
+      description:
+        '接受 application/x-www-form-urlencoded 或 application/json，支持 authorization_code / device_code / refresh_token，禁止浏览器 Cookie/Origin 调用且不下发 Set-Cookie，返回标准平铺 JSON。',
+      tags: [DevApiTagsMap.userLogin],
+      requestBody: {
+        required: true,
+        content: {
+          'application/x-www-form-urlencoded': { schema: ExchangeOAuthTokenBodySchema },
+          'application/json': { schema: ExchangeOAuthTokenBodySchema }
+        }
+      },
+      responses: {
+        200: {
+          description: '返回 RFC 6749 §5.1 标准令牌响应（附带可选 session 生命周期扩展）',
+          content: { 'application/json': { schema: OAuthTokenResponseSchema } }
+        }
+      }
+    }
+  },
+  '/support/user/account/session/oauth/authorize': {
     get: {
-      summary: '查询 OAuth 授权确认页上下文',
+      summary: '浏览器授权页查询 Loopback PKCE 上下文',
       description: '校验 Loopback PKCE 授权参数并返回客户端展示信息与当前账号，不自动签发授权码。',
       tags: [DevApiTagsMap.userLogin],
       requestParams: {
@@ -44,10 +87,11 @@ export const OAuthPath: OpenAPIPath = {
       }
     }
   },
-  '/support/user/account/oauth/authorize/approve': {
+  '/support/user/account/session/oauth/authorize/approve': {
     post: {
-      summary: '确认 OAuth 授权并生成一次性授权码',
-      description: '校验浏览器来源与登录态后签发 60 秒一次性授权码，返回回调跳转地址。',
+      summary: '浏览器主会话确认 OAuth 授权并签发一次性授权码',
+      description:
+        '处于 /session/* 控制面，单步校验浏览器同源 Access Cookie 与窄路径 HttpOnly Refresh Cookie 归属同一活跃非 OAuth 主会话后，签发 60 秒一次性授权码。',
       tags: [DevApiTagsMap.userLogin],
       requestBody: {
         required: true,
@@ -65,31 +109,10 @@ export const OAuthPath: OpenAPIPath = {
       }
     }
   },
-  '/support/user/account/oauth/device/code': {
-    post: {
-      summary: '发起 OAuth Device Code 授权',
-      description: '签发 10 分钟有效的 device_code 与 8 位用户核对码，供无浏览器或 SSH 终端登录。',
-      tags: [DevApiTagsMap.userLogin],
-      requestBody: {
-        required: true,
-        content: {
-          'application/json': {
-            schema: CreateOAuthDeviceCodeBodySchema
-          }
-        }
-      },
-      responses: {
-        200: {
-          description: '返回 device_code、user_code、验证页地址与轮询间隔',
-          content: { 'application/json': { schema: CreateOAuthDeviceCodeResponseSchema } }
-        }
-      }
-    }
-  },
-  '/support/user/account/oauth/device': {
+  '/support/user/account/session/oauth/device': {
     get: {
-      summary: '按用户授权码查询待确认设备信息',
-      description: '校验 8 位 user_code 并返回待确认客户端与剩余有效期。',
+      summary: '浏览器授权页按用户码查询待确认设备信息',
+      description: '校验 8 位 user_code 并返回待确认客户端与剩余有效期，绝不暴露 device_code。',
       tags: [DevApiTagsMap.userLogin],
       requestParams: {
         query: GetOAuthDeviceQuerySchema
@@ -102,10 +125,11 @@ export const OAuthPath: OpenAPIPath = {
       }
     }
   },
-  '/support/user/account/oauth/device/approve': {
+  '/support/user/account/session/oauth/device/approve': {
     post: {
-      summary: '确认设备码登录授权',
-      description: '原子批准 pending 设备码授权请求并绑定当前已登录账号。',
+      summary: '浏览器主会话确认设备码登录授权',
+      description:
+        '处于 /session/* 控制面，单步校验浏览器同源 Access Cookie 与窄路径 HttpOnly Refresh Cookie 归属同一活跃非 OAuth 主会话后，原子批准 pending 设备码。',
       tags: [DevApiTagsMap.userLogin],
       requestBody: {
         required: true,
@@ -118,28 +142,6 @@ export const OAuthPath: OpenAPIPath = {
       responses: {
         200: {
           description: '设备码授权已确认'
-        }
-      }
-    }
-  },
-  '/support/user/account/oauth/token': {
-    post: {
-      summary: '使用 OAuth 授权码或设备码换取双令牌 Session',
-      description:
-        '仅限原生 Header 通道调用（需携带 x-fastgpt-session-transport: header 且不带 Cookie/Origin），返回独立设备的双令牌 SessionCredentials（不下发 Set-Cookie）。',
-      tags: [DevApiTagsMap.userLogin],
-      requestBody: {
-        required: true,
-        content: {
-          'application/json': {
-            schema: ExchangeOAuthTokenBodySchema
-          }
-        }
-      },
-      responses: {
-        200: {
-          description: '返回独立设备的双令牌会话凭证与授权 Scope',
-          content: { 'application/json': { schema: ExchangeOAuthTokenResponseSchema } }
         }
       }
     }

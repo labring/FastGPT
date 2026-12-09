@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import {
   OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
-  OAUTH_GRANT_TYPE_DEVICE_CODE
+  OAUTH_GRANT_TYPE_DEVICE_CODE,
+  OAUTH_GRANT_TYPE_REFRESH_TOKEN,
+  OAUTH_RESPONSE_TYPE_CODE
 } from '../../../../../support/user/oauth/constants';
 import {
   OAuthCodeChallengeMethodEnum,
@@ -9,17 +11,19 @@ import {
   OAuthCodeVerifierSchema,
   OAuthGrantTypeEnum,
   OAuthPublicClientInfoSchema,
+  OAuthResponseTypeEnum,
   OAuthScopeStringSchema,
   OAuthStateSchema,
+  OAuthTokenEndpointAuthMethodEnum,
   OAuthUserSummarySchema
 } from '../../../../../support/user/oauth/type';
-import { SessionCredentialsSchema } from '../../../../../support/user/session/type';
+import { SessionLifecycleSchema } from '../../../../../support/user/session/type';
 
 /* ============================================================================
- * API: 获取 FastGPT OAuth 2.0 服务端能力元数据
- * Route: GET /api/support/user/account/oauth/metadata
+ * API: RFC 8414 OAuth 2.0 授权服务器元数据发现
+ * Route: GET /.well-known/oauth-authorization-server（重写至 /api/oauth/wellKnown）
  * Method: GET
- * Description: 返回 OAuth 2.0 发现元数据（兼容 RFC 8414），供 CLI 及后续生态客户端探测授权与换票端点。
+ * Description: 输出标准 RFC 8414 平铺 JSON 元数据，供 CLI 及标准 OAuth 2.0 客户端自动发现端点。
  * Tags: ['用户账号']
  * ============================================================================ */
 export const OAuthMetadataResponseSchema = z.object({
@@ -31,20 +35,22 @@ export const OAuthMetadataResponseSchema = z.object({
     example: 'https://cloud.fastgpt.cn/oauth/authorize',
     description: '浏览器授权确认页地址'
   }),
-  device_verification_uri: z.string().url().meta({
-    example: 'https://cloud.fastgpt.cn/oauth/device',
-    description: '浏览器设备码授权页地址'
+  token_endpoint: z.string().url().meta({
+    example: 'https://cloud.fastgpt.cn/api/oauth/token',
+    description: '标准 OAuth 2.0 换票与续约端点'
   }),
   device_authorization_endpoint: z.string().url().meta({
-    example: 'https://cloud.fastgpt.cn/api/support/user/account/oauth/device/code',
-    description: 'Device Code 发起端点'
+    example: 'https://cloud.fastgpt.cn/api/oauth/device/code',
+    description: 'RFC 8628 Device Code 发起端点'
   }),
-  token_endpoint: z.string().url().meta({
-    example: 'https://cloud.fastgpt.cn/api/support/user/account/oauth/token',
-    description: '授权码/设备码换票端点'
+  response_types_supported: z.array(OAuthResponseTypeEnum).meta({
+    description: '支持的 OAuth response_type 列表（RFC 8414 必填）'
   }),
   grant_types_supported: z.array(OAuthGrantTypeEnum).meta({
     description: '支持的 OAuth Grant 类型列表'
+  }),
+  token_endpoint_auth_methods_supported: z.array(OAuthTokenEndpointAuthMethodEnum).meta({
+    description: '换票端点支持的客户端认证方式列表（公共原生客户端为 none）'
   }),
   code_challenge_methods_supported: z.array(OAuthCodeChallengeMethodEnum).meta({
     description: '支持的 PKCE Challenge 摘要算法列表'
@@ -56,7 +62,10 @@ export const OAuthMetadataResponseSchema = z.object({
 export type OAuthMetadataResponse = z.infer<typeof OAuthMetadataResponseSchema>;
 
 /* ============================================================================
- * API: 查询 / 确认 OAuth 授权参数（GET /authorize 与 POST /authorize/approve 共用）
+ * API: 浏览器授权页 BFF — 查询 / 批准 Loopback PKCE 授权
+ * Routes:
+ *   GET  /api/support/user/account/session/oauth/authorize
+ *   POST /api/support/user/account/session/oauth/authorize/approve
  * ============================================================================ */
 export const GetOAuthAuthorizeQuerySchema = z.object({
   client_id: z.string().trim().min(1).max(64).meta({
@@ -67,7 +76,7 @@ export const GetOAuthAuthorizeQuerySchema = z.object({
     example: 'http://127.0.0.1:54321/callback',
     description: '授权回调地址'
   }),
-  response_type: z.literal('code').meta({
+  response_type: z.literal(OAUTH_RESPONSE_TYPE_CODE).meta({
     example: 'code',
     description: '响应类型，仅支持 code'
   }),
@@ -91,11 +100,6 @@ export const GetOAuthAuthorizeResponseSchema = z.object({
 });
 export type GetOAuthAuthorizeResponse = z.infer<typeof GetOAuthAuthorizeResponseSchema>;
 
-/* ============================================================================
- * API: 用户确认 OAuth Loopback 授权响应
- * Route: POST /api/support/user/account/oauth/authorize/approve
- * Method: POST
- * ============================================================================ */
 export const ApproveOAuthAuthorizeResponseSchema = z.object({
   redirectTo: z.string().url().meta({
     example: 'http://127.0.0.1:54321/callback?code=fgac_xxx&state=xxx',
@@ -105,11 +109,9 @@ export const ApproveOAuthAuthorizeResponseSchema = z.object({
 export type ApproveOAuthAuthorizeResponse = z.infer<typeof ApproveOAuthAuthorizeResponseSchema>;
 
 /* ============================================================================
- * API: 发起 OAuth Device Code 授权（RFC 8628）
- * Route: POST /api/support/user/account/oauth/device/code
- * Method: POST
- * Description: 为 SSH、容器或无浏览器终端签发 device_code 与 8 位用户核对码。
- * Tags: ['用户账号']
+ * API: RFC 8628 Device Authorization Endpoint
+ * Route: POST /api/oauth/device/code
+ * Method: POST (application/x-www-form-urlencoded 或 application/json)
  * ============================================================================ */
 export const CreateOAuthDeviceCodeBodySchema = z.object({
   client_id: z.string().trim().min(1).max(64).meta({
@@ -149,11 +151,10 @@ export const CreateOAuthDeviceCodeResponseSchema = z.object({
 export type CreateOAuthDeviceCodeResponse = z.infer<typeof CreateOAuthDeviceCodeResponseSchema>;
 
 /* ============================================================================
- * API: 查询待确认设备授权信息
- * Route: GET /api/support/user/account/oauth/device
- * Method: GET
- * Description: 按 8 位 user_code 查询待确认设备授权的客户端信息与剩余有效期，绝不暴露 device_code。
- * Tags: ['用户账号']
+ * API: 浏览器授权页 BFF — 查询 / 批准 Device Code 授权
+ * Routes:
+ *   GET  /api/support/user/account/session/oauth/device
+ *   POST /api/support/user/account/session/oauth/device/approve
  * ============================================================================ */
 export const GetOAuthDeviceQuerySchema = z.object({
   user_code: z.string().trim().min(1).max(32).meta({
@@ -175,27 +176,15 @@ export const GetOAuthDeviceResponseSchema = z.object({
 });
 export type GetOAuthDeviceResponse = z.infer<typeof GetOAuthDeviceResponseSchema>;
 
-/* ============================================================================
- * API: 浏览器用户确认设备码授权
- * Route: POST /api/support/user/account/oauth/device/approve
- * Method: POST
- * Description: 原子将 pending 设备授权标记为 approved 并绑定当前已登录账号。
- * Tags: ['用户账号']
- * ============================================================================ */
-export const ApproveOAuthDeviceBodySchema = z.object({
-  user_code: z.string().trim().min(1).max(32).meta({
-    example: 'K7M2-P9QX',
-    description: '终端显示的 8 位授权码'
-  })
-});
+export const ApproveOAuthDeviceBodySchema = GetOAuthDeviceQuerySchema;
 export type ApproveOAuthDeviceBody = z.infer<typeof ApproveOAuthDeviceBodySchema>;
 
 /* ============================================================================
- * API: 使用 OAuth 授权码或设备码换取双令牌 Session 凭证
- * Route: POST /api/support/user/account/oauth/token
- * Method: POST
- * Description: 仅允许原生 Header 通道调用（禁止 Cookie/Origin），校验 PKCE 或 Device Code 后签发独立设备双令牌 Session。
- * Tags: ['用户账号']
+ * API: RFC 6749 / RFC 8628 Token Endpoint
+ * Route: POST /api/oauth/token
+ * Method: POST (application/x-www-form-urlencoded 或 application/json)
+ * Description: 标准 OAuth 2.0 换票与刷新端点，支持 authorization_code / device_code / refresh_token，
+ *              禁止浏览器 Cookie/Origin 调用且不下发 Set-Cookie，返回 RFC 6749 §5.1 平铺 JSON。
  * ============================================================================ */
 const ExchangeOAuthAuthorizationCodeBodySchema = z.object({
   grant_type: z.literal(OAUTH_GRANT_TYPE_AUTHORIZATION_CODE),
@@ -216,20 +205,31 @@ const ExchangeOAuthDeviceCodeBodySchema = z.object({
   device_code: z.string().trim().min(1).max(256).meta({ description: '设备码' })
 });
 
+const ExchangeOAuthRefreshTokenBodySchema = z.object({
+  grant_type: z.literal(OAUTH_GRANT_TYPE_REFRESH_TOKEN),
+  client_id: z.string().trim().min(1).max(64).meta({ description: 'OAuth 客户端 ID' }),
+  refresh_token: z.string().trim().min(1).max(256).meta({ description: '已颁发的 Refresh Token' })
+});
+
 export const ExchangeOAuthTokenBodySchema = z.discriminatedUnion('grant_type', [
   ExchangeOAuthAuthorizationCodeBodySchema,
-  ExchangeOAuthDeviceCodeBodySchema
+  ExchangeOAuthDeviceCodeBodySchema,
+  ExchangeOAuthRefreshTokenBodySchema
 ]);
 export type ExchangeOAuthTokenBody = z.infer<typeof ExchangeOAuthTokenBodySchema>;
 
-export const ExchangeOAuthTokenResponseSchema = SessionCredentialsSchema.extend({
+/** RFC 6749 §5.1 标准平铺响应，附带可选 session 生命周期扩展字段供原生客户端同步预刷新窗口。 */
+export const OAuthTokenResponseSchema = z.object({
+  access_token: z.string().min(1).meta({ description: 'Access Token' }),
+  token_type: z.literal('Bearer').meta({ description: 'Token 类型，固定 Bearer' }),
+  expires_in: z.int().nonnegative().meta({ description: 'Access Token 剩余有效秒数' }),
+  refresh_token: z.string().min(1).meta({ description: '可轮换 Refresh Token' }),
   scope: z.string().min(1).meta({
     example: 'account:full',
     description: '空格分隔的已授予权限 Scope'
   }),
-  clientId: z.string().min(1).meta({
-    example: 'fastgpt-cli',
-    description: '归属 OAuth 客户端 ID'
+  session: SessionLifecycleSchema.optional().meta({
+    description: 'FastGPT 会话生命周期扩展字段（标准 OAuth 客户端可忽略）'
   })
 });
-export type ExchangeOAuthTokenResponse = z.infer<typeof ExchangeOAuthTokenResponseSchema>;
+export type OAuthTokenResponse = z.infer<typeof OAuthTokenResponseSchema>;

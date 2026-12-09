@@ -1,10 +1,14 @@
 /** FastGPT OAuth 2.0 协议常量与默认安全参数。 */
-export const OAUTH_API_PATH = '/support/user/account/oauth';
+export const OAUTH_PROTOCOL_API_PATH = '/oauth';
+export const OAUTH_BROWSER_API_PATH = '/support/user/account/session/oauth';
 export const OAUTH_WELL_KNOWN_PATH = '/.well-known/oauth-authorization-server';
 
 export const OAUTH_GRANT_TYPE_AUTHORIZATION_CODE = 'authorization_code';
 export const OAUTH_GRANT_TYPE_DEVICE_CODE = 'urn:ietf:params:oauth:grant-type:device_code';
+export const OAUTH_GRANT_TYPE_REFRESH_TOKEN = 'refresh_token';
 
+export const OAUTH_RESPONSE_TYPE_CODE = 'code';
+export const OAUTH_TOKEN_ENDPOINT_AUTH_METHOD_NONE = 'none';
 export const OAUTH_CODE_CHALLENGE_METHOD_S256 = 'S256';
 
 /** 一期整账号平级权限 Scope；后续生态细粒度权限可在此数组和客户端注册表中平滑扩展。 */

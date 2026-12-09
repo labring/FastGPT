@@ -10,14 +10,12 @@ export enum OAuthErrEnum {
   authorizationPending = 'oauth_authorization_pending',
   slowDown = 'oauth_slow_down',
   expiredToken = 'oauth_expired_token',
-  accessDenied = 'oauth_access_denied',
-  transportRequired = 'oauth_transport_required',
-  methodNotAllowed = 'oauth_method_not_allowed'
+  accessDenied = 'oauth_access_denied'
 }
 
 const oauthErrorMeta: Record<
   OAuthErrEnum,
-  { code: number; httpStatus: 400 | 403 | 405 | 429; message: string }
+  { code: number; httpStatus: 400 | 403; message: string }
 > = {
   [OAuthErrEnum.invalidRequest]: {
     code: 400,
@@ -55,8 +53,8 @@ const oauthErrorMeta: Record<
     message: 'Authorization pending'
   },
   [OAuthErrEnum.slowDown]: {
-    code: 429,
-    httpStatus: 429,
+    code: 400,
+    httpStatus: 400,
     message: 'Polling too frequently, slow down'
   },
   [OAuthErrEnum.expiredToken]: {
@@ -68,16 +66,6 @@ const oauthErrorMeta: Record<
     code: 403,
     httpStatus: 403,
     message: 'OAuth authorization denied'
-  },
-  [OAuthErrEnum.transportRequired]: {
-    code: 403,
-    httpStatus: 403,
-    message: 'Native header session transport is required for OAuth token exchange'
-  },
-  [OAuthErrEnum.methodNotAllowed]: {
-    code: 405,
-    httpStatus: 405,
-    message: 'Method not allowed'
   }
 };
 

@@ -1,19 +1,19 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { OAuthErrEnum } from '@fastgpt/global/common/error/code/oauth';
 import {
-  OAUTH_API_PATH,
   OAUTH_CLI_CLIENT_ID,
   OAUTH_CODE_CHALLENGE_METHOD_S256,
   OAUTH_DEFAULT_SCOPE,
   OAUTH_DEVICE_MAX_POLL_INTERVAL_SECONDS,
   OAUTH_DEVICE_SLOW_DOWN_INCREMENT_SECONDS,
   OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
-  OAUTH_GRANT_TYPE_DEVICE_CODE
+  OAUTH_GRANT_TYPE_DEVICE_CODE,
+  OAUTH_RESPONSE_TYPE_CODE,
+  OAUTH_WELL_KNOWN_PATH
 } from '@fastgpt/global/support/user/oauth/constants';
 import {
   CreateOAuthDeviceCodeResponseSchema,
-  ExchangeOAuthTokenResponseSchema,
   OAuthMetadataResponseSchema,
+  OAuthTokenResponseSchema,
   type OAuthMetadataResponse
 } from '@fastgpt/global/openapi/support/user/account/oauth/api';
 import {
@@ -64,7 +64,7 @@ const isHeadlessOAuthEnvironment = (
   return false;
 };
 
-/** 校验服务端返回的浏览器授权 URL 与已信任的 client.baseUrl 严格同源，防止钓鱼或错误反代头跳转。 */
+/** 校验服务端返回的 OAuth URL 与已信任的 client.baseUrl 严格同源，防止钓鱼或错误反代头跳转。 */
 const assertSameOriginOAuthUrl = (rawUrl: string, baseUrl: string, label: string): URL => {
   let target: URL;
   let expected: URL;
@@ -91,7 +91,16 @@ const assertSameOriginOAuthUrl = (rawUrl: string, baseUrl: string, label: string
   return target;
 };
 
-const getErrorStatusText = (error: unknown): string | undefined => {
+/** 按 RFC 8414 §3.1 推导授权服务器发现地址（支持根路径与 /subpath 子路径部署）。 */
+const buildWellKnownDiscoveryUrl = (baseUrl: string): string => {
+  const parsed = new URL(baseUrl);
+  const rawPath = parsed.pathname.replace(/\/+$/, '');
+  const issuerPath =
+    rawPath === '/api' ? '' : rawPath.endsWith('/api') ? rawPath.slice(0, -'/api'.length) : rawPath;
+  return `${parsed.origin}${OAUTH_WELL_KNOWN_PATH}${issuerPath}`;
+};
+
+const getOAuthErrorCode = (error: unknown): string | undefined => {
   if (error instanceof CliError && typeof error.details?.statusText === 'string') {
     return error.details.statusText;
   }
@@ -122,7 +131,8 @@ const probeOAuthMetadata = async (ctx: LoginStrategyContext): Promise<OAuthMetad
   try {
     const raw = await ctx.client.request({
       method: 'GET',
-      path: `${OAUTH_API_PATH}/metadata`
+      path: buildWellKnownDiscoveryUrl(ctx.client.baseUrl),
+      rawJson: true
     });
     return OAuthMetadataResponseSchema.parse(raw);
   } catch (error) {
@@ -157,6 +167,11 @@ const authenticateViaLoopbackPkce = async (
     ctx.client.baseUrl,
     'authorization_endpoint'
   );
+  const tokenEndpoint = assertSameOriginOAuthUrl(
+    metadata.token_endpoint,
+    ctx.client.baseUrl,
+    'token_endpoint'
+  ).toString();
 
   const startLoopback = ctx.startLoopbackServer ?? deps.startLoopbackServer;
   const openBrowser = ctx.openExternalUrl ?? deps.openExternalUrl;
@@ -168,7 +183,7 @@ const authenticateViaLoopbackPkce = async (
   try {
     authorizeUrl.searchParams.set('client_id', OAUTH_CLI_CLIENT_ID);
     authorizeUrl.searchParams.set('redirect_uri', loopback.redirectUri);
-    authorizeUrl.searchParams.set('response_type', 'code');
+    authorizeUrl.searchParams.set('response_type', OAUTH_RESPONSE_TYPE_CODE);
     authorizeUrl.searchParams.set('state', state);
     authorizeUrl.searchParams.set('code_challenge', codeChallenge);
     authorizeUrl.searchParams.set('code_challenge_method', OAUTH_CODE_CHALLENGE_METHOD_S256);
@@ -199,25 +214,26 @@ const authenticateViaLoopbackPkce = async (
       throw error;
     }
 
-    const exchanged = ExchangeOAuthTokenResponseSchema.parse(
+    const exchanged = OAuthTokenResponseSchema.parse(
       await ctx.client.request({
         method: 'POST',
-        path: `${OAUTH_API_PATH}/token`,
-        body: {
+        path: tokenEndpoint,
+        rawJson: true,
+        body: new URLSearchParams({
           grant_type: OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
           client_id: OAUTH_CLI_CLIENT_ID,
           code,
           redirect_uri: loopback.redirectUri,
           code_verifier: codeVerifier
-        }
+        })
       })
     );
 
     return {
       authType: 'token' as const,
-      secret: exchanged.token,
-      refreshToken: exchanged.refreshToken,
-      session: exchanged.session
+      secret: exchanged.access_token,
+      refreshToken: exchanged.refresh_token,
+      ...(exchanged.session ? { session: exchanged.session } : {})
     };
   } finally {
     await loopback.close();
@@ -226,19 +242,31 @@ const authenticateViaLoopbackPkce = async (
 
 const authenticateViaDeviceCode = async (
   ctx: LoginStrategyContext,
+  metadata: OAuthMetadataResponse,
   headless: boolean,
   deps: OAuthStrategyDeps
 ) => {
   const openBrowser = ctx.openExternalUrl ?? deps.openExternalUrl;
+  const deviceAuthorizationEndpoint = assertSameOriginOAuthUrl(
+    metadata.device_authorization_endpoint,
+    ctx.client.baseUrl,
+    'device_authorization_endpoint'
+  ).toString();
+  const tokenEndpoint = assertSameOriginOAuthUrl(
+    metadata.token_endpoint,
+    ctx.client.baseUrl,
+    'token_endpoint'
+  ).toString();
 
   const initiated = CreateOAuthDeviceCodeResponseSchema.parse(
     await ctx.client.request({
       method: 'POST',
-      path: `${OAUTH_API_PATH}/device/code`,
-      body: {
+      path: deviceAuthorizationEndpoint,
+      rawJson: true,
+      body: new URLSearchParams({
         client_id: OAUTH_CLI_CLIENT_ID,
         scope: OAUTH_DEFAULT_SCOPE
-      }
+      })
     })
   );
 
@@ -302,31 +330,32 @@ const authenticateViaDeviceCode = async (
       }
 
       try {
-        const exchanged = ExchangeOAuthTokenResponseSchema.parse(
+        const exchanged = OAuthTokenResponseSchema.parse(
           await ctx.client.request({
             method: 'POST',
-            path: `${OAUTH_API_PATH}/token`,
-            body: {
+            path: tokenEndpoint,
+            rawJson: true,
+            body: new URLSearchParams({
               grant_type: OAUTH_GRANT_TYPE_DEVICE_CODE,
               client_id: OAUTH_CLI_CLIENT_ID,
               device_code: initiated.device_code
-            }
+            })
           })
         );
         spinner.stop('Device authorization approved.');
         return {
           authType: 'token' as const,
-          secret: exchanged.token,
-          refreshToken: exchanged.refreshToken,
-          session: exchanged.session
+          secret: exchanged.access_token,
+          refreshToken: exchanged.refresh_token,
+          ...(exchanged.session ? { session: exchanged.session } : {})
         };
       } catch (error) {
-        const statusText = getErrorStatusText(error);
-        if (statusText === OAuthErrEnum.authorizationPending) {
+        const errorCode = getOAuthErrorCode(error);
+        if (errorCode === 'authorization_pending') {
           consecutiveTransientErrors = 0;
           continue;
         }
-        if (statusText === OAuthErrEnum.slowDown) {
+        if (errorCode === 'slow_down') {
           consecutiveTransientErrors = 0;
           intervalSeconds = Math.min(
             intervalSeconds + OAUTH_DEVICE_SLOW_DOWN_INCREMENT_SECONDS,
@@ -334,7 +363,7 @@ const authenticateViaDeviceCode = async (
           );
           continue;
         }
-        if (statusText === OAuthErrEnum.expiredToken) {
+        if (errorCode === 'expired_token') {
           throw new CliAuthError({
             code: 'AUTH_EXPIRED',
             message: 'Device authorization code expired.',
@@ -363,9 +392,9 @@ const authenticateViaDeviceCode = async (
 };
 
 /**
- * Browser OAuth 2.0 登录策略：
- * 先探测服务端元数据（避免对旧服务端打开 404 浏览器页），再按终端环境自动路由
- * 本机 Loopback + PKCE (RFC 8252) 或无头/SSH Device Code (RFC 8628)。
+ * 标准 OAuth 2.0 浏览器登录策略（RFC 6749 / 7636 / 8252 / 8414 / 8628）：
+ * 通过 /.well-known/oauth-authorization-server 发现端点并校验同源，再按终端环境自动路由
+ * 本机 Loopback + PKCE (S256) 或无头/SSH Device Code。
  */
 export function createOAuthLoginStrategy(deps: OAuthStrategyDeps): LoginStrategy {
   return {
@@ -376,7 +405,7 @@ export function createOAuthLoginStrategy(deps: OAuthStrategyDeps): LoginStrategy
       const useDeviceFlow = ctx.input.device === true || headless;
 
       if (useDeviceFlow) {
-        return authenticateViaDeviceCode(ctx, headless, deps);
+        return authenticateViaDeviceCode(ctx, metadata, headless, deps);
       }
 
       return authenticateViaLoopbackPkce(ctx, metadata, deps);

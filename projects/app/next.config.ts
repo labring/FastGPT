@@ -79,13 +79,33 @@ const nextConfig: NextConfig = {
       }
     ];
   },
+  async redirects() {
+    const rawBasePath = (webEnv.NEXT_PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+    const normalizedBasePath = rawBasePath
+      ? rawBasePath.startsWith('/')
+        ? rawBasePath
+        : `/${rawBasePath}`
+      : '';
+    if (!normalizedBasePath) return [];
+    // RFC 8414 §3.1 规定带路径 issuer（如 https://example.org/fastgpt）的发现地址为
+    // /.well-known/oauth-authorization-server/fastgpt；Next.js 禁止 basePath: false 的 rewrite
+    // 指向相对内部路径，此处用 307 临时重定向到 basePath 下的标准发现路由（保留 Host 且不依赖固定端口）。
+    return [
+      {
+        source: `${OAUTH_WELL_KNOWN_PATH}${normalizedBasePath}`,
+        destination: `${normalizedBasePath}/api/oauth/wellKnown`,
+        basePath: false,
+        permanent: false
+      }
+    ];
+  },
   async rewrites() {
-    // Next.js rewrites 启用 basePath: false 时要求 destination 必须为绝对 http(s) URL，
-    // 这里直接按当前 basePath 挂载相对路由，避免触发 Invalid rewrite found 启动报错。
+    // 根路径部署直接将 /.well-known/oauth-authorization-server 以 200 重写到 RFC 8414 平铺发现路由；
+    // 子路径部署同时保留 <basePath>/.well-known/oauth-authorization-server 直出，RFC 8414 §3.1 根路径变体由 redirects() 承接。
     return [
       {
         source: OAUTH_WELL_KNOWN_PATH,
-        destination: '/api/support/user/account/oauth/wellKnown'
+        destination: '/api/oauth/wellKnown'
       }
     ];
   },

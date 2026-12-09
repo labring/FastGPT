@@ -18,15 +18,15 @@
 | 回调策略 | `loopback`（仅 `127.0.0.1` / `[::1]` + 动态端口 + 白名单路径） | 后续接入自定义协议（`vscode://`、`fastgpt://`）或三方 HTTPS 时按需扩展 |
 | 全链路 `scope` | 默认并 fail-closed 校验为 `['account:full']`，透传至 AuthCode/DeviceGrant/Session | 新增细粒度 Scope 并在 `authCert` 校验 `session.oauth?.scopes` |
 | `SessionData.oauth` | 持久化 `{ clientId, source, scopes }` | 直接支撑「已授权应用/设备管理」与按 `clientId` 批量吊销 |
-| RFC 8414 发现端点 | `GET /api/support/user/account/oauth/metadata`（信封）+ `/.well-known/oauth-authorization-server`（平铺 JSON） | 生态与 MCP 客户端按标准发现端点，无需硬编码路径 |
-| 领域层与协议包装解耦 | `OAuthService` 返回纯领域对象，API 路由包裹 FastGPT Envelope | 后续若对接 RFC 6749 扁平响应客户端，可直接在 `OAuthService` 上挂薄适配器 |
+| RFC 8414 发现端点 | 唯一标准发现 `GET /.well-known/oauth-authorization-server`（平铺 JSON，子路径支持 `/.well-known/oauth-authorization-server/<subRoute>` 307 重定向） | CLI 与生态/MCP 客户端均按标准发现端点，无需硬编码路径 |
+| 双面清晰解耦 | **对外协议面** `/api/oauth/{wellKnown,device/code,token}` 严格按 RFC 6749 / 8414 / 8628（支持 form-urlencoded 与 JSON、平铺响应、标准 HTTP 400 错误码、支持 `refresh_token`）；**对内 BFF 面** `/api/support/user/account/session/oauth/*` 归位 Session 控制面 | 第三方标准 OAuth 2.0 客户端零适配直连，浏览器授权确认零自造凭据 |
 
 ## 3. 安全边界与关键不变量
 
 1. **零明文落 Redis**：Redis 仅以 `sha256(code)` / `sha256(deviceCode)` / `sha256(userCode)` 作为键，且全部 Lua 脚本严格单键操作（兼容 Redis Cluster）。
 2. **原子单次消费**：`authorization_code`（60s TTL）与已批准 `device_code`（600s TTL）均通过单键 Lua 原子消费，并发双换票最多成功一次。
 3. **强制 PKCE S256 & 严格回环校验**：拒绝 `plain` 与空 `code_challenge`，恒时比对 `S256` 摘要；回环模式拒绝 `localhost`（防 DNS 重绑定）、特权端口、query/hash 与外部域名。
-4. **通道隔离与 CSRF 防护**：授权确认与设备批准强制 Cookie + `assertBrowserCookieSessionRequest`（拒绝原生 Header Access Token 静默批准授权）；`/oauth/token` 强制 `isNativeSessionTransport`（拒绝 Cookie/Origin，设置 `Cache-Control: no-store`，绝不下发 `Set-Cookie`）。
+4. **通道隔离与主会话证明**：浏览器授权批准路由归位 `/api/support/user/account/session/oauth/{authorize,device}/approve`，单步校验浏览器同源 `fastgpt_token` 与窄路径 `HttpOnly` `fastgpt_refresh_token` 归属同一活跃且非 OAuth 派生（`!session.oauth`）的主会话，阻断仅持 15m Access Token 升权签发 30d 会话及 OAuth 客户端横向自签；`/api/oauth/token` 拒绝浏览器 `Cookie` / `Origin`，设置 `Cache-Control: no-store` / `Pragma: no-cache`，绝不下发 `Set-Cookie`；`grant_type=refresh_token` 强绑定 `session.oauth.clientId === client_id`。
 5. **窗口期账号复核**：批准与换票两阶段均在 `withUserLock` 内复核 `MongoUser` / `MongoTeamMember` / `MongoTeam` 与 `assertUserCanLogin`。
 
 ## 4. 关键验证场景

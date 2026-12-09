@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { OAuthErrEnum } from '@fastgpt/global/common/error/code/oauth';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import {
-  OAUTH_API_PATH,
   OAUTH_CODE_CHALLENGE_METHOD_S256,
   OAUTH_CODE_TTL_SECONDS,
   OAUTH_DEVICE_MAX_POLL_INTERVAL_SECONDS,
@@ -10,7 +10,11 @@ import {
   OAUTH_DEVICE_TTL_SECONDS,
   OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
   OAUTH_GRANT_TYPE_DEVICE_CODE,
+  OAUTH_GRANT_TYPE_REFRESH_TOKEN,
+  OAUTH_PROTOCOL_API_PATH,
+  OAUTH_RESPONSE_TYPE_CODE,
   OAUTH_SUPPORTED_SCOPES,
+  OAUTH_TOKEN_ENDPOINT_AUTH_METHOD_NONE,
   OAUTH_USER_CODE_ALPHABET,
   OAUTH_USER_CODE_LENGTH
 } from '@fastgpt/global/support/user/oauth/constants';
@@ -18,6 +22,7 @@ import {
   OAuthCodeChallengeSchema,
   OAuthCodeVerifierSchema,
   OAuthStateSchema,
+  type OAuthGrantType,
   type OAuthPublicClientInfo,
   type OAuthSessionMetadata,
   type OAuthUserSummary
@@ -66,6 +71,14 @@ type RunWithOAuthUserLockFn = <T>(
   fn: (ctx: { assertValid: () => void }) => Promise<T>
 ) => Promise<T>;
 
+type VerifyOAuthRefreshTokenFn = (refreshToken: string) => Promise<{
+  oauth?: OAuthSessionMetadata;
+}>;
+
+type RefreshOAuthSessionFn = (params: { refreshToken: string }) => Promise<{
+  credentials?: SessionCredentials;
+}>;
+
 type OAuthPolicy = {
   codeTtlSeconds: number;
   deviceTtlSeconds: number;
@@ -89,6 +102,8 @@ type OAuthServiceDeps = {
   clientRegistry: OAuthClientRegistry;
   verifyAccount: VerifyOAuthAccountFn;
   createSession: CreateOAuthSessionFn;
+  verifyRefreshToken?: VerifyOAuthRefreshTokenFn;
+  refreshSession?: RefreshOAuthSessionFn;
   withUserLock: RunWithOAuthUserLockFn;
   now?: () => number;
   policy?: Partial<OAuthPolicy>;
@@ -116,6 +131,25 @@ const generateUserCode = (): string => {
 
 const trimTrailingSlashes = (value: string): string => value.replace(/\/+$/, '');
 
+/** 将双令牌 Session 转换为标准 RFC 6749 §5.1 平铺令牌响应（附带可选 session 生命周期扩展）。 */
+const toOAuthTokenResponse = ({
+  credentials,
+  scopes
+}: {
+  credentials: SessionCredentials;
+  scopes: readonly string[];
+}) => ({
+  access_token: credentials.token,
+  token_type: 'Bearer' as const,
+  expires_in: Math.max(
+    0,
+    Math.floor((credentials.session.accessExpiresAt - credentials.session.serverTime) / 1000)
+  ),
+  refresh_token: credentials.refreshToken,
+  scope: scopes.join(' '),
+  session: credentials.session
+});
+
 /**
  * FastGPT OAuth 2.0 领域服务（与 HTTP Envelope 解耦）：
  * - 统一支撑 RFC 8252 Loopback + PKCE (S256) 与 RFC 8628 Device Code 双授权流
@@ -127,6 +161,8 @@ export class OAuthService {
   private readonly clientRegistry: OAuthClientRegistry;
   private readonly verifyAccount: VerifyOAuthAccountFn;
   private readonly createSession: CreateOAuthSessionFn;
+  private readonly verifyRefreshToken?: VerifyOAuthRefreshTokenFn;
+  private readonly refreshSession?: RefreshOAuthSessionFn;
   private readonly withUserLock: RunWithOAuthUserLockFn;
   private readonly now: () => number;
   private readonly policy: OAuthPolicy;
@@ -136,6 +172,8 @@ export class OAuthService {
     this.clientRegistry = deps.clientRegistry;
     this.verifyAccount = deps.verifyAccount;
     this.createSession = deps.createSession;
+    this.verifyRefreshToken = deps.verifyRefreshToken;
+    this.refreshSession = deps.refreshSession;
     this.withUserLock = deps.withUserLock;
     this.now = deps.now ?? Date.now;
     this.policy = {
@@ -152,9 +190,7 @@ export class OAuthService {
 
   private async resolveClient(
     clientId: string,
-    requiredGrantType?:
-      | typeof OAUTH_GRANT_TYPE_AUTHORIZATION_CODE
-      | typeof OAUTH_GRANT_TYPE_DEVICE_CODE
+    requiredGrantType?: OAuthGrantType
   ): Promise<OAuthClientDefinition> {
     const client = await this.clientRegistry.findById(clientId);
     if (!client) {
@@ -194,16 +230,21 @@ export class OAuthService {
     return { client, scopes };
   }
 
-  /** 返回 RFC 8414 兼容的服务端能力元数据，自动适配子路径部署。 */
+  /** 返回严格对齐 RFC 8414 的授权服务器发现元数据，自动适配子路径部署。 */
   getMetadata({ publicBaseUrl }: { publicBaseUrl: string }) {
     const base = trimTrailingSlashes(publicBaseUrl);
     return {
       issuer: base,
       authorization_endpoint: `${base}/oauth/authorize`,
-      device_verification_uri: `${base}/oauth/device`,
-      device_authorization_endpoint: `${base}/api${OAUTH_API_PATH}/device/code`,
-      token_endpoint: `${base}/api${OAUTH_API_PATH}/token`,
-      grant_types_supported: [OAUTH_GRANT_TYPE_AUTHORIZATION_CODE, OAUTH_GRANT_TYPE_DEVICE_CODE],
+      token_endpoint: `${base}/api${OAUTH_PROTOCOL_API_PATH}/token`,
+      device_authorization_endpoint: `${base}/api${OAUTH_PROTOCOL_API_PATH}/device/code`,
+      response_types_supported: [OAUTH_RESPONSE_TYPE_CODE],
+      grant_types_supported: [
+        OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
+        OAUTH_GRANT_TYPE_DEVICE_CODE,
+        OAUTH_GRANT_TYPE_REFRESH_TOKEN
+      ],
+      token_endpoint_auth_methods_supported: [OAUTH_TOKEN_ENDPOINT_AUTH_METHOD_NONE],
       code_challenge_methods_supported: [OAUTH_CODE_CHALLENGE_METHOD_S256],
       scopes_supported: [...OAUTH_SUPPORTED_SCOPES]
     };
@@ -492,11 +533,7 @@ export class OAuthService {
       });
     });
 
-    return {
-      ...credentials,
-      scope: scopes.join(' '),
-      clientId
-    };
+    return toOAuthTokenResponse({ credentials, scopes });
   }
 
   /** 使用一次性 authorization_code + PKCE code_verifier 换取独立设备双令牌 Session。 */
@@ -610,6 +647,72 @@ export class OAuthService {
       scopes: poll.data.scopes,
       ip,
       device
+    });
+  }
+
+  /**
+   * RFC 6749 §6 refresh_token 刷新：
+   * 强校验该 RT 归属于 OAuth 派生会话且与入参 clientId 一致，禁止刷新浏览器主会话或跨客户端刷新。
+   */
+  async exchangeRefreshToken({
+    clientId,
+    refreshToken
+  }: {
+    clientId: string;
+    refreshToken: string;
+  }) {
+    const client = await this.resolveClient(clientId, OAUTH_GRANT_TYPE_REFRESH_TOKEN);
+    if (!this.verifyRefreshToken || !this.refreshSession) {
+      throw new Error(OAuthErrEnum.unsupportedGrantType);
+    }
+
+    const mapSessionRefreshError = (error: unknown): never => {
+      if (error instanceof Error) {
+        if (error.message === SessionErrEnum.refreshExpired) {
+          throw new Error(OAuthErrEnum.expiredToken);
+        }
+        if (
+          error.message === SessionErrEnum.refreshInvalid ||
+          error.message === SessionErrEnum.refreshReused ||
+          error.message === SessionErrEnum.revoked ||
+          error.message === SessionErrEnum.contextChanged
+        ) {
+          throw new Error(OAuthErrEnum.invalidGrant);
+        }
+      }
+      throw error;
+    };
+
+    let verified: { oauth?: OAuthSessionMetadata };
+    try {
+      verified = await this.verifyRefreshToken(refreshToken);
+    } catch (error) {
+      mapSessionRefreshError(error);
+    }
+
+    // RFC 6749 §10.4：Refresh Token 必须绑定颁发给它的客户端，同时隔离非 OAuth 浏览器主会话。
+    if (!verified!.oauth || verified!.oauth.clientId !== client.clientId) {
+      throw new Error(OAuthErrEnum.invalidGrant);
+    }
+
+    let refreshed: { credentials?: SessionCredentials };
+    try {
+      refreshed = await this.refreshSession({ refreshToken });
+    } catch (error) {
+      mapSessionRefreshError(error);
+    }
+
+    if (!refreshed!.credentials) {
+      throw new Error(OAuthErrEnum.invalidGrant);
+    }
+
+    const scopes =
+      verified!.oauth.scopes && verified!.oauth.scopes.length > 0
+        ? verified!.oauth.scopes
+        : client.defaultScopes;
+    return toOAuthTokenResponse({
+      credentials: refreshed!.credentials,
+      scopes
     });
   }
 }

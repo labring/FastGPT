@@ -1,4 +1,5 @@
 import { GET, POST } from '@/web/common/api/request';
+import { OAUTH_BROWSER_API_PATH } from '@fastgpt/global/support/user/oauth/constants';
 import type {
   ApproveOAuthAuthorizeResponse,
   ApproveOAuthDeviceBody,
@@ -9,26 +10,26 @@ import type {
 
 export const getOAuthAuthorizeContext = (params: GetOAuthAuthorizeQuery) =>
   GET<GetOAuthAuthorizeResponse>({
-    url: '/support/user/account/oauth/authorize',
+    url: `${OAUTH_BROWSER_API_PATH}/authorize`,
     params,
     config: { maxQuantity: 1 }
   });
 
 export const approveOAuthAuthorize = (data: GetOAuthAuthorizeQuery) =>
   POST<ApproveOAuthAuthorizeResponse>({
-    url: '/support/user/account/oauth/authorize/approve',
+    url: `${OAUTH_BROWSER_API_PATH}/authorize/approve`,
     data
   });
 
 export const getOAuthDeviceContext = (userCode: string) =>
   GET<GetOAuthDeviceResponse>({
-    url: '/support/user/account/oauth/device',
+    url: `${OAUTH_BROWSER_API_PATH}/device`,
     params: { user_code: userCode },
     config: { maxQuantity: 1 }
   });
 
 export const approveOAuthDevice = (data: ApproveOAuthDeviceBody) =>
   POST<void>({
-    url: '/support/user/account/oauth/device/approve',
+    url: `${OAUTH_BROWSER_API_PATH}/device/approve`,
     data
   });

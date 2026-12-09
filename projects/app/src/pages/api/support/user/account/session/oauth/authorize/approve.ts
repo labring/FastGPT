@@ -10,7 +10,7 @@ import { getClientIpFromRequest } from '@fastgpt/service/common/security/clientI
 import {
   assertOAuthRateLimit,
   assertOAuthRequestMethod,
-  authOAuthBrowserConsent,
+  authOAuthBrowserApproval,
   oauthService
 } from '@fastgpt/service/support/user/oauth';
 import { NextAPI } from '@/service/middleware/entry';
@@ -27,7 +27,7 @@ async function handler(
     seconds: 60
   });
 
-  const identity = await authOAuthBrowserConsent(req);
+  const identity = await authOAuthBrowserApproval(req);
   const { body } = parseApiInput({ req, bodySchema: GetOAuthAuthorizeQuerySchema });
 
   const result = await oauthService.approveAuthorization({

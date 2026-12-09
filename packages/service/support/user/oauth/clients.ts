@@ -4,7 +4,8 @@ import {
   OAUTH_CLI_SOURCE,
   OAUTH_DEFAULT_SCOPE,
   OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
-  OAUTH_GRANT_TYPE_DEVICE_CODE
+  OAUTH_GRANT_TYPE_DEVICE_CODE,
+  OAUTH_GRANT_TYPE_REFRESH_TOKEN
 } from '@fastgpt/global/support/user/oauth/constants';
 import {
   OAuthPublicClientInfoSchema,
@@ -47,7 +48,11 @@ const BUILTIN_OAUTH_CLIENTS: readonly OAuthClientDefinition[] = [
     name: 'FastGPT CLI',
     description: 'FastGPT Official Command Line Interface',
     trustLevel: 'first_party',
-    allowedGrantTypes: [OAUTH_GRANT_TYPE_AUTHORIZATION_CODE, OAUTH_GRANT_TYPE_DEVICE_CODE],
+    allowedGrantTypes: [
+      OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
+      OAUTH_GRANT_TYPE_DEVICE_CODE,
+      OAUTH_GRANT_TYPE_REFRESH_TOKEN
+    ],
     allowedScopes: [OAUTH_DEFAULT_SCOPE],
     defaultScopes: [OAUTH_DEFAULT_SCOPE],
     redirectPolicy: {
