@@ -2,12 +2,16 @@ import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
 import { buildSystemFrontendConfig } from '@fastgpt/service/common/system/systemInstanceConfig/frontend';
 
 const state = vi.hoisted(() => ({ feConfigs: {} as any }));
-const contexts = vi.hoisted(() => ({
-  app: { appId: 'owned-app' },
+const contexts = {
+  app: {
+    appId: 'owned-app',
+    appDetail: { type: AppTypeEnum.simple, name: 'Owned app', intro: '' }
+  },
   dataset: {
     paths: [],
     folderDetail: undefined,
@@ -16,7 +20,7 @@ const contexts = vi.hoisted(() => ({
     isBatchMode: false
   },
   chat: { chatSettings: {}, refreshChatSetting: async () => ({}) }
-}));
+};
 vi.mock('@/web/common/system/useSystemStore', () => ({
   useSystemStore: () => ({ ...state, setShowProModal: vi.fn() })
 }));

@@ -5,11 +5,12 @@ import type { TeamRepository } from '@fastgpt/dal/db/repos/team/repo.type';
 import type { TeamMemberRepository } from '@fastgpt/dal/db/repos/teamMember/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
-  pluginNodes2InputSchema,
+  pluginInputs2InputSchema,
   workflow2InputSchema,
   getMcpServerTools,
   callMcpServerTool
 } from '@/service/support/mcp/utils';
+import { VariableInputEnum, WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
@@ -146,24 +147,19 @@ afterEach(() => {
   resetDalRepoOverrides(teamMemberRepoOverrides);
 });
 
-describe('pluginNodes2InputSchema', () => {
-  it('should generate input schema from plugin nodes', () => {
-    const nodes = [
+describe('pluginInputs2InputSchema', () => {
+  it('should generate input schema from plugin inputs', () => {
+    const schema = pluginInputs2InputSchema([
       {
-        flowNodeType: FlowNodeTypeEnum.pluginInput,
-        inputs: [
-          {
-            key: 'testKey',
-            valueType: 'string',
-            description: 'test description',
-            required: true,
-            enum: 'a\nb\nc'
-          }
-        ]
+        key: 'testKey',
+        label: 'Test input',
+        renderTypeList: [],
+        valueType: WorkflowIOValueTypeEnum.string,
+        description: 'test description',
+        required: true,
+        enum: 'a\nb\nc'
       }
-    ];
-
-    const schema = pluginNodes2InputSchema(nodes);
+    ]);
 
     expect(schema).toEqual({
       type: 'object',
@@ -178,15 +174,8 @@ describe('pluginNodes2InputSchema', () => {
     });
   });
 
-  it('should handle empty plugin input nodes', () => {
-    const nodes = [
-      {
-        flowNodeType: FlowNodeTypeEnum.pluginInput,
-        inputs: []
-      }
-    ];
-
-    const schema = pluginNodes2InputSchema(nodes);
+  it('should handle empty plugin inputs', () => {
+    const schema = pluginInputs2InputSchema([]);
 
     expect(schema).toEqual({
       type: 'object',
@@ -206,10 +195,15 @@ describe('workflow2InputSchema', () => {
       variables: [
         {
           key: 'var1',
-          valueType: 'string',
+          label: 'Variable 1',
+          type: VariableInputEnum.input,
+          valueType: WorkflowIOValueTypeEnum.string,
           description: 'test var',
           required: true,
-          enums: [{ value: 'a' }, { value: 'b' }]
+          enums: [
+            { value: 'a', label: 'A' },
+            { value: 'b', label: 'B' }
+          ]
         }
       ]
     };
@@ -318,17 +312,6 @@ describe('getMcpServerTools', () => {
     ]);
 
     vi.mocked(authAppByTmbId).mockRejectedValue(new Error('unAuthApp'));
-
-    vi.mocked(getAppLatestVersion).mockResolvedValue({
-      nodes: [
-        {
-          flowNodeType: FlowNodeTypeEnum.pluginInput,
-          inputs: []
-        }
-      ],
-      edges: [],
-      chatConfig: {}
-    });
 
     const tools = await getMcpServerTools('test-key');
 
