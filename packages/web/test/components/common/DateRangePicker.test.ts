@@ -3,9 +3,15 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ calendar: {} as Record<string, any>, isPc: true }));
+const state = vi.hoisted(() => ({
+  calendar: {} as Record<string, any>,
+  isPc: true,
+  language: 'zh-CN'
+}));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('next-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: state.language } })
+}));
 vi.mock('../../../hooks/useSystem', () => ({ useSystem: () => ({ isPc: state.isPc }) }));
 vi.mock('../../../components/common/Icon', () => ({ default: () => null }));
 vi.mock('../../../components/common/PhoneDrawer', () => ({
@@ -77,6 +83,7 @@ vi.mock('@chakra-ui/react', () => {
 });
 
 import DateRangePicker from '../../../components/common/DateRangePicker';
+import { getDatePickerLocale } from '../../../components/common/DateTimePicker/locale';
 
 let root: Root | undefined;
 let host: HTMLDivElement;
@@ -102,6 +109,7 @@ const click = async (text: string) => {
 describe.each([true, false])('DateRangePicker (desktop=%s)', (isPc) => {
   beforeEach(() => {
     state.isPc = isPc;
+    state.language = 'zh-CN';
   });
   afterEach(async () => {
     if (root) await act(async () => root!.unmount());
@@ -171,6 +179,15 @@ describe.each([true, false])('DateRangePicker (desktop=%s)', (isPc) => {
       expect(state.calendar.disabled).toHaveLength(count);
       expect(state.calendar.disabled.at(-1).after).toBeInstanceOf(Date);
       expect(state.calendar.disabled[0].before instanceof Date).toBe(count === 2);
+    }
+  );
+
+  it.each(['zh-CN', 'zh-Hant', 'en', 'ko-KR', 'tr-TR', 'ar'])(
+    'passes the matching date-fns locale to DayPicker for %s',
+    async (language) => {
+      state.language = language;
+      await renderPicker();
+      expect(state.calendar.locale).toBe(getDatePickerLocale(language));
     }
   );
 });

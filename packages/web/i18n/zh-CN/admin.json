@@ -1583,5 +1583,7 @@
   "ops_sandbox_archive_instance_failed": "沙盒归档失败：{{reason}}",
   "ops_sandbox_archive_busy": "当前沙盒正在执行其他操作，请稍后再试",
   "ops_sandbox_archive_run_expired": "归档任务状态已过期或中断，已刷新最新实例状态",
-  "ops_sandbox_archive_poll_stopped": "归档进度同步多次失败，已停止自动轮询，请稍后手动刷新"
+  "ops_sandbox_archive_poll_stopped": "归档进度同步多次失败，已停止自动轮询，请稍后手动刷新",
+  "order_detail": "订单详情",
+  "yuan": "{{amount}}元"
 }

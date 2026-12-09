@@ -55,11 +55,11 @@ export default function CostPage(): JSX.Element {
           <Box {...ChartsBoxStyles}>
             <AreaChartComponent
               data={costData.pointUsages}
-              title={'积分消耗'}
+              title={t('admin:points_consumption')}
               lines={[
                 {
                   dataKey: 'totalCount',
-                  name: '积分消耗',
+                  name: t('admin:points_consumption'),
                   color: theme.colors.blue['500']
                 }
               ]}

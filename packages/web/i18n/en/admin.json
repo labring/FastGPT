@@ -1583,5 +1583,7 @@
   "ops_sandbox_archive_instance_failed": "Sandbox archive failed: {{reason}}",
   "ops_sandbox_archive_busy": "Another operation is currently running on this sandbox. Please try again later.",
   "ops_sandbox_archive_run_expired": "Archive task status expired or was interrupted; latest instance status refreshed",
-  "ops_sandbox_archive_poll_stopped": "Failed to sync archive progress repeatedly; auto-refresh stopped. Please refresh manually."
+  "ops_sandbox_archive_poll_stopped": "Failed to sync archive progress repeatedly; auto-refresh stopped. Please refresh manually.",
+  "order_detail": "Order details",
+  "yuan": "¥{{amount}}"
 }

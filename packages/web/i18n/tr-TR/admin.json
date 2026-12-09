@@ -1588,5 +1588,7 @@
   "ops_sandbox_archive_instance_failed": "Sandbox arşivleme başarısız: {{reason}}",
   "ops_sandbox_archive_busy": "Bu sandbox üzerinde şu anda başka bir işlem sürüyor. Lütfen daha sonra tekrar deneyin.",
   "ops_sandbox_archive_run_expired": "Arşivleme görevi durumu sona erdi veya kesintiye uğradı; güncel örnek durumu yenilendi",
-  "ops_sandbox_archive_poll_stopped": "Arşivleme ilerlemesi birden fazla kez senkronize edilemedi; otomatik yenileme durduruldu. Lütfen manuel olarak yenileyin."
+  "ops_sandbox_archive_poll_stopped": "Arşivleme ilerlemesi birden fazla kez senkronize edilemedi; otomatik yenileme durduruldu. Lütfen manuel olarak yenileyin.",
+  "order_detail": "Sipariş detayları",
+  "yuan": "¥{{amount}}"
 }

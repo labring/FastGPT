@@ -56,27 +56,27 @@ const PlanTable = () => {
     useAdminCompositeSearch({ options: planSearchOptions });
   const standardSubLevelMap = {
     [StandardSubLevelEnum.free]: {
-      label: t('admin:free_short')
+      label: t('common:support.wallet.subscription.standardSubLevel.free')
     },
     [StandardSubLevelEnum.custom]: {
-      label: t('admin:custom_short')
+      label: t('common:support.wallet.subscription.standardSubLevel.custom')
     },
     [StandardSubLevelEnum.basic]: {
-      label: t('admin:basic_short')
+      label: t('common:support.wallet.subscription.standardSubLevel.basic')
     },
     [StandardSubLevelEnum.advanced]: {
-      label: t('admin:advanced_short')
+      label: t('common:support.wallet.subscription.standardSubLevel.advanced')
     },
 
     // deprecated
     [StandardSubLevelEnum.experience]: {
-      label: t('admin:experience_short')
+      label: t('common:support.wallet.subscription.standardSubLevel.experience')
     },
     [StandardSubLevelEnum.team]: {
-      label: t('admin:team')
+      label: t('common:support.wallet.subscription.standardSubLevel.team')
     },
     [StandardSubLevelEnum.enterprise]: {
-      label: t('admin:enterprise_short')
+      label: t('common:support.wallet.subscription.standardSubLevel.enterprise')
     }
   };
 
@@ -160,9 +160,9 @@ const PlanTable = () => {
                 <Td>{item.userName}</Td>
                 <Td>
                   {item.type === SubTypeEnum.standard
-                    ? `${standardSubLevelMap[item.level]?.label}版`
+                    ? standardSubLevelMap[item.level]?.label
                     : item.type === SubTypeEnum.extraDatasetSize
-                      ? '额外知识库'
+                      ? t('common:support.wallet.subscription.Extra dataset size')
                       : t('admin:ai_points_package')}
                 </Td>
                 <Td>
