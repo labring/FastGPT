@@ -96,6 +96,7 @@ export const startMcpOAuthAuthorization = async ({
   const toolSet = assertMcpOAuthNodeReady(node);
   const oauth = toolSet.oauth;
   const expectedSeq = oauth?.credentialSeq ?? 0;
+  const expectedAuthorizationSeq = oauth?.authorizationSeq ?? 0;
   const effectiveNodeId = node.nodeId;
 
   const discovery = await discoverMcpOAuth({
@@ -148,36 +149,29 @@ export const startMcpOAuthAuthorization = async ({
   });
 
   const downgraded = clientMode === 'auto' && forceDcrSelection && selection.source === 'dcr';
-  const clientChanged = JSON.stringify(oauth?.client ?? null) !== JSON.stringify(selection.client);
-  const nextCredentialSeq = expectedSeq + (clientChanged ? 1 : 0);
+  const nextCredentialSeq = expectedSeq;
+  const nextAuthorizationSeq = expectedAuthorizationSeq + 1;
 
   const written = await updateMcpOAuthNodeFields({
     appId,
     nodeId: effectiveNodeId,
     expectedCredentialSeq: expectedSeq,
+    expectedAuthorizationSeq,
     set: {
-      client: selection.client,
-      clientMode,
-      clientSource: selection.source,
-      issuer: discovery.issuer,
-      resource: discovery.resource,
-      scope,
-      server: discovery.server,
+      ...(!oauth?.token
+        ? {
+            client: selection.client,
+            clientMode,
+            clientSource: selection.source,
+            issuer: discovery.issuer,
+            resource: discovery.resource,
+            scope,
+            server: discovery.server
+          }
+        : {}),
       ...(downgraded ? { autoDcrFallback: true } : {})
     },
-    ...(clientChanged
-      ? {
-          unset: [
-            'token',
-            'refreshLease',
-            'revokeLease',
-            'lastError',
-            'authorizedAt',
-            'authorizedBy'
-          ],
-          incrementSeq: true
-        }
-      : {})
+    incrementAuthorizationSeq: true
   });
 
   if (!written.matched) {
@@ -198,6 +192,7 @@ export const startMcpOAuthAuthorization = async ({
     teamId,
     tmbId,
     credentialSeq: nextCredentialSeq,
+    authorizationSeq: nextAuthorizationSeq,
     redirectUri,
     codeVerifier: pkce.codeVerifier,
     issuer: discovery.issuer,
@@ -213,6 +208,9 @@ export const startMcpOAuthAuthorization = async ({
     payload: built.payload,
     bindCookieHash: sha256Hex(bindCookieValue),
     clientSource: selection.source,
+    clientMode,
+    pendingClient: selection.client,
+    pendingServer: discovery.server,
     now
   });
 

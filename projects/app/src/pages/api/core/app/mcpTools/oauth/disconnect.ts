@@ -25,6 +25,7 @@ import {
   sendMcpOAuthJson,
   updateMcpOAuthNodeFields
 } from '@fastgpt/service/core/app/mcpOAuth';
+import { expirePendingMcpOAuthStates } from '@fastgpt/service/core/app/mcpOAuth/state';
 
 /**
  * POST /api/core/app/mcpTools/oauth/disconnect。
@@ -65,7 +66,19 @@ async function handler(req: ApiRequestProps<McpOAuthDisconnectBodyType>, res: Ne
   const oauth = toolSet.oauth;
   const token = oauth?.token;
 
+  await expirePendingMcpOAuthStates({ appId, nodeId: node.nodeId });
   if (!token) {
+    const written = await updateMcpOAuthNodeFields({
+      appId,
+      nodeId: node.nodeId,
+      expectedCredentialSeq: oauth?.credentialSeq ?? 0,
+      expectedAuthorizationSeq: oauth?.authorizationSeq ?? 0,
+      incrementAuthorizationSeq: true
+    });
+    if (!written.matched)
+      throw new McpOAuthApiError(McpOAuthErrorCodeEnum.conflict, {
+        message: 'OAuth credential changed while disconnecting'
+      });
     return sendMcpOAuthJson({
       res,
       status: 200,
@@ -83,8 +96,10 @@ async function handler(req: ApiRequestProps<McpOAuthDisconnectBodyType>, res: Ne
     appId,
     nodeId: node.nodeId,
     expectedCredentialSeq: expectedSeq,
+    expectedAuthorizationSeq: oauth?.authorizationSeq ?? 0,
     unset: ['token', 'lastError', 'refreshLease', 'revokeLease'],
-    incrementSeq: true
+    incrementSeq: true,
+    incrementAuthorizationSeq: true
   });
 
   if (!written.matched) {

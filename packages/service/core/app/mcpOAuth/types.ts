@@ -1,6 +1,9 @@
 import z from 'zod';
 import type { McpOAuthClientSource } from '@fastgpt/global/core/app/tool/mcpTool/oauth';
-import type { McpOAuthServerMetadataType } from '@fastgpt/global/core/app/tool/mcpTool/oauthConfig';
+import type {
+  McpOAuthClientType,
+  McpOAuthServerMetadataType
+} from '@fastgpt/global/core/app/tool/mcpTool/oauthConfig';
 
 /**
  * MCP OAuth 服务内部类型。
@@ -18,6 +21,8 @@ export const McpOAuthStatePayloadSchema = z.object({
   tmbId: z.string().regex(/^[a-f0-9]{24}$/i),
   /** Credential version captured when authorization started. */
   credentialSeq: z.number().int().nonnegative(),
+  /** Authorization-attempt version; refreshes do not change this fence. */
+  authorizationSeq: z.number().int().nonnegative(),
   redirectUri: z.string().max(2048),
   codeVerifier: z.string().regex(/^[A-Za-z0-9\-._~]{43,128}$/),
   issuer: z.string().max(2048),
@@ -52,6 +57,9 @@ export type McpOAuthStateRecordType = {
    * 一律视为来源未知，不会触发自动降级。
    */
   clientSource?: McpOAuthClientSource;
+  clientMode?: 'auto' | 'manual';
+  pendingClient?: McpOAuthClientType;
+  pendingServer?: McpOAuthServerMetadataType;
   /**
    * 该 CIMD attempt 已触发过一次「自动降级 DCR」；同一条台账只降级一次，
    * 避免重复 start 在 CIMD/DCR 之间来回抖动。

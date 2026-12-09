@@ -26,6 +26,7 @@ import {
   sendMcpOAuthJson,
   updateMcpOAuthNodeFields
 } from '@fastgpt/service/core/app/mcpOAuth';
+import { expirePendingMcpOAuthStates } from '@fastgpt/service/core/app/mcpOAuth/state';
 
 /**
  * POST /api/core/app/mcpTools/oauth/client/reset。
@@ -80,13 +81,29 @@ async function handler(req: ApiRequestProps<McpOAuthClientResetBodyType>, res: N
       })
     });
 
-  if (!client && !token && !server) return empty();
+  await expirePendingMcpOAuthStates({ appId, nodeId: node.nodeId });
+  if (!client && !token && !server) {
+    const written = await updateMcpOAuthNodeFields({
+      appId,
+      nodeId: node.nodeId,
+      expectedCredentialSeq: oauth?.credentialSeq ?? 0,
+      expectedAuthorizationSeq: oauth?.authorizationSeq ?? 0,
+      unset: ['issuer', 'resource', 'scope', 'autoDcrFallback'],
+      incrementAuthorizationSeq: true
+    });
+    if (!written.matched)
+      throw new McpOAuthApiError(McpOAuthErrorCodeEnum.conflict, {
+        message: 'OAuth credential changed while resetting client'
+      });
+    return empty();
+  }
 
   const expectedSeq = oauth?.credentialSeq ?? 0;
   const written = await updateMcpOAuthNodeFields({
     appId,
     nodeId: node.nodeId,
     expectedCredentialSeq: expectedSeq,
+    expectedAuthorizationSeq: oauth?.authorizationSeq ?? 0,
     // clientSource 随 client 一起移除（$unset），不得写 null：schema 只允许
     // `cimd|dcr|manual`，null 会让 detail 的 legacy 校验整体失败。
     unset: [
@@ -102,7 +119,8 @@ async function handler(req: ApiRequestProps<McpOAuthClientResetBodyType>, res: N
       'revokeLease',
       'autoDcrFallback'
     ],
-    incrementSeq: true
+    incrementSeq: true,
+    incrementAuthorizationSeq: true
   });
 
   if (!written.matched) {

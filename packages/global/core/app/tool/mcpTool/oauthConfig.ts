@@ -117,6 +117,8 @@ export const McpToolSetOAuthConfigSchema = z.object({
   token: McpOAuthTokenSchema.nullish(),
   /** 唯一 fencing token；每次凭证变更 +1；缺省 0。 */
   credentialSeq: z.number().int().nonnegative().default(0),
+  /** 授权尝试 fencing token；后台刷新不应使浏览器授权失效。 */
+  authorizationSeq: z.number().int().nonnegative().default(0),
   refreshLease: McpOAuthLeaseSchema.nullish(),
   revokeLease: McpOAuthLeaseSchema.nullish(),
   lastError: McpOAuthLastErrorSchema.nullish(),

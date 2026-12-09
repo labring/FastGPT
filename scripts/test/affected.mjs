@@ -311,6 +311,18 @@ export const IMPLICIT_DEPENDENCY_RULES = [
       matchesPrefix(file, 'packages/web/components/common/MyTooltip')
   },
   {
+    id: 'app-mcp-tools-oauth-ui-contract',
+    tests: ['projects/app/test/pageComponents/app/mcpToolsOAuth.test.ts'],
+    match: (file) =>
+      matchesPrefix(file, 'projects/app/src/pageComponents/app/detail/Edit/MCPTools') ||
+      file === 'projects/app/src/pages/dashboard/create/index.tsx' ||
+      file === 'packages/web/i18n/en/common.json' ||
+      file === 'packages/web/i18n/zh-CN/common.json' ||
+      file === 'packages/web/i18n/zh-Hant/common.json' ||
+      file === 'packages/web/i18n/ko-KR/common.json' ||
+      file === 'packages/web/i18n/tr-TR/common.json'
+  },
+  {
     id: 'app-chat-completions-history-fields',
     tests: ['projects/app/test/api/chat/completionsHistoryFields.test.ts'],
     match: (file) =>

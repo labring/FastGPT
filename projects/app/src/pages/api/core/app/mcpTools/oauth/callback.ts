@@ -159,12 +159,24 @@ async function handler(req: ApiRequestProps<any>, res: NextApiResponse) {
     }
 
     const oauth = toolSet.oauth;
-    if ((oauth?.credentialSeq ?? 0) !== payload.credentialSeq) {
+    if (!oauth) {
+      throw new McpOAuthApiError(McpOAuthErrorCodeEnum.stateContextChanged, {
+        message: 'OAuth configuration is missing'
+      });
+    }
+    if (oauth.credentialSeq !== payload.credentialSeq) {
       throw new McpOAuthApiError(McpOAuthErrorCodeEnum.stateContextChanged, {
         message: 'OAuth credentials changed during authorization'
       });
     }
-    if (!oauth?.client?.clientId || sha256Hex(oauth.client.clientId) !== payload.clientIdHash) {
+    if (oauth.authorizationSeq !== payload.authorizationSeq) {
+      throw new McpOAuthApiError(McpOAuthErrorCodeEnum.stateContextChanged, {
+        message: 'OAuth authorization attempt changed'
+      });
+    }
+    const pendingClient = record.pendingClient ?? oauth?.client;
+    const pendingServer = record.pendingServer ?? oauth?.server;
+    if (!pendingClient?.clientId || sha256Hex(pendingClient.clientId) !== payload.clientIdHash) {
       throw new McpOAuthApiError(McpOAuthErrorCodeEnum.stateContextChanged, {
         message: 'OAuth client changed'
       });
@@ -224,22 +236,22 @@ async function handler(req: ApiRequestProps<any>, res: NextApiResponse) {
       });
     }
 
-    const server = oauth.server;
+    const server = pendingServer;
     if (!server?.tokenEndpoint) {
       throw new McpOAuthApiError(McpOAuthErrorCodeEnum.stateContextChanged, {
         message: 'OAuth server metadata changed'
       });
     }
 
-    const clientSecret = oauth.client.clientSecret
-      ? decryptSecretValue(oauth.client.clientSecret)
+    const clientSecret = pendingClient.clientSecret
+      ? decryptSecretValue(pendingClient.clientSecret)
       : undefined;
 
     const nextToken = await exchangeMcpOAuthAuthorizationCode({
       tokenEndpoint: server.tokenEndpoint,
-      clientId: oauth.client.clientId,
+      clientId: pendingClient.clientId,
       clientSecret: typeof clientSecret === 'string' ? clientSecret : undefined,
-      authMethod: oauth.client.tokenEndpointAuthMethod,
+      authMethod: pendingClient.tokenEndpointAuthMethod,
       code: callbackQuery.code,
       redirectUri: payload.redirectUri,
       codeVerifier: payload.codeVerifier,
@@ -253,9 +265,15 @@ async function handler(req: ApiRequestProps<any>, res: NextApiResponse) {
       appId: payload.appId,
       nodeId: payload.nodeId,
       expectedCredentialSeq: expectedSeq,
+      expectedAuthorizationSeq: oauth.authorizationSeq ?? 0,
       set: {
         token: nextToken,
-        client: oauth.client,
+        client: pendingClient,
+        clientMode: record.clientMode ?? oauth.clientMode,
+        clientSource: record.clientSource ?? oauth.clientSource,
+        server: pendingServer,
+        issuer: record.issuer,
+        resource: record.resource,
         lastError: null,
         authorizedAt: now,
         authorizedBy: payload.tmbId

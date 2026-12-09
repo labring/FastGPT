@@ -169,17 +169,21 @@ export const updateMcpOAuthNodeFields = async ({
   appId,
   nodeId,
   expectedCredentialSeq,
+  expectedAuthorizationSeq,
   set,
   unset,
   incrementSeq = false,
+  incrementAuthorizationSeq = false,
   leaseOwner
 }: {
   appId: string;
   nodeId: string;
   expectedCredentialSeq: number;
+  expectedAuthorizationSeq?: number;
   set?: Record<string, unknown>;
   unset?: string[];
   incrementSeq?: boolean;
+  incrementAuthorizationSeq?: boolean;
   leaseOwner?: string;
 }): Promise<{ matched: boolean }> => {
   const version = await getMcpToolSetVersionDoc(appId);
@@ -193,6 +197,18 @@ export const updateMcpOAuthNodeFields = async ({
         'toolConfig.mcpToolSet.authMode': 'oauth',
         $and: [
           seqMatch(expectedCredentialSeq),
+          ...(expectedAuthorizationSeq !== undefined
+            ? [
+                expectedAuthorizationSeq === 0
+                  ? {
+                      $or: [
+                        { 'toolConfig.mcpToolSet.oauth.authorizationSeq': 0 },
+                        { 'toolConfig.mcpToolSet.oauth.authorizationSeq': { $exists: false } }
+                      ]
+                    }
+                  : { 'toolConfig.mcpToolSet.oauth.authorizationSeq': expectedAuthorizationSeq }
+              ]
+            : []),
           ...(leaseOwner ? [{ 'toolConfig.mcpToolSet.oauth.refreshLease.owner': leaseOwner }] : [])
         ]
       }
@@ -212,7 +228,8 @@ export const updateMcpOAuthNodeFields = async ({
       ...(Object.keys($unset).length ? { $unset } : {}),
       $inc: {
         nodesRevision: 1,
-        ...(incrementSeq ? { [`${prefix}.credentialSeq`]: 1 } : {})
+        ...(incrementSeq ? { [`${prefix}.credentialSeq`]: 1 } : {}),
+        ...(incrementAuthorizationSeq ? { [`${prefix}.authorizationSeq`]: 1 } : {})
       }
     },
     { arrayFilters: [{ 'n.nodeId': nodeId }] }
@@ -512,7 +529,8 @@ export const mergeMcpOAuthFromPublished = ({
         schemaVersion: 1,
         clientMode: nextClientMode ?? 'auto',
         ...(nextScope !== undefined ? { scope: nextScope } : {}),
-        credentialSeq: existingOAuth?.credentialSeq ?? 0
+        credentialSeq: existingOAuth?.credentialSeq ?? 0,
+        authorizationSeq: existingOAuth?.authorizationSeq ?? 0
       },
       credentialSeqDelta: 0
     };

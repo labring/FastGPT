@@ -85,6 +85,16 @@ export const McpOAuthStateSchema = new Schema<McpOAuthStateRecordType>(
       type: String,
       enum: ['cimd', 'dcr', 'manual']
     },
+    clientMode: {
+      type: String,
+      enum: ['auto', 'manual']
+    },
+    pendingClient: {
+      type: Schema.Types.Mixed
+    },
+    pendingServer: {
+      type: Schema.Types.Mixed
+    },
     /** 该 CIMD attempt 已自动降级过一次 DCR；可选。 */
     downgradedAt: {
       type: Date

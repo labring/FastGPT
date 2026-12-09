@@ -12,6 +12,10 @@ import {
   type McpOAuthStatePayloadType,
   type McpOAuthStateRecordType
 } from './types';
+import type {
+  McpOAuthClientType,
+  McpOAuthServerMetadataType
+} from '@fastgpt/global/core/app/tool/mcpTool/oauthConfig';
 
 /**
  * state 加密 / 一次性台账 / Cookie 绑定。
@@ -61,6 +65,7 @@ export const buildMcpOAuthState = ({
   teamId,
   tmbId,
   credentialSeq,
+  authorizationSeq = credentialSeq,
   redirectUri,
   codeVerifier,
   issuer,
@@ -69,7 +74,8 @@ export const buildMcpOAuthState = ({
   clientIdHash,
   ttlMs = MCP_OAUTH_STATE_TTL_MS,
   now = Date.now()
-}: Omit<McpOAuthStatePayloadType, 'v' | 'n' | 'exp'> & {
+}: Omit<McpOAuthStatePayloadType, 'v' | 'n' | 'exp' | 'authorizationSeq'> & {
+  authorizationSeq?: number;
   ttlMs?: number;
   now?: number;
 }): McpOAuthStateBuildResult => {
@@ -82,6 +88,7 @@ export const buildMcpOAuthState = ({
     teamId,
     tmbId,
     credentialSeq,
+    authorizationSeq,
     redirectUri,
     codeVerifier,
     issuer,
@@ -167,12 +174,18 @@ export const writeMcpOAuthState = async ({
   payload,
   bindCookieHash,
   clientSource,
+  clientMode,
+  pendingClient,
+  pendingServer,
   now = Date.now()
 }: {
   payload: McpOAuthStatePayloadType;
   bindCookieHash: string;
   /** 本次尝试实际选用的 client 来源；仅用于下一次 start 判定是否降级。 */
   clientSource?: McpOAuthClientSource;
+  clientMode?: 'auto' | 'manual';
+  pendingClient?: McpOAuthClientType;
+  pendingServer?: McpOAuthServerMetadataType;
   now?: number;
 }): Promise<{ stateHash: string }> => {
   const stateHash = sha256Hex(payload.n);
@@ -190,6 +203,9 @@ export const writeMcpOAuthState = async ({
       clientIdHash: payload.clientIdHash,
       redirectUri: payload.redirectUri,
       ...(clientSource ? { clientSource } : {}),
+      ...(clientMode ? { clientMode } : {}),
+      ...(pendingClient ? { pendingClient } : {}),
+      ...(pendingServer ? { pendingServer } : {}),
       createdAt: new Date(now),
       expiresAt: new Date(payload.exp),
       purgeAt: new Date(now + MCP_OAUTH_STATE_PURGE_MS)
@@ -213,11 +229,16 @@ export const expirePendingMcpOAuthStates = async ({
 }: {
   appId: string;
   nodeId: string;
-  tmbId: string;
+  tmbId?: string;
   now?: number;
 }): Promise<void> => {
   await MongoMcpOAuthState.updateMany(
-    { appId, nodeId, tmbId, consumedAt: { $exists: false } },
+    {
+      appId,
+      nodeId,
+      ...(tmbId ? { tmbId } : {}),
+      consumedAt: { $exists: false }
+    },
     // 只标记已消费；保留原 purgeAt，避免 TTL 立即删除导致旧标签页回调
     // 被误报为 state_invalid（consumedAt 过滤已能阻止复用）。
     { $set: { consumedAt: new Date(now) } }
@@ -247,7 +268,7 @@ export const findPendingCimdAttempt = async ({
   (await MongoMcpOAuthState.findOne({
     appId,
     nodeId,
-    tmbId,
+    ...(tmbId ? { tmbId } : {}),
     consumedAt: { $exists: false },
     clientSource: 'cimd',
     downgradedAt: { $exists: false }
