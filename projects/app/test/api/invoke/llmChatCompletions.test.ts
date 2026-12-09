@@ -12,9 +12,9 @@ import {
 import { openAPIDocument } from '@fastgpt/global/openapi/provider/devapi';
 import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
-import { generatedLoaders } from '@fastgpt/web/i18n/resourceLoaders.generated';
-import { createApiI18n } from '@fastgpt/service/common/i18n/request';
+import { withApiI18n } from '@/service/middleware/i18n';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import { createNextHttpContext } from '@test/utils/httpFixture';
 import {
   classifyModelUpstreamError,
   isFixedUpstreamModelError,
@@ -2290,20 +2290,20 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         })
       );
 
-      const ctx = createMockHttpContext({
-        authorization: `Bearer ${token}`,
+      const { req, res } = createNextHttpContext({
+        url: '/api/invoke/llm/chat/completions',
+        headers: {
+          authorization: `Bearer ${token}`
+        },
         body: {
           model: ACTIVE_SYSTEM_LLM_ID,
           messages: [{ role: 'user', content: 'blocked prompt' }]
         }
       });
-      const withI18n = createApiI18n(generatedLoaders);
-      await withI18n({ req: ctx.req as any, res: ctx.res as any }, () =>
-        completionsRoute(ctx.req as any, ctx.res as any)
-      );
+      await withApiI18n(completionsRoute)(req, res);
 
-      expect(ctx.res.statusCode).toBe(400);
-      expect(ctx.getJsonPayload()).toEqual({
+      expect(res.statusCode).toBe(400);
+      expect(res.json).toHaveBeenCalledWith({
         error: {
           message:
             'Input content was blocked by the model safety policy. Please modify the content and try again.',
