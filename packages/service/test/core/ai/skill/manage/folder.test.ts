@@ -156,16 +156,128 @@ describe('createSkillFolder', () => {
       fields: '-currentRuntimeSkills'
     });
     expect(excludedRuntimeSubtree).toHaveLength(2);
+    expect(excludedRuntimeSubtree[1]?._id).toBe(String(child._id));
     expect(excludedRuntimeSubtree[1]?.parentId).toBe(String(folder._id));
     expect(excludedRuntimeSubtree[1]?.name).toBe('proj-child-fixed');
     expect('currentRuntimeSkills' in excludedRuntimeSubtree[1]!).toBe(false);
 
-    // 混用非 _id 正反选或未知字段名时 fail-closed 报错
+    // 显式 `_id` 与反选组合：保留 `_id` 与其余默认字段，仅排除 `currentRuntimeSkills`（隔离损坏缓存）
+    const explicitIdExcludedRuntime = await findSkillAndAllChildren({
+      teamId: scope.teamId,
+      skillId: String(folder._id),
+      fields: '_id -currentRuntimeSkills'
+    });
+    expect(explicitIdExcludedRuntime).toHaveLength(2);
+    expect(explicitIdExcludedRuntime[0]?._id).toBe(String(folder._id));
+    expect(explicitIdExcludedRuntime[1]?._id).toBe(String(child._id));
+    expect(explicitIdExcludedRuntime[1]?.parentId).toBe(String(folder._id));
+    expect(explicitIdExcludedRuntime[1]?.name).toBe('proj-child-fixed');
+    expect('currentRuntimeSkills' in explicitIdExcludedRuntime[1]!).toBe(false);
+
+    // `-_id` 与反选组合：同时排除 `_id` 与指定字段
+    const withoutIdExcludedRuntime = await findSkillAndAllChildren({
+      teamId: scope.teamId,
+      skillId: String(folder._id),
+      fields: '-_id -currentRuntimeSkills'
+    });
+    expect(withoutIdExcludedRuntime).toHaveLength(2);
+    expect('_id' in withoutIdExcludedRuntime[0]!).toBe(false);
+    expect('_id' in withoutIdExcludedRuntime[1]!).toBe(false);
+    expect('currentRuntimeSkills' in withoutIdExcludedRuntime[1]!).toBe(false);
+    expect(withoutIdExcludedRuntime[1]?.parentId).toBe(String(folder._id));
+    expect(withoutIdExcludedRuntime[1]?.name).toBe('proj-child-fixed');
+
+    // 正选附加 `+parentId` / `_id +name` 对齐基线 Mongoose（无 `select: false` 字段时 `+` 不额外带出或切换模式）
+    const inclusionWithPlus = await findSkillAndAllChildren({
+      teamId: scope.teamId,
+      skillId: String(folder._id),
+      fields: 'name +parentId'
+    });
+    expect(inclusionWithPlus).toEqual([
+      { _id: String(folder._id), name: 'proj-parent' },
+      { _id: String(child._id), name: 'proj-child-fixed' }
+    ]);
+    expect(Object.keys(inclusionWithPlus[1]!).sort()).toEqual(['_id', 'name']);
+
+    const idOnlyWithPlus = await findSkillAndAllChildren({
+      teamId: scope.teamId,
+      skillId: String(folder._id),
+      fields: '_id +name'
+    });
+    expect(idOnlyWithPlus).toEqual([{ _id: String(folder._id) }, { _id: String(child._id) }]);
+
+    // 恢复 currentRuntimeSkills 后验证 `+name`、`-_id`、`-_id +name`、`_id -_id` 与 `name -name` 边界
+    await connectionMongo.connection.db!.collection('agent_skills').updateOne(
+      { _id: new Types.ObjectId(String(child._id)) },
+      {
+        $set: {
+          currentRuntimeSkills: []
+        }
+      }
+    );
+    const plusNameSubtree = await findSkillAndAllChildren({
+      teamId: scope.teamId,
+      skillId: String(folder._id),
+      fields: '+name'
+    });
+    expect(plusNameSubtree).toHaveLength(2);
+    expect(plusNameSubtree[1]).toMatchObject({
+      _id: String(child._id),
+      parentId: String(folder._id),
+      name: 'proj-child-fixed',
+      type: AgentSkillTypeEnum.skill,
+      currentRuntimeSkills: []
+    });
+
+    const minusIdWithPlusSubtree = await findSkillAndAllChildren({
+      teamId: scope.teamId,
+      skillId: String(folder._id),
+      fields: '-_id +name'
+    });
+    expect(minusIdWithPlusSubtree).toHaveLength(2);
+    expect('_id' in minusIdWithPlusSubtree[1]!).toBe(false);
+    expect(minusIdWithPlusSubtree[1]?.parentId).toBe(String(folder._id));
+    expect(minusIdWithPlusSubtree[1]?.name).toBe('proj-child-fixed');
+
+    const overridingMinusIdSubtree = await findSkillAndAllChildren({
+      teamId: scope.teamId,
+      skillId: String(folder._id),
+      fields: '_id -_id'
+    });
+    expect(overridingMinusIdSubtree).toHaveLength(2);
+    expect('_id' in overridingMinusIdSubtree[1]!).toBe(false);
+    expect(overridingMinusIdSubtree[1]?.parentId).toBe(String(folder._id));
+
+    const sameFieldOverrideSubtree = await findSkillAndAllChildren({
+      teamId: scope.teamId,
+      skillId: String(folder._id),
+      fields: 'name -name'
+    });
+    expect(sameFieldOverrideSubtree).toHaveLength(2);
+    expect('name' in sameFieldOverrideSubtree[1]!).toBe(false);
+    expect(sameFieldOverrideSubtree[1]?._id).toBe(String(child._id));
+    expect(sameFieldOverrideSubtree[1]?.parentId).toBe(String(folder._id));
+
+    // 混用非 `_id` 正反选（含 `+field -other` / `+_id -other`）或未知字段名时 fail-closed 报错
     await expect(
       findSkillAndAllChildren({
         teamId: scope.teamId,
         skillId: String(folder._id),
         fields: 'parentId -name'
+      })
+    ).rejects.toThrow(/mix inclusion and exclusion/);
+    await expect(
+      findSkillAndAllChildren({
+        teamId: scope.teamId,
+        skillId: String(folder._id),
+        fields: '+name -currentRuntimeSkills'
+      })
+    ).rejects.toThrow(/mix inclusion and exclusion/);
+    await expect(
+      findSkillAndAllChildren({
+        teamId: scope.teamId,
+        skillId: String(folder._id),
+        fields: '+_id -currentRuntimeSkills'
       })
     ).rejects.toThrow(/mix inclusion and exclusion/);
     await expect(

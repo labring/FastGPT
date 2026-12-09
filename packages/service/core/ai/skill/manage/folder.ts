@@ -124,8 +124,16 @@ export async function findSkillAndAllChildren({
     operationName: 'findSkillAndAllChildren'
   });
 
-  // 规则全集：空/缺省走全量；纯正选自动包含 _id（除非显式 -_id）；纯反选排除指定字段；
-  // 混用非 _id 正反选或含未知/嵌套字段名时 fail-closed 报错，防止静默丢失请求字段。
+  // 投影修饰符完整判定表（1:1 对齐旧 Mongoose `AgentSkillsSchema` 无 `select: true/false` 时的 `applyPaths` + MongoDB 投影语义）：
+  // 1. 未知/嵌套/非法修饰符（如 `unknownField`、`-+name`）一律 fail-closed 报错；
+  // 2. 空/空白返回全量；`_id` 修饰符单独记录，且 `-_id` 优先级高于 `_id`（如 `_id -_id` / `-_id _id` 均排除 `_id`）；
+  // 3. 含非 `_id` 反选（`-field`）时：同名正选被 `-field` 覆盖（`name -name` 等价 `-name`）；若仍混有其他非 `_id` 正选或 `+` 修饰符
+  //    （如 `parentId -name`、`+name -currentRuntimeSkills`、`+_id -currentRuntimeSkills`）则抛混用错误；
+  //    纯反选（含 `_id -field` / `-_id -field`）排除对应字段，仅当显式 `-_id` 时在返回前移除 `_id`；
+  // 4. 无非 `_id` 反选且含非 `_id` 正选（`field`）时：进入正选模式，仅返回 `_id`（除非 `-_id`）与显式裸正选字段
+  //    （`+field` 在无 `select: false` 的基线 Schema 下不额外带出字段，如 `name +parentId` 仅返回 `_id` 与 `name`）；
+  // 5. 仅含 `_id`/`-_id`/`+...` 时：基线 `exclude === undefined` 会剥离全部 `+` 键——`-_id`（含 `-_id +name`）返回除 `_id` 外全量，
+  //    `_id`（含 `_id +name` / `_id +_id`）仅返回 `_id`，纯 `+` 修饰符（如 `+name` / `+_id` / `+name +parentId`）返回全量。
   const parseSubtreeFields = (
     rawFields?: string
   ): { projectedFields?: readonly AgentSkillField[]; excludeId: boolean } => {
@@ -134,57 +142,71 @@ export async function findSkillAndAllChildren({
       return { excludeId: false };
     }
 
-    const included: AgentSkillField[] = [];
+    const bareIncluded: AgentSkillField[] = [];
     const excluded = new Set<AgentSkillField>();
-    let excludeId = false;
+    let hasPlusModifier = false;
+    let hasIncludeId = false;
+    let hasExcludeId = false;
 
     for (const rawToken of tokens) {
       const isExclude = rawToken.startsWith('-');
-      const normalized = isExclude || rawToken.startsWith('+') ? rawToken.slice(1) : rawToken;
+      const isPlus = rawToken.startsWith('+');
+      const normalized = isExclude || isPlus ? rawToken.slice(1) : rawToken;
       if (!isAgentSkillField(normalized)) {
         throw new Error(`Unsupported findSkillAndAllChildren field projection: ${rawToken}`);
       }
-      if (isExclude) {
-        if (normalized === '_id') {
-          excludeId = true;
+
+      if (isPlus) {
+        hasPlusModifier = true;
+        continue;
+      }
+
+      if (normalized === '_id') {
+        if (isExclude) {
+          hasExcludeId = true;
         } else {
-          excluded.add(normalized);
+          hasIncludeId = true;
         }
-      } else {
-        if (normalized === '_id') {
-          excludeId = false;
-        }
-        if (!included.includes(normalized)) {
-          included.push(normalized);
-        }
+        continue;
+      }
+
+      if (isExclude) {
+        excluded.add(normalized);
+      } else if (!bareIncluded.includes(normalized)) {
+        bareIncluded.push(normalized);
       }
     }
 
-    if (included.length > 0 && excluded.size > 0) {
-      throw new Error(`Cannot mix inclusion and exclusion in fields projection: ${rawFields}`);
-    }
+    const excludeId = hasExcludeId;
+    const remainingIncluded = bareIncluded.filter((field) => !excluded.has(field));
 
     if (excluded.size > 0) {
+      if (remainingIncluded.length > 0 || hasPlusModifier) {
+        throw new Error(`Cannot mix inclusion and exclusion in fields projection: ${rawFields}`);
+      }
       return {
         projectedFields: AgentSkillFieldNames.filter((field) => !excluded.has(field)),
         excludeId
       };
     }
 
-    if (included.length === 0) {
+    if (remainingIncluded.length > 0) {
       return {
-        projectedFields: AgentSkillFieldNames,
-        excludeId: true
+        projectedFields: ['_id', ...remainingIncluded],
+        excludeId
       };
     }
 
-    if (!included.includes('_id')) {
-      included.unshift('_id');
+    if (excludeId) {
+      return { excludeId: true };
     }
-    return {
-      projectedFields: included,
-      excludeId
-    };
+    if (hasIncludeId) {
+      return {
+        projectedFields: ['_id'],
+        excludeId: false
+      };
+    }
+    return { excludeId: false };
   };
 
   const { projectedFields, excludeId } = parseSubtreeFields(fields);

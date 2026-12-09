@@ -54,27 +54,10 @@ export const AgentSkillReadSchema = z.object({
 });
 export type AgentSkillDTO = z.infer<typeof AgentSkillReadSchema>;
 
-/** `AgentSkillDTO` 的合法领域字段白名单（DB 无关，供子树按需投影与服务边界校验复用）。 */
-export const AgentSkillFieldNames = [
-  '_id',
-  'parentId',
-  'type',
-  'inheritPermission',
-  'source',
-  'name',
-  'description',
-  'avatar',
-  'teamId',
-  'tmbId',
-  'category',
-  'createTime',
-  'updateTime',
-  'deleteTime',
-  'currentVersionId',
-  'currentRuntimeSkills',
-  'creationStatus',
-  'creationError'
-] as const;
+/** `AgentSkillDTO` 的合法领域字段白名单（直接派生自 `AgentSkillReadSchema`，供子树按需投影与服务边界校验复用）。 */
+export const AgentSkillFieldNames: readonly (keyof AgentSkillDTO)[] = Object.freeze([
+  ...AgentSkillReadSchema.keyof().options
+]);
 export type AgentSkillField = (typeof AgentSkillFieldNames)[number];
 
 /** 列表查询读模型：`includeRuntimeSkills` 未开启时不投影 `currentRuntimeSkills`，降低传输并隔离数组历史脏数据。 */
