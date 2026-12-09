@@ -1621,7 +1621,7 @@
   "mcpOAuth.errorSuggestion.mcp_oauth_pkce_unsupported": "該授權伺服器無法完成安全授權，請聯絡管理員",
   "mcpOAuth.errorSuggestion.mcp_oauth_access_denied": "可重新發起授權",
   "mcpOAuth.errorSuggestion.mcp_oauth_rate_limited": "稍後再試",
-  "mcpOAuth.errorSuggestion.mcp_oauth_issuer_changed": "重新授權以信任新的授權伺服器",
+  "mcpOAuth.errorSuggestion.mcp_oauth_issuer_changed": "請先重置 OAuth 用戶端，再重新授權以信任新的授權伺服器",
   "mcpOAuth.errorSuggestion.mcp_oauth_url_mismatch": "確認 MCP 位址已儲存且未變更",
   "mcpOAuth.errorSuggestion.mcp_oauth_private_url": "使用公網 HTTPS 位址",
   "mcpOAuth.errorSuggestion.mcp_oauth_proxy_forbidden": "移除代理設定後重試",

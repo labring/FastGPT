@@ -65,6 +65,9 @@ async function handler(req: ApiRequestProps<McpOAuthDisconnectBodyType>, res: Ne
 
   const oauth = toolSet.oauth;
   const token = oauth?.token;
+  const ownsCredential =
+    !oauth?.credentialOwner ||
+    (oauth.credentialOwner.appId === appId && oauth.credentialOwner.nodeId === node.nodeId);
 
   await expirePendingMcpOAuthStates({ appId, nodeId: node.nodeId });
   if (!token) {
@@ -131,7 +134,7 @@ async function handler(req: ApiRequestProps<McpOAuthDisconnectBodyType>, res: Ne
   let revoked = false;
   let revokeError: string | null = null;
 
-  if (revocationEndpoint && client) {
+  if (ownsCredential && revocationEndpoint && client) {
     const clientSecret = client.clientSecret ? decryptSecretValue(client.clientSecret) : undefined;
     if (accessToken) {
       revoked =

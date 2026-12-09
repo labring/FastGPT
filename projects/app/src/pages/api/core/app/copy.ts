@@ -22,35 +22,40 @@ import {
   encodeMcpToolSetNodesForStorage
 } from '@fastgpt/service/core/app/jsonSchemaStorage';
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
-import { mergeMcpOAuthFromPublished } from '@fastgpt/service/core/app/mcpOAuth/credential';
-import type { McpToolSetOAuthConfigType } from '@fastgpt/global/core/app/tool/mcpTool/oauthConfig';
 
 const isRecord = (value: unknown): value is Record<string, any> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
  * 复制边界上的 OAuth 清洗：
- * - 同团队复制保留完整 oauth（token / clientSecret / credentialSeq 均可复用，复制后无需重新授权）；
+ * - 复制始终剥离 token、clientSecret、registrationAccessToken 与租约，避免副本与原件
+ *   独立刷新/撤销同一远端授权而互相使凭据失效；副本需单独完成授权；
  * - 跨团队 / 导出 / 公共模板剥离 token、clientSecret、registrationAccessToken 与租约，
  *   仅保留 authMode、clientMode、scope、issuer/server 等非密配置；CIMD 可保留 clientId。
  */
 const sanitizeMcpOAuthForCopy = ({
   oauth,
+  sourceAppId,
+  sourceNodeId,
   keepCredentials
 }: {
   oauth: unknown;
+  sourceAppId: string;
+  sourceNodeId: string;
   keepCredentials: boolean;
 }) => {
   if (!isRecord(oauth)) return oauth;
 
   if (keepCredentials) {
-    // 复用写路径纯函数：authMode 未变化且 URL 未变化，token 与 credentialSeq 原样保留。
-    return mergeMcpOAuthFromPublished({
-      existingOAuth: oauth as McpToolSetOAuthConfigType,
-      previousAuthMode: 'oauth',
-      nextAuthMode: 'oauth',
-      urlChanged: false
-    }).oauth;
+    return {
+      ...oauth,
+      credentialOwner:
+        isRecord(oauth.credentialOwner) &&
+        typeof oauth.credentialOwner.appId === 'string' &&
+        typeof oauth.credentialOwner.nodeId === 'string'
+          ? oauth.credentialOwner
+          : { appId: sourceAppId, nodeId: sourceNodeId }
+    };
   }
 
   const { token, refreshLease, revokeLease, client, ...rest } = oauth;
@@ -75,9 +80,11 @@ const sanitizeMcpOAuthForCopy = ({
 /** 复制前清洗每个 MCP 工具集节点；非 MCP 节点原样返回。 */
 const sanitizeMcpToolSetNodesForCopy = <T>({
   nodes,
+  sourceAppId,
   keepCredentials
 }: {
   nodes: T;
+  sourceAppId: string;
   keepCredentials: boolean;
 }): T => {
   if (!Array.isArray(nodes)) return nodes;
@@ -93,7 +100,12 @@ const sanitizeMcpToolSetNodesForCopy = <T>({
         ...node.toolConfig,
         mcpToolSet: {
           ...toolSet,
-          oauth: sanitizeMcpOAuthForCopy({ oauth: toolSet.oauth, keepCredentials })
+          oauth: sanitizeMcpOAuthForCopy({
+            oauth: toolSet.oauth,
+            sourceAppId,
+            sourceNodeId: String(node.nodeId),
+            keepCredentials
+          })
         }
       }
     };
@@ -115,9 +127,6 @@ async function handler(req: ApiRequestProps<CopyAppBodyType>): Promise<CopyAppRe
     appId: sourceAppId
   });
   const teamId = String(app.teamId);
-  // 复制只在同团队内进行（authApp 已拒绝跨团队访问）；跨团队/模板复制走同一清洗分支兜底。
-  const keepOAuthCredentials = String(app.teamId) === String(operatorTeamId);
-
   const { tmbId, isRoot } = app.parentId
     ? await authApp({ req, appId: app.parentId, per: WritePermissionVal, authToken: true })
     : await authUserPer({ req, authToken: true, per: TeamAppCreatePermissionVal });
@@ -126,8 +135,10 @@ async function handler(req: ApiRequestProps<CopyAppBodyType>): Promise<CopyAppRe
   assertWorkflowDocumentStructure(draftWorkflow);
 
   // nodes 与 storageNodes 使用同一份清洗结果，避免运行时视图与落库快照不一致。
+  const keepOAuthCredentials = String(app.teamId) === String(operatorTeamId);
   const copyNodes = sanitizeMcpToolSetNodesForCopy({
     nodes: draftWorkflow.nodes,
+    sourceAppId: String(app._id),
     keepCredentials: keepOAuthCredentials
   });
   const storageNodes = (() => {
@@ -135,6 +146,7 @@ async function handler(req: ApiRequestProps<CopyAppBodyType>): Promise<CopyAppRe
       // encode 前后各清洗一次：编码只改 JSON Schema 形态，清洗保持幂等。
       return sanitizeMcpToolSetNodesForCopy({
         nodes: encodeMcpToolSetNodesForStorage(copyNodes),
+        sourceAppId: String(app._id),
         keepCredentials: keepOAuthCredentials
       });
     }

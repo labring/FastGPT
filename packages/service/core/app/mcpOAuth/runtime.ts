@@ -53,6 +53,8 @@ const getMcpOAuthRuntimeKey = ({ appId, nodeId }: { appId: string; nodeId: strin
   `${appId}:${nodeId}`;
 
 type OAuthContext = {
+  appId: string;
+  nodeId: string;
   version: Awaited<ReturnType<typeof getMcpToolSetVersionDoc>>;
   node: ReturnType<typeof resolveMcpOAuthNode>;
   oauth: NonNullable<ReturnType<typeof getNodeMcpToolSet>>['oauth'];
@@ -78,7 +80,25 @@ const readOAuthContext = async ({
       message: 'MCP toolset is not in oauth mode'
     });
   }
-  return { version, node, oauth: toolSet.oauth };
+  const owner = toolSet.oauth?.credentialOwner;
+  if (owner && (owner.appId !== appId || owner.nodeId !== node.nodeId)) {
+    const ownerVersion = await getMcpToolSetVersionDoc(owner.appId);
+    const ownerNode = resolveMcpOAuthNode(ownerVersion, owner.nodeId);
+    const ownerToolSet = getNodeMcpToolSet(ownerNode);
+    if (ownerToolSet?.authMode !== 'oauth' || !ownerToolSet.oauth) {
+      throw new McpOAuthApiError(McpOAuthErrorCodeEnum.reauthRequired, {
+        message: 'OAuth credential owner is no longer available'
+      });
+    }
+    return {
+      appId: owner.appId,
+      nodeId: owner.nodeId,
+      version: ownerVersion,
+      node: ownerNode,
+      oauth: ownerToolSet.oauth
+    };
+  }
+  return { appId, nodeId, version, node, oauth: toolSet.oauth };
 };
 
 /**
@@ -222,13 +242,9 @@ const persistLastError = async ({
 };
 
 const refreshWithLease = async ({
-  appId,
-  nodeId,
   context,
   now
 }: {
-  appId: string;
-  nodeId: string;
   context: OAuthContext;
   now: number;
 }): Promise<string> => {
@@ -252,8 +268,8 @@ const refreshWithLease = async ({
   const owner = randomUUID();
   const acquired = await tryAcquireRefreshLease({
     versionId: version._id,
-    appId,
-    nodeId,
+    appId: context.appId,
+    nodeId: context.nodeId,
     expectedSeq,
     owner,
     now
@@ -267,7 +283,10 @@ const refreshWithLease = async ({
     while (Date.now() < deadline) {
       await wait(Math.min(pollDelay, Math.max(0, deadline - Date.now())));
       pollDelay = Math.min(pollDelay * 2, MCP_OAUTH_LEASE_POLL_MAX_MS);
-      const latest = await readOAuthContext({ appId, nodeId });
+      const latest = await readOAuthContext({
+        appId: context.appId,
+        nodeId: context.nodeId
+      });
       const latestToken = latest.oauth?.token;
       if (
         latestToken &&
@@ -296,8 +315,8 @@ const refreshWithLease = async ({
     });
 
     const written = await updateMcpOAuthNodeFields({
-      appId,
-      nodeId,
+      appId: context.appId,
+      nodeId: context.nodeId,
       expectedCredentialSeq: expectedSeq,
       leaseOwner: owner,
       set: { token: nextToken, lastError: null, authorizedAt: now },
@@ -315,7 +334,7 @@ const refreshWithLease = async ({
     }
 
     // CAS 失败：使用胜出者的 token；不得覆盖。
-    const latest = await readOAuthContext({ appId, nodeId });
+    const latest = await readOAuthContext({ appId: context.appId, nodeId: context.nodeId });
     if ((latest.oauth?.credentialSeq ?? 0) > expectedSeq) {
       const access = decryptMcpOAuthAccessToken(latest.oauth?.token);
       if (access) return access;
@@ -332,17 +351,17 @@ const refreshWithLease = async ({
       code === McpOAuthErrorCodeEnum.clientRejected
     ) {
       await updateMcpOAuthNodeFields({
-        appId,
-        nodeId,
+        appId: context.appId,
+        nodeId: context.nodeId,
         expectedCredentialSeq: expectedSeq,
         leaseOwner: owner,
-        unset: ['token', 'lastError'],
+        unset: ['token', 'lastError', 'credentialOwner'],
         incrementSeq: true
       }).catch(() => undefined);
     } else if (apiError instanceof McpOAuthApiError) {
       await persistLastError({
-        appId,
-        nodeId,
+        appId: context.appId,
+        nodeId: context.nodeId,
         expectedSeq,
         leaseOwner: owner,
         lastError: {
@@ -356,7 +375,12 @@ const refreshWithLease = async ({
 
     throw apiError;
   } finally {
-    await releaseRefreshLease({ versionId: version._id, appId, nodeId, owner });
+    await releaseRefreshLease({
+      versionId: version._id,
+      appId: context.appId,
+      nodeId: context.nodeId,
+      owner
+    });
   }
 };
 
@@ -410,7 +434,7 @@ export const ensureMcpOAuthAccessToken = async ({
       });
     }
 
-    return refreshWithLease({ appId, nodeId, context, now });
+    return refreshWithLease({ context, now });
   });
 };
 
@@ -514,6 +538,12 @@ export const revokeMcpOAuthForApp = async (appId: string): Promise<void> => {
         try {
           const toolSet = getNodeMcpToolSet(node);
           const oauth = toolSet?.oauth;
+          if (
+            oauth?.credentialOwner &&
+            (oauth.credentialOwner.appId !== appId || oauth.credentialOwner.nodeId !== node.nodeId)
+          ) {
+            return;
+          }
           const revocationEndpoint = oauth?.server?.revocationEndpoint;
           const clientId = oauth?.client?.clientId;
           if (toolSet?.authMode !== 'oauth' || !revocationEndpoint || !clientId) return;

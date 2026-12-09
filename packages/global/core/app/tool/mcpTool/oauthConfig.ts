@@ -119,6 +119,13 @@ export const McpToolSetOAuthConfigSchema = z.object({
   credentialSeq: z.number().int().nonnegative().default(0),
   /** 授权尝试 fencing token；后台刷新不应使浏览器授权失效。 */
   authorizationSeq: z.number().int().nonnegative().default(0),
+  /** Same-team copies read and mutate the source credential through this owner pointer. */
+  credentialOwner: z
+    .object({
+      appId: z.string().min(1).max(64),
+      nodeId: z.string().min(1).max(64)
+    })
+    .nullish(),
   refreshLease: McpOAuthLeaseSchema.nullish(),
   revokeLease: McpOAuthLeaseSchema.nullish(),
   lastError: McpOAuthLastErrorSchema.nullish(),

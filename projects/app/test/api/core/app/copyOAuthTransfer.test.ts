@@ -112,7 +112,14 @@ describe('copy MCP OAuth transfer scope', () => {
         {
           nodeId: 'node-1',
           flowNodeType: 'toolSet',
-          toolConfig: { mcpToolSet: { url: 'https://mcp.example.com', authMode: 'oauth', toolList: [], oauth: buildOAuth({ clientSource: 'dcr' }) } }
+          toolConfig: {
+            mcpToolSet: {
+              url: 'https://mcp.example.com',
+              authMode: 'oauth',
+              toolList: [],
+              oauth: buildOAuth({ clientSource: 'dcr' })
+            }
+          }
         }
       ],
       edges: [],
@@ -127,7 +134,8 @@ describe('copy MCP OAuth transfer scope', () => {
       clientMode: 'auto',
       scope: 'read',
       token: { secret: expect.objectContaining({ access_token: expect.any(Object) }) },
-      client: expect.objectContaining({ clientId: 'client-id', clientSecret: expect.any(Object) })
+      client: expect.objectContaining({ clientId: 'client-id', clientSecret: expect.any(Object) }),
+      credentialOwner: { appId: app._id, nodeId: 'node-1' }
     });
     expect(toolSet.authMode).toBe('oauth');
   });
@@ -139,7 +147,14 @@ describe('copy MCP OAuth transfer scope', () => {
         {
           nodeId: 'node-1',
           flowNodeType: 'toolSet',
-          toolConfig: { mcpToolSet: { url: 'https://mcp.example.com', authMode: 'oauth', toolList: [], oauth: buildOAuth({ clientSource: 'dcr' }) } }
+          toolConfig: {
+            mcpToolSet: {
+              url: 'https://mcp.example.com',
+              authMode: 'oauth',
+              toolList: [],
+              oauth: buildOAuth({ clientSource: 'dcr' })
+            }
+          }
         }
       ],
       edges: [],
@@ -170,7 +185,14 @@ describe('copy MCP OAuth transfer scope', () => {
         {
           nodeId: 'node-1',
           flowNodeType: 'toolSet',
-          toolConfig: { mcpToolSet: { url: 'https://mcp.example.com', authMode: 'oauth', toolList: [], oauth: buildOAuth({ clientSource: 'cimd' }) } }
+          toolConfig: {
+            mcpToolSet: {
+              url: 'https://mcp.example.com',
+              authMode: 'oauth',
+              toolList: [],
+              oauth: buildOAuth({ clientSource: 'cimd' })
+            }
+          }
         }
       ],
       edges: [],

@@ -1621,7 +1621,7 @@
   "mcpOAuth.errorSuggestion.mcp_oauth_pkce_unsupported": "该授权服务器无法完成安全授权，请联系管理员",
   "mcpOAuth.errorSuggestion.mcp_oauth_access_denied": "可重新发起授权",
   "mcpOAuth.errorSuggestion.mcp_oauth_rate_limited": "稍后再试",
-  "mcpOAuth.errorSuggestion.mcp_oauth_issuer_changed": "重新授权以信任新的授权服务器",
+  "mcpOAuth.errorSuggestion.mcp_oauth_issuer_changed": "请先重置 OAuth 客户端，再重新授权以信任新的授权服务器",
   "mcpOAuth.errorSuggestion.mcp_oauth_url_mismatch": "确认 MCP 地址已保存且未变更",
   "mcpOAuth.errorSuggestion.mcp_oauth_private_url": "使用公网 HTTPS 地址",
   "mcpOAuth.errorSuggestion.mcp_oauth_proxy_forbidden": "移除代理配置后重试",

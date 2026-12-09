@@ -53,7 +53,11 @@ export const shouldPollMcpOAuthStatus = ({
  * CIMD/DCR 的选择完全由服务端按 auto 策略决定。
  */
 export const getMcpOAuthClientSourceI18nKey = (source: McpOAuthClientSource): string =>
-  `mcpOAuth.client_source_${source}`;
+  ({
+    cimd: 'mcpOAuth.client_source_cimd',
+    dcr: 'mcpOAuth.client_source_dcr',
+    manual: 'mcpOAuth.client_source_manual'
+  })[source];
 
 /**
  * scope 按空格分隔、去重、保序；空值即空集。
@@ -259,11 +263,21 @@ export const MCP_OAUTH_STATUS_STATES: readonly McpOAuthStatus[] = [
 ];
 
 export const getMcpOAuthStateI18nKey = (state?: string | null): string => {
-  const resolved =
-    state && (MCP_OAUTH_STATUS_STATES as readonly string[]).includes(state)
+  const keyByState: Record<McpOAuthStatus, string> = {
+    headers: 'mcpOAuth.state.headers',
+    config_error: 'mcpOAuth.state.config_error',
+    client_missing: 'mcpOAuth.state.client_missing',
+    pending_authorization: 'mcpOAuth.state.pending_authorization',
+    authorized: 'mcpOAuth.state.authorized',
+    refresh_due: 'mcpOAuth.state.refresh_due',
+    refreshing: 'mcpOAuth.state.refreshing',
+    reauth_required: 'mcpOAuth.state.reauth_required'
+  };
+  return keyByState[
+    (state && (MCP_OAUTH_STATUS_STATES as readonly string[]).includes(state)
       ? state
-      : 'config_error';
-  return `mcpOAuth.state.${resolved}`;
+      : 'config_error') as McpOAuthStatus
+  ];
 };
 
 export type McpOAuthStateTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger';

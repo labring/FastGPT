@@ -1621,7 +1621,7 @@
   "mcpOAuth.errorSuggestion.mcp_oauth_pkce_unsupported": "This server cannot complete a secure authorization; contact your administrator",
   "mcpOAuth.errorSuggestion.mcp_oauth_access_denied": "You can start authorization again",
   "mcpOAuth.errorSuggestion.mcp_oauth_rate_limited": "Try again later",
-  "mcpOAuth.errorSuggestion.mcp_oauth_issuer_changed": "Reauthorize to trust the new authorization server",
+  "mcpOAuth.errorSuggestion.mcp_oauth_issuer_changed": "Yeni yetkilendirme sunucusuna güvenmek için OAuth istemcisini sıfırlayın ve yeniden yetkilendirin",
   "mcpOAuth.errorSuggestion.mcp_oauth_url_mismatch": "Make sure the MCP URL is saved and unchanged",
   "mcpOAuth.errorSuggestion.mcp_oauth_private_url": "Use a public HTTPS URL",
   "mcpOAuth.errorSuggestion.mcp_oauth_proxy_forbidden": "Remove the proxy configuration and retry",

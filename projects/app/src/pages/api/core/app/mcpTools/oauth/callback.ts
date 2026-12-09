@@ -279,7 +279,7 @@ async function handler(req: ApiRequestProps<any>, res: NextApiResponse) {
         authorizedBy: payload.tmbId
       },
       // 拿到 token 即视为本次授权链完成：清除 CIMD 失败后的 DCR 粘性标记。
-      unset: ['autoDcrFallback'],
+      unset: ['autoDcrFallback', 'credentialOwner'],
       incrementSeq: true
     });
 

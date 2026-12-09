@@ -55,6 +55,7 @@ export type McpOAuthConfigProps = {
   callbackErrorCode: string | null;
   clearCallbackError: () => void;
   canManage: boolean;
+  oauthManagementEnabled: boolean;
   /**
    * 「去授权」前先自动保存当前 URL/authMode/clientMode/scope。
    * 抛错即中止 start，不得带着未保存的配置发起授权。
@@ -135,6 +136,7 @@ const McpOAuthConfig = ({
   callbackErrorCode,
   clearCallbackError,
   canManage,
+  oauthManagementEnabled,
   onBeforeStart
 }: McpOAuthConfigProps) => {
   const { t } = useTranslation();
@@ -318,7 +320,7 @@ const McpOAuthConfig = ({
   return (
     <Box mt={5} pt={5} borderTop={'1px solid'} borderColor={'myGray.150'}>
       <McpAuthTabs value={authMode} onChange={setAuthMode} />
-      {authMode === 'oauth' && (
+      {authMode === 'oauth' && oauthManagementEnabled && (
         <Box mt={4}>
           <McpRegistrationSwitch
             value={clientMode}

@@ -492,7 +492,11 @@ describe('Copy', () => {
       schemaVersion: 1,
       credentialSeq: 4,
       token: { secret: tokenSecret },
-      client: { clientId: 'client-id', clientSecret }
+      client: { clientId: 'client-id', clientSecret },
+      credentialOwner: {
+        appId: sourceId,
+        nodeId: expect.any(String)
+      }
     });
   });
 

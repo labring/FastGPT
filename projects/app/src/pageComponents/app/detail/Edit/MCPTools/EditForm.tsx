@@ -175,7 +175,7 @@ const EditForm = ({
           </Text>
         )}
 
-        {oauthEnabled && (
+        {(oauthEnabled || authMode === 'oauth') && (
           <McpOAuthConfig
             appId={appId}
             nodeId={nodeId}
@@ -193,6 +193,7 @@ const EditForm = ({
             clearCallbackError={clearCallbackError}
             canManage={canManage}
             onBeforeStart={onBeforeStart}
+            oauthManagementEnabled={oauthEnabled}
           />
         )}
 

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
 import {
   ensureMcpOAuthAccessToken,
@@ -13,6 +13,7 @@ import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { encryptSecretValue } from '@fastgpt/service/common/secret/utils';
 import { McpAuthRequiredError } from '@fastgpt/service/core/app/mcpAuthError';
 import { McpOAuthErrorCodeEnum } from '@fastgpt/global/core/app/tool/mcpTool/oauth';
+import { serviceEnv } from '@fastgpt/service/env';
 
 const appIds: Types.ObjectId[] = [];
 
@@ -174,6 +175,26 @@ describe('mcpOAuth runtime', () => {
       'still-valid'
     );
     expect(fetchCalls).toBe(0);
+  });
+
+  it('fails closed when runtime OAuth is disabled without reading or fetching a token', async () => {
+    const originalRuntimeEnabled = serviceEnv.MCP_OAUTH_RUNTIME_ENABLED;
+    const fetchSpy = vi.fn();
+    setMcpOAuthFetchImpl(fetchSpy);
+    serviceEnv.MCP_OAUTH_RUNTIME_ENABLED = false;
+
+    try {
+      const error = await asOAuthError(
+        ensureMcpOAuthAccessToken({
+          appId: new Types.ObjectId().toString(),
+          nodeId: 'node-1'
+        })
+      );
+      expect(error.oauthCode).toBe(McpOAuthErrorCodeEnum.disabled);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      serviceEnv.MCP_OAUTH_RUNTIME_ENABLED = originalRuntimeEnabled;
+    }
   });
 
   it('forces a refresh when forceRefresh is set', async () => {

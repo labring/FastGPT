@@ -69,6 +69,9 @@ async function handler(req: ApiRequestProps<McpOAuthClientResetBodyType>, res: N
   const client = oauth?.client;
   const token = oauth?.token;
   const server = oauth?.server;
+  const ownsCredential =
+    !oauth?.credentialOwner ||
+    (oauth.credentialOwner.appId === appId && oauth.credentialOwner.nodeId === node.nodeId);
 
   const empty = () =>
     sendMcpOAuthJson({
@@ -117,7 +120,8 @@ async function handler(req: ApiRequestProps<McpOAuthClientResetBodyType>, res: N
       'lastError',
       'refreshLease',
       'revokeLease',
-      'autoDcrFallback'
+      'autoDcrFallback',
+      'credentialOwner'
     ],
     incrementSeq: true,
     incrementAuthorizationSeq: true
@@ -135,13 +139,13 @@ async function handler(req: ApiRequestProps<McpOAuthClientResetBodyType>, res: N
 
   let deregistered = false;
   try {
-    deregistered = await deregisterMcpOAuthClient(client ?? undefined);
+    deregistered = ownsCredential && (await deregisterMcpOAuthClient(client ?? undefined));
   } catch {
     deregistered = false;
   }
 
   const revocationEndpoint = server?.revocationEndpoint;
-  if (revocationEndpoint && client && token) {
+  if (ownsCredential && revocationEndpoint && client && token) {
     const clientSecret = client.clientSecret ? decryptSecretValue(client.clientSecret) : undefined;
     const accessToken = decryptMcpOAuthAccessToken(token);
     const refreshToken = decryptMcpOAuthRefreshToken(token);
