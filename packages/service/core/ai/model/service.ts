@@ -24,7 +24,7 @@ import {
   type ModelAuditActor
 } from './audit';
 import { invalidateTeamModelCatalog } from './catalog/cache';
-import { incrementModelCatalogRevision, type ModelCatalogScope } from './catalog/entity';
+import type { ModelCatalogScope } from './catalog/entity';
 import { updatedReloadSystemModel } from './catalog/service';
 import { runModelTransaction } from './catalog/transaction';
 import {
@@ -213,7 +213,7 @@ export const updateModelStatus = async ({
   const changedModels = await runModelTransaction(context, async (tx) => {
     const aiModelRepo = injectRepo(AIModelRepoToken);
     const existing = audit
-      ? await aiModelRepo.listSummariesByIdsInScope({ modelIds, scope: filter, tx })
+      ? await aiModelRepo.listStatusSummariesByIdsInScope({ modelIds, scope: filter, tx })
       : [];
     const result = await aiModelRepo.updateActiveStatusByIdsInScope({
       modelIds,
@@ -278,7 +278,7 @@ export const updateModelOrder = async ({
       if (updates.length === 0) return false;
 
       // 先写目录 revision 作为同作用域并发栅栏，再与完整 rank 更新一起提交。
-      await incrementModelCatalogRevision(context, tx);
+      await injectRepo(AIModelCatalogRepoToken).incrementRevision({ scope: context, tx });
       await aiModelRepo.bulkUpdateSortOrdersInScope({ scope: filter, items: updates, tx });
       return true;
     },

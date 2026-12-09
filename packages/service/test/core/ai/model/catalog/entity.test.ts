@@ -1,13 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import {
-  findSystemDefaultModelIds,
-  upsertSystemDefaultModelIds,
-  readModelCatalogRevision,
-  readModelCatalogSnapshot
-} from '@fastgpt/service/core/ai/model/catalog/entity';
+import { readModelCatalogSnapshot } from '@fastgpt/service/core/ai/model/catalog/entity';
 import { runModelTransaction } from '@fastgpt/service/core/ai/model/catalog/transaction';
 import {
   clearAIModelCollections,
@@ -32,17 +28,24 @@ beforeEach(async () => {
   await clearAIModelCollections();
 });
 
-describe('readModelCatalogRevision', () => {
+describe('AIModelCatalogRepoToken readRevision', () => {
   it('uses revision zero for an empty catalog and historical records without a revision', async () => {
-    await expect(readModelCatalogRevision({ scope: ModelScopeEnum.system })).resolves.toBe(0);
+    const catalogRepo = injectRepo(AIModelCatalogRepoToken);
+    await expect(
+      catalogRepo.readRevision({ scope: { scope: ModelScopeEnum.system } })
+    ).resolves.toBe(0);
     await insertAIModelCatalogRawDoc({
       scope: ModelScopeEnum.system,
       defaultModelIds: {}
     });
 
-    await expect(readModelCatalogRevision({ scope: ModelScopeEnum.system })).resolves.toBe(0);
+    await expect(
+      catalogRepo.readRevision({ scope: { scope: ModelScopeEnum.system } })
+    ).resolves.toBe(0);
     await runModelTransaction({ scope: ModelScopeEnum.system }, async () => 'migrated');
-    await expect(readModelCatalogRevision({ scope: ModelScopeEnum.system })).resolves.toBe(1);
+    await expect(
+      catalogRepo.readRevision({ scope: { scope: ModelScopeEnum.system } })
+    ).resolves.toBe(1);
   });
 });
 
@@ -87,7 +90,10 @@ describe('readModelCatalogSnapshot', () => {
         patch: { set: { name: 'Committed name' } },
         tx
       });
-      await upsertSystemDefaultModelIds({ llm: model._id }, tx);
+      await injectRepo(AIModelCatalogRepoToken).upsertSystemDefaultModelIds({
+        defaultModelIds: { llm: model._id },
+        tx
+      });
 
       // 独立读事务在写事务提交前只能看到完整的旧目录。
       await expect(
@@ -130,7 +136,9 @@ describe('readModelCatalogSnapshot', () => {
       )
     );
 
-    await expect(readModelCatalogRevision({ scope: ModelScopeEnum.system })).resolves.toBe(3);
+    await expect(
+      injectRepo(AIModelCatalogRepoToken).readRevision({ scope: { scope: ModelScopeEnum.system } })
+    ).resolves.toBe(3);
     const snapshot = await readModelCatalogSnapshot({ scope: ModelScopeEnum.system });
     expect(snapshot.revision).toBe(3);
     expect(snapshot.models.map(({ model }) => model).sort()).toEqual([
@@ -143,19 +151,26 @@ describe('readModelCatalogSnapshot', () => {
 
 describe('system default slots in catalog', () => {
   it('returns an empty configuration before system defaults are configured', async () => {
-    await expect(findSystemDefaultModelIds()).resolves.toEqual({});
+    await expect(injectRepo(AIModelCatalogRepoToken).findSystemDefaultModelIds()).resolves.toEqual(
+      {}
+    );
   });
 
   it('upserts the only system-scoped default record', async () => {
-    await upsertSystemDefaultModelIds({ llm: 'llm-1', datasetImageLLM: 'vision-1' });
-    await upsertSystemDefaultModelIds({
-      llm: 'llm-2',
-      embedding: 'embedding-1',
-      datasetImageLLM: undefined
+    const catalogRepo = injectRepo(AIModelCatalogRepoToken);
+    await catalogRepo.upsertSystemDefaultModelIds({
+      defaultModelIds: { llm: 'llm-1', datasetImageLLM: 'vision-1' }
+    });
+    await catalogRepo.upsertSystemDefaultModelIds({
+      defaultModelIds: {
+        llm: 'llm-2',
+        embedding: 'embedding-1',
+        datasetImageLLM: undefined
+      }
     });
 
     await expect(countAIModelCatalogDocs({ scope: ModelScopeEnum.system })).resolves.toBe(1);
-    await expect(findSystemDefaultModelIds()).resolves.toEqual({
+    await expect(catalogRepo.findSystemDefaultModelIds()).resolves.toEqual({
       llm: 'llm-2',
       embedding: 'embedding-1'
     });
@@ -171,7 +186,9 @@ describe('system default slots in catalog', () => {
 
   it('requires an owner team for a team-scoped catalog record', async () => {
     await expect(
-      readModelCatalogRevision({ scope: ModelScopeEnum.team, teamId: '' })
+      injectRepo(AIModelCatalogRepoToken).readRevision({
+        scope: { scope: ModelScopeEnum.team, teamId: '' }
+      })
     ).rejects.toThrow();
   });
 });

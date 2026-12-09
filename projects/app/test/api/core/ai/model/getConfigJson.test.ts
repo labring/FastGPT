@@ -135,6 +135,37 @@ describe('GET /api/core/ai/model/getConfigJson', () => {
     });
   });
 
+  it('rejects export when an active rerank model has null or missing config instead of coercing to empty object', async () => {
+    const root = await getRootUser();
+    await insertAIModelRawDoc({
+      model: 'broken-rerank-null-config',
+      type: ModelTypeEnum.rerank,
+      provider: 'OpenAI',
+      name: 'Broken Rerank Null',
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: null
+    });
+
+    const nullResponse = await Call<string>(getConfigJsonApi, { auth: root });
+    expect(nullResponse.code).not.toBe(200);
+    expect(nullResponse.data).toBeUndefined();
+
+    await getAIModelCollection().deleteMany({});
+    await getAIModelCollection().insertOne({
+      model: 'broken-rerank-missing-config',
+      type: ModelTypeEnum.rerank,
+      provider: 'OpenAI',
+      name: 'Broken Rerank Missing',
+      scope: ModelScopeEnum.system,
+      isActive: true
+    } as any);
+
+    const missingResponse = await Call<string>(getConfigJsonApi, { auth: root });
+    expect(missingResponse.code).not.toBe(200);
+    expect(missingResponse.data).toBeUndefined();
+  });
+
   it('rejects unauthenticated configuration exports', async () => {
     await createAIModel({
       model: 'private-model',

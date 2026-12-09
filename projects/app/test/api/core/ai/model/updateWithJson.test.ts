@@ -1,11 +1,14 @@
+import { z } from 'zod';
 import { ModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import {
+  clearAIModelCollections,
   countAIModelDocs,
   createAIModel,
   findAIModelDocById,
   findAIModelDocs,
   findOneAIModelDoc,
+  getAIModelCollection,
   insertAIModelRawDoc
 } from '@test/utils/aiModelFixture';
 import { Call } from '@test/utils/request';
@@ -385,6 +388,67 @@ describe('admin settings model updateWithJson api', () => {
     expect(res.error?.name).toBe('UserError');
     await expect(countAIModelDocs({ model: 'shared-model' })).resolves.toBe(1);
     expect(configMocks.updatedReloadSystemModel).not.toHaveBeenCalled();
+  });
+
+  it('preserves explicit null tmbId/teamId separately from omitted fields across import BSON and JSON export round-trip', async () => {
+    const withNullOwners = {
+      ...buildLlmConfig({ modelId: 'external-null-owners', model: 'sys-null-owners' }),
+      tmbId: null,
+      teamId: null
+    };
+    const withoutOwners = buildLlmConfig({
+      modelId: 'external-omitted-owners',
+      model: 'sys-omitted-owners'
+    });
+
+    const importRes = await callUpdateWithJson(JSON.stringify([withNullOwners, withoutOwners]));
+    expect(importRes.code).toBe(200);
+
+    const rawNullDoc = await getAIModelCollection().findOne({ model: 'sys-null-owners' });
+    expect(rawNullDoc).not.toBeNull();
+    expect(Object.hasOwn(rawNullDoc!, 'tmbId')).toBe(true);
+    expect(Object.hasOwn(rawNullDoc!, 'teamId')).toBe(true);
+    expect(rawNullDoc?.tmbId).toBeNull();
+    expect(rawNullDoc?.teamId).toBeNull();
+
+    const rawOmittedDoc = await getAIModelCollection().findOne({ model: 'sys-omitted-owners' });
+    expect(rawOmittedDoc).not.toBeNull();
+    expect(Object.hasOwn(rawOmittedDoc!, 'tmbId')).toBe(false);
+    expect(Object.hasOwn(rawOmittedDoc!, 'teamId')).toBe(false);
+
+    const root = await getRootUser();
+    const exportedRes = await Call<string>(getConfigJsonApi, { auth: root });
+    expect(exportedRes.code).toBe(200);
+    const exported = z.array(z.record(z.string(), z.unknown())).parse(JSON.parse(exportedRes.data));
+    const exportedNull = exported.find((item) => item.model === 'sys-null-owners');
+    const exportedOmitted = exported.find((item) => item.model === 'sys-omitted-owners');
+
+    expect(exportedNull).toBeDefined();
+    expect(Object.hasOwn(exportedNull!, 'tmbId')).toBe(true);
+    expect(Object.hasOwn(exportedNull!, 'teamId')).toBe(true);
+    expect(exportedNull?.tmbId).toBeNull();
+    expect(exportedNull?.teamId).toBeNull();
+
+    expect(exportedOmitted).toBeDefined();
+    expect(Object.hasOwn(exportedOmitted!, 'tmbId')).toBe(false);
+    expect(Object.hasOwn(exportedOmitted!, 'teamId')).toBe(false);
+
+    // 清空集合后用导出的 JSON 重导，验证二次落库 BSON 与导出往返完全一致。
+    await clearAIModelCollections();
+    const reimportRes = await callUpdateWithJson(exportedRes.data);
+    expect(reimportRes.code).toBe(200);
+
+    const reimportedNullDoc = await getAIModelCollection().findOne({ model: 'sys-null-owners' });
+    expect(Object.hasOwn(reimportedNullDoc!, 'tmbId')).toBe(true);
+    expect(Object.hasOwn(reimportedNullDoc!, 'teamId')).toBe(true);
+    expect(reimportedNullDoc?.tmbId).toBeNull();
+    expect(reimportedNullDoc?.teamId).toBeNull();
+
+    const reimportedOmittedDoc = await getAIModelCollection().findOne({
+      model: 'sys-omitted-owners'
+    });
+    expect(Object.hasOwn(reimportedOmittedDoc!, 'tmbId')).toBe(false);
+    expect(Object.hasOwn(reimportedOmittedDoc!, 'teamId')).toBe(false);
   });
 
   it('rejects update if target model name already exists for another model during JSON import', async () => {

@@ -1,3 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import type { AIModelCatalogScope } from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ModelScopeEnum,
@@ -10,7 +13,6 @@ import type {
   SystemMigrationFailureInput
 } from '@fastgpt/global/migration/schema';
 import { Types } from '@fastgpt/service/common/mongo';
-import { readModelCatalogRevision } from '@fastgpt/service/core/ai/model/catalog/entity';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import {
   flatModelToDocumentData,
@@ -40,6 +42,9 @@ import {
 } from '@/migration/tasks/4180/20261125_backfill_model_reasoning_effort_list';
 
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
+
+const readCatalogRevision = (scope: AIModelCatalogScope) =>
+  injectRepo(AIModelCatalogRepoToken).readRevision({ scope });
 
 const mocks = vi.hoisted(() => ({
   listModels: vi.fn(),
@@ -295,10 +300,10 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
       (await findAIModelDocById(customModel._id))?.config?.reasoningEffortList
     ).toBeUndefined();
 
-    expect(await readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(2);
-    expect(
-      await readModelCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamId) })
-    ).toBe(1);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.system })).toBe(2);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamId) })).toBe(
+      1
+    );
     expect(mocks.updatedReloadSystemModel).toHaveBeenCalledTimes(2);
     expect(mocks.invalidateTeamModelCatalog).toHaveBeenCalledWith(String(teamId));
 
@@ -311,10 +316,10 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
       presetCount: 2,
       verifiedCount: 4
     });
-    expect(await readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(2);
-    expect(
-      await readModelCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamId) })
-    ).toBe(1);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.system })).toBe(2);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamId) })).toBe(
+      1
+    );
     expect(mocks.updatedReloadSystemModel).not.toHaveBeenCalled();
     expect(mocks.invalidateTeamModelCatalog).not.toHaveBeenCalled();
   });
@@ -340,7 +345,7 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
       'upgrade fastgpt-plugin'
     );
     expect((await findAIModelDocById(legacy._id))?.config?.reasoningEffortList).toBeUndefined();
-    expect(await readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(0);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.system })).toBe(0);
   });
 
   it('aborts in batched precheck before any write or revision bump when valid records coexist with invalid existing arrays or scopes', async () => {
@@ -387,7 +392,7 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
     expect(
       (await findAIModelDocById(validSystem._id))?.config?.reasoningEffortList
     ).toBeUndefined();
-    expect(await readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(0);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.system })).toBe(0);
     expect(mocks.updatedReloadSystemModel).not.toHaveBeenCalled();
 
     const reported = first.failures();
@@ -427,7 +432,7 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
     expect((await findAIModelDocById(invalidArrayValue._id))?.config).toMatchObject({
       reasoningEffortList: ['high']
     });
-    expect(await readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
   });
 
   it('produces identical verifiedCount after crash-before-checkpoint and failed-snapshot replay without double counting', async () => {
@@ -475,9 +480,9 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
     expect((await findAIModelDocById(m1._id))?.config).toMatchObject({
       reasoningEffortList: ['none', 'high']
     });
-    expect(
-      await readModelCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamA) })
-    ).toBe(1);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamA) })).toBe(
+      1
+    );
 
     // 接管重放同一批次：CAS 不重复递增修订号；遇到第二批坏记录 m4 时先持久化错误快照再保存断点
     const resumedRun = createContext({
@@ -490,12 +495,12 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
       }
     });
     await expect(runWithSmallBatch(resumedRun.context)).rejects.toThrow('could not be backfilled');
-    expect(
-      await readModelCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamA) })
-    ).toBe(1);
-    expect(
-      await readModelCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamB) })
-    ).toBe(1);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamA) })).toBe(
+      1
+    );
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamB) })).toBe(
+      1
+    );
     expect(resumedRun.callOrder).toEqual([
       'saveCheckpoint',
       'reportFailedRecords',
@@ -539,12 +544,12 @@ describe('20261125_backfill_model_reasoning_effort_list', () => {
     expect((await findAIModelDocById(m4._id))?.config).toMatchObject({
       reasoningEffortList: ['none', 'high']
     });
-    expect(
-      await readModelCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamA) })
-    ).toBe(1);
-    expect(
-      await readModelCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamB) })
-    ).toBe(2);
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamA) })).toBe(
+      1
+    );
+    expect(await readCatalogRevision({ scope: ModelScopeEnum.team, teamId: String(teamB) })).toBe(
+      2
+    );
   });
 
   it('stops without starting further batches or wiping reported failures when lease is lost', async () => {

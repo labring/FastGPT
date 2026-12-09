@@ -7,12 +7,6 @@ import { ModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
 import { nullishToDefault } from '../../parse';
 import type { DbReadOptions, DbSession } from '../../types';
 
-/** 持久化读取时保留原始 config 形态（含 `maxTemperature: null`、待回填 `reasoningEffortList: null` 与历史未知键），仅缺省/null 归为空对象。 */
-const PersistedModelConfigReadSchema = z
-  .unknown()
-  .optional()
-  .transform((value) => (value === undefined || value === null ? {} : value));
-
 /** 模型作用域查询/写过滤契约：团队作用域强制携带合法 `teamId`，成员级操作额外携带 `tmbId`。 */
 export const AIModelScopeFilterSchema = z.discriminatedUnion('scope', [
   z.object({
@@ -49,8 +43,8 @@ const AIModelScopeWriteSchema = strictEnum(ModelScopeEnum, {
 
 /**
  * `ai_models` 完整文档读契约（宽出归一化）：
- * 保留原始 `type`、未规整历史 `pricing`（缺 type 的旧 STT/TTS、废弃 `maxInputTokens` 阶梯）及 `config`，
- * 交由业务边界 `formatDbModelToDocumentData` 统一规整或在目录加载时显式暴露脏类型（防 `parseList` 静默丢行）。
+ * 保留原始 `type`、未规整历史 `pricing`（缺 type 的旧 STT/TTS、废弃 `maxInputTokens` 阶梯）、原始 `config`（含 `null`/缺省/非法值及内部历史字段）
+ * 及显式写入的 `tmbId`/`teamId: null`，交由业务边界 `formatDbModelToDocumentData` 统一规整或校验（防 `parseList` 静默丢行或静默补齐非法配置）。
  */
 export const AIModelDomainReadSchema = z.object({
   _id: EntityIdSchema,
@@ -60,15 +54,15 @@ export const AIModelDomainReadSchema = z.object({
   name: z.string(),
   scope: nullishToDefault(fallbackEnum(ModelScopeEnum), ModelScopeEnum.system),
   sortOrder: optionalNullToUndefined(z.number()),
-  tmbId: optionalNullToUndefined(EntityIdSchema),
-  teamId: optionalNullToUndefined(EntityIdSchema),
+  tmbId: EntityIdSchema.nullish(),
+  teamId: EntityIdSchema.nullish(),
   isActive: optionalNullToUndefined(z.boolean()),
   isUpcomingDeprecation: optionalNullToUndefined(z.boolean()),
   requestUrl: optionalNullToUndefined(z.string()),
   requestAuth: optionalNullToUndefined(z.string()),
   testMode: optionalNullToUndefined(z.boolean()),
   pricing: z.unknown().optional(),
-  config: PersistedModelConfigReadSchema
+  config: z.unknown().optional()
 });
 export type AIModelDomainDTO = z.infer<typeof AIModelDomainReadSchema>;
 
@@ -97,15 +91,24 @@ export const AIModelIdentityReadSchema = AIModelDomainReadSchema.pick({
 });
 export type AIModelIdentityDTO = z.infer<typeof AIModelIdentityReadSchema>;
 
-/** 状态变更/删除/模板去重共用的窄读视图（仅投影 `_id/name/model/provider/isActive`）。 */
+/** 删除与模板去重共用的窄读视图（仅投影 `_id/name/model/provider`，不读取未消费的 `isActive`）。 */
 export const AIModelSummaryReadSchema = AIModelDomainReadSchema.pick({
+  _id: true,
+  name: true,
+  model: true,
+  provider: true
+});
+export type AIModelSummaryDTO = z.infer<typeof AIModelSummaryReadSchema>;
+
+/** 状态启停审计专用窄读视图（仅投影 `_id/name/model/provider/isActive`）。 */
+export const AIModelStatusSummaryReadSchema = AIModelDomainReadSchema.pick({
   _id: true,
   name: true,
   model: true,
   provider: true,
   isActive: true
 });
-export type AIModelSummaryDTO = z.infer<typeof AIModelSummaryReadSchema>;
+export type AIModelStatusSummaryDTO = z.infer<typeof AIModelStatusSummaryReadSchema>;
 
 /** 管理端排序窄读视图（仅投影 `_id/sortOrder`）。 */
 export const AIModelSortOrderReadSchema = AIModelDomainReadSchema.pick({
@@ -114,13 +117,19 @@ export const AIModelSortOrderReadSchema = AIModelDomainReadSchema.pick({
 });
 export type AIModelSortOrderDTO = z.infer<typeof AIModelSortOrderReadSchema>;
 
-/** 跨作用域轻量回表展示名窄读视图（仅投影 `_id/model/name`，供用量明细与下架通知模板共用）。 */
-export const AIModelLabelReadSchema = z.object({
+/** 跨作用域轻量回表模型标识窄读视图（仅投影 `_id/model`，供用量明细回填使用）。 */
+export const AIModelIdentifierReadSchema = z.object({
   _id: EntityIdSchema,
-  model: nullishToDefault(z.string(), ''),
-  name: nullishToDefault(z.string(), '')
+  model: optionalNullToUndefined(z.string())
 });
-export type AIModelLabelDTO = z.infer<typeof AIModelLabelReadSchema>;
+export type AIModelIdentifierDTO = z.infer<typeof AIModelIdentifierReadSchema>;
+
+/** 跨作用域轻量回表模型展示名窄读视图（仅投影 `_id/name`，供下架通知模板使用）。 */
+export const AIModelDisplayNameReadSchema = z.object({
+  _id: EntityIdSchema,
+  name: optionalNullToUndefined(z.string())
+});
+export type AIModelDisplayNameDTO = z.infer<typeof AIModelDisplayNameReadSchema>;
 
 /** 模型下架计划校验窄读视图（仅投影 `_id/name/scope/isUpcomingDeprecation`）。 */
 export const AIModelDeprecationConfigReadSchema = AIModelDomainReadSchema.pick({
@@ -217,24 +226,36 @@ export type AIModelRepository = {
     tx?: DbSession;
   }) => Promise<AIModelSortOrderDTO[]>;
 
-  /** 在作用域内按模型 ID 列表窄投影读取摘要信息（供启停审计与删除前校验使用）。 */
+  /** 在作用域内按模型 ID 列表窄投影读取摘要信息（仅 `_id/name/model/provider`，供删除前校验与审计使用）。 */
   listSummariesByIdsInScope: (params: {
     modelIds: readonly string[];
     scope: AIModelScopeFilter;
     tx?: DbSession;
   }) => Promise<AIModelSummaryDTO[]>;
 
-  /** 在作用域内按上游模型名列表窄投影读取已安装摘要（供模板批量安装去重与渠道绑定审计使用）。 */
+  /** 在作用域内按模型 ID 列表窄投影读取含启停状态的摘要信息（仅 `_id/name/model/provider/isActive`，供启停变更审计使用）。 */
+  listStatusSummariesByIdsInScope: (params: {
+    modelIds: readonly string[];
+    scope: AIModelScopeFilter;
+    tx?: DbSession;
+  }) => Promise<AIModelStatusSummaryDTO[]>;
+
+  /** 在作用域内按上游模型名列表窄投影读取已安装摘要（仅 `_id/name/model/provider`，供模板批量安装去重与渠道绑定审计使用）。 */
   listSummariesByModelNamesInScope: (params: {
     models: readonly string[];
     scope: AIModelScopeFilter;
     tx?: DbSession;
   }) => Promise<AIModelSummaryDTO[]>;
 
-  /** 跨作用域按模型 ID 列表窄投影回表 `_id/model/name`（供用量明细回填与下架通知模板使用）。 */
-  listLabelsByIds: (
+  /** 跨作用域按模型 ID 列表窄投影回表 `_id/model`（供用量明细回填使用）。 */
+  listModelIdentifiersByIds: (
     params: { modelIds: readonly string[] } & DbReadOptions
-  ) => Promise<AIModelLabelDTO[]>;
+  ) => Promise<AIModelIdentifierDTO[]>;
+
+  /** 跨作用域按模型 ID 列表窄投影回表 `_id/name`（供下架通知模板使用）。 */
+  listDisplayNamesByIds: (
+    params: { modelIds: readonly string[] } & DbReadOptions
+  ) => Promise<AIModelDisplayNameDTO[]>;
 
   /** 按模型 ID 列表窄投影读取系统模型的下架预警配置（供下架通知计划校验使用）。 */
   listSystemDeprecationConfigsByIds: (params: {

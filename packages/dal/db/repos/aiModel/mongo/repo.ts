@@ -12,11 +12,13 @@ import {
   AIModelConfigPatchSchema,
   AIModelDefaultCheckReadSchema,
   AIModelDeprecationConfigReadSchema,
+  AIModelDisplayNameReadSchema,
   AIModelDomainReadSchema,
+  AIModelIdentifierReadSchema,
   AIModelIdentityReadSchema,
-  AIModelLabelReadSchema,
   AIModelScopeFilterSchema,
   AIModelSortOrderReadSchema,
+  AIModelStatusSummaryReadSchema,
   AIModelSummaryReadSchema,
   BulkSyncSystemAIModelOperationSchema,
   CreateAIModelWriteSchema,
@@ -24,13 +26,15 @@ import {
   type AIModelConfigPatch,
   type AIModelDefaultCheckDTO,
   type AIModelDeprecationConfigDTO,
+  type AIModelDisplayNameDTO,
   type AIModelDomainDTO,
+  type AIModelIdentifierDTO,
   type AIModelIdentityDTO,
-  type AIModelLabelDTO,
   type AIModelListSortBy,
   type AIModelRepository,
   type AIModelScopeFilter,
   type AIModelSortOrderDTO,
+  type AIModelStatusSummaryDTO,
   type AIModelSummaryDTO,
   type BulkSyncSystemAIModelOperation,
   type CreateAIModelWriteInput,
@@ -76,6 +80,13 @@ const AI_MODEL_SUMMARY_PROJECTION = {
   _id: 1,
   name: 1,
   model: 1,
+  provider: 1
+} as const;
+
+const AI_MODEL_STATUS_SUMMARY_PROJECTION = {
+  _id: 1,
+  name: 1,
+  model: 1,
   provider: 1,
   isActive: 1
 } as const;
@@ -85,9 +96,13 @@ const AI_MODEL_SORT_ORDER_PROJECTION = {
   sortOrder: 1
 } as const;
 
-const AI_MODEL_LABEL_PROJECTION = {
+const AI_MODEL_IDENTIFIER_PROJECTION = {
   _id: 1,
-  model: 1,
+  model: 1
+} as const;
+
+const AI_MODEL_DISPLAY_NAME_PROJECTION = {
+  _id: 1,
   name: 1
 } as const;
 
@@ -184,8 +199,13 @@ export class MongoAIModelRepository
       config: omitUndefinedRecord(parsed.config)
     };
     if (parsed.sortOrder !== undefined) doc.sortOrder = parsed.sortOrder;
-    if (parsed.tmbId !== undefined && parsed.tmbId !== null) doc.tmbId = this.oid(parsed.tmbId);
-    if (parsed.teamId !== undefined && parsed.teamId !== null) doc.teamId = this.oid(parsed.teamId);
+    // 区分缺省 undefined 与显式 null：导入合约允许系统模型显式落库 tmbId/teamId: null。
+    if (parsed.tmbId !== undefined) {
+      doc.tmbId = parsed.tmbId === null ? null : this.oid(parsed.tmbId);
+    }
+    if (parsed.teamId !== undefined) {
+      doc.teamId = parsed.teamId === null ? null : this.oid(parsed.teamId);
+    }
     if (parsed.isActive !== undefined) doc.isActive = parsed.isActive;
     if (parsed.isUpcomingDeprecation !== undefined) {
       doc.isUpcomingDeprecation = parsed.isUpcomingDeprecation;
@@ -288,6 +308,39 @@ export class MongoAIModelRepository
     return rows;
   }
 
+  async listStatusSummariesByIdsInScope({
+    modelIds,
+    scope,
+    tx
+  }: {
+    modelIds: readonly string[];
+    scope: AIModelScopeFilter;
+    tx?: DbSession;
+  }): Promise<AIModelStatusSummaryDTO[]> {
+    const readOpts = this.readOpts({ tx });
+    const parsedScope = AIModelScopeFilterSchema.parse(scope);
+    const oids = this.validUniqueOids(modelIds);
+    if (oids.length === 0) {
+      return [];
+    }
+
+    const scopeFilter = this.buildScopeFilter(parsedScope);
+    const rows: AIModelStatusSummaryDTO[] = [];
+    for (const chunk of this.chunkBatch(oids)) {
+      const docs = await this.model
+        .find(
+          { _id: buildEqOrInFilter(chunk), ...scopeFilter },
+          AI_MODEL_STATUS_SUMMARY_PROJECTION,
+          readOpts
+        )
+        .lean();
+      for (const doc of docs) {
+        rows.push(this.parseRow(doc, AIModelStatusSummaryReadSchema));
+      }
+    }
+    return rows;
+  }
+
   async listSummariesByModelNamesInScope({
     models,
     scope,
@@ -321,11 +374,11 @@ export class MongoAIModelRepository
     return rows;
   }
 
-  async listLabelsByIds({
+  async listModelIdentifiersByIds({
     modelIds,
     tx,
     useReadReplica
-  }: { modelIds: readonly string[] } & DbReadOptions): Promise<AIModelLabelDTO[]> {
+  }: { modelIds: readonly string[] } & DbReadOptions): Promise<AIModelIdentifierDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const oids = this.validUniqueOids(modelIds);
     if (oids.length === 0) {
@@ -335,8 +388,28 @@ export class MongoAIModelRepository
     return this.findManyByInChunks({
       values: oids,
       buildFilter: (idFilter) => ({ _id: idFilter }),
-      projection: AI_MODEL_LABEL_PROJECTION,
-      readSchema: AIModelLabelReadSchema,
+      projection: AI_MODEL_IDENTIFIER_PROJECTION,
+      readSchema: AIModelIdentifierReadSchema,
+      readOpts
+    });
+  }
+
+  async listDisplayNamesByIds({
+    modelIds,
+    tx,
+    useReadReplica
+  }: { modelIds: readonly string[] } & DbReadOptions): Promise<AIModelDisplayNameDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const oids = this.validUniqueOids(modelIds);
+    if (oids.length === 0) {
+      return [];
+    }
+
+    return this.findManyByInChunks({
+      values: oids,
+      buildFilter: (idFilter) => ({ _id: idFilter }),
+      projection: AI_MODEL_DISPLAY_NAME_PROJECTION,
+      readSchema: AIModelDisplayNameReadSchema,
       readOpts
     });
   }

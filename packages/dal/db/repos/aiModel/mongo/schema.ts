@@ -30,8 +30,8 @@ export type AIModelMongoDoc = {
   name: string;
   scope: ModelScopeEnum;
   sortOrder?: number;
-  tmbId?: Types.ObjectId;
-  teamId?: Types.ObjectId;
+  tmbId?: Types.ObjectId | null;
+  teamId?: Types.ObjectId | null;
   isActive?: boolean;
   isUpcomingDeprecation?: boolean;
   requestUrl?: string;

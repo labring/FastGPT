@@ -1,8 +1,9 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import { incrementModelCatalogRevision, type ModelCatalogScope } from './entity';
+import type { ModelCatalogScope } from './entity';
 
 /**
  * 模型写入和目录修订号原子提交；同一目录的写入通过版本记录串行化。
@@ -14,7 +15,7 @@ export const runModelTransaction = <T>(
 ) =>
   runInTransaction(
     async (tx) => {
-      await incrementModelCatalogRevision(context, tx);
+      await injectRepo(AIModelCatalogRepoToken).incrementRevision({ scope: context, tx });
       return write(tx);
     },
     {

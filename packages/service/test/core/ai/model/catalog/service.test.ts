@@ -1,5 +1,8 @@
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
+import type { AIModelCatalogRepository } from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
 import { ModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import {
@@ -9,6 +12,7 @@ import {
 import * as modelEntity from '@fastgpt/service/core/ai/model/catalog/entity';
 import { runModelTransaction } from '@fastgpt/service/core/ai/model/catalog/transaction';
 import { preloadModelProviders } from '@fastgpt/service/core/ai/model/provider/controller';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
 import {
   clearAIModelCollections,
@@ -26,6 +30,19 @@ const pluginMocks = vi.hoisted(() => ({ listModels: vi.fn() }));
 const reloadMocks = vi.hoisted(() => ({
   delay: vi.fn()
 }));
+const catalogRepoOverrides = vi.hoisted((): Partial<AIModelCatalogRepository> => ({}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AIModelCatalogRepository',
+    overrides: catalogRepoOverrides
+  });
+});
 
 vi.mock('@fastgpt/service/core/ai/model/provider/controller', async (importOriginal) => {
   const actual =
@@ -76,6 +93,7 @@ describe('loadSystemModels', () => {
   });
 
   afterEach(() => {
+    resetDalRepoOverrides(catalogRepoOverrides);
     vi.restoreAllMocks();
   });
 
@@ -342,7 +360,11 @@ describe('refreshModelHandle', () => {
       });
     });
 
-    const revisionReader = vi.spyOn(modelEntity, 'readModelCatalogRevision');
+    const realReadRevision = injectRepo(AIModelCatalogRepoToken).readRevision;
+    const revisionReader = vi.fn<AIModelCatalogRepository['readRevision']>((params) =>
+      realReadRevision(params)
+    );
+    catalogRepoOverrides.readRevision = revisionReader;
     let barrierFinished = false;
     const barrier = refreshModelHandle().then(() => {
       barrierFinished = true;
@@ -383,12 +405,38 @@ describe('refreshModelHandle', () => {
     expect(getCachedSystemModelHandle()?.getAllModels()).toBe(snapshot);
   });
 
+  it('fails to publish catalog when an active rerank model has null or missing config', async () => {
+    await insertAIModelRawDoc({
+      type: ModelTypeEnum.rerank,
+      provider: 'OpenAI',
+      model: 'broken-rerank-null',
+      name: 'Broken Rerank Null',
+      scope: ModelScopeEnum.system,
+      isActive: true,
+      config: null
+    });
+
+    await expect(loadInstalledModels()).rejects.toThrow();
+    expect(getCachedSystemModelHandle()).toBeUndefined();
+
+    await clearAIModelCollections();
+    await getAIModelCollection().insertOne({
+      type: ModelTypeEnum.rerank,
+      provider: 'OpenAI',
+      model: 'broken-rerank-missing',
+      name: 'Broken Rerank Missing',
+      scope: ModelScopeEnum.system,
+      isActive: true
+    } as any);
+
+    await expect(loadInstalledModels()).rejects.toThrow();
+    expect(getCachedSystemModelHandle()).toBeUndefined();
+  });
+
   it('immediately falls back on revision read failure, including a valid empty catalog', async () => {
     await loadInstalledModels();
     const snapshot = getCachedSystemModelHandle()?.getAllModels();
-    vi.spyOn(modelEntity, 'readModelCatalogRevision').mockRejectedValue(
-      new Error('DB unavailable')
-    );
+    catalogRepoOverrides.readRevision = vi.fn().mockRejectedValue(new Error('DB unavailable'));
 
     await expect(refreshModelHandle()).resolves.toBeUndefined();
     expect(getCachedSystemModelHandle()?.getAllModels()).toBe(snapshot);
@@ -398,7 +446,7 @@ describe('refreshModelHandle', () => {
 
   it('still rejects a failed initial read without a previously published snapshot', async () => {
     const error = new Error('DB unavailable');
-    vi.spyOn(modelEntity, 'readModelCatalogRevision').mockRejectedValue(error);
+    catalogRepoOverrides.readRevision = vi.fn().mockRejectedValue(error);
     await expect(refreshModelHandle()).rejects.toBe(error);
     expect(getCachedSystemModelHandle()?.revision).toBeUndefined();
   });
@@ -412,8 +460,8 @@ describe('refreshModelHandle', () => {
       completeReload = () => resolve(nextSnapshot);
     });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    vi.spyOn(modelEntity, 'readModelCatalogRevision').mockImplementation(
-      () => new Promise((resolve) => setTimeout(() => resolve(1), 3000))
+    catalogRepoOverrides.readRevision = vi.fn(
+      () => new Promise<number>((resolve) => setTimeout(() => resolve(1), 3000))
     );
     const reader = vi.spyOn(modelEntity, 'readModelCatalogSnapshot').mockReturnValue(gate);
     let done = false;
@@ -442,7 +490,7 @@ describe('refreshModelHandle', () => {
     const gate = new Promise<number>((resolve) => {
       releaseRevision = () => resolve(0);
     });
-    vi.spyOn(modelEntity, 'readModelCatalogRevision').mockReturnValue(gate);
+    catalogRepoOverrides.readRevision = vi.fn().mockReturnValue(gate);
     vi.spyOn(modelEntity, 'readModelCatalogSnapshot').mockResolvedValue({
       models: [],
       defaultModelIds: {},

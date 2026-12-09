@@ -1,3 +1,4 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
@@ -7,7 +8,6 @@ import {
   clearTeamModelCatalogCache,
   publishSystemModelHandle
 } from '@fastgpt/service/core/ai/model/catalog/cache';
-import { incrementModelCatalogRevision } from '@fastgpt/service/core/ai/model/catalog/entity';
 import {
   countAIModelDocs,
   findAIModelDocById,
@@ -86,7 +86,11 @@ const buildLlmUpdateData = () => {
 const insertSystemModel = async (doc: Record<string, unknown>) => {
   const model = await insertAIModelRawDoc(doc);
   await runInTransaction(
-    (tx) => incrementModelCatalogRevision({ scope: ModelScopeEnum.system }, tx),
+    (tx) =>
+      injectRepo(AIModelCatalogRepoToken).incrementRevision({
+        scope: { scope: ModelScopeEnum.system },
+        tx
+      }),
     { repos: [AIModelCatalogRepoToken] }
   );
   return model;

@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AIModelRepoToken } from '@fastgpt/dal/db/repos/aiModel/repo';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { ModelDefaultIds } from '@fastgpt/global/core/ai/model/default';
 import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -7,7 +8,6 @@ import { writeSystemModelAudit, type ModelAuditActor } from '../audit';
 import { runModelTransaction } from '../catalog/transaction';
 import { assertModelAvailable } from '../../utils';
 import { updatedReloadSystemModel } from '../catalog/service';
-import { findSystemDefaultModelIds, upsertSystemDefaultModelIds } from '../catalog/entity';
 
 const DEFAULT_MODEL_FIELD_SPECS = [
   { slot: 'llm', expectedType: ModelTypeEnum.llm },
@@ -31,7 +31,10 @@ export const updateSystemDefaultModels = async (
       return typeof modelId === 'string' ? [{ ...spec, modelId }] : [];
     });
 
-    const previousDefaults = options?.audit ? await findSystemDefaultModelIds(tx) : {};
+    const aiModelCatalogRepo = injectRepo(AIModelCatalogRepoToken);
+    const previousDefaults = options?.audit
+      ? await aiModelCatalogRepo.findSystemDefaultModelIds({ tx })
+      : {};
 
     const modelMap =
       defaultFields.length > 0 || options?.audit
@@ -50,7 +53,7 @@ export const updateSystemDefaultModels = async (
       });
     }
 
-    await upsertSystemDefaultModelIds(defaults, tx);
+    await aiModelCatalogRepo.upsertSystemDefaultModelIds({ defaultModelIds: defaults, tx });
 
     if (!options?.audit) return [];
     const resolveLabel = (modelId?: string) => {

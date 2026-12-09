@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { ModelStatusProbeStatusEnum } from '@fastgpt/global/core/ai/model/status';
@@ -13,7 +15,6 @@ import {
   getCachedSystemModelHandle,
   publishSystemModelHandle
 } from '@fastgpt/service/core/ai/model/catalog/cache';
-import { readModelCatalogRevision } from '@fastgpt/service/core/ai/model/catalog/entity';
 import {
   clearAIModelCollections,
   countAIModelDocs,
@@ -517,6 +518,42 @@ describe('model lifecycle', () => {
       resolveTmbSpy.mockRestore();
     }
   });
+  it('recognizes already-installed template models with non-boolean legacy isActive and still binds channels', async () => {
+    await insertAIModelRawDoc({
+      ...draft,
+      model: 'legacy-is-active-template',
+      name: 'Legacy Active Template',
+      isActive: 'yes'
+    });
+    const templates = await import('@fastgpt/service/core/ai/model/template');
+    const templateSpy = vi.spyOn(templates, 'refreshModelTemplates').mockResolvedValue([
+      {
+        ...draft,
+        model: 'legacy-is-active-template',
+        name: 'Legacy Active Template'
+      }
+    ]);
+    try {
+      const result = await createModelsFromTemplates({
+        ...owner,
+        templates: [{ type: draft.type, model: 'legacy-is-active-template' }],
+        channelIds: [1]
+      });
+
+      expect(result.models).toEqual([]);
+      expect(await countAIModelDocs({ model: 'legacy-is-active-template' })).toBe(1);
+      expect(proxy.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: 'legacy-is-active-template',
+          addChannelIds: [1],
+          channelType: 'system'
+        })
+      );
+    } finally {
+      templateSpy.mockRestore();
+    }
+  });
+
   it('cleans all teams ACL and probe history only for the deleted model', async () => {
     const removed = await createModel({ ...owner, modelData: draft });
     const retained = await createModel({
@@ -604,8 +641,12 @@ describe('team model writes', () => {
         modelData: { ...draft, teamId: new Types.ObjectId().toString() }
       });
       expect(await findAIModelDocById(result.modelId)).toMatchObject({ teamId, tmbId });
-      expect(await readModelCatalogRevision(context)).toBe(1);
-      expect(await readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(0);
+      expect(await injectRepo(AIModelCatalogRepoToken).readRevision({ scope: context })).toBe(1);
+      expect(
+        await injectRepo(AIModelCatalogRepoToken).readRevision({
+          scope: { scope: ModelScopeEnum.system }
+        })
+      ).toBe(0);
     });
     it('validates, persists and clears team custom endpoints across create, update and template install', async () => {
       const unsafeUrl = 'http://169.254.169.254/latest/meta-data';
@@ -736,7 +777,7 @@ describe('team model writes', () => {
         })
       ).rejects.toThrow('modelUnExist');
       expect(await countAIModelDocs({ isActive: true })).toBe(2);
-      expect(await readModelCatalogRevision(context)).toBe(2);
+      expect(await injectRepo(AIModelCatalogRepoToken).readRevision({ scope: context })).toBe(2);
     });
     it('rejects type changes and duplicate names without committing revisions', async () => {
       const a = await createModel({ ...owner, modelData: draft });
@@ -751,7 +792,7 @@ describe('team model writes', () => {
           modelData: { ...draft, type: ModelTypeEnum.stt, config: {} }
         })
       ).rejects.toThrow('Model type cannot be changed');
-      expect(await readModelCatalogRevision(context)).toBe(2);
+      expect(await injectRepo(AIModelCatalogRepoToken).readRevision({ scope: context })).toBe(2);
     });
     it('does not let rename compensation overwrite a subsequent rename and preserves audit when rollback matches zero rows', async () => {
       const a = await createModel({ ...owner, modelData: draft });

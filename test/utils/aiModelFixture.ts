@@ -56,16 +56,6 @@ export type AIModelCatalogLeanTestDoc = AIModelCatalogBaseTestFields & {
   [key: string]: unknown;
 };
 
-const ID_FILTER_KEYS = new Set(['_id', 'teamId', 'tmbId']);
-
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' &&
-  value !== null &&
-  !Array.isArray(value) &&
-  !(value instanceof Types.ObjectId) &&
-  !(value instanceof Date) &&
-  !(value instanceof RegExp);
-
 const toObjectIdIfValid = (value: unknown): unknown => {
   if (typeof value === 'string' && isValidEntityId(value)) {
     return new Types.ObjectId(value);
@@ -73,30 +63,11 @@ const toObjectIdIfValid = (value: unknown): unknown => {
   return value;
 };
 
-const normalizeFilterValue = (value: unknown): unknown => {
-  if (typeof value === 'string' && isValidEntityId(value)) {
-    return new Types.ObjectId(value);
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => normalizeFilterValue(item));
-  }
-  if (isPlainObject(value)) {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalizeFilterValue(v)]));
-  }
-  return value;
-};
-
 const normalizeIdFilter = (filter: Record<string, unknown>): Record<string, unknown> => {
-  const normalized: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(filter)) {
-    if (key === '$or' || key === '$and' || key === '$nor') {
-      normalized[key] = Array.isArray(value)
-        ? value.map((item) => (isPlainObject(item) ? normalizeIdFilter(item) : item))
-        : value;
-    } else if (ID_FILTER_KEYS.has(key)) {
-      normalized[key] = normalizeFilterValue(value);
-    } else {
-      normalized[key] = value;
+  const normalized: Record<string, unknown> = { ...filter };
+  for (const key of ['_id', 'teamId', 'tmbId'] as const) {
+    if (key in normalized) {
+      normalized[key] = toObjectIdIfValid(normalized[key]);
     }
   }
   return normalized;

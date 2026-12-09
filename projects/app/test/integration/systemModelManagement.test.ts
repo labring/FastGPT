@@ -33,7 +33,9 @@ vi.mock('@fastgpt/service/core/ai/model/channel/binding', () => ({
   removeModelsFromChannels: vi.fn().mockResolvedValue(undefined)
 }));
 
+import { injectRepo } from '@fastgpt/dal/db/container';
 import type { AIModelRepository } from '@fastgpt/dal/db/repos/aiModel/repo.type';
+import { AIModelCatalogRepoToken } from '@fastgpt/dal/db/repos/aiModelCatalog/repo';
 import type { ResourcePermissionRepository } from '@fastgpt/dal/db/repos/resourcePermission/repo.type';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
@@ -90,6 +92,9 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   });
 });
 
+const readSystemCatalogRevision = () =>
+  injectRepo(AIModelCatalogRepoToken).readRevision({ scope: { scope: ModelScopeEnum.system } });
+
 /** 通过接口真实 schema 的推导类型构造完整草稿。 */
 const createDraft = (model: string) =>
   ({
@@ -135,7 +140,7 @@ describe('system model management integration: MongoDB transactions and runtime 
       model: 'integration-new',
       isActive: true
     });
-    expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
+    expect(await readSystemCatalogRevision()).toBe(1);
     expect(getCachedSystemModelHandle()?.revision).toBe(1);
     expect(getCachedSystemModelHandle()?.getAllModels()).toMatchObject([
       { modelId, model: 'integration-new' }
@@ -150,7 +155,7 @@ describe('system model management integration: MongoDB transactions and runtime 
     );
 
     expect(await countAIModelDocs({ model: 'duplicate' })).toBe(1);
-    expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
+    expect(await readSystemCatalogRevision()).toBe(1);
   });
 
   it('rolls back model, probe, and permission deletion when a transactional write fails', async () => {
@@ -186,7 +191,7 @@ describe('system model management integration: MongoDB transactions and runtime 
         .collection('model_status_probe_records')
         .countDocuments({ modelId })
     ).toBe(1);
-    expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
+    expect(await readSystemCatalogRevision()).toBe(1);
     expect(getCachedSystemModelHandle()?.revision).toBe(1);
     expect(removeModelsFromChannels).not.toHaveBeenCalled();
   });
@@ -244,7 +249,7 @@ describe('system model management integration: MongoDB transactions and runtime 
     });
 
     expect(await findAIModelDocById(modelId)).not.toBeNull();
-    expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
+    expect(await readSystemCatalogRevision()).toBe(1);
     expect(getCachedSystemModelHandle()?.revision).toBe(0);
     failure.mockRestore();
     await refreshModelHandle();
@@ -265,7 +270,7 @@ describe('system model management integration: MongoDB transactions and runtime 
       })
     ).rejects.toThrow('no longer exists');
     expect(await countAIModelDocs()).toBe(0);
-    expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(0);
+    expect(await readSystemCatalogRevision()).toBe(0);
   });
 
   it('uses the latest template parameters, skips installed names and leaves instances unchanged later', async () => {
@@ -311,11 +316,11 @@ describe('system model management integration: MongoDB transactions and runtime 
       updateModelStatus({ modelIds: [modelId, missingId], isActive: false })
     ).rejects.toBeDefined();
     expect(await findAIModelDocById(modelId)).toMatchObject({ isActive: true });
-    expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
+    expect(await readSystemCatalogRevision()).toBe(1);
     expect(getCachedSystemModelHandle()?.revision).toBe(1);
     await updateModelStatus({ modelIds: [modelId], isActive: false });
     expect(await findAIModelDocById(modelId)).toMatchObject({ isActive: false });
-    expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(2);
+    expect(await readSystemCatalogRevision()).toBe(2);
   });
 
   it('preserves configured defaults when creating another model and rolls back invalid default changes', async () => {
@@ -327,18 +332,14 @@ describe('system model management integration: MongoDB transactions and runtime 
     const second = await createSystemModel({ modelData: createDraft('second') });
     expect(second.modelId).not.toBe(modelId);
     expect(await findAIModelCatalogDocs({}, { defaultModelIds: 1 })).toEqual(defaultsBefore);
-    const revision = await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system });
+    const revision = await readSystemCatalogRevision();
     await expect(
       updateSystemDefaultModels({ llm: second.modelId, datasetImageLLM: modelId })
     ).rejects.toBeDefined();
     expect(await findAIModelCatalogDocs({}, { defaultModelIds: 1 })).toEqual(defaultsBefore);
-    expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(
-      revision
-    );
+    expect(await readSystemCatalogRevision()).toBe(revision);
     await updateSystemDefaultModels({});
-    expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(
-      revision + 1
-    );
+    expect(await readSystemCatalogRevision()).toBe(revision + 1);
   });
 
   it('rejects immutable type changes and cleans resources on empty replacement', async () => {
@@ -350,7 +351,7 @@ describe('system model management integration: MongoDB transactions and runtime 
       })
     ).rejects.toThrow('Model type cannot be changed');
     expect(await findAIModelDocs({})).toEqual(before);
-    expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
+    expect(await readSystemCatalogRevision()).toBe(1);
     await importSystemModels({
       config: [{ ...createDraft('imported-name'), modelId, name: 'Imported' }]
     });
@@ -398,13 +399,13 @@ describe('system model management integration: MongoDB transactions and runtime 
 
     expect(await countAIModelDocs()).toBe(0);
     expect(await findOneAIModelCatalogDoc()).toEqual(beforeDefaults);
-    expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(0);
+    expect(await readSystemCatalogRevision()).toBe(0);
     expect(getCachedSystemModelHandle()?.getAllModels()).toEqual([]);
 
     await createSystemModel(input);
 
     expect(await countAIModelDocs()).toBe(1);
-    expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
+    expect(await readSystemCatalogRevision()).toBe(1);
   });
 
   it('rejects concurrent duplicate creation through the real unique index with one committed revision', async () => {
@@ -415,7 +416,7 @@ describe('system model management integration: MongoDB transactions and runtime 
     expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
     expect(results.filter(({ status }) => status === 'rejected')).toHaveLength(1);
     expect(await countAIModelDocs({ model: 'concurrent' })).toBe(1);
-    expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
+    expect(await readSystemCatalogRevision()).toBe(1);
   });
 
   it('persists, updates, imports, and read-normalizes LLM reasoningEffortList across catalog lifecycle', async () => {

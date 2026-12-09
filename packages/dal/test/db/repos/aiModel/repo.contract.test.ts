@@ -93,7 +93,7 @@ describe('AIModelRepository Phase 1A purity, schema & OceanBase guards', () => {
       expect(idx.options?.name).toBeUndefined();
     }
 
-    // ReadSchema 保留历史非标 type、旧 pricing 与含 null 的 config，交由上层边界规整或显式报错
+    // ReadSchema 保留历史非标 type、旧 pricing、原始 config（含 null/缺省与内部历史字段）及显式写入的 tmbId/teamId: null
     const oid = new Types.ObjectId();
     const parsedLegacy = AIModelDomainReadSchema.parse({
       _id: oid,
@@ -121,8 +121,8 @@ describe('AIModelRepository Phase 1A purity, schema & OceanBase guards', () => {
       name: 'Legacy STT',
       scope: ModelScopeEnum.system,
       sortOrder: undefined,
-      teamId: undefined,
-      tmbId: undefined,
+      teamId: null,
+      tmbId: null,
       isActive: undefined,
       isUpcomingDeprecation: undefined,
       requestUrl: undefined,
@@ -131,16 +131,37 @@ describe('AIModelRepository Phase 1A purity, schema & OceanBase guards', () => {
       pricing: { unitPrice: 0.2, tiers: [{ maxInputTokens: 0.128, inputPrice: 1 }] },
       config: { maxTemperature: null, reasoningEffortList: null, futureFlag: true }
     });
+    const parsedOmitted = AIModelDomainReadSchema.parse({
+      _id: oid,
+      model: 'omitted-owner',
+      type: ModelTypeEnum.stt,
+      provider: 'OpenAI',
+      name: 'Omitted Owner',
+      config: {}
+    });
+    expect(Object.hasOwn(parsedOmitted, 'teamId')).toBe(false);
+    expect(Object.hasOwn(parsedOmitted, 'tmbId')).toBe(false);
+    expect(parsedOmitted.teamId).toBeUndefined();
+    expect(parsedOmitted.tmbId).toBeUndefined();
     expect(
       AIModelDomainReadSchema.parse({
         _id: oid,
         model: 'null-config',
-        type: ModelTypeEnum.stt,
+        type: ModelTypeEnum.rerank,
         provider: 'OpenAI',
         name: 'Null Config',
         config: null
       }).config
-    ).toEqual({});
+    ).toBeNull();
+    expect(
+      AIModelDomainReadSchema.parse({
+        _id: oid,
+        model: 'missing-config',
+        type: ModelTypeEnum.rerank,
+        provider: 'OpenAI',
+        name: 'Missing Config'
+      }).config
+    ).toBeUndefined();
 
     // WriteSchema 与 ScopeFilterSchema 严格边界校验
     expect(
@@ -167,7 +188,7 @@ describe('AIModelRepository Phase 1A purity, schema & OceanBase guards', () => {
     ).toBe(false);
   });
 
-  it('fails closed in pure OceanBase mode without fallbackMongo across all 18 repo operations', async () => {
+  it('fails closed in pure OceanBase mode without fallbackMongo across all 20 repo operations', async () => {
     const repo = injectRepo(AIModelRepoToken);
     const systemScope = { scope: ModelScopeEnum.system } as const;
     const sampleId = createEntityId();
@@ -179,8 +200,10 @@ describe('AIModelRepository Phase 1A purity, schema & OceanBase guards', () => {
         () => repo.listSystemModelIdentities(),
         () => repo.listSortOrdersInScope({ scope: systemScope }),
         () => repo.listSummariesByIdsInScope({ modelIds: [sampleId], scope: systemScope }),
+        () => repo.listStatusSummariesByIdsInScope({ modelIds: [sampleId], scope: systemScope }),
         () => repo.listSummariesByModelNamesInScope({ models: ['gpt-4o'], scope: systemScope }),
-        () => repo.listLabelsByIds({ modelIds: [sampleId] }),
+        () => repo.listModelIdentifiersByIds({ modelIds: [sampleId] }),
+        () => repo.listDisplayNamesByIds({ modelIds: [sampleId] }),
         () => repo.listSystemDeprecationConfigsByIds({ modelIds: [sampleId] }),
         () => repo.findByIdInScope({ modelId: sampleId, scope: systemScope }),
         () => repo.existsByModelNameInScope({ scope: systemScope, model: 'gpt-4o' }),
@@ -331,17 +354,29 @@ describe('AIModelRepository live contract (Phase 1A MongoDB)', () => {
 
         // 跨 500 分片查询（含去重与非法 ID 忽略）
         const createdIds = createdMany.map((item) => item._id);
-        const labels = await repo.listLabelsByIds({
+        const identifiers = await repo.listModelIdentifiersByIds({
           modelIds: [...createdIds, createdIds[0], 'not-an-object-id', ''],
           useReadReplica: true
         });
-        expect(labels).toHaveLength(501);
+        expect(identifiers).toHaveLength(501);
+
+        const displayNames = await repo.listDisplayNamesByIds({
+          modelIds: [...createdIds, createdIds[0], 'not-an-object-id', ''],
+          useReadReplica: true
+        });
+        expect(displayNames).toHaveLength(501);
 
         const summariesByIds = await repo.listSummariesByIdsInScope({
           modelIds: [...createdIds, teamAModel._id, 'not-an-object-id'],
           scope: { scope: ModelScopeEnum.system }
         });
         expect(summariesByIds).toHaveLength(501);
+
+        const statusSummariesByIds = await repo.listStatusSummariesByIdsInScope({
+          modelIds: [...createdIds, teamAModel._id, 'not-an-object-id'],
+          scope: { scope: ModelScopeEnum.system }
+        });
+        expect(statusSummariesByIds).toHaveLength(501);
 
         const summariesByNames = await repo.listSummariesByModelNamesInScope({
           models: [...bulkItems.map((item) => item.model), bulkItems[0].model, ''],
@@ -436,7 +471,7 @@ describe('AIModelRepository live contract (Phase 1A MongoDB)', () => {
 
         // 插入缺失核心必需字符串（provider 损坏为数字）的文档：
         // - 权威宽读 listByScope 必须 Fail-Fast 抛 DbRecordCorruptedError（严禁 Warn & Skip 静默丢行）
-        // - 窄读 listLabelsByIds / listSortOrdersInScope / listSystemModelsForDefaultCheck 不读 provider，正常返回
+        // - 窄读 listModelIdentifiersByIds / listDisplayNamesByIds / listSortOrdersInScope / listSystemModelsForDefaultCheck 不读 provider，正常返回
         const corruptProviderId = new Types.ObjectId();
         await ctx.insertRawRow({
           table: AI_MODEL_COLLECTION_NAME,
@@ -455,15 +490,22 @@ describe('AIModelRepository live contract (Phase 1A MongoDB)', () => {
         await expect(
           repo.listByScope({ scope: { scope: ModelScopeEnum.system } })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
-        expect(await repo.listLabelsByIds({ modelIds: [corruptProviderId.toHexString()] })).toEqual(
-          [
-            {
-              _id: corruptProviderId.toHexString(),
-              model: 'corrupt-provider-model',
-              name: 'Corrupt Provider'
-            }
-          ]
-        );
+        expect(
+          await repo.listModelIdentifiersByIds({ modelIds: [corruptProviderId.toHexString()] })
+        ).toEqual([
+          {
+            _id: corruptProviderId.toHexString(),
+            model: 'corrupt-provider-model'
+          }
+        ]);
+        expect(
+          await repo.listDisplayNamesByIds({ modelIds: [corruptProviderId.toHexString()] })
+        ).toEqual([
+          {
+            _id: corruptProviderId.toHexString(),
+            name: 'Corrupt Provider'
+          }
+        ]);
         expect(
           (await repo.listSortOrdersInScope({ scope: { scope: ModelScopeEnum.system } })).find(
             (row) => row._id === corruptProviderId.toHexString()
@@ -484,6 +526,172 @@ describe('AIModelRepository live contract (Phase 1A MongoDB)', () => {
           isActive: undefined,
           config: {}
         });
+
+        // 按调用方严格隔离未消费字段异常：
+        // 1) model 有效但 name 类型异常 -> listModelIdentifiersByIds 正常返回，listDisplayNamesByIds 仅跳过自身坏字段
+        // 2) name 有效但 model 类型异常 -> listDisplayNamesByIds 正常返回
+        // 3) isActive 为历史非布尔值 -> listSummariesByModelNamesInScope 与 listSummariesByIdsInScope 不读 isActive 正常返回，
+        //    listStatusSummariesByIdsInScope 显式消费 isActive 时 Fail-Fast 抛 DbRecordCorruptedError
+        const corruptNameId = new Types.ObjectId();
+        const corruptModelId = new Types.ObjectId();
+        const corruptActiveId = new Types.ObjectId();
+        await ctx.insertRawRow({
+          table: AI_MODEL_COLLECTION_NAME,
+          row: {
+            _id: corruptNameId,
+            model: 'valid-usage-model',
+            type: ModelTypeEnum.llm,
+            provider: 'OpenAI',
+            name: 99999,
+            scope: ModelScopeEnum.system,
+            config: {}
+          }
+        });
+        await ctx.insertRawRow({
+          table: AI_MODEL_COLLECTION_NAME,
+          row: {
+            _id: corruptModelId,
+            model: 88888,
+            type: ModelTypeEnum.llm,
+            provider: 'OpenAI',
+            name: 'Valid Deprecation Name',
+            scope: ModelScopeEnum.system,
+            config: {}
+          }
+        });
+        await ctx.insertRawRow({
+          table: AI_MODEL_COLLECTION_NAME,
+          row: {
+            _id: corruptActiveId,
+            model: 'legacy-non-bool-active',
+            type: ModelTypeEnum.llm,
+            provider: 'OpenAI',
+            name: 'Legacy Non Bool Active',
+            scope: ModelScopeEnum.system,
+            isActive: 'yes',
+            config: {}
+          }
+        });
+
+        expect(
+          await repo.listModelIdentifiersByIds({ modelIds: [corruptNameId.toHexString()] })
+        ).toEqual([{ _id: corruptNameId.toHexString(), model: 'valid-usage-model' }]);
+        expect(
+          await repo.listDisplayNamesByIds({ modelIds: [corruptModelId.toHexString()] })
+        ).toEqual([{ _id: corruptModelId.toHexString(), name: 'Valid Deprecation Name' }]);
+        expect(
+          await repo.listSummariesByModelNamesInScope({
+            models: ['legacy-non-bool-active'],
+            scope: { scope: ModelScopeEnum.system }
+          })
+        ).toEqual([
+          {
+            _id: corruptActiveId.toHexString(),
+            name: 'Legacy Non Bool Active',
+            model: 'legacy-non-bool-active',
+            provider: 'OpenAI'
+          }
+        ]);
+        expect(
+          await repo.listSummariesByIdsInScope({
+            modelIds: [corruptActiveId.toHexString()],
+            scope: { scope: ModelScopeEnum.system }
+          })
+        ).toEqual([
+          {
+            _id: corruptActiveId.toHexString(),
+            name: 'Legacy Non Bool Active',
+            model: 'legacy-non-bool-active',
+            provider: 'OpenAI'
+          }
+        ]);
+        await expect(
+          repo.listStatusSummariesByIdsInScope({
+            modelIds: [corruptActiveId.toHexString()],
+            scope: { scope: ModelScopeEnum.system }
+          })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+        // 保留原始 config（null 与缺失均不得在仓储层静默补成 {}）
+        await ctx.clearAll();
+        const nullConfigId = new Types.ObjectId();
+        const missingConfigId = new Types.ObjectId();
+        await ctx.insertRawRow({
+          table: AI_MODEL_COLLECTION_NAME,
+          row: {
+            _id: nullConfigId,
+            model: 'rerank-null-config',
+            type: ModelTypeEnum.rerank,
+            provider: 'OpenAI',
+            name: 'Rerank Null Config',
+            scope: ModelScopeEnum.system,
+            isActive: true,
+            config: null
+          }
+        });
+        await ctx.insertRawRow({
+          table: AI_MODEL_COLLECTION_NAME,
+          row: {
+            _id: missingConfigId,
+            model: 'rerank-missing-config',
+            type: ModelTypeEnum.rerank,
+            provider: 'OpenAI',
+            name: 'Rerank Missing Config',
+            scope: ModelScopeEnum.system,
+            isActive: true
+          }
+        });
+        const rawConfigRows = await repo.listByScope({ scope: { scope: ModelScopeEnum.system } });
+        expect(
+          rawConfigRows.find((row) => row._id === nullConfigId.toHexString())?.config
+        ).toBeNull();
+        expect(
+          rawConfigRows.find((row) => row._id === missingConfigId.toHexString())?.config
+        ).toBeUndefined();
+      });
+
+      it('distinguishes explicit null tmbId/teamId from omitted fields across create, bulkSyncSystemModels, and reads', async () => {
+        const explicitNullModel = await repo.create({
+          data: buildSystemLlmInput('explicit-null-owner', {
+            tmbId: null,
+            teamId: null
+          })
+        });
+        const omittedOwnerModel = await repo.create({
+          data: buildSystemLlmInput('omitted-owner')
+        });
+
+        expect(explicitNullModel.tmbId).toBeNull();
+        expect(explicitNullModel.teamId).toBeNull();
+        expect(omittedOwnerModel.tmbId).toBeUndefined();
+        expect(omittedOwnerModel.teamId).toBeUndefined();
+
+        await repo.bulkSyncSystemModels({
+          operations: [
+            {
+              kind: 'upsertNew',
+              data: buildSystemLlmInput('synced-null-owner', {
+                tmbId: null,
+                teamId: null
+              })
+            },
+            {
+              kind: 'upsertNew',
+              data: buildSystemLlmInput('synced-omitted-owner')
+            }
+          ]
+        });
+
+        const listed = await repo.listByScope({ scope: { scope: ModelScopeEnum.system } });
+        const dtoByModel = new Map(listed.map((row) => [row.model, row]));
+        expect(dtoByModel.get('explicit-null-owner')?.tmbId).toBeNull();
+        expect(dtoByModel.get('explicit-null-owner')?.teamId).toBeNull();
+        expect(dtoByModel.get('synced-null-owner')?.tmbId).toBeNull();
+        expect(dtoByModel.get('synced-null-owner')?.teamId).toBeNull();
+        expect(dtoByModel.get('omitted-owner')?.tmbId).toBeUndefined();
+        expect(dtoByModel.get('omitted-owner')?.teamId).toBeUndefined();
+        expect(dtoByModel.get('synced-omitted-owner')?.tmbId).toBeUndefined();
+        expect(dtoByModel.get('synced-omitted-owner')?.teamId).toBeUndefined();
       });
 
       it('supports scope-bounded lookup, config replacement with $unset, CAS rename, and bulkSyncSystemModels with tx rollback', async () => {
@@ -818,15 +1026,59 @@ describe('AIModelRepository legacy index upgrade, explain plans, nativeTx & hybr
           memberExistsPlan.usesIndex('scope_1_teamId_1_model_1')
       ).toBe(true);
 
-      const { explain: labelsByIdsPlan } = await captureAndExplainMongoQuery({
+      const { explain: identifiersByIdsPlan } = await captureAndExplainMongoQuery({
         model,
         method: 'find',
-        run: () => repo.listLabelsByIds({ modelIds: [sysModels[0]._id, sysModels[1]._id] })
+        run: () =>
+          repo.listModelIdentifiersByIds({ modelIds: [sysModels[0]._id, sysModels[1]._id] })
       });
-      expect(labelsByIdsPlan.hasCollscan).toBe(false);
-      expect(labelsByIdsPlan.usesIndex('_id_')).toBe(true);
+      expect(identifiersByIdsPlan.hasCollscan).toBe(false);
+      expect(identifiersByIdsPlan.usesIndex('_id_')).toBe(true);
 
-      // 3. NativeTx 桥接校验：拒绝已释放 session，真实 ClientSession 正常回滚
+      const { explain: displayNamesByIdsPlan } = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listDisplayNamesByIds({ modelIds: [sysModels[0]._id, sysModels[1]._id] })
+      });
+      expect(displayNamesByIdsPlan.hasCollscan).toBe(false);
+      expect(displayNamesByIdsPlan.usesIndex('_id_')).toBe(true);
+
+      // 3. 验证显式 null 与缺省归属字段在 Mongo 物理 BSON 中的保真区分
+      await repo.create({
+        data: buildSystemLlmInput('bson-null-owner', { tmbId: null, teamId: null })
+      });
+      await repo.create({
+        data: buildSystemLlmInput('bson-omitted-owner')
+      });
+      await repo.bulkSyncSystemModels({
+        operations: [
+          {
+            kind: 'upsertNew',
+            data: buildSystemLlmInput('bson-sync-null-owner', { tmbId: null, teamId: null })
+          },
+          {
+            kind: 'upsertNew',
+            data: buildSystemLlmInput('bson-sync-omitted-owner')
+          }
+        ]
+      });
+      const rawCollection = db.collection(AI_MODEL_COLLECTION_NAME);
+      for (const name of ['bson-null-owner', 'bson-sync-null-owner']) {
+        const rawDoc = await rawCollection.findOne({ scope: ModelScopeEnum.system, model: name });
+        expect(rawDoc).not.toBeNull();
+        expect(Object.hasOwn(rawDoc!, 'tmbId')).toBe(true);
+        expect(Object.hasOwn(rawDoc!, 'teamId')).toBe(true);
+        expect(rawDoc?.tmbId).toBeNull();
+        expect(rawDoc?.teamId).toBeNull();
+      }
+      for (const name of ['bson-omitted-owner', 'bson-sync-omitted-owner']) {
+        const rawDoc = await rawCollection.findOne({ scope: ModelScopeEnum.system, model: name });
+        expect(rawDoc).not.toBeNull();
+        expect(Object.hasOwn(rawDoc!, 'tmbId')).toBe(false);
+        expect(Object.hasOwn(rawDoc!, 'teamId')).toBe(false);
+      }
+
+      // 4. NativeTx 桥接校验：拒绝已释放 session，真实 ClientSession 正常回滚
       const nativeSession = await harness.client.startSession();
       try {
         const { session: disposedTx, dispose } = createManagedDbSession({
@@ -887,7 +1139,7 @@ describe('AIModelRepository legacy index upgrade, explain plans, nativeTx & hybr
           model: 'hybrid-llm'
         });
 
-        // 混合模式下默认事务为 oceanbase 方言：全部 18 个方法（含空数组早退路径）均必须 fail-closed 拒绝
+        // 混合模式下默认事务为 oceanbase 方言：全部 20 个方法（含空数组早退路径）均必须 fail-closed 拒绝
         await assertRejectsOceanBaseTx((obTx) =>
           repo.listByScope({ scope: systemScope, tx: obTx })
         );
@@ -902,9 +1154,17 @@ describe('AIModelRepository legacy index upgrade, explain plans, nativeTx & hybr
           repo.listSummariesByIdsInScope({ modelIds: [], scope: systemScope, tx: obTx })
         );
         await assertRejectsOceanBaseTx((obTx) =>
+          repo.listStatusSummariesByIdsInScope({ modelIds: [], scope: systemScope, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
           repo.listSummariesByModelNamesInScope({ models: [], scope: systemScope, tx: obTx })
         );
-        await assertRejectsOceanBaseTx((obTx) => repo.listLabelsByIds({ modelIds: [], tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.listModelIdentifiersByIds({ modelIds: [], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.listDisplayNamesByIds({ modelIds: [], tx: obTx })
+        );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.listSystemDeprecationConfigsByIds({ modelIds: [], tx: obTx })
         );

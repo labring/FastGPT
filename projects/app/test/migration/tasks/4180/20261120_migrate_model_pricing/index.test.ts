@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import type { AIModelCatalogRepository } from '@fastgpt/dal/db/repos/aiModelCatalog/repo.type';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { calculateModelPrice } from '@fastgpt/global/core/ai/model/pricing';
 import type {
@@ -6,8 +8,8 @@ import type {
   SystemMigrationFailureInput
 } from '@fastgpt/global/migration/schema';
 import { Types } from '@fastgpt/service/common/mongo';
-import * as catalogEntity from '@fastgpt/service/core/ai/model/catalog/entity';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import {
   countAIModelCatalogDocs,
   countAIModelDocs,
@@ -18,11 +20,29 @@ import {
 import type { SystemMigrationContext } from '@/migration/registry';
 import { migrateModelPricing } from '@/migration/tasks/4180/20261120_migrate_model_pricing';
 
+const catalogRepoOverrides = vi.hoisted((): Partial<AIModelCatalogRepository> => ({}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AIModelCatalogRepository',
+    overrides: catalogRepoOverrides
+  });
+});
+
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 vi.mock('@/migration/constants', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/migration/constants')>()),
   systemMigrationBatchSize: 2
 }));
+
+afterEach(() => {
+  resetDalRepoOverrides(catalogRepoOverrides);
+});
 
 /** 仅模拟升级框架的持久恢复状态；业务记录读写使用真实隔离 Mongo。 */
 const createContext = () => {
@@ -451,8 +471,8 @@ describe('migrateModelPricing', () => {
     const smallBoundModel = await seedLlm({
       pricing: { tiers: [{ maxInputTokens: 0.005, inputPrice: 10, outputPrice: 20 }] }
     });
-    const revisionSpy = vi
-      .spyOn(catalogEntity, 'incrementModelCatalogRevision')
+    catalogRepoOverrides.incrementRevision = vi
+      .fn()
       .mockRejectedValueOnce(new Error('revision unavailable'));
     await expect(migrateModelPricing(createContext().context)).rejects.toThrow(
       'revision unavailable'
@@ -462,7 +482,7 @@ describe('migrateModelPricing', () => {
       smallBoundModel
     );
 
-    revisionSpy.mockRestore();
+    resetDalRepoOverrides(catalogRepoOverrides);
     const state = createContext();
     // 模拟 llmTiers 事务已提交但 checkpoint 尚未保存就中断，验证小上限重跑不会被二次换算。
     const originalSaveCheckpoint = state.context.saveCheckpoint.getMockImplementation()!;
