@@ -1,6 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import type { AgentSkillRepository } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
+import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import type { WritableResourceTreePermissionAdapter } from '../../../../support/permission/resourcePermissionService';
 
 /**
@@ -34,12 +35,16 @@ export const createAgentSkillTreePermissionAdapter = (
   },
   setInheritPermission: async ({ teamId, resourceId, inheritPermission, tx }) => {
     const repo = deps.agentSkillRepo ?? injectRepo(AgentSkillRepoToken);
-    await repo.setInheritPermission({
+    const updated = await repo.setInheritPermission({
       id: resourceId,
       teamId,
       inheritPermission,
       tx
     });
+    if (!updated) {
+      // 目标技能在鉴权后被并发软删或归属已变更时中止事务，防止 ACL 变更脱离继承标记单独提交
+      return Promise.reject(SkillErrEnum.unExist);
+    }
   }
 });
 

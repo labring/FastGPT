@@ -5,6 +5,7 @@ import type {
   AgentSkillRepository
 } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { bridgeClientSessionToDbSession } from '@fastgpt/service/common/mongo/sessionRun';
@@ -111,6 +112,42 @@ describe('createAgentSkillTreePermissionAdapter', () => {
       inheritPermission: true,
       tx
     });
+  });
+
+  it('rejects with SkillErrEnum.unExist when setInheritPermission matches no live skill', async () => {
+    const { session: tx } = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    const setInheritPermission = vi
+      .fn<AgentSkillRepository['setInheritPermission']>()
+      .mockResolvedValue(false);
+
+    const adapter = createAgentSkillTreePermissionAdapter({
+      agentSkillRepo: {
+        findChildrenNodesByParentIds: vi.fn<AgentSkillRepository['findChildrenNodesByParentIds']>(),
+        setInheritPermission
+      }
+    });
+
+    await expect(
+      adapter.setInheritPermission({
+        teamId: '68ad85a7463006c963799a00',
+        resourceId: '68ad85a7463006c963799a02',
+        inheritPermission: true,
+        tx
+      })
+    ).rejects.toBe(SkillErrEnum.unExist);
+
+    await expect(
+      adapter.setInheritPermission({
+        teamId: '68ad85a7463006c963799a00',
+        resourceId: '68ad85a7463006c963799a02',
+        inheritPermission: false,
+        tx
+      })
+    ).rejects.toBe(SkillErrEnum.unExist);
   });
 });
 
