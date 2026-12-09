@@ -155,6 +155,40 @@ describe('skill/copy', () => {
     expect(copiedVersion?.runtimeSkills).toEqual(fallbackRuntimeSkills);
   });
 
+  it('ignores corrupted main-table currentRuntimeSkills cache when source version has valid runtimeSkills', async () => {
+    const owner = await getUser(`skill-copy-dirty-cache-${getNanoid(6)}`);
+    const versionRuntimeSkills = [
+      { name: 'version-runner', description: 'From version', path: 'skills/version/SKILL.md' }
+    ];
+    const skillId = await createSourceSkill({
+      owner,
+      name: 'Valid Version Dirty Cache Skill',
+      runtimeSkills: versionRuntimeSkills
+    });
+
+    // 模拟主表缓存 currentRuntimeSkills 存在缺失 path 的旧脏记录，但当前版本自身元数据完整
+    await connectionMongo.connection.db!.collection('agent_skills').updateOne(
+      { _id: new Types.ObjectId(skillId) },
+      {
+        $set: {
+          currentRuntimeSkills: [{ name: 'broken-cache-entry', description: 'missing path' }]
+        }
+      }
+    );
+
+    const res = await callCopy(owner, skillId);
+    expect(res.code).toBe(200);
+
+    const copiedSkill = await findAgentSkillById(res.data.skillId);
+    expect(copiedSkill?.currentRuntimeSkills).toEqual(versionRuntimeSkills);
+
+    const copiedVersion = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+      id: String(copiedSkill!.currentVersionId),
+      skillId: res.data.skillId
+    });
+    expect(copiedVersion?.runtimeSkills).toEqual(versionRuntimeSkills);
+  });
+
   it('rejects copy when source skill has no currentVersionId', async () => {
     const owner = await getUser(`skill-copy-no-ver-${getNanoid(6)}`);
     const skill = await insertAgentSkillDoc({

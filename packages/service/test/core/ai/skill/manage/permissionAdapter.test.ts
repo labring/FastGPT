@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import type {
   AgentSkillRepository,
-  AgentSkillSummaryDTO,
+  AgentSkillTransferItemDTO,
   AgentSkillTreeLinkDTO
 } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
@@ -19,7 +19,11 @@ const agentSkillRepoOverrides = vi.hoisted(
   (): Partial<
     Pick<
       AgentSkillRepository,
-      'listTeamSummaries' | 'reassignOwnerByIds' | 'bindCurrentVersion' | 'findSubtree'
+      | 'listTeamTransferItems'
+      | 'reassignOwnerByIds'
+      | 'bindCurrentVersion'
+      | 'findSubtree'
+      | 'findSubtreeIds'
     >
   > => ({})
 );
@@ -44,10 +48,11 @@ const createTreeLink = (overrides: Partial<AgentSkillTreeLinkDTO> = {}): AgentSk
   ...overrides
 });
 
-const createSummary = (overrides: Partial<AgentSkillSummaryDTO> = {}): AgentSkillSummaryDTO => ({
+const createTransferItem = (
+  overrides: Partial<AgentSkillTransferItemDTO> = {}
+): AgentSkillTransferItemDTO => ({
   _id: '68ad85a7463006c963799a01',
   name: 'Skill A',
-  avatar: undefined,
   type: AgentSkillTypeEnum.skill,
   deleteTime: null,
   ...overrides
@@ -151,8 +156,10 @@ describe('skill manage dual-session fail-closed guard', () => {
     resetDalRepoOverrides(agentSkillRepoOverrides);
     const bindCurrentVersion = vi.fn<AgentSkillRepository['bindCurrentVersion']>();
     const findSubtree = vi.fn<AgentSkillRepository['findSubtree']>();
+    const findSubtreeIds = vi.fn<AgentSkillRepository['findSubtreeIds']>();
     agentSkillRepoOverrides.bindCurrentVersion = bindCurrentVersion;
     agentSkillRepoOverrides.findSubtree = findSubtree;
+    agentSkillRepoOverrides.findSubtreeIds = findSubtreeIds;
 
     const sessionA = await connectionMongo.startSession();
     const sessionB = await connectionMongo.startSession();
@@ -183,8 +190,19 @@ describe('skill manage dual-session fail-closed guard', () => {
         })
       ).rejects.toThrow(DbConfigurationError);
 
+      await expect(
+        findSkillAndAllChildren({
+          teamId: '68ad85a7463006c963799a00',
+          skillId: '68ad85a7463006c963799a01',
+          fields: '_id',
+          tx: nonMongoTx,
+          session: sessionA
+        })
+      ).rejects.toThrow(DbConfigurationError);
+
       expect(bindCurrentVersion).not.toHaveBeenCalled();
       expect(findSubtree).not.toHaveBeenCalled();
+      expect(findSubtreeIds).not.toHaveBeenCalled();
     } finally {
       await sessionA.endSession();
       await sessionB.endSession();
@@ -200,23 +218,25 @@ describe('transferMemberSkills', () => {
       datasource: 'main',
       nativeTx: {}
     });
-    const listTeamSummaries = vi.fn<AgentSkillRepository['listTeamSummaries']>().mockResolvedValue([
-      createSummary({ _id: '68ad85a7463006c963799a01', name: 'Active Skill' }),
-      createSummary({
-        _id: '68ad85a7463006c963799a02',
-        type: AgentSkillTypeEnum.folder,
-        name: 'Owned Folder'
-      }),
-      createSummary({
-        _id: '68ad85a7463006c963799a03',
-        name: 'Soft Deleted Skill',
-        deleteTime: new Date('2026-01-01T00:00:00.000Z')
-      })
-    ]);
+    const listTeamTransferItems = vi
+      .fn<AgentSkillRepository['listTeamTransferItems']>()
+      .mockResolvedValue([
+        createTransferItem({ _id: '68ad85a7463006c963799a01', name: 'Active Skill' }),
+        createTransferItem({
+          _id: '68ad85a7463006c963799a02',
+          type: AgentSkillTypeEnum.folder,
+          name: 'Owned Folder'
+        }),
+        createTransferItem({
+          _id: '68ad85a7463006c963799a03',
+          name: 'Soft Deleted Skill',
+          deleteTime: new Date('2026-01-01T00:00:00.000Z')
+        })
+      ]);
     const reassignOwnerByIds = vi
       .fn<AgentSkillRepository['reassignOwnerByIds']>()
       .mockResolvedValue(3);
-    agentSkillRepoOverrides.listTeamSummaries = listTeamSummaries;
+    agentSkillRepoOverrides.listTeamTransferItems = listTeamTransferItems;
     agentSkillRepoOverrides.reassignOwnerByIds = reassignOwnerByIds;
 
     const result = await transferMemberSkills({
@@ -226,7 +246,7 @@ describe('transferMemberSkills', () => {
       tx
     });
 
-    expect(listTeamSummaries).toHaveBeenCalledExactlyOnceWith({
+    expect(listTeamTransferItems).toHaveBeenCalledExactlyOnceWith({
       teamId: '68ad85a7463006c963799a00',
       tmbId: '68ad85a7463006c963799a10',
       includeDeleted: true,
@@ -250,11 +270,11 @@ describe('transferMemberSkills', () => {
 
   it('short-circuits write when member owns no skills', async () => {
     resetDalRepoOverrides(agentSkillRepoOverrides);
-    const listTeamSummaries = vi
-      .fn<AgentSkillRepository['listTeamSummaries']>()
+    const listTeamTransferItems = vi
+      .fn<AgentSkillRepository['listTeamTransferItems']>()
       .mockResolvedValue([]);
     const reassignOwnerByIds = vi.fn<AgentSkillRepository['reassignOwnerByIds']>();
-    agentSkillRepoOverrides.listTeamSummaries = listTeamSummaries;
+    agentSkillRepoOverrides.listTeamTransferItems = listTeamTransferItems;
     agentSkillRepoOverrides.reassignOwnerByIds = reassignOwnerByIds;
 
     await expect(

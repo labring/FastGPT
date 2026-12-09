@@ -86,7 +86,7 @@ export const AgentSkillTreeLinkReadSchema = AgentSkillReadSchema.pick({
 });
 export type AgentSkillTreeLinkDTO = z.infer<typeof AgentSkillTreeLinkReadSchema>;
 
-/** 审计补查、名称/删除态回表、子树遍历与成员交接共用的 5 字段极窄摘要视图，隔离 `source`/`teamId`/`tmbId`/`parentId` 等无关历史脏字段。 */
+/** 审计补查与后台删除清理共用的 5 字段展示摘要视图，隔离 `source`/`teamId`/`tmbId`/`parentId` 等无关历史脏字段。 */
 export const AgentSkillSummaryReadSchema = AgentSkillReadSchema.pick({
   _id: true,
   avatar: true,
@@ -96,6 +96,21 @@ export const AgentSkillSummaryReadSchema = AgentSkillReadSchema.pick({
   name: nullishToDefault(z.string(), '')
 });
 export type AgentSkillSummaryDTO = z.infer<typeof AgentSkillSummaryReadSchema>;
+
+/** 成员离职转移共用的 4 字段窄视图（仅 `_id`/`name`/`type`/`deleteTime`），隔离 `avatar` 等无关历史脏字段。 */
+export const AgentSkillTransferItemReadSchema = AgentSkillSummaryReadSchema.omit({
+  avatar: true
+});
+export type AgentSkillTransferItemDTO = z.infer<typeof AgentSkillTransferItemReadSchema>;
+
+/** 名称与删除态极窄回表视图（仅 `_id`/`name`/`deleteTime`），供运维名称映射与父目录名查询使用，隔离 `avatar`/`type` 历史脏值。 */
+export const AgentSkillNameStatusReadSchema = AgentSkillReadSchema.pick({
+  _id: true,
+  deleteTime: true
+}).extend({
+  name: optionalNullToUndefined(z.string())
+});
+export type AgentSkillNameStatusDTO = z.infer<typeof AgentSkillNameStatusReadSchema>;
 
 /** 沙盒存活围栏、祖先时间戳刷新与后台恢复共用的极窄归属/父链视图，隔离无关历史脏字段。 */
 export const AgentSkillScopeReadSchema = AgentSkillReadSchema.pick({
@@ -230,15 +245,22 @@ export type AgentSkillRepository = {
     } & DbReadOptions
   ) => Promise<AgentSkillTreeLinkDTO | null>;
 
-  /** 批量 5 字段展示/删除摘要回表，供审计日志补查与名称删除态映射使用。 */
+  /** 批量 5 字段展示摘要回表，供审计日志补查使用（消费 `_id`/`name`/`avatar`/`type`/`deleteTime`）。 */
   findSummariesByIds: (
     params: {
       ids: readonly string[];
       teamId?: string;
-      allowSystem?: boolean;
       includeDeleted?: boolean;
     } & DbReadOptions
   ) => Promise<AgentSkillSummaryDTO[]>;
+
+  /** 批量极窄名称与删除态回表（仅投影 `_id`/`name`/`deleteTime`），供运维名称映射与父目录名查询使用，隔离 `avatar`/`type` 脏值。 */
+  findNameStatusesByIds: (
+    params: {
+      ids: readonly string[];
+      includeDeleted?: boolean;
+    } & DbReadOptions
+  ) => Promise<AgentSkillNameStatusDTO[]>;
 
   /** 权威有效技能 ID 集合查询（仅投影 `_id`、按 ID 分片、默认主库读取），用于应用权限快照归属校验并隔离无关历史字段。 */
   findActiveIdsByIds: (
@@ -263,7 +285,12 @@ export type AgentSkillRepository = {
     } & DbReadOptions
   ) => Promise<AgentSkillTreeLinkDTO[]>;
 
-  /** 按原递归顺序返回指定节点及其全部后代（防环、事务串行、仅投影 5 字段摘要）。 */
+  /** 按原递归顺序仅返回指定节点及其全部后代 ID（防环、事务串行、仅投影 `_id`），供删除与所有权交接隔离无关历史脏字段。 */
+  findSubtreeIds: (
+    params: { teamId: string; skillId: string; includeDeleted?: boolean } & DbReadOptions
+  ) => Promise<string[]>;
+
+  /** 按原递归顺序返回指定节点及其全部后代 5 字段展示摘要（防环、事务串行），供实际消费 `avatar`/`type` 的后台删除清理使用。 */
   findSubtree: (
     params: { teamId: string; skillId: string; includeDeleted?: boolean } & DbReadOptions
   ) => Promise<AgentSkillSummaryDTO[]>;
@@ -272,10 +299,15 @@ export type AgentSkillRepository = {
     params: { teamId: string } & DbReadOptions
   ) => Promise<AgentSkillNodeDTO[]>;
 
-  /** 查询团队或指定成员的全部技能 5 字段摘要（含已软删记录），供成员转移与批量换主使用。 */
-  listTeamSummaries: (
+  /** 查询团队或指定成员的全部技能转移窄视图（仅 `_id`/`name`/`type`/`deleteTime`，含已软删记录），供成员离职转移使用。 */
+  listTeamTransferItems: (
     params: { teamId: string; tmbId?: string; includeDeleted?: boolean } & DbReadOptions
-  ) => Promise<AgentSkillSummaryDTO[]>;
+  ) => Promise<AgentSkillTransferItemDTO[]>;
+
+  /** 查询团队全部技能 ID（仅投影 `_id`，含已软删记录），供团队级批量换主使用。 */
+  listTeamIds: (
+    params: { teamId: string; includeDeleted?: boolean } & DbReadOptions
+  ) => Promise<string[]>;
 
   listPendingCreationSkills: (params?: DbReadOptions) => Promise<AgentSkillScopeDTO[]>;
 

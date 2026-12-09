@@ -39,7 +39,6 @@ type AuthSkillByTmbIdParams = {
   isRoot?: boolean;
   tmbInfo?: Pick<TeamTmbItemType, 'teamId' | 'permission'>;
   allowPendingLeave?: boolean;
-  includeRuntimeSkills?: boolean;
 };
 
 const authorizeSkillByTmbId = async <TSkill extends AgentSkillNodeDTO>({
@@ -149,11 +148,7 @@ export const authSkillByTmbId = async (
 }> =>
   authorizeSkillByTmbId({
     ...params,
-    loadSkill: (id) =>
-      injectRepo(AgentSkillRepoToken).findActiveById({
-        id,
-        ...(params.includeRuntimeSkills ? { includeRuntimeSkills: true } : {})
-      })
+    loadSkill: (id) => injectRepo(AgentSkillRepoToken).findActiveById({ id })
   });
 
 /**
@@ -162,12 +157,10 @@ export const authSkillByTmbId = async (
 export const authSkill = async ({
   skillId,
   per,
-  includeRuntimeSkills,
   ...props
 }: AuthModeType & {
   skillId: string;
   per: PermissionValueType;
-  includeRuntimeSkills?: boolean;
 }): Promise<AuthSkillResponse> => {
   const result = await parseHeaderCert(props);
   const { tmbId } = result;
@@ -181,8 +174,7 @@ export const authSkill = async ({
     skillId,
     per,
     isRoot: result.isRoot,
-    allowPendingLeave: result.authType === AuthUserTypeEnum.apikey,
-    includeRuntimeSkills
+    allowPendingLeave: result.authType === AuthUserTypeEnum.apikey
   });
 
   return {

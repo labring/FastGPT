@@ -78,4 +78,38 @@ describe('skill/delete API', () => {
       skillId: String(folder._id)
     });
   });
+
+  it('deletes a folder subtree via ID-only projection when a child skill has legacy numeric avatar', async () => {
+    const { owner } = await getFakeUsers(1);
+    const folder = await insertAgentSkillDoc({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      name: 'Folder With Dirty Child Avatar',
+      type: AgentSkillTypeEnum.folder,
+      source: AgentSkillSourceEnum.personal
+    });
+    const childSkill = await insertAgentSkillDoc({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      parentId: folder._id,
+      name: 'Numeric Avatar Child',
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.personal
+    });
+
+    await connectionMongo.connection
+      .db!.collection('agent_skills')
+      .updateOne(
+        { _id: new Types.ObjectId(String(childSkill._id)) },
+        { $set: { avatar: 12345, type: 'legacy_corrupt_type' } }
+      );
+
+    const res = await Call<Record<string, never>, { skillId: string }, string[]>(deleteHandler, {
+      auth: owner,
+      query: { skillId: String(folder._id) }
+    });
+    expect(res.code).toBe(200);
+    expect((await findAgentSkillById(folder._id))?.deleteTime).toBeInstanceOf(Date);
+    expect((await findAgentSkillById(childSkill._id))?.deleteTime).toBeInstanceOf(Date);
+  });
 });

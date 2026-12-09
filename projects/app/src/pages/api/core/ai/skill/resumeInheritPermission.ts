@@ -42,7 +42,7 @@ async function handler(
   const agentSkillRepo = injectRepo(AgentSkillRepoToken);
   const parentSkill = skill.parentId
     ? (
-        await agentSkillRepo.findSummariesByIds({
+        await agentSkillRepo.findNameStatusesByIds({
           ids: [skill.parentId],
           includeDeleted: true
         })

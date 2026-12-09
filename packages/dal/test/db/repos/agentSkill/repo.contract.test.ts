@@ -54,12 +54,15 @@ describe('AgentSkillRepository Phase 1A dialect, schema purity & contract guards
         () => repo.findNodeById({ id }),
         () => repo.findTreeLinkById({ id }),
         () => repo.findSummariesByIds({ ids: [id] }),
+        () => repo.findNameStatusesByIds({ ids: [id] }),
         () => repo.findActiveIdsByIds({ ids: [id] }),
         () => repo.findDeletedIdsByIds({ ids: [id] }),
         () => repo.findChildrenLinksByParentIds({ teamId: id, parentIds: [id] }),
+        () => repo.findSubtreeIds({ teamId: id, skillId: id }),
         () => repo.findSubtree({ teamId: id, skillId: id }),
         () => repo.listActivePersonalFolders({ teamId: id }),
-        () => repo.listTeamSummaries({ teamId: id }),
+        () => repo.listTeamTransferItems({ teamId: id }),
+        () => repo.listTeamIds({ teamId: id }),
         () => repo.listPendingCreationSkills(),
         () => repo.listMarkedDeletedPersonalSkills(),
         () =>
@@ -147,6 +150,8 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findTreeLinkById({ id: 'bad-id' })).toBeNull();
         expect(await repo.findSummariesByIds({ ids: [] })).toEqual([]);
         expect(await repo.findSummariesByIds({ ids: ['bad-id'] })).toEqual([]);
+        expect(await repo.findNameStatusesByIds({ ids: [] })).toEqual([]);
+        expect(await repo.findNameStatusesByIds({ ids: ['bad-id'] })).toEqual([]);
         expect(await repo.findActiveIdsByIds({ ids: [] })).toEqual([]);
         expect(await repo.findActiveIdsByIds({ ids: ['bad-id'] })).toEqual([]);
         expect(await repo.findActiveIdsByIds({ ids: [teamId1], teamId: 'bad-team' })).toEqual([]);
@@ -158,9 +163,11 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         expect(
           await repo.findChildrenLinksByParentIds({ teamId: 'bad-team', parentIds: [teamId1] })
         ).toEqual([]);
+        expect(await repo.findSubtreeIds({ teamId: 'bad-team', skillId: teamId1 })).toEqual([]);
         expect(await repo.findSubtree({ teamId: 'bad-team', skillId: teamId1 })).toEqual([]);
         expect(await repo.listActivePersonalFolders({ teamId: 'bad-team' })).toEqual([]);
-        expect(await repo.listTeamSummaries({ teamId: 'bad-team' })).toEqual([]);
+        expect(await repo.listTeamTransferItems({ teamId: 'bad-team' })).toEqual([]);
+        expect(await repo.listTeamIds({ teamId: 'bad-team' })).toEqual([]);
         expect(
           await repo.existsActivePersonalSkillInFolders({
             teamId: teamId1,
@@ -577,8 +584,7 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         });
 
         // 保持与原递归 findSkillAndAllChildren 一致的 DFS 顺序（先当前层直接子节点，再按序深度展开各子节点）
-        const subtree = await repo.findSubtree({ teamId: teamId1, skillId: folderId });
-        expect(subtree.map((item) => item._id)).toEqual([
+        const expectedSubtreeOrder = [
           folderId,
           skillId,
           subFolder._id,
@@ -587,7 +593,12 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
           deepSubFolder._id,
           deepLeaf._id,
           subFolderBLeaf._id
-        ]);
+        ];
+        const subtree = await repo.findSubtree({ teamId: teamId1, skillId: folderId });
+        expect(subtree.map((item) => item._id)).toEqual(expectedSubtreeOrder);
+        expect(await repo.findSubtreeIds({ teamId: teamId1, skillId: folderId })).toEqual(
+          expectedSubtreeOrder
+        );
 
         const touchedAt = new Date('2026-07-01T00:00:00.000Z');
         const touched = await repo.touchUpdateTimeById({
@@ -719,6 +730,7 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         const ids = docs.map((doc) => doc._id.toHexString());
 
         expect(await repo.findSummariesByIds({ ids, teamId })).toHaveLength(count);
+        expect(await repo.findNameStatusesByIds({ ids, includeDeleted: true })).toHaveLength(count);
         expect(await repo.findActiveIdsByIds({ ids, teamId, allowSystem: true })).toHaveLength(
           count
         );
@@ -1011,12 +1023,82 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         });
         expect(linksWithLegacyRow.map((item) => item._id)).toContain(missingSourceSkillId);
         expect(
-          (await repo.listTeamSummaries({ teamId: legacyTeamId, includeDeleted: true })).map(
+          (await repo.listTeamTransferItems({ teamId: legacyTeamId, includeDeleted: true })).map(
             (item) => item._id
           )
         ).toContain(missingSourceSkillId);
+        expect(await repo.listTeamIds({ teamId: legacyTeamId, includeDeleted: true })).toContain(
+          missingSourceSkillId
+        );
 
-        // 3) 权威读（findSubtree / findChildrenLinksByParentIds / listTeamSummaries）遇自身投影核心字段损坏时 Fail-Fast，绝不静默丢行
+        // 2b) 极窄 ID / 名称删除态 / 成员转移视图隔离历史数值 avatar（及无关展示字段）
+        const dirtyAvatarTeamId = createEntityId();
+        const dirtyAvatarFolderId = createEntityId();
+        const dirtyAvatarSkillId = createEntityId();
+        await ctx.insertRawRow({
+          table: AgentSkillCollectionName,
+          row: {
+            _id: new Types.ObjectId(dirtyAvatarFolderId),
+            parentId: null,
+            type: AgentSkillTypeEnum.folder,
+            source: AgentSkillSourceEnum.personal,
+            name: 'Dirty Avatar Folder',
+            teamId: new Types.ObjectId(dirtyAvatarTeamId),
+            tmbId: new Types.ObjectId(tmbId),
+            deleteTime: null
+          }
+        });
+        await ctx.insertRawRow({
+          table: AgentSkillCollectionName,
+          row: {
+            _id: new Types.ObjectId(dirtyAvatarSkillId),
+            parentId: new Types.ObjectId(dirtyAvatarFolderId),
+            type: AgentSkillTypeEnum.skill,
+            source: AgentSkillSourceEnum.personal,
+            name: 'Legacy Numeric Avatar Skill',
+            avatar: 12345,
+            teamId: new Types.ObjectId(dirtyAvatarTeamId),
+            tmbId: new Types.ObjectId(tmbId),
+            deleteTime: null
+          }
+        });
+        expect(
+          await repo.findSubtreeIds({ teamId: dirtyAvatarTeamId, skillId: dirtyAvatarFolderId })
+        ).toEqual([dirtyAvatarFolderId, dirtyAvatarSkillId]);
+        expect(
+          await repo.findNameStatusesByIds({
+            ids: [dirtyAvatarSkillId],
+            includeDeleted: true
+          })
+        ).toEqual([
+          {
+            _id: dirtyAvatarSkillId,
+            name: 'Legacy Numeric Avatar Skill',
+            deleteTime: null
+          }
+        ]);
+        expect(
+          await repo.listTeamTransferItems({
+            teamId: dirtyAvatarTeamId,
+            tmbId,
+            includeDeleted: true
+          })
+        ).toEqual(
+          expect.arrayContaining([
+            {
+              _id: dirtyAvatarSkillId,
+              name: 'Legacy Numeric Avatar Skill',
+              type: AgentSkillTypeEnum.skill,
+              deleteTime: null
+            }
+          ])
+        );
+        expect(await repo.listTeamIds({ teamId: dirtyAvatarTeamId, includeDeleted: true })).toEqual(
+          expect.arrayContaining([dirtyAvatarFolderId, dirtyAvatarSkillId])
+        );
+
+        // 3) 权威读（findSubtree / findChildrenLinksByParentIds / listTeamTransferItems）遇自身投影核心字段损坏时 Fail-Fast，
+        //    而纯 ID 读（findSubtreeIds / listTeamIds）不投影无关展示字段
         const corruptSubtreeRootId = createEntityId();
         const corruptSubtreeChildId = createEntityId();
         await ctx.insertRawRow({
@@ -1040,22 +1122,30 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
             type: 'corrupted_type',
             source: AgentSkillSourceEnum.personal,
             name: 42,
+            avatar: 99,
             teamId: new Types.ObjectId(teamId),
             tmbId: new Types.ObjectId(tmbId),
             deleteTime: null
           }
         });
+        expect(await repo.findSubtreeIds({ teamId, skillId: corruptSubtreeRootId })).toEqual([
+          corruptSubtreeRootId,
+          corruptSubtreeChildId
+        ]);
+        expect(await repo.listTeamIds({ teamId, includeDeleted: true })).toEqual(
+          expect.arrayContaining([corruptSubtreeRootId, corruptSubtreeChildId])
+        );
         await expect(
           repo.findSubtree({ teamId, skillId: corruptSubtreeRootId })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
         await expect(
           repo.findChildrenLinksByParentIds({ teamId, parentIds: [corruptSubtreeRootId] })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
-        await expect(repo.listTeamSummaries({ teamId })).rejects.toBeInstanceOf(
+        await expect(repo.listTeamTransferItems({ teamId })).rejects.toBeInstanceOf(
           DbRecordCorruptedError
         );
 
-        // 环路保护：findSubtree 遇到异常自环或双节点环时不死循环
+        // 环路保护：findSubtree 与 findSubtreeIds 遇到异常自环或双节点环时不死循环
         const cycleA = createEntityId();
         const cycleB = createEntityId();
         await ctx.insertRawRow({
@@ -1086,6 +1176,7 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         });
         const cyclicSubtree = await repo.findSubtree({ teamId, skillId: cycleA });
         expect(cyclicSubtree.map((item) => item._id)).toEqual([cycleA, cycleB]);
+        expect(await repo.findSubtreeIds({ teamId, skillId: cycleA })).toEqual([cycleA, cycleB]);
       });
 
       it('commits with afterCommit, supports ordinary ClientSession, and rolls back active tx writes', async () => {

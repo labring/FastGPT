@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSkillNameAndDeletedMap } from '@fastgpt/service/core/ai/skill/manage/query';
 import { deleteAgentSkillDocs, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 
@@ -53,6 +53,26 @@ describe('getSkillNameAndDeletedMap', () => {
         [activeId, { name: 'Active Skill', deleted: false }],
         [deletedId, { name: 'Deleted Skill', deleted: true }]
       ])
+    );
+  });
+
+  it('resolves active skill name and deleted=false even when legacy avatar or type is corrupted', async () => {
+    const dirtySkill = await insertAgentSkillDoc({
+      teamId: new Types.ObjectId(),
+      tmbId: new Types.ObjectId(),
+      source: AgentSkillSourceEnum.personal,
+      type: AgentSkillTypeEnum.skill,
+      name: 'Legacy Avatar Skill'
+    });
+    createdSkillIds.push(dirtySkill._id);
+
+    await connectionMongo.connection
+      .db!.collection('agent_skills')
+      .updateOne({ _id: dirtySkill._id }, { $set: { avatar: 12345, type: 'legacy_corrupt_type' } });
+
+    const result = await getSkillNameAndDeletedMap([String(dirtySkill._id)]);
+    expect(result).toEqual(
+      new Map([[String(dirtySkill._id), { name: 'Legacy Avatar Skill', deleted: false }]])
     );
   });
 });

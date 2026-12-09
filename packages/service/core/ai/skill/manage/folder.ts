@@ -72,26 +72,70 @@ export const getSkillFolderListScope = async ({
  *
  * 删除、移动和权限同步都会依赖这个子树快照。传入 session / tx 时，整棵树的读取会参与同一个
  * 数据库事务，避免删除流程在事务内写入、事务外读子节点造成不一致。
+ * 传入 `fields: '_id'` 时仅投影与解析 `_id`（经 `findSubtreeIds`），隔离后代记录的无关历史脏字段。
  */
+export async function findSkillAndAllChildren(params: {
+  teamId: string;
+  skillId: string;
+  fields: '_id';
+  includeDeleted?: boolean;
+  session?: ClientSession;
+  tx?: DbSession;
+}): Promise<Array<{ _id: string }>>;
+export async function findSkillAndAllChildren(params: {
+  teamId: string;
+  skillId: string;
+  fields?: undefined;
+  includeDeleted?: boolean;
+  session?: ClientSession;
+  tx?: DbSession;
+}): Promise<AgentSkillSummaryDTO[]>;
+export async function findSkillAndAllChildren(params: {
+  teamId: string;
+  skillId: string;
+  fields?: string;
+  includeDeleted?: boolean;
+  session?: ClientSession;
+  tx?: DbSession;
+}): Promise<Array<{ _id: string }> | AgentSkillSummaryDTO[]>;
 export async function findSkillAndAllChildren({
   teamId,
   skillId,
+  fields,
   includeDeleted = false,
   session,
   tx
 }: {
   teamId: string;
   skillId: string;
+  fields?: string;
   includeDeleted?: boolean;
   session?: ClientSession;
   tx?: DbSession;
-}): Promise<AgentSkillSummaryDTO[]> {
+}): Promise<Array<{ _id: string }> | AgentSkillSummaryDTO[]> {
   const effectiveTx = resolveBridgedDbSession({
     session,
     tx,
     operationName: 'findSkillAndAllChildren'
   });
-  const subtree = await injectRepo(AgentSkillRepoToken).findSubtree({
+  const repo = injectRepo(AgentSkillRepoToken);
+  const fieldTokens = fields?.trim().split(/\s+/).filter(Boolean);
+  if (fieldTokens?.length === 1 && fieldTokens[0] === '_id') {
+    const ids = await repo.findSubtreeIds({
+      teamId,
+      skillId,
+      includeDeleted,
+      tx: effectiveTx
+    });
+
+    if (ids.length === 0) {
+      throw new Error('Skill not found');
+    }
+
+    return ids.map((_id) => ({ _id }));
+  }
+
+  const subtree = await repo.findSubtree({
     teamId,
     skillId,
     includeDeleted,

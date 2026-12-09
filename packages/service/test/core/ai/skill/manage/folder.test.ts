@@ -15,7 +15,7 @@ import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/a
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
 
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 
 const fixture = () => ({
   teamId: new Types.ObjectId().toHexString(),
@@ -58,6 +58,32 @@ describe('createSkillFolder', () => {
       skillId: String(child.parentId)
     });
     expect(committedSubtree.map((item) => item.name)).toEqual(['parent', 'child']);
+  });
+
+  it('projects only _id when findSkillAndAllChildren receives fields="_id", isolating corrupted descendant avatar/type', async () => {
+    const scope = fixture();
+    const folder = await createSkillFolder({ ...scope, name: 'id-only-parent' });
+    const child = await insertAgentSkillDoc({
+      ...scope,
+      parentId: folder._id,
+      name: 'dirty-avatar-child',
+      source: AgentSkillSourceEnum.personal,
+      type: AgentSkillTypeEnum.skill
+    });
+
+    await connectionMongo.connection
+      .db!.collection('agent_skills')
+      .updateOne(
+        { _id: new Types.ObjectId(String(child._id)) },
+        { $set: { avatar: 12345, type: 'legacy_corrupt_type' } }
+      );
+
+    const idOnlySubtree = await findSkillAndAllChildren({
+      teamId: scope.teamId,
+      skillId: String(folder._id),
+      fields: '_id'
+    });
+    expect(idOnlySubtree).toEqual([{ _id: String(folder._id) }, { _id: String(child._id) }]);
   });
 
   it('persists inheritPermission and defaults it to true', async () => {

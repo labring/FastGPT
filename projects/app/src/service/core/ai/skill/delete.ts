@@ -31,7 +31,7 @@ export const deleteSkill = async ({
   });
   let deletedIds = [skillId];
   if (skill.type === AgentSkillTypeEnum.folder) {
-    const children = await findSkillAndAllChildren({ teamId, skillId });
+    const children = await findSkillAndAllChildren({ teamId, skillId, fields: '_id' });
     deletedIds = children.map((item) => item._id);
   }
   await runInTransaction((tx) => markSkillSubtreeDeleted(skillId, tx), {

@@ -16,7 +16,7 @@ export async function getSkillById(skillId: string): Promise<AgentSkillListItemD
 
 /**
  * 按 Skill ID 批量查询名称与软删除标记（包含已软删除记录），返回以规范化 Skill ID 为键的映射。
- * 自动过滤非法 ID 并去重，使用主库极窄 5 字段摘要读取以避免从库复制延迟误判缺失或因无关脏字段丢行。
+ * 自动过滤非法 ID 并去重，使用主库极窄 3 字段（`_id`/`name`/`deleteTime`）读取以避免从库复制延迟误判缺失或因 `avatar`/`type` 等无关脏字段丢行。
  */
 export async function getSkillNameAndDeletedMap(
   ids: ReadonlyArray<string | null | undefined>
@@ -24,7 +24,7 @@ export async function getSkillNameAndDeletedMap(
   const uniqueIds = toUniqueEntityIds(ids);
   if (uniqueIds.length === 0) return new Map();
 
-  const skills = await injectRepo(AgentSkillRepoToken).findSummariesByIds({
+  const skills = await injectRepo(AgentSkillRepoToken).findNameStatusesByIds({
     ids: uniqueIds,
     includeDeleted: true
   });
@@ -33,7 +33,7 @@ export async function getSkillNameAndDeletedMap(
     skills.map((skill) => [
       skill._id,
       {
-        name: skill.name,
+        name: skill.name ?? '',
         deleted: skill.deleteTime !== null
       }
     ])
