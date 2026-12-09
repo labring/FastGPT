@@ -113,7 +113,7 @@ type RebuildDatasetDataIndexesProps = {
  *
  * 这个类负责协调一条 dataset data 相关的多份存储：
  * - MongoDatasetData：主数据、Q/A、indexes、历史记录
- * - MongoDatasetDataText：兼容窗口内的全文检索 token
+ * - dataset_data_texts（FullTextStore）：兼容窗口内的全文检索 token
  * - 向量库：每个 index 对应的向量与全文检索词项记录
  * - S3：图片数据的生命周期或删除
  *
@@ -267,19 +267,20 @@ export class DatasetDataOperation {
           );
           insertId = String(_id);
 
+          const tx = bridgeClientSessionToDbSession(mongoSession);
           await getFullTextStore().write(
             [
               {
-                teamId,
-                datasetId,
-                collectionId,
+                teamId: String(teamId),
+                datasetId: String(datasetId),
+                collectionId: String(collectionId),
                 dataId: String(_id),
                 fullText:
                   synonymContext?.transformText(`${indexQ}\n${a}`.trim()) ??
                   `${indexQ}\n${a}`.trim()
               }
             ],
-            mongoSession
+            tx
           );
           await assertSynonymContextCurrent();
           await persistChunkImageReferences({
@@ -288,7 +289,7 @@ export class DatasetDataOperation {
             collectionId: String(collectionId),
             data: [{ q: dataQ, a, imageId, indexes: results }],
             imageUploadKeys,
-            tx: bridgeClientSessionToDbSession(mongoSession)
+            tx
           });
 
           if (
@@ -489,7 +490,7 @@ export class DatasetDataOperation {
                   `${nextQ}\n${nextA}`.trim()
               }
             ],
-            mongoSession
+            tx
           );
 
           await persistChunkImageReferences({
@@ -498,7 +499,7 @@ export class DatasetDataOperation {
             collectionId,
             data: [{ q: nextQ, a: nextA, imageId: nextImageId, indexes: newIndexes }],
             imageUploadKeys,
-            tx: bridgeClientSessionToDbSession(mongoSession)
+            tx
           });
 
           if (documentTraining) await settleDatasetTrainingRoundAfterWrite(mongoData, tx);
@@ -679,7 +680,7 @@ export class DatasetDataOperation {
                 fullText: synonymContext?.transformText(fullText) ?? fullText
               }
             ],
-            session
+            bridgeClientSessionToDbSession(session)
           );
         }
       });
@@ -901,7 +902,7 @@ export class DatasetDataOperation {
                 `${nextQ}\n${nextA}`.trim()
             }
           ],
-          session
+          tx
         );
 
         await persistChunkImageReferences({
@@ -924,7 +925,7 @@ export class DatasetDataOperation {
             }
           ],
           imageUploadKeys,
-          tx: bridgeClientSessionToDbSession(session)
+          tx
         });
 
         if (documentTraining) await settleDatasetTrainingRoundAfterWrite(mongoData, tx);
@@ -972,7 +973,7 @@ export class DatasetDataOperation {
         const tx = bridgeClientSessionToDbSession(session);
         const inTraining = await touchDatasetTrainingRound(data, tx);
         await MongoDatasetData.deleteOne({ _id: data.id }, { session });
-        await getFullTextStore().deleteByDataId(data.id, session);
+        await getFullTextStore().deleteByDataId(data.id, tx);
 
         // 主数据删除同事务内预约 S3 延迟删除，由清理任务异步回收；
         // 避免事务未提交前直接投递 S3 删除导致回滚后图片 404，且仅处理归属于当前 dataset 的 key。

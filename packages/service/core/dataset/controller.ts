@@ -182,7 +182,10 @@ export async function delDatasetRelevantData(
   }
 
   // Delete dataset_data_texts(兼容窗口内 SQL 向量库继续维护旧表;Milvus 空操作——全文随向量删除)
-  await getFullTextStore().deleteByDatasetIds({ teamId, datasetIds }, session);
+  await getFullTextStore().deleteByDatasetIds(
+    { teamId: normalizedTeamId, datasetIds: normalizedDatasetIds },
+    tx
+  );
   // 与旧资源快照同事务删除，避免重试时数据已被事务外删除而丢失 imageId 清理范围。
   for (const datasetId of datasetIds) {
     await MongoDatasetData.deleteMany({

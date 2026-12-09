@@ -1098,7 +1098,10 @@ export async function delCollection({
       collectionIds: collectionIds.map(String),
       tx
     });
-    await getFullTextStore().deleteByCollectionIds({ teamId, datasetIds, collectionIds }, session);
+    await getFullTextStore().deleteByCollectionIds(
+      { teamId: String(teamId), datasetIds, collectionIds },
+      tx
+    );
     await MongoDatasetData.deleteMany(
       { teamId, datasetId: { $in: datasetIds }, collectionId: { $in: collectionIds } },
       { session }
