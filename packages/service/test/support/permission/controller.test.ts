@@ -7,13 +7,14 @@ import {
   ReadRoleVal,
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import {
   getClbsInfo,
   getResourceOwnedClbs,
   getTmbPermissionMap
 } from '@fastgpt/service/support/permission/controller';
-import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
@@ -71,14 +72,11 @@ describe('test getClbsWithInfo', () => {
       }))
     );
 
-    await MongoMemberGroupModel.updateOne(
-      {
-        _id: groups[0]._id
-      },
-      {
-        avatar: 'test avatar'
-      }
-    );
+    await injectRepo(MemberGroupRepoToken).updateNonDefaultById({
+      id: groups[0]._id,
+      teamId: groups[0].teamId,
+      data: { avatar: 'test avatar' }
+    });
 
     await MongoOrgModel.updateOne(
       {
@@ -245,6 +243,27 @@ describe('test getClbsInfo edge cases', () => {
     expect(result).length(1);
     expect(result[0].username).toBeUndefined();
     expect(result[0].name).eq('Owner'); // other fields still resolved
+  });
+
+  it('should resolve name and avatar for legacy member groups with corrupted updateTime', async () => {
+    const users = await getFakeUsers(1);
+    const legacyGroupId = new Types.ObjectId();
+    await connectionMongo.connection.collection('team_member_groups').insertOne({
+      _id: legacyGroupId,
+      teamId: new Types.ObjectId(users.owner.teamId),
+      name: 'Legacy Corrupted Date Group',
+      avatar: '/imgs/legacy-clb-group.png',
+      updateTime: 'not-a-date'
+    });
+
+    const result = await getClbsInfo({
+      clbs: [{ groupId: legacyGroupId.toHexString(), permission: ReadRoleVal }],
+      teamId: users.owner.teamId
+    });
+
+    expect(result).toHaveLength(1);
+    expect(result[0].name).toBe('Legacy Corrupted Date Group');
+    expect(result[0].avatar).toBe('/imgs/legacy-clb-group.png');
   });
 });
 

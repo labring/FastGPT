@@ -18,7 +18,6 @@ const DAL_REPOS_ROOT = path.join(REPO_ROOT, 'packages/dal/db/repos');
 const FROZEN_TRANSITIONAL_PARTIAL_REPOS = new Set([
   'dataset',
   'datasetCollection',
-  'memberGroup',
   'org',
   'teamMember',
   'user'

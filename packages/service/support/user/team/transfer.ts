@@ -25,10 +25,7 @@ import {
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { transferAppApiKeys } from '../../openapi/service';
 import { transferMemberOutLinks } from '../../outLink/mongo/outLinkTransfer';
-import {
-  findMemberGroupIds,
-  transferOwnedMemberGroups
-} from '../../permission/memberGroup/mongo/groupTransfer';
+import { memberGroupService } from '../../permission/memberGroup/service';
 import { clearMemberModelsCache } from '../../permission/model/cache';
 import { findMemberOrgIdsWithParents } from '../../permission/org/mongo/orgTransfer';
 import { resourcePermissionService } from '../../permission/resourcePermissionService';
@@ -102,7 +99,7 @@ export async function transferTeamMemberResources({
     const isTargetTeamOwner = targetMember.role === TeamMemberRoleEnum.owner;
 
     // 2. 转移由离职成员担任 owner 的成员组所有权，并清理旧 owner 行避免同一群组出现双 owner。
-    const transferredGroupResources = await transferOwnedMemberGroups({
+    const transferredGroupResources = await memberGroupService.transferOwnedMemberGroups({
       teamId: normalizedTeamId,
       fromTmbId: sourceTmbId,
       toTmbId: targetTmbId,
@@ -223,7 +220,11 @@ export async function transferTeamMemberResources({
       ? []
       : [
           ...(
-            await findMemberGroupIds({ teamId: normalizedTeamId, tmbId: targetTmbId, tx: activeTx })
+            await memberGroupService.findMemberGroupIds({
+              teamId: normalizedTeamId,
+              tmbId: targetTmbId,
+              tx: activeTx
+            })
           ).map((groupId) => ({ groupId })),
           ...(
             await findMemberOrgIdsWithParents({

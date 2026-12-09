@@ -35,7 +35,7 @@ const ResourcePermissionMongoSchema = new Schema<ResourcePermissionMongoDoc>(
     },
     groupId: {
       type: Schema.Types.ObjectId,
-      ref: DAL_MONGO_COLLECTION_NAMES.teamMemberGroups
+      ref: DAL_MONGO_COLLECTION_NAMES.memberGroups
     },
     orgId: {
       type: Schema.Types.ObjectId,

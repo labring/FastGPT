@@ -1,7 +1,6 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import {
-  chatItemResponsePreviewProjection,
   sanitizeOutLinkChatHistoryItem,
   transformPreviewHistories
 } from '@/global/core/chat/utils';
@@ -92,8 +91,7 @@ export async function handler(req: ApiRequestProps): Promise<GetPaginationRecord
     field: fieldMap[type],
     offset,
     limit: pageSize,
-    nodeResponseMode: isPlugin ? 'full' : 'preview',
-    nodeResponsePreviewProjection: chatItemResponsePreviewProjection
+    nodeResponseMode: isPlugin ? 'full' : 'preview'
   });
 
   // Presign file urls

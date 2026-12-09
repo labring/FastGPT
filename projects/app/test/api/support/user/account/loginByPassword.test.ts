@@ -6,11 +6,12 @@ import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
-import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
 import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { getDataId } from '@fastgpt/service/support/tmpData/verification';
 import {
@@ -272,11 +273,11 @@ describe('loginByPassword API', () => {
       MongoTeamMember.countDocuments({ userId: loginUser._id, status: 'active' })
     ).resolves.toBe(1);
     await expect(
-      MongoMemberGroupModel.countDocuments({
+      injectRepo(MemberGroupRepoToken).findIdByTeamAndName({
         teamId: res.data.user.team.teamId,
         name: DefaultGroupName
       })
-    ).resolves.toBe(1);
+    ).resolves.not.toBeNull();
   });
 
   it('should keep the user lock until a fallback login consumes its verification material', async () => {
@@ -384,7 +385,9 @@ describe('loginByPassword API', () => {
         expect(res.error).toBe(consumeError);
         await expect(MongoTeam.countDocuments({ ownerId: loginUser._id })).resolves.toBe(0);
         await expect(MongoTeamMember.countDocuments({ userId: loginUser._id })).resolves.toBe(0);
-        await expect(MongoMemberGroupModel.countDocuments({})).resolves.toBe(0);
+        await expect(
+          connectionMongo.connection.collection('team_member_groups').countDocuments({})
+        ).resolves.toBe(0);
         await expect(MongoOrgModel.countDocuments({})).resolves.toBe(0);
         const userAfterFailedLogin = await MongoUser.findById(loginUser._id).lean();
         expect(userAfterFailedLogin?.language).toBe(loginUser.language);

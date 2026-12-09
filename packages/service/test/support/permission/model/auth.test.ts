@@ -1,9 +1,12 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { GroupMemberRepoToken } from '@fastgpt/dal/db/repos/groupMember/repo';
+import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import {
   clearTeamModelCatalogCache,
@@ -13,8 +16,6 @@ import { MongoAIModelCatalog } from '@fastgpt/service/core/ai/model/catalog/sche
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
 import { createModel, updateModelStatus } from '@fastgpt/service/core/ai/model/service';
-import { MongoGroupMemberModel } from '@fastgpt/service/support/permission/memberGroup/groupMemberSchema';
-import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
 import {
   assertAuthModels,
   authModels,
@@ -92,8 +93,8 @@ beforeEach(async () => {
     MongoAIModelCatalog.deleteMany({}),
     clearResourcePermissionCollection(),
     clearTmpDataCollection(),
-    MongoGroupMemberModel.deleteMany({}),
-    MongoMemberGroupModel.deleteMany({}),
+    connectionMongo.connection.collection('team_group_members').deleteMany({}),
+    connectionMongo.connection.collection('team_member_groups').deleteMany({}),
     MongoOrgMemberModel.deleteMany({})
   ]);
   publishSystemModelHandle(undefined);
@@ -195,8 +196,12 @@ describe('authModels', () => {
     expect(await authModels({ actor, modelIds, action: 'use' })).toEqual([]);
   });
   it('uses collaborator grants from groups and direct organizations, including when personal ACL is zero', async () => {
-    const group = await MongoMemberGroupModel.create({ teamId, name: 'Group' });
-    await MongoGroupMemberModel.create({ tmbId, groupId: group._id, role: 'member' });
+    const group = await injectRepo(MemberGroupRepoToken).create({
+      data: { teamId, name: 'Group' }
+    });
+    await injectRepo(GroupMemberRepoToken).create({
+      data: { tmbId, groupId: group._id, role: 'member' }
+    });
     const orgId = new Types.ObjectId();
     await MongoOrgMemberModel.create({ teamId, tmbId, orgId });
     const first = await createModel({ ...owner, tmbId: otherTmbId, modelData: draft });
