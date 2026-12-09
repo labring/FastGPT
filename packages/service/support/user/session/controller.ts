@@ -72,7 +72,7 @@ export const logoutSessionHandler = async (req: NodeApiRequest, res: NodeHttpRes
   }
   assertSessionRequestOrigin(req);
   const scope =
-    req.body !== undefined && req.body !== ''
+    req.body !== undefined && req.body !== null && req.body !== ''
       ? parseApiInput({ req, bodySchema: LogoutSessionBodySchema }).body.scope
       : undefined;
   await logoutUserSessions({ req, res, scope });

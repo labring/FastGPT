@@ -2,9 +2,24 @@ import type { FastGptHttpClient } from '../../../infra/http/fastgpt-http-client'
 import type { HttpRequestAuth } from '../../../shared/types';
 import type { CaptchaPreviewer } from '../../../infra/ui/captcha-preview';
 import type { Prompter } from '../../../infra/ui/prompter';
-import type { startOAuthLoopbackServer } from '../../../infra/oauth/loopback-server';
 
 export type LoginMethod = 'oauth' | 'password' | 'apiKey' | 'token';
+
+export type OAuthLoopbackServerPort = {
+  readonly redirectUri: string;
+  waitForCallback: () => Promise<{ code: string }>;
+  close: () => Promise<void>;
+};
+
+export type StartOAuthLoopbackServerFn = (params: {
+  expectedState: string;
+  timeoutMs?: number;
+}) => Promise<OAuthLoopbackServerPort>;
+
+export type OpenExternalUrlFn = (
+  targetUrl: string,
+  options?: { allowInsecureHttp?: boolean }
+) => Promise<boolean>;
 
 export type LoginInputOptions = {
   oauth?: boolean;
@@ -25,9 +40,10 @@ export type LoginStrategyContext = {
   prompter: Prompter;
   readStdin: () => Promise<string>;
   captchaPreviewer?: CaptchaPreviewer;
+  allowInsecureHttp?: boolean;
   env?: NodeJS.ProcessEnv;
-  openExternalUrl?: (targetUrl: string) => Promise<boolean>;
-  startLoopbackServer?: typeof startOAuthLoopbackServer;
+  openExternalUrl?: OpenExternalUrlFn;
+  startLoopbackServer?: StartOAuthLoopbackServerFn;
   sleep?: (ms: number) => Promise<void>;
   stderr?: (value: string) => void;
 };

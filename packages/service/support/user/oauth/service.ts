@@ -14,10 +14,13 @@ import {
   OAUTH_USER_CODE_ALPHABET,
   OAUTH_USER_CODE_LENGTH
 } from '@fastgpt/global/support/user/oauth/constants';
-import type {
-  OAuthPublicClientInfo,
-  OAuthSessionMetadata,
-  OAuthUserSummary
+import {
+  OAuthCodeChallengeSchema,
+  OAuthCodeVerifierSchema,
+  OAuthStateSchema,
+  type OAuthPublicClientInfo,
+  type OAuthSessionMetadata,
+  type OAuthUserSummary
 } from '@fastgpt/global/support/user/oauth/type';
 import {
   formatOAuthUserCode,
@@ -37,11 +40,7 @@ import {
   type OAuthClientRegistry
 } from './clients';
 
-const PKCE_CHALLENGE_REGEX = /^[A-Za-z0-9_-]{43,128}$/;
-const PKCE_VERIFIER_REGEX = /^[A-Za-z0-9._~-]{43,128}$/;
-const STATE_REGEX = /^[A-Za-z0-9._~-]{8,256}$/;
-
-export type OAuthAccountIdentity = {
+type OAuthAccountIdentity = {
   userId: string;
   teamId: string;
   tmbId: string;
@@ -52,7 +51,7 @@ export type VerifyOAuthAccountFn = (
   identity: OAuthAccountIdentity
 ) => Promise<OAuthUserSummary | null>;
 
-export type CreateOAuthSessionFn = (params: {
+type CreateOAuthSessionFn = (params: {
   userId: string;
   teamId: string;
   tmbId: string;
@@ -62,12 +61,12 @@ export type CreateOAuthSessionFn = (params: {
   oauth: OAuthSessionMetadata;
 }) => Promise<SessionCredentials>;
 
-export type RunWithOAuthUserLockFn = <T>(
+type RunWithOAuthUserLockFn = <T>(
   userId: string,
   fn: (ctx: { assertValid: () => void }) => Promise<T>
 ) => Promise<T>;
 
-export type OAuthPolicy = {
+type OAuthPolicy = {
   codeTtlSeconds: number;
   deviceTtlSeconds: number;
   devicePollIntervalSeconds: number;
@@ -85,7 +84,7 @@ export type OAuthGrantStore = Pick<
   | 'pollDeviceGrant'
 >;
 
-export type OAuthServiceDeps = {
+type OAuthServiceDeps = {
   grantCache: OAuthGrantStore;
   clientRegistry: OAuthClientRegistry;
   verifyAccount: VerifyOAuthAccountFn;
@@ -167,6 +166,34 @@ export class OAuthService {
     return client;
   }
 
+  private async validateAuthorizeRequest({
+    clientId,
+    redirectUri,
+    state,
+    codeChallenge,
+    codeChallengeMethod,
+    scope
+  }: {
+    clientId: string;
+    redirectUri: string;
+    state: string;
+    codeChallenge: string;
+    codeChallengeMethod: typeof OAUTH_CODE_CHALLENGE_METHOD_S256;
+    scope?: string;
+  }) {
+    if (
+      !OAuthStateSchema.safeParse(state).success ||
+      codeChallengeMethod !== OAUTH_CODE_CHALLENGE_METHOD_S256 ||
+      !OAuthCodeChallengeSchema.safeParse(codeChallenge).success
+    ) {
+      throw new Error(OAuthErrEnum.invalidRequest);
+    }
+    const client = await this.resolveClient(clientId, OAUTH_GRANT_TYPE_AUTHORIZATION_CODE);
+    assertValidOAuthRedirectUri(client, redirectUri);
+    const scopes = resolveOAuthClientScopes(client, scope);
+    return { client, scopes };
+  }
+
   /** 返回 RFC 8414 兼容的服务端能力元数据，自动适配子路径部署。 */
   getMetadata({ publicBaseUrl }: { publicBaseUrl: string }) {
     const base = trimTrailingSlashes(publicBaseUrl);
@@ -204,16 +231,14 @@ export class OAuthService {
     user: OAuthUserSummary;
     scopes: string[];
   }> {
-    if (
-      !STATE_REGEX.test(state) ||
-      codeChallengeMethod !== OAUTH_CODE_CHALLENGE_METHOD_S256 ||
-      !PKCE_CHALLENGE_REGEX.test(codeChallenge)
-    ) {
-      throw new Error(OAuthErrEnum.invalidRequest);
-    }
-    const client = await this.resolveClient(clientId, OAUTH_GRANT_TYPE_AUTHORIZATION_CODE);
-    assertValidOAuthRedirectUri(client, redirectUri);
-    const scopes = resolveOAuthClientScopes(client, scope);
+    const { client, scopes } = await this.validateAuthorizeRequest({
+      clientId,
+      redirectUri,
+      state,
+      codeChallenge,
+      codeChallengeMethod,
+      scope
+    });
 
     const user = await this.verifyAccount(identity);
     if (!user) {
@@ -245,16 +270,14 @@ export class OAuthService {
     scope?: string;
     identity: OAuthAccountIdentity;
   }): Promise<{ redirectTo: string }> {
-    if (
-      !STATE_REGEX.test(state) ||
-      codeChallengeMethod !== OAUTH_CODE_CHALLENGE_METHOD_S256 ||
-      !PKCE_CHALLENGE_REGEX.test(codeChallenge)
-    ) {
-      throw new Error(OAuthErrEnum.invalidRequest);
-    }
-    const client = await this.resolveClient(clientId, OAUTH_GRANT_TYPE_AUTHORIZATION_CODE);
-    assertValidOAuthRedirectUri(client, redirectUri);
-    const scopes = resolveOAuthClientScopes(client, scope);
+    const { client, scopes } = await this.validateAuthorizeRequest({
+      clientId,
+      redirectUri,
+      state,
+      codeChallenge,
+      codeChallengeMethod,
+      scope
+    });
 
     const code = await this.withUserLock(identity.userId, async ({ assertValid }) => {
       const user = await this.verifyAccount(identity);
@@ -264,11 +287,11 @@ export class OAuthService {
       assertValid();
 
       const now = this.now();
-      const ttlMs = this.policy.codeTtlSeconds * 1000;
+      const ttlSeconds = this.policy.codeTtlSeconds;
       const rawCode = `fgac_${randomBytes(32).toString('base64url')}`;
       const created = await this.grantCache.createAuthCode({
         codeHash: sha256Hex(rawCode),
-        ttlMs,
+        ttlSeconds,
         data: {
           clientId: client.clientId,
           source: client.source,
@@ -281,7 +304,7 @@ export class OAuthService {
           codeChallenge,
           codeChallengeMethod,
           createdAt: now,
-          expiresAt: now + ttlMs
+          expiresAt: now + ttlSeconds * 1000
         }
       });
       if (!created) {
@@ -300,20 +323,15 @@ export class OAuthService {
   async createDeviceCode({
     clientId,
     scope,
-    source,
-    clientIp,
     publicBaseUrl
   }: {
     clientId: string;
     scope?: string;
-    source?: string;
-    clientIp?: string | null;
     publicBaseUrl: string;
   }) {
     const client = await this.resolveClient(clientId, OAUTH_GRANT_TYPE_DEVICE_CODE);
     const scopes = resolveOAuthClientScopes(client, scope);
-    const effectiveSource = source?.trim() || client.source;
-    const ttlMs = this.policy.deviceTtlSeconds * 1000;
+    const ttlSeconds = this.policy.deviceTtlSeconds;
     const verificationUri = `${trimTrailingSlashes(publicBaseUrl)}/oauth/device`;
 
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -326,18 +344,17 @@ export class OAuthService {
       const created = await this.grantCache.createDeviceGrant({
         deviceCodeHash: sha256Hex(deviceCode),
         userCodeHash,
-        ttlMs,
+        ttlSeconds,
         data: {
           status: 'pending',
           clientId: client.clientId,
-          source: effectiveSource,
+          source: client.source,
           scopes,
           userCodeHash,
           interval: this.policy.devicePollIntervalSeconds,
           lastPolledAt: 0,
           createdAt: now,
-          expiresAt: now + ttlMs,
-          clientIp: clientIp ?? null
+          expiresAt: now + ttlSeconds * 1000
         }
       });
 
@@ -488,7 +505,6 @@ export class OAuthService {
     code,
     redirectUri,
     codeVerifier,
-    source,
     ip,
     device
   }: {
@@ -496,11 +512,10 @@ export class OAuthService {
     code: string;
     redirectUri: string;
     codeVerifier: string;
-    source?: string;
     ip?: string | null;
     device?: SessionDeviceInfo;
   }) {
-    if (!PKCE_VERIFIER_REGEX.test(codeVerifier)) {
+    if (!OAuthCodeVerifierSchema.safeParse(codeVerifier).success) {
       throw new Error(OAuthErrEnum.invalidGrant);
     }
     const client = await this.resolveClient(clientId, OAUTH_GRANT_TYPE_AUTHORIZATION_CODE);
@@ -535,7 +550,7 @@ export class OAuthService {
         isRoot: grant.isRoot
       },
       clientId: client.clientId,
-      source: source?.trim() || grant.source || client.source,
+      source: client.source,
       scopes: grant.scopes,
       ip,
       device
@@ -546,13 +561,11 @@ export class OAuthService {
   async exchangeDeviceCode({
     clientId,
     deviceCode,
-    source,
     ip,
     device
   }: {
     clientId: string;
     deviceCode: string;
-    source?: string;
     ip?: string | null;
     device?: SessionDeviceInfo;
   }) {
@@ -593,7 +606,7 @@ export class OAuthService {
         isRoot: poll.data.isRoot
       },
       clientId: client.clientId,
-      source: source?.trim() || poll.data.source || client.source,
+      source: client.source,
       scopes: poll.data.scopes,
       ip,
       device

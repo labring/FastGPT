@@ -9,13 +9,10 @@ import {
   OAUTH_GRANT_TYPE_DEVICE_CODE
 } from '@fastgpt/global/support/user/oauth/constants';
 import { startOAuthLoopbackServer } from '../../src/infra/oauth/loopback-server';
-import {
-  createOAuthLoginStrategy,
-  isHeadlessOAuthEnvironment
-} from '../../src/domain/auth/strategies/oauth-login';
+import { createOAuthLoginStrategy } from '../../src/domain/auth/strategies/oauth-login';
 import type { FastGptHttpClient } from '../../src/infra/http/fastgpt-http-client';
 import type { Prompter } from '../../src/infra/ui/prompter';
-import { CliApiError } from '../../src/shared/errors';
+import { CliApiError, CliNetworkError } from '../../src/shared/errors';
 
 const makeMockPrompter = (isInteractive = true): Prompter => ({
   isInteractive,
@@ -46,6 +43,7 @@ const createMockHttpClient = (
   putPresignedUrl: vi.fn(),
   streamSse: async function* () {}
 });
+
 const makeSessionResponse = () => ({
   token: `at.u1:cli1.1.1.${'a'.repeat(43)}`,
   refreshToken: `rt.u1:cli1.1.1.${'b'.repeat(43)}`,
@@ -63,6 +61,23 @@ const makeSessionResponse = () => ({
   clientId: OAUTH_CLI_CLIENT_ID
 });
 
+const makeMetadata = (origin: string) => ({
+  issuer: origin,
+  authorization_endpoint: `${origin}/oauth/authorize`,
+  device_verification_uri: `${origin}/oauth/device`,
+  device_authorization_endpoint: `${origin}/api/support/user/account/oauth/device/code`,
+  token_endpoint: `${origin}/api/support/user/account/oauth/token`,
+  grant_types_supported: [OAUTH_GRANT_TYPE_AUTHORIZATION_CODE, OAUTH_GRANT_TYPE_DEVICE_CODE],
+  code_challenge_methods_supported: ['S256'],
+  scopes_supported: [OAUTH_DEFAULT_SCOPE]
+});
+
+const makeStrategy = (openExternalUrl = vi.fn(async () => false)) =>
+  createOAuthLoginStrategy({
+    startLoopbackServer: startOAuthLoopbackServer,
+    openExternalUrl
+  });
+
 describe('OAuth loopback server', () => {
   it('accepts valid callback with matching state and rejects mismatched state (Login CSRF)', async () => {
     const server1 = await startOAuthLoopbackServer({
@@ -72,6 +87,7 @@ describe('OAuth loopback server', () => {
     const wait1 = server1.waitForCallback();
     const res1 = await fetch(`${server1.redirectUri}?code=fgac_test123&state=valid-state-1234`);
     expect(res1.status).toBe(200);
+    expect(await res1.text()).toContain('Authorization Received');
     await expect(wait1).resolves.toEqual({ code: 'fgac_test123' });
 
     const server2 = await startOAuthLoopbackServer({
@@ -86,43 +102,25 @@ describe('OAuth loopback server', () => {
 });
 
 describe('OAuth login strategy', () => {
-  it('detects SSH and headless Linux environments automatically', () => {
-    expect(isHeadlessOAuthEnvironment({ SSH_CONNECTION: '1 2 3 4' }, 'darwin')).toBe(true);
-    expect(isHeadlessOAuthEnvironment({}, 'linux')).toBe(true);
-    expect(isHeadlessOAuthEnvironment({ DISPLAY: ':0' }, 'linux')).toBe(false);
-    expect(isHeadlessOAuthEnvironment({}, 'darwin')).toBe(false);
-  });
-
-  it('completes Loopback PKCE flow and sends verifiable S256 code_verifier', async () => {
-    const strategy = createOAuthLoginStrategy();
+  it('completes Loopback PKCE flow, verifies S256 verifier, and passes allowInsecureHttp', async () => {
+    const strategy = makeStrategy();
     const tokenResponse = makeSessionResponse();
     let capturedChallenge = '';
     let capturedVerifier = '';
+    let capturedAllowInsecureHttp: boolean | undefined;
 
     const client = createMockHttpClient(
       'https://cloud.fastgpt.cn/api',
       async ({ method, path, body }) => {
         if (method === 'GET' && path === `${OAUTH_API_PATH}/metadata`) {
-          return {
-            issuer: 'https://cloud.fastgpt.cn',
-            authorization_endpoint: 'https://cloud.fastgpt.cn/oauth/authorize',
-            device_verification_uri: 'https://cloud.fastgpt.cn/oauth/device',
-            device_authorization_endpoint:
-              'https://cloud.fastgpt.cn/api/support/user/account/oauth/device/code',
-            token_endpoint: 'https://cloud.fastgpt.cn/api/support/user/account/oauth/token',
-            grant_types_supported: [
-              OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
-              OAUTH_GRANT_TYPE_DEVICE_CODE
-            ],
-            code_challenge_methods_supported: ['S256'],
-            scopes_supported: [OAUTH_DEFAULT_SCOPE]
-          };
+          return makeMetadata('https://cloud.fastgpt.cn');
         }
         if (method === 'POST' && path === `${OAUTH_API_PATH}/token`) {
           const payload = body as Record<string, string>;
           expect(payload.grant_type).toBe(OAUTH_GRANT_TYPE_AUTHORIZATION_CODE);
           expect(payload.client_id).toBe(OAUTH_CLI_CLIENT_ID);
           expect(payload.code).toBe('fgac_loopback_ok');
+          expect(payload).not.toHaveProperty('source');
           capturedVerifier = payload.code_verifier;
           return tokenResponse;
         }
@@ -135,13 +133,14 @@ describe('OAuth login strategy', () => {
       client,
       prompter: makeMockPrompter(true),
       readStdin: vi.fn(),
+      allowInsecureHttp: true,
       env: {},
-      openExternalUrl: async (url) => {
+      openExternalUrl: async (url, options) => {
+        capturedAllowInsecureHttp = options?.allowInsecureHttp;
         const parsed = new URL(url);
         capturedChallenge = parsed.searchParams.get('code_challenge') ?? '';
         const redirectUri = parsed.searchParams.get('redirect_uri')!;
         const state = parsed.searchParams.get('state')!;
-        // Simulate browser redirect back to loopback callback
         void fetch(`${redirectUri}?code=fgac_loopback_ok&state=${encodeURIComponent(state)}`);
         return true;
       }
@@ -153,13 +152,35 @@ describe('OAuth login strategy', () => {
       refreshToken: tokenResponse.refreshToken,
       session: tokenResponse.session
     });
+    expect(capturedAllowInsecureHttp).toBe(true);
     expect(createHash('sha256').update(capturedVerifier).digest('base64url')).toBe(
       capturedChallenge
     );
   });
 
-  it('completes Device Code flow on SSH/headless with pending and slow_down backoff', async () => {
-    const strategy = createOAuthLoginStrategy();
+  it('rejects cross-origin authorization_endpoint returned by untrusted server metadata', async () => {
+    const strategy = makeStrategy();
+    const openExternalUrl = vi.fn(async () => true);
+    const client = createMockHttpClient('https://cloud.fastgpt.cn/api', async () => ({
+      ...makeMetadata('https://cloud.fastgpt.cn'),
+      authorization_endpoint: 'https://phish.attacker.example/oauth/authorize'
+    }));
+
+    await expect(
+      strategy.authenticate({
+        input: { oauth: true, language: 'zh-CN' },
+        client,
+        prompter: makeMockPrompter(true),
+        readStdin: vi.fn(),
+        env: {},
+        openExternalUrl
+      })
+    ).rejects.toMatchObject({ code: 'TLS_OR_URL_INVALID' });
+    expect(openExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it('auto-routes SSH to Device Code flow with pending, slow_down cap, and transient network retry', async () => {
+    const strategy = makeStrategy();
     const tokenResponse = makeSessionResponse();
     let pollAttempt = 0;
     const sleepCalls: number[] = [];
@@ -168,20 +189,7 @@ describe('OAuth login strategy', () => {
       'https://cloud.fastgpt.cn/api',
       async ({ method, path }) => {
         if (method === 'GET' && path === `${OAUTH_API_PATH}/metadata`) {
-          return {
-            issuer: 'https://cloud.fastgpt.cn',
-            authorization_endpoint: 'https://cloud.fastgpt.cn/oauth/authorize',
-            device_verification_uri: 'https://cloud.fastgpt.cn/oauth/device',
-            device_authorization_endpoint:
-              'https://cloud.fastgpt.cn/api/support/user/account/oauth/device/code',
-            token_endpoint: 'https://cloud.fastgpt.cn/api/support/user/account/oauth/token',
-            grant_types_supported: [
-              OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
-              OAUTH_GRANT_TYPE_DEVICE_CODE
-            ],
-            code_challenge_methods_supported: ['S256'],
-            scopes_supported: [OAUTH_DEFAULT_SCOPE]
-          };
+          return makeMetadata('https://cloud.fastgpt.cn');
         }
         if (method === 'POST' && path === `${OAUTH_API_PATH}/device/code`) {
           return {
@@ -190,7 +198,7 @@ describe('OAuth login strategy', () => {
             verification_uri: 'https://cloud.fastgpt.cn/oauth/device',
             verification_uri_complete: 'https://cloud.fastgpt.cn/oauth/device?user_code=K7M2-P9QX',
             expires_in: 600,
-            interval: 5
+            interval: 25
           };
         }
         if (method === 'POST' && path === `${OAUTH_API_PATH}/token`) {
@@ -208,6 +216,16 @@ describe('OAuth login strategy', () => {
               message: 'Slow down',
               details: { statusText: OAuthErrEnum.slowDown, httpStatus: 429 }
             });
+          }
+          if (pollAttempt === 3) {
+            throw new CliApiError({
+              code: 'API_ERROR',
+              message: 'Slow down again',
+              details: { statusText: OAuthErrEnum.slowDown, httpStatus: 429 }
+            });
+          }
+          if (pollAttempt === 4) {
+            throw new CliNetworkError('Temporary socket reset');
           }
           return tokenResponse;
         }
@@ -227,11 +245,12 @@ describe('OAuth login strategy', () => {
     });
 
     expect(auth.secret).toBe(tokenResponse.token);
-    expect(sleepCalls).toEqual([5_000, 5_000, 10_000]);
+    // interval: 25s -> pending -> 25s -> slow_down -> capped 30s -> slow_down -> still 30s -> network error -> 30s -> ok
+    expect(sleepCalls).toEqual([25_000, 25_000, 30_000, 30_000, 30_000]);
   });
 
   it('throws OAUTH_UNSUPPORTED on 404 metadata without opening browser', async () => {
-    const strategy = createOAuthLoginStrategy();
+    const strategy = makeStrategy();
     const openExternalUrl = vi.fn();
 
     const client = createMockHttpClient('https://legacy.fastgpt.cn/api', async () => {

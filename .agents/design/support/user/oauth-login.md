@@ -14,11 +14,11 @@
 
 | 扩展缝 | 一期实现 | 未来生态接入（IDE / Desktop / MCP / 三方应用） |
 | --- | --- | --- |
-| `OAuthClientRegistry` 端口 | `BuiltInOAuthClientRegistry` 仅注册 `fastgpt-cli` | 组合 `CompositeOAuthClientRegistry(builtIn, dbRegistry)` 接入 DB 应用表，授权服务零改动 |
-| `OAuthRedirectPolicy` | `loopback`（仅 `127.0.0.1` / `[::1]` + 动态端口 + 白名单路径） | 扩展 `exact` 策略支持自定义协议（`vscode://`、`fastgpt://`）与三方 HTTPS 精确回调 |
+| `OAuthClientRegistry` 端口 | `BuiltInOAuthClientRegistry` 仅注册 `fastgpt-cli` | 接入动态/数据库注册表实现 `findById`，授权核心服务零改动 |
+| 回调策略 | `loopback`（仅 `127.0.0.1` / `[::1]` + 动态端口 + 白名单路径） | 后续接入自定义协议（`vscode://`、`fastgpt://`）或三方 HTTPS 时按需扩展 |
 | 全链路 `scope` | 默认并 fail-closed 校验为 `['account:full']`，透传至 AuthCode/DeviceGrant/Session | 新增细粒度 Scope 并在 `authCert` 校验 `session.oauth?.scopes` |
 | `SessionData.oauth` | 持久化 `{ clientId, source, scopes }` | 直接支撑「已授权应用/设备管理」与按 `clientId` 批量吊销 |
-| RFC 8414 发现端点 | `GET /api/support/user/account/oauth/metadata` + `/.well-known/oauth-authorization-server` | 生态与 MCP 客户端按标准发现端点，无需硬编码路径 |
+| RFC 8414 发现端点 | `GET /api/support/user/account/oauth/metadata`（信封）+ `/.well-known/oauth-authorization-server`（平铺 JSON） | 生态与 MCP 客户端按标准发现端点，无需硬编码路径 |
 | 领域层与协议包装解耦 | `OAuthService` 返回纯领域对象，API 路由包裹 FastGPT Envelope | 后续若对接 RFC 6749 扁平响应客户端，可直接在 `OAuthService` 上挂薄适配器 |
 
 ## 3. 安全边界与关键不变量
@@ -26,7 +26,7 @@
 1. **零明文落 Redis**：Redis 仅以 `sha256(code)` / `sha256(deviceCode)` / `sha256(userCode)` 作为键，且全部 Lua 脚本严格单键操作（兼容 Redis Cluster）。
 2. **原子单次消费**：`authorization_code`（60s TTL）与已批准 `device_code`（600s TTL）均通过单键 Lua 原子消费，并发双换票最多成功一次。
 3. **强制 PKCE S256 & 严格回环校验**：拒绝 `plain` 与空 `code_challenge`，恒时比对 `S256` 摘要；回环模式拒绝 `localhost`（防 DNS 重绑定）、特权端口、query/hash 与外部域名。
-4. **通道隔离与 CSRF 防护**：授权确认与设备批准强制 Cookie + `assertSessionRequestOrigin`；`/oauth/token` 强制 `isNativeSessionTransport`（拒绝 Cookie/Origin，设置 `Cache-Control: no-store`，绝不下发 `Set-Cookie`）。
+4. **通道隔离与 CSRF 防护**：授权确认与设备批准强制 Cookie + `assertBrowserCookieSessionRequest`（拒绝原生 Header Access Token 静默批准授权）；`/oauth/token` 强制 `isNativeSessionTransport`（拒绝 Cookie/Origin，设置 `Cache-Control: no-store`，绝不下发 `Set-Cookie`）。
 5. **窗口期账号复核**：批准与换票两阶段均在 `withUserLock` 内复核 `MongoUser` / `MongoTeamMember` / `MongoTeam` 与 `assertUserCanLogin`。
 
 ## 4. 关键验证场景

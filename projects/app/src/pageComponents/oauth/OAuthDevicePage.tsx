@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Box, Button, Flex, Input, Spinner, Text } from '@chakra-ui/react';
+import { Box, Button, Flex, Input, Text } from '@chakra-ui/react';
 import { useRouter } from 'next/router';
 import { useTranslation } from 'next-i18next';
+import Loading from '@fastgpt/web/components/common/MyLoading';
 import {
   formatOAuthUserCode,
   isValidNormalizedOAuthUserCode,
@@ -10,35 +11,24 @@ import {
 import { OAUTH_USER_CODE_LENGTH } from '@fastgpt/global/support/user/oauth/constants';
 import type { GetOAuthDeviceResponse } from '@fastgpt/global/openapi/support/user/account/oauth/api';
 import type { OAuthUserSummary } from '@fastgpt/global/support/user/oauth/type';
-import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
-import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { approveOAuthDevice, getOAuthDeviceContext } from '@/web/support/user/oauth/api';
-import { getTokenLogin, loginOut } from '@/web/support/user/api';
-import { clearToken } from '@/web/support/user/auth';
+import { getTokenLogin } from '@/web/support/user/api';
 import { useUserStore } from '@/web/support/user/useUserStore';
-import { safeEncodeURIComponent } from '@/web/common/utils/uri';
-import OAuthPageShell from './OAuthPageShell';
 import OAuthAccountRow from './OAuthAccountRow';
+import {
+  OAuthClientAccessBlock,
+  OAuthErrorCard,
+  OAuthLoadingCard,
+  OAuthShell,
+  OAuthSuccessCard,
+  readSingleQueryParam,
+  useOAuthConsentLifecycle
+} from './OAuthConsentParts';
 
 type VerifySnapshot = {
   code: string;
   context: GetOAuthDeviceResponse | null;
-  error: string;
-};
-
-const readSingleQueryParam = (value: string | string[] | undefined): string | undefined =>
-  Array.isArray(value) ? value[0] : value;
-
-const isUnauthenticatedError = (error: unknown): boolean => {
-  if (!error || typeof error !== 'object') return false;
-  const code = 'code' in error ? error.code : undefined;
-  const statusText = 'statusText' in error ? error.statusText : undefined;
-  return (
-    code === 401 ||
-    statusText === ERROR_ENUM.unAuthorization ||
-    (typeof statusText === 'string' &&
-      Object.values(SessionErrEnum).includes(statusText as SessionErrEnum))
-  );
+  failed: boolean;
 };
 
 /**
@@ -51,28 +41,26 @@ const OAuthDevicePage = () => {
   const router = useRouter();
   const { t } = useTranslation();
   const { setUserInfo } = useUserStore();
+  const { switchingAccount, handleSwitchAccount, isAuthRedirecting } =
+    useOAuthConsentLifecycle('/oauth/device');
 
   const [currentUser, setCurrentUser] = useState<OAuthUserSummary | null>(null);
+  const [userLoadFailed, setUserLoadFailed] = useState(false);
   const [userEditedCode, setUserEditedCode] = useState<string | null>(null);
   const [verifySnapshot, setVerifySnapshot] = useState<VerifySnapshot | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [approvedClientName, setApprovedClientName] = useState<string | null>(null);
-  const [switchingAccount, setSwitchingAccount] = useState(false);
 
   const queryCode = router.isReady
     ? formatOAuthUserCode(readSingleQueryParam(router.query.user_code) ?? '')
     : '';
+  const isPrefilledFromLink = userEditedCode === null && Boolean(queryCode);
   const codeInput = userEditedCode ?? queryCode;
   const normalizedCode = normalizeOAuthUserCode(codeInput);
   const isCompleteLength = normalizedCode.length === OAUTH_USER_CODE_LENGTH;
   const isAlphabetValid = isValidNormalizedOAuthUserCode(normalizedCode);
 
-  const redirectToLogin = useCallback(() => {
-    const returnPath = router.asPath || '/oauth/device';
-    void router.replace(`/login?lastRoute=${safeEncodeURIComponent(returnPath)}`);
-  }, [router]);
-
-  // 进入页面先确认登录态，未登录静默跳登录页并在登录后原路返回。
+  // 进入页面先确认登录态；401 由全局 AUTH_ERROR_EVENT 接管跳转，非 401 异常展示错误页而非误跳登录。
   useEffect(() => {
     if (!router.isReady) return;
     let cancelled = false;
@@ -87,14 +75,14 @@ const OAuthDevicePage = () => {
         });
       })
       .catch(() => {
-        if (cancelled) return;
-        redirectToLogin();
+        if (cancelled || isAuthRedirecting()) return;
+        setUserLoadFailed(true);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [redirectToLogin, router.isReady, setUserInfo]);
+  }, [isAuthRedirecting, router.isReady, setUserInfo]);
 
   // 输满合法 8 位或从 query 自动回填后调用后端校验客户端信息。
   useEffect(() => {
@@ -104,19 +92,11 @@ const OAuthDevicePage = () => {
     void getOAuthDeviceContext(normalizedCode)
       .then((res) => {
         if (cancelled) return;
-        setVerifySnapshot({ code: normalizedCode, context: res, error: '' });
+        setVerifySnapshot({ code: normalizedCode, context: res, failed: false });
       })
-      .catch((error) => {
-        if (cancelled) return;
-        if (isUnauthenticatedError(error)) {
-          redirectToLogin();
-          return;
-        }
-        setVerifySnapshot({
-          code: normalizedCode,
-          context: null,
-          error: t('login:oauth_device_code_invalid')
-        });
+      .catch(() => {
+        if (cancelled || isAuthRedirecting()) return;
+        setVerifySnapshot({ code: normalizedCode, context: null, failed: true });
       });
 
     return () => {
@@ -126,23 +106,19 @@ const OAuthDevicePage = () => {
     approvedClientName,
     currentUser,
     isAlphabetValid,
+    isAuthRedirecting,
     isCompleteLength,
-    normalizedCode,
-    redirectToLogin,
-    t
+    normalizedCode
   ]);
 
   const verifiedContext =
     isCompleteLength && isAlphabetValid && verifySnapshot?.code === normalizedCode
       ? verifySnapshot.context
       : null;
-  const codeError = isCompleteLength
-    ? !isAlphabetValid
-      ? t('login:oauth_device_code_invalid')
-      : verifySnapshot?.code === normalizedCode
-        ? verifySnapshot.error
-        : ''
-    : '';
+  const hasCodeError =
+    isCompleteLength &&
+    (!isAlphabetValid || (verifySnapshot?.code === normalizedCode && verifySnapshot.failed));
+  const codeError = hasCodeError ? t('login:oauth_device_code_invalid') : '';
   const verifying =
     Boolean(currentUser) &&
     !approvedClientName &&
@@ -153,21 +129,15 @@ const OAuthDevicePage = () => {
   const handleCodeChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const normalized = normalizeOAuthUserCode(e.target.value).slice(0, OAUTH_USER_CODE_LENGTH);
     setUserEditedCode(formatOAuthUserCode(normalized));
+    if (normalized.length < OAUTH_USER_CODE_LENGTH) {
+      setVerifySnapshot(null);
+    }
   }, []);
 
-  const handleSwitchAccount = useCallback(async () => {
-    if (switchingAccount || submitting) return;
-    setSwitchingAccount(true);
-    try {
-      await loginOut();
-    } catch {
-      // 忽略网络异常，继续跳转重新登录。
-    } finally {
-      clearToken();
-      setUserInfo(null);
-      redirectToLogin();
-    }
-  }, [redirectToLogin, setUserInfo, submitting, switchingAccount]);
+  const onSwitchAccount = useCallback(
+    () => handleSwitchAccount({ blocked: submitting }),
+    [handleSwitchAccount, submitting]
+  );
 
   const handleApprove = useCallback(async () => {
     if (!verifiedContext || submitting) return;
@@ -175,53 +145,30 @@ const OAuthDevicePage = () => {
     try {
       await approveOAuthDevice({ user_code: verifiedContext.user_code });
       setApprovedClientName(verifiedContext.client.name);
-    } catch (error) {
-      if (isUnauthenticatedError(error)) {
-        redirectToLogin();
-        return;
-      }
-      setVerifySnapshot({
-        code: normalizedCode,
-        context: null,
-        error: t('login:oauth_device_code_invalid')
-      });
+    } catch {
+      if (isAuthRedirecting()) return;
+      setVerifySnapshot({ code: normalizedCode, context: null, failed: true });
     } finally {
       setSubmitting(false);
     }
-  }, [normalizedCode, redirectToLogin, submitting, t, verifiedContext]);
+  }, [isAuthRedirecting, normalizedCode, submitting, verifiedContext]);
+
+  if (userLoadFailed) {
+    return <OAuthErrorCard />;
+  }
 
   if (!currentUser) {
-    return (
-      <OAuthPageShell compact>
-        <Flex alignItems={'center'} justifyContent={'center'} py={'32px'}>
-          <Spinner size={'md'} color={'#3370FF'} />
-        </Flex>
-      </OAuthPageShell>
-    );
+    return <OAuthLoadingCard />;
   }
 
   if (approvedClientName) {
-    return (
-      <OAuthPageShell compact>
-        <Text fontSize={'24px'} fontWeight={500} color={'#000000'} lineHeight={'32px'}>
-          {t('login:oauth_success_title')}
-        </Text>
-        <Flex flexDirection={'column'} gap={'8px'}>
-          <Text fontSize={'14px'} fontWeight={500} color={'#111824'} lineHeight={'20px'}>
-            {t('login:oauth_success_desc', { clientName: approvedClientName })}
-          </Text>
-          <Text fontSize={'13px'} color={'#667085'} lineHeight={'20px'}>
-            {t('login:oauth_close_page_hint')}
-          </Text>
-        </Flex>
-      </OAuthPageShell>
-    );
+    return <OAuthSuccessCard clientName={approvedClientName} />;
   }
 
-  const isHighlighted = Boolean(verifiedContext) || (isCompleteLength && !codeError);
+  const isHighlighted = Boolean(verifiedContext) || (isCompleteLength && !hasCodeError);
 
   return (
-    <OAuthPageShell>
+    <OAuthShell>
       <Text fontSize={'24px'} fontWeight={500} color={'#000000'} lineHeight={'32px'}>
         {t('login:oauth_device_title')}
       </Text>
@@ -230,7 +177,7 @@ const OAuthDevicePage = () => {
         username={currentUser.username}
         avatar={currentUser.avatar}
         disabled={submitting || switchingAccount}
-        onSwitchAccount={handleSwitchAccount}
+        onSwitchAccount={onSwitchAccount}
       />
 
       <Flex flexDirection={'column'} gap={'8px'} w={'100%'}>
@@ -246,7 +193,7 @@ const OAuthDevicePage = () => {
             onChange={handleCodeChange}
             isDisabled={submitting}
             placeholder={t('login:oauth_device_input_placeholder')}
-            maxLength={9}
+            maxLength={32}
             h={'56px'}
             textAlign={'center'}
             borderRadius={'8px'}
@@ -272,14 +219,17 @@ const OAuthDevicePage = () => {
             spellCheck={false}
           />
           {verifying && (
-            <Spinner
-              size={'sm'}
-              color={'#3370FF'}
+            <Box
               position={'absolute'}
               right={'14px'}
               top={'50%'}
               transform={'translateY(-50%)'}
-            />
+              w={'20px'}
+              h={'20px'}
+              pointerEvents={'none'}
+            >
+              <Loading fixed={false} size={'sm'} bg={'transparent'} />
+            </Box>
           )}
         </Box>
 
@@ -289,23 +239,14 @@ const OAuthDevicePage = () => {
           </Text>
         ) : (
           <Text fontSize={'12px'} color={'#667085'} lineHeight={'18px'}>
-            {isHighlighted
+            {isPrefilledFromLink
               ? t('login:oauth_device_verify_hint')
               : t('login:oauth_device_input_hint')}
           </Text>
         )}
       </Flex>
 
-      {verifiedContext && (
-        <Flex flexDirection={'column'} gap={'6px'}>
-          <Text fontSize={'14px'} fontWeight={600} color={'#111824'} lineHeight={'20px'}>
-            {verifiedContext.client.name}
-          </Text>
-          <Text fontSize={'14px'} fontWeight={500} color={'#111824'} lineHeight={'20px'}>
-            {t('login:oauth_request_access_desc')}
-          </Text>
-        </Flex>
-      )}
+      {verifiedContext && <OAuthClientAccessBlock clientName={verifiedContext.client.name} />}
 
       <Button
         w={'100%'}
@@ -318,7 +259,7 @@ const OAuthDevicePage = () => {
       >
         {t('login:oauth_approve_button')}
       </Button>
-    </OAuthPageShell>
+    </OAuthShell>
   );
 };
 

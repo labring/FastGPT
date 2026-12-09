@@ -17,7 +17,6 @@ import {
 import {
   APPROVE_OAUTH_DEVICE_SCRIPT,
   CONSUME_OAUTH_CODE_SCRIPT,
-  CREATE_OAUTH_KEY_NX_SCRIPT,
   POLL_OAUTH_DEVICE_SCRIPT
 } from './scripts';
 
@@ -45,19 +44,18 @@ export class OAuthGrantCache {
   async createAuthCode({
     codeHash,
     data,
-    ttlMs
+    ttlSeconds
   }: {
     codeHash: string;
     data: OAuthAuthCodeData;
-    ttlMs: number;
+    ttlSeconds: number;
   }): Promise<boolean> {
     const parsed = OAuthAuthCodeDataSchema.parse(data);
-    const result = await this.redis.evalScript({
-      script: CREATE_OAUTH_KEY_NX_SCRIPT,
-      keys: [this.getAuthCodeKey(codeHash)],
-      args: [JSON.stringify(parsed), z.int().positive().parse(ttlMs)]
+    return this.redis.setIfAbsent({
+      key: this.getAuthCodeKey(codeHash),
+      value: JSON.stringify(parsed),
+      ttlSeconds: z.int().positive().parse(ttlSeconds)
     });
-    return result === 1;
   }
 
   /** 原子单次消费授权码；并发双换票最多只有一次返回 consumed。 */
@@ -82,41 +80,46 @@ export class OAuthGrantCache {
     return OAuthAuthCodeConsumeResultSchema.parse(JSON.parse(result));
   }
 
-  /** 创建设备授权记录及其 user_code 反查索引；若主记录写入碰撞则回滚索引键。 */
+  /** 创建设备授权主记录及其 user_code 反查索引；任一步失败或碰撞均回滚主记录。 */
   async createDeviceGrant({
     deviceCodeHash,
     userCodeHash,
     data,
-    ttlMs
+    ttlSeconds
   }: {
     deviceCodeHash: string;
     userCodeHash: string;
     data: OAuthDeviceGrantData;
-    ttlMs: number;
+    ttlSeconds: number;
   }): Promise<boolean> {
     const parsed = OAuthDeviceGrantDataSchema.parse(data);
-    const parsedTtl = z.int().positive().parse(ttlMs);
+    const parsedTtlSeconds = z.int().positive().parse(ttlSeconds);
     const validDeviceHash = DigestSchema.parse(deviceCodeHash);
-    const userCodeKey = this.getUserCodeKey(userCodeHash);
     const deviceKey = this.getDeviceKey(validDeviceHash);
+    const userCodeKey = this.getUserCodeKey(userCodeHash);
 
-    const indexed = await this.redis.evalScript({
-      script: CREATE_OAUTH_KEY_NX_SCRIPT,
-      keys: [userCodeKey],
-      args: [validDeviceHash, parsedTtl]
+    const created = await this.redis.setIfAbsent({
+      key: deviceKey,
+      value: JSON.stringify(parsed),
+      ttlSeconds: parsedTtlSeconds
     });
-    if (indexed !== 1) return false;
+    if (!created) return false;
 
-    const created = await this.redis.evalScript({
-      script: CREATE_OAUTH_KEY_NX_SCRIPT,
-      keys: [deviceKey],
-      args: [JSON.stringify(parsed), parsedTtl]
-    });
-    if (created !== 1) {
-      await this.redis.deleteMany([userCodeKey]);
-      return false;
+    try {
+      const indexed = await this.redis.setIfAbsent({
+        key: userCodeKey,
+        value: validDeviceHash,
+        ttlSeconds: parsedTtlSeconds
+      });
+      if (!indexed) {
+        await this.redis.deleteMany([deviceKey]).catch(() => {});
+        return false;
+      }
+      return true;
+    } catch (error) {
+      await this.redis.deleteMany([deviceKey]).catch(() => {});
+      throw error;
     }
-    return true;
   }
 
   /** 按 user_code 摘要查询待确认的设备授权记录，用于浏览器展示客户端与有效期。 */
@@ -145,7 +148,7 @@ export class OAuthGrantCache {
     }
   }
 
-  /** 按 user_code 原子批准 pending 设备授权，成功后清理 user_code 索引防止重复查询。 */
+  /** 按 user_code 原子批准 pending 设备授权，成功后尽力清理 user_code 索引防止重复查询。 */
   async approveDeviceGrantByUserCode({
     userCodeHash,
     now,
@@ -179,8 +182,9 @@ export class OAuthGrantCache {
       });
     }
     const parsed = OAuthDeviceApproveResultSchema.parse(JSON.parse(result));
+    // 主状态已在 Lua 中原子提交，索引键本身带有相同 TTL，清理失败不得覆盖主结果。
     if (parsed.status === 'approved' || parsed.status === 'expired') {
-      await this.redis.deleteMany([userCodeKey]);
+      await this.redis.deleteMany([userCodeKey]).catch(() => {});
     }
     return parsed;
   }
@@ -216,8 +220,9 @@ export class OAuthGrantCache {
       });
     }
     const parsed = OAuthDevicePollResultSchema.parse(JSON.parse(result));
+    // 设备授权已在 Lua 中原子消费删除，索引清理失败绝不能掩盖已消费结果。
     if (parsed.status === 'approved' && parsed.data) {
-      await this.redis.deleteMany([this.getUserCodeKey(parsed.data.userCodeHash)]);
+      await this.redis.deleteMany([this.getUserCodeKey(parsed.data.userCodeHash)]).catch(() => {});
     }
     return parsed;
   }

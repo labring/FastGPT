@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   OAuthCodeChallengeMethodEnum,
+  OAuthCodeChallengeSchema,
   OAuthScopeStringSchema
 } from '@fastgpt/global/support/user/oauth/type';
 import { DigestSchema } from '../account/schema';
@@ -16,7 +17,7 @@ export const OAuthAuthCodeDataSchema = z.object({
   tmbId: z.string().min(1),
   isRoot: z.boolean(),
   redirectUri: z.string().min(1).max(2048),
-  codeChallenge: z.string().min(43).max(128),
+  codeChallenge: OAuthCodeChallengeSchema,
   codeChallengeMethod: OAuthCodeChallengeMethodEnum,
   createdAt: NonNegativeSafeIntegerSchema,
   expiresAt: NonNegativeSafeIntegerSchema
@@ -34,7 +35,6 @@ export const OAuthDeviceGrantDataSchema = z.object({
   lastPolledAt: NonNegativeSafeIntegerSchema,
   createdAt: NonNegativeSafeIntegerSchema,
   expiresAt: NonNegativeSafeIntegerSchema,
-  clientIp: z.string().nullable().optional(),
   userId: z.string().min(1).optional(),
   teamId: z.string().min(1).optional(),
   tmbId: z.string().min(1).optional(),
@@ -56,7 +56,6 @@ export type OAuthDeviceApproveResult = z.infer<typeof OAuthDeviceApproveResultSc
 
 export const OAuthDevicePollResultSchema = z.object({
   status: z.enum(['approved', 'pending', 'slow_down', 'expired', 'invalid']),
-  data: OAuthDeviceGrantDataSchema.optional(),
-  interval: z.int().positive().optional()
+  data: OAuthDeviceGrantDataSchema.optional()
 });
 export type OAuthDevicePollResult = z.infer<typeof OAuthDevicePollResultSchema>;

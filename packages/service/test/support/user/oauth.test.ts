@@ -1,6 +1,9 @@
+import { IncomingMessage } from 'node:http';
+import { Socket } from 'node:net';
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { OAuthErrEnum } from '@fastgpt/global/common/error/code/oauth';
+import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import {
   OAUTH_CLI_CLIENT_ID,
   OAUTH_CODE_CHALLENGE_METHOD_S256,
@@ -11,11 +14,11 @@ import {
 import {
   assertValidOAuthRedirectUri,
   BuiltInOAuthClientRegistry,
-  CompositeOAuthClientRegistry,
-  resolveOAuthClientScopes,
-  type OAuthClientDefinition
+  resolveOAuthClientScopes
 } from '@fastgpt/service/support/user/oauth/clients';
 import { OAuthService, type OAuthGrantStore } from '@fastgpt/service/support/user/oauth/service';
+import { resolveOAuthPublicBaseUrl } from '@fastgpt/service/support/user/oauth';
+import { assertBrowserCookieSessionRequest } from '@fastgpt/service/support/user/session/http';
 import type {
   OAuthAuthCodeData,
   OAuthDeviceGrantData
@@ -91,13 +94,18 @@ function createInMemoryOAuthGrantCache(): OAuthGrantStore {
         userCodes.delete(data.userCodeHash);
         return { status: 'approved', data: { ...data } };
       }
-      if (data.lastPolledAt > 0 && now - data.lastPolledAt < data.interval * 1000) {
+      const minGapMs = Math.max(0, data.interval * 1000 - 500);
+      if (data.lastPolledAt > 0 && now - data.lastPolledAt < minGapMs) {
         const nextInterval = Math.min(data.interval + slowDownIncrementSeconds, maxIntervalSeconds);
-        devices.set(deviceCodeHash, { ...data, interval: nextInterval, lastPolledAt: now });
-        return { status: 'slow_down', interval: nextInterval };
+        devices.set(deviceCodeHash, {
+          ...data,
+          interval: nextInterval,
+          lastPolledAt: Math.max(data.lastPolledAt, now)
+        });
+        return { status: 'slow_down' };
       }
-      devices.set(deviceCodeHash, { ...data, lastPolledAt: now });
-      return { status: 'pending', interval: data.interval };
+      devices.set(deviceCodeHash, { ...data, lastPolledAt: Math.max(data.lastPolledAt, now) });
+      return { status: 'pending' };
     }
   };
 }
@@ -110,20 +118,15 @@ const makePkcePair = () => {
 
 const createTestHarness = ({
   accountActive = true,
-  initialNow = 1_700_000_000_000,
-  extraClients = []
+  initialNow = 1_700_000_000_000
 }: {
   accountActive?: boolean;
   initialNow?: number;
-  extraClients?: OAuthClientDefinition[];
 } = {}) => {
   let currentNow = initialNow;
   let active = accountActive;
   const grantCache = createInMemoryOAuthGrantCache();
-  const registry = new CompositeOAuthClientRegistry([
-    new BuiltInOAuthClientRegistry(),
-    new BuiltInOAuthClientRegistry(extraClients)
-  ]);
+  const registry = new BuiltInOAuthClientRegistry();
 
   const createSession = vi.fn(async ({ userId, oauth }) => ({
     token: `at.${userId}:sess1.1.1.${'t'.repeat(43)}`,
@@ -162,47 +165,12 @@ const createTestHarness = ({
   };
 };
 
-describe('OAuth client registry and redirect policy', () => {
-  it('registers fastgpt-cli by default and composes future ecosystem clients cleanly', async () => {
-    const customClient: OAuthClientDefinition = {
-      clientId: 'fastgpt-vscode',
-      name: 'FastGPT for VS Code',
-      type: 'public',
-      trustLevel: 'first_party',
-      allowedGrantTypes: [OAUTH_GRANT_TYPE_AUTHORIZATION_CODE],
-      allowedScopes: [OAUTH_DEFAULT_SCOPE],
-      defaultScopes: [OAUTH_DEFAULT_SCOPE],
-      redirectPolicy: {
-        kind: 'exact',
-        allowedUris: ['vscode://fastgpt.vscode/callback']
-      },
-      source: 'vscode',
-      requirePkce: true,
-      tokenEndpointAuthMethod: 'none'
-    };
-    const registry = new CompositeOAuthClientRegistry([
-      new BuiltInOAuthClientRegistry(),
-      new BuiltInOAuthClientRegistry([customClient])
-    ]);
-
-    const cli = await registry.findById(OAUTH_CLI_CLIENT_ID);
-    const vscode = await registry.findById('fastgpt-vscode');
-    expect(cli?.name).toBe('FastGPT CLI');
-    expect(vscode?.name).toBe('FastGPT for VS Code');
-    expect(await registry.findById('unknown-client')).toBeNull();
-
-    // exact policy accepts only registered custom URI scheme
-    expect(() =>
-      assertValidOAuthRedirectUri(vscode!, 'vscode://fastgpt.vscode/callback')
-    ).not.toThrow();
-    expect(() => assertValidOAuthRedirectUri(vscode!, 'https://evil.example/callback')).toThrow(
-      OAuthErrEnum.invalidRedirectUri
-    );
-  });
-
+describe('OAuth client registry, security guards, and redirect policy', () => {
   it('strictly enforces RFC 8252 loopback redirect policy and scope allowlist', async () => {
     const registry = new BuiltInOAuthClientRegistry();
     const cli = (await registry.findById(OAUTH_CLI_CLIENT_ID))!;
+    expect(cli.name).toBe('FastGPT CLI');
+    expect(await registry.findById('unknown-client')).toBeNull();
 
     expect(() => assertValidOAuthRedirectUri(cli, 'http://127.0.0.1:54321/callback')).not.toThrow();
     expect(() => assertValidOAuthRedirectUri(cli, 'http://[::1]:54321/callback')).not.toThrow();
@@ -224,6 +192,70 @@ describe('OAuth client registry and redirect policy', () => {
 
     expect(resolveOAuthClientScopes(cli, undefined)).toEqual([OAUTH_DEFAULT_SCOPE]);
     expect(() => resolveOAuthClientScopes(cli, 'admin:root')).toThrow(OAuthErrEnum.invalidScope);
+  });
+
+  it('blocks native Header transport on browser-only OAuth consent endpoints', () => {
+    const makeReq = (headers: Record<string, string>) => {
+      const req = new IncomingMessage(new Socket());
+      req.headers = headers;
+      return req;
+    };
+
+    // 原生 Header Access Token 不得冒充浏览器授权确认（防止 15m AT 升权换出 30d RT）。
+    expect(() =>
+      assertBrowserCookieSessionRequest(
+        makeReq({
+          'x-fastgpt-session-transport': 'header',
+          token: 'at.u1:s1.1.1.' + 'a'.repeat(43)
+        })
+      )
+    ).toThrow(SessionErrEnum.csrfInvalid);
+
+    expect(() =>
+      assertBrowserCookieSessionRequest(
+        makeReq({
+          'fastgpt-web-request': '1',
+          token: 'at.u1:s1.1.1.' + 'a'.repeat(43)
+        })
+      )
+    ).toThrow(SessionErrEnum.csrfInvalid);
+
+    expect(() =>
+      assertBrowserCookieSessionRequest(
+        makeReq({
+          'fastgpt-web-request': '1',
+          cookie: 'fastgpt_token=at.u1:s1.1.1.' + 'a'.repeat(43),
+          host: '127.0.0.1:3000',
+          origin: 'http://127.0.0.1:3000'
+        })
+      )
+    ).not.toThrow();
+  });
+
+  it('ignores untrusted X-Forwarded-Host and rejects malformed Host injection', () => {
+    const makeReq = (headers: Record<string, string>) => {
+      const req = new IncomingMessage(new Socket());
+      req.headers = headers;
+      return req;
+    };
+
+    expect(
+      resolveOAuthPublicBaseUrl(
+        makeReq({
+          host: 'app.internal:3000',
+          'x-forwarded-host': 'evil.attacker.com',
+          'x-forwarded-proto': 'https'
+        })
+      )
+    ).toBe('http://app.internal:3000');
+
+    expect(
+      resolveOAuthPublicBaseUrl(
+        makeReq({
+          host: 'evil.attacker.com/phish#'
+        })
+      )
+    ).toBe('http://localhost:3000');
   });
 });
 
@@ -262,7 +294,6 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
     expect(code).toMatch(/^fgac_/);
     expect(callbackUrl.searchParams.get('state')).toBe(state);
 
-    // Exchanging with valid verifier succeeds and records oauth metadata on session
     const tokenRes = await service.exchangeAuthorizationCode({
       clientId: OAUTH_CLI_CLIENT_ID,
       code,
@@ -374,7 +405,6 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
       `user_code=${encodeURIComponent(initiated.user_code)}`
     );
 
-    // First poll -> authorization_pending
     await expect(
       service.exchangeDeviceCode({
         clientId: OAUTH_CLI_CLIENT_ID,
@@ -382,7 +412,6 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
       })
     ).rejects.toThrow(OAuthErrEnum.authorizationPending);
 
-    // Immediate rapid poll -> slow_down
     advanceMs(1_000);
     await expect(
       service.exchangeDeviceCode({
@@ -391,7 +420,6 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
       })
     ).rejects.toThrow(OAuthErrEnum.slowDown);
 
-    // Browser queries lowercase without hyphen -> normalized & verified
     const normalizedInput = initiated.user_code.replace('-', '').toLowerCase();
     const deviceCtx = await service.getDeviceContext({
       userCode: normalizedInput,
@@ -400,13 +428,11 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
     expect(deviceCtx.user_code).toBe(initiated.user_code);
     expect(deviceCtx.client.name).toBe('FastGPT CLI');
 
-    // Browser approves
     await service.approveDeviceCode({
       userCode: normalizedInput,
       identity
     });
 
-    // Polling now succeeds and issues independent session
     const exchanged = await service.exchangeDeviceCode({
       clientId: OAUTH_CLI_CLIENT_ID,
       deviceCode: initiated.device_code
@@ -415,7 +441,6 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
     expect(exchanged.refreshToken).toMatch(/^rt\./);
     expect(exchanged.scope).toBe(OAUTH_DEFAULT_SCOPE);
 
-    // Second poll after consumption must fail closed
     await expect(
       service.exchangeDeviceCode({
         clientId: OAUTH_CLI_CLIENT_ID,

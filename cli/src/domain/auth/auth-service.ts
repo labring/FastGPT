@@ -25,7 +25,30 @@ import {
 import { resolveEffectiveAuth, type ResolvedAuthContext } from './auth-resolver';
 import { buildProfileFromProbe, buildProfilePatchFromProbe } from './profile-mapper';
 import { runWhoamiProbeChain, type WhoamiProbeHandler } from './probe/probe-chain';
-import type { LoginInputOptions, LoginMethod, LoginStrategy } from './strategies/login-strategy';
+import type {
+  LoginInputOptions,
+  LoginMethod,
+  LoginStrategy,
+  OpenExternalUrlFn
+} from './strategies/login-strategy';
+
+const NON_OAUTH_LOGIN_METHOD_OPTIONS = [
+  {
+    value: 'password' as const,
+    label: 'Username & Password',
+    hint: 'Full management access (supports 2FA)'
+  },
+  {
+    value: 'apiKey' as const,
+    label: 'API Key',
+    hint: 'Recommended for CI / Agent automation'
+  },
+  {
+    value: 'token' as const,
+    label: 'Session Token',
+    hint: 'Paste browser token (SSO fallback)'
+  }
+];
 
 export type AuthService = {
   login: (params: {
@@ -76,7 +99,7 @@ export function createAuthService({
   prompter: Prompter;
   readStdin: () => Promise<string>;
   captchaPreviewer?: CaptchaPreviewer;
-  openExternalUrl?: (targetUrl: string) => Promise<boolean>;
+  openExternalUrl?: OpenExternalUrlFn;
   stderr?: (value: string) => void;
 }): AuthService {
   const strategyMap = new Map<LoginMethod, LoginStrategy>(
@@ -148,13 +171,7 @@ export function createAuthService({
               }
             ]
           : []),
-        {
-          value: 'password',
-          label: 'Username & Password',
-          hint: 'Full management access (supports 2FA)'
-        },
-        { value: 'apiKey', label: 'API Key', hint: 'Recommended for CI / Agent automation' },
-        { value: 'token', label: 'Session Token', hint: 'Paste browser token (SSO fallback)' }
+        ...NON_OAUTH_LOGIN_METHOD_OPTIONS
       ]
     });
   }
@@ -255,6 +272,7 @@ export function createAuthService({
         prompter,
         readStdin,
         captchaPreviewer,
+        allowInsecureHttp,
         env,
         openExternalUrl,
         stderr
@@ -280,23 +298,7 @@ export function createAuthService({
             const fallbackMethod = await prompter.select<Exclude<LoginMethod, 'oauth'>>({
               message: 'Select fallback authentication method',
               initialValue: 'password',
-              options: [
-                {
-                  value: 'password',
-                  label: 'Username & Password',
-                  hint: 'Full management access (supports 2FA)'
-                },
-                {
-                  value: 'apiKey',
-                  label: 'API Key',
-                  hint: 'Recommended for CI / Agent automation'
-                },
-                {
-                  value: 'token',
-                  label: 'Session Token',
-                  hint: 'Paste browser token (SSO fallback)'
-                }
-              ]
+              options: [...NON_OAUTH_LOGIN_METHOD_OPTIONS]
             });
             const fallbackStrategy = strategyMap.get(fallbackMethod);
             if (!fallbackStrategy) {
@@ -370,8 +372,12 @@ export function createAuthService({
       };
     },
 
-    logout: async ({ global, local, purge, all }) =>
-      withCredentialLock({
+    logout: async ({ global, local, purge, all }) => {
+      if (all && local) {
+        throw new CliArgumentError('Cannot combine --all and --local.');
+      }
+      const scope = all ? ('all' as const) : ('current' as const);
+      return withCredentialLock({
         configDir: configRepo.getConfigDir(),
         fn: async (assertValid) => {
           const { config, warnings } = await configRepo.read();
@@ -395,7 +401,7 @@ export function createAuthService({
                 await client.request({
                   method: 'POST',
                   path: '/support/user/account/session/logout',
-                  body: { scope: all ? 'all' : 'current' },
+                  body: { scope },
                   ...(auth.refreshToken
                     ? { headers: { [SESSION_REFRESH_HEADER_NAME]: auth.refreshToken } }
                     : {}),
@@ -440,13 +446,15 @@ export function createAuthService({
               : `Profile "${profileName}" has no stored credentials.`,
             data: {
               profile: profileName,
+              scope,
               purged: Boolean(purge && profile),
               serverRevoked
             },
             warnings: nextWarnings
           };
         }
-      }),
+      });
+    },
 
     whoami: async ({ global, resolved, noCacheUpdate }) => {
       const credential = resolved.credential!;

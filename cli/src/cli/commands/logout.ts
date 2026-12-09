@@ -28,7 +28,8 @@ export function createLogoutCommandSpec(): CliCommandSpec {
       }
     ],
     examples: [
-      { description: 'Logout current profile', args: ['logout'] },
+      { description: 'Logout current CLI session', args: ['logout'] },
+      { description: 'Logout all sessions across all devices', args: ['logout', '--all'] },
       {
         description: 'Remove profile completely',
         args: ['logout', '--profile', 'staging', '--purge']

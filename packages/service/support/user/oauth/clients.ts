@@ -9,47 +9,33 @@ import {
 import {
   OAuthPublicClientInfoSchema,
   type OAuthClientTrustLevel,
-  type OAuthClientType,
   type OAuthGrantType,
   type OAuthPublicClientInfo
 } from '@fastgpt/global/support/user/oauth/type';
-import { parseOAuthScopeParam } from '@fastgpt/global/support/user/oauth/utils';
 
-/**
- * OAuth 回调地址校验策略：
- * - loopback：RFC 8252 原生客户端回环地址（仅 127.0.0.1 / [::1] + 动态非特权端口 + 白名单路径）
- * - exact：预留给后续 Web / 自定义协议（如 vscode://、fastgpt://）与第三方生态客户端精确匹配
- */
-export type OAuthRedirectPolicy =
-  | {
-      readonly kind: 'loopback';
-      readonly allowedPaths: readonly string[];
-    }
-  | {
-      readonly kind: 'exact';
-      readonly allowedUris: readonly string[];
-    };
+/** RFC 8252 原生客户端回环回调策略（仅允许 127.0.0.1 / [::1] + 非特权端口 + 白名单路径）。 */
+type OAuthLoopbackRedirectPolicy = {
+  readonly kind: 'loopback';
+  readonly allowedPaths: readonly string[];
+};
 
-/** OAuth 客户端注册项定义；预留 confidential / third_party / scopes 供后续生态平滑接入。 */
+/** OAuth 客户端注册项定义；保持当前真实生效的最小契约。 */
 export type OAuthClientDefinition = {
   readonly clientId: string;
   readonly name: string;
   readonly description?: string;
   readonly icon?: string;
-  readonly type: OAuthClientType;
   readonly trustLevel: OAuthClientTrustLevel;
   readonly allowedGrantTypes: readonly OAuthGrantType[];
   readonly allowedScopes: readonly string[];
   readonly defaultScopes: readonly string[];
-  readonly redirectPolicy: OAuthRedirectPolicy;
+  readonly redirectPolicy: OAuthLoopbackRedirectPolicy;
   readonly source: string;
-  readonly requirePkce: boolean;
-  readonly tokenEndpointAuthMethod: 'none' | 'client_secret_post';
 };
 
 /**
  * OAuth 客户端注册表端口。
- * 一期通过内置实现仅注册 fastgpt-cli；后续开放生态时可直接组合数据库注册表而无需改动授权核心。
+ * 一期通过内置实现仅注册 fastgpt-cli；后续生态开放时可在该接口下接入动态注册表。
  */
 export type OAuthClientRegistry = {
   findById(clientId: string): Promise<OAuthClientDefinition | null>;
@@ -60,7 +46,6 @@ const BUILTIN_OAUTH_CLIENTS: readonly OAuthClientDefinition[] = [
     clientId: OAUTH_CLI_CLIENT_ID,
     name: 'FastGPT CLI',
     description: 'FastGPT Official Command Line Interface',
-    type: 'public',
     trustLevel: 'first_party',
     allowedGrantTypes: [OAUTH_GRANT_TYPE_AUTHORIZATION_CODE, OAUTH_GRANT_TYPE_DEVICE_CODE],
     allowedScopes: [OAUTH_DEFAULT_SCOPE],
@@ -69,9 +54,7 @@ const BUILTIN_OAUTH_CLIENTS: readonly OAuthClientDefinition[] = [
       kind: 'loopback',
       allowedPaths: ['/callback']
     },
-    source: OAUTH_CLI_SOURCE,
-    requirePkce: true,
-    tokenEndpointAuthMethod: 'none'
+    source: OAUTH_CLI_SOURCE
   }
 ];
 
@@ -88,23 +71,6 @@ export class BuiltInOAuthClientRegistry implements OAuthClientRegistry {
   }
 }
 
-/** 组合多个注册表（内置优先，缺失时回退数据库/生态注册表），预留 Phase 2 接入点。 */
-export class CompositeOAuthClientRegistry implements OAuthClientRegistry {
-  private readonly registries: readonly OAuthClientRegistry[];
-
-  constructor(registries: readonly OAuthClientRegistry[]) {
-    this.registries = registries;
-  }
-
-  async findById(clientId: string): Promise<OAuthClientDefinition | null> {
-    for (const registry of this.registries) {
-      const client = await registry.findById(clientId);
-      if (client) return client;
-    }
-    return null;
-  }
-}
-
 /** 剥离内部策略字段，仅返回授权确认页安全展示的客户端公开信息。 */
 export const toPublicOAuthClientInfo = (client: OAuthClientDefinition): OAuthPublicClientInfo =>
   OAuthPublicClientInfoSchema.parse({
@@ -117,21 +83,14 @@ export const toPublicOAuthClientInfo = (client: OAuthClientDefinition): OAuthPub
   });
 
 /**
- * 按客户端 redirectPolicy 严格校验回调地址：
- * - loopback 模式仅允许 http://127.0.0.1:<1024-65535><path> 或 http://[::1]:<1024-65535><path>，
- *   拒绝 localhost（防 DNS 重绑定）、用户信息、查询参数和片段。
+ * 按客户端回环策略严格校验回调地址：
+ * 仅允许 http://127.0.0.1:<1024-65535><path> 或 http://[::1]:<1024-65535><path>，
+ * 拒绝 localhost（防 DNS 重绑定）、用户信息、查询参数和片段。
  */
 export const assertValidOAuthRedirectUri = (
   client: OAuthClientDefinition,
   redirectUri: string
 ): void => {
-  if (client.redirectPolicy.kind === 'exact') {
-    if (!client.redirectPolicy.allowedUris.includes(redirectUri)) {
-      throw new Error(OAuthErrEnum.invalidRedirectUri);
-    }
-    return;
-  }
-
   let parsed: URL;
   try {
     parsed = new URL(redirectUri);
@@ -148,8 +107,9 @@ export const assertValidOAuthRedirectUri = (
   if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== '[::1]') {
     throw new Error(OAuthErrEnum.invalidRedirectUri);
   }
+
   const port = Number(parsed.port);
-  if (!parsed.port || !Number.isInteger(port) || port < 1024 || port > 65535) {
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
     throw new Error(OAuthErrEnum.invalidRedirectUri);
   }
   if (!client.redirectPolicy.allowedPaths.includes(parsed.pathname)) {
@@ -157,15 +117,31 @@ export const assertValidOAuthRedirectUri = (
   }
 };
 
-/** 校验并解析客户端请求的 Scope，严格按客户端白名单 fail-closed。 */
+const parseOAuthScopeParam = (
+  scopeParam: string | undefined,
+  defaultScopes: readonly string[]
+): string[] => {
+  if (!scopeParam || !scopeParam.trim()) {
+    return [...defaultScopes];
+  }
+  const unique = new Set<string>();
+  for (const part of scopeParam.trim().split(/\s+/)) {
+    if (part) unique.add(part);
+  }
+  return unique.size > 0 ? Array.from(unique) : [...defaultScopes];
+};
+
+/** 校验并归一化本次请求的 OAuth scopes；任一未授权 scope 即按 fail-closed 拒绝。 */
 export const resolveOAuthClientScopes = (
   client: OAuthClientDefinition,
   scopeParam?: string
 ): string[] => {
-  const scopes = parseOAuthScopeParam(scopeParam, client.defaultScopes);
-  const allowedSet = new Set(client.allowedScopes);
-  if (scopes.length === 0 || scopes.some((scope) => !allowedSet.has(scope))) {
-    throw new Error(OAuthErrEnum.invalidScope);
+  const requested = parseOAuthScopeParam(scopeParam, client.defaultScopes);
+  const allowed = new Set(client.allowedScopes);
+  for (const scope of requested) {
+    if (!allowed.has(scope)) {
+      throw new Error(OAuthErrEnum.invalidScope);
+    }
   }
-  return scopes;
+  return requested;
 };

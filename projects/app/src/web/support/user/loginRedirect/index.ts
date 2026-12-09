@@ -5,14 +5,30 @@ import {
   type WorkflowLocalDraftRestoreResult,
   useWorkflowLocalDraftRestore
 } from '@/web/core/workflow/localDraft/useWorkflowLocalDraftRestore';
+import { subRoute } from '@fastgpt/web/common/system/utils';
 import { getInviteLinkIdFromRoute } from './invitation';
 
 const DEFAULT_LOGIN_ROUTE = '/dashboard/agent';
 
+/** 剥离可能由整页跳转带入的 NEXT_PUBLIC_BASE_URL 前缀，避免 router.replace 双重拼接 404。 */
+const stripSubRoutePrefix = (route: string): string => {
+  if (!subRoute) return route;
+  try {
+    const url = new URL(route, 'http://fastgpt.local');
+    if (url.pathname === subRoute || url.pathname.startsWith(`${subRoute}/`)) {
+      const strippedPath = url.pathname.slice(subRoute.length) || '/';
+      return `${strippedPath}${url.search}${url.hash}`;
+    }
+  } catch {
+    // 保持原值交由后续逻辑兜底。
+  }
+  return route;
+};
+
 const isOAuthConsentRoute = (route: string): boolean => {
   try {
     const pathname = new URL(route, 'http://fastgpt.local').pathname;
-    return pathname.endsWith('/oauth/authorize') || pathname.endsWith('/oauth/device');
+    return pathname === '/oauth/authorize' || pathname === '/oauth/device';
   } catch {
     return false;
   }
@@ -73,8 +89,9 @@ export const resolveLoginRedirectAfterLogin = async ({
     return '/account/cancel';
   }
 
-  if (isOAuthConsentRoute(fallbackRoute)) {
-    return fallbackRoute;
+  const normalizedOAuthRoute = stripSubRoutePrefix(fallbackRoute);
+  if (isOAuthConsentRoute(normalizedOAuthRoute)) {
+    return normalizedOAuthRoute;
   }
 
   if (getInviteLinkIdFromRoute(fallbackRoute)) {

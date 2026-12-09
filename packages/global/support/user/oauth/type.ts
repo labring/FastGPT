@@ -12,13 +12,29 @@ export const OAuthGrantTypeEnum = z.enum([
 export type OAuthGrantType = z.infer<typeof OAuthGrantTypeEnum>;
 
 export const OAuthCodeChallengeMethodEnum = z.enum([OAUTH_CODE_CHALLENGE_METHOD_S256]);
-export type OAuthCodeChallengeMethod = z.infer<typeof OAuthCodeChallengeMethodEnum>;
 
-export const OAuthClientTypeEnum = z.enum(['public', 'confidential']);
-export type OAuthClientType = z.infer<typeof OAuthClientTypeEnum>;
-
-export const OAuthClientTrustLevelEnum = z.enum(['first_party', 'third_party']);
+const OAuthClientTrustLevelEnum = z.enum(['first_party', 'third_party']);
 export type OAuthClientTrustLevel = z.infer<typeof OAuthClientTrustLevelEnum>;
+
+/** RFC 6749 state（可打印非空白 ASCII，不做 trim 避免破坏客户端回比）。 */
+export const OAuthStateSchema = z
+  .string()
+  .min(8)
+  .max(256)
+  .regex(/^[\x21-\x7e]{8,256}$/)
+  .meta({ description: '客户端生成的防 CSRF 随机 state' });
+
+/** RFC 7636 PKCE S256 code_challenge（SHA-256 base64url 固定 43 字符）。 */
+export const OAuthCodeChallengeSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{43}$/)
+  .meta({ description: 'PKCE S256 code_challenge（43 位 base64url）' });
+
+/** RFC 7636 PKCE code_verifier 明文（43-128 位 unreserved 字符）。 */
+export const OAuthCodeVerifierSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9._~-]{43,128}$/)
+  .meta({ description: 'PKCE code_verifier 明文' });
 
 export const OAuthScopeStringSchema = z
   .string()

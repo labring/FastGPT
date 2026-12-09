@@ -1,7 +1,3 @@
-import dynamic from 'next/dynamic';
-
-const OAuthDevicePage = dynamic(() => import('@/pageComponents/oauth/OAuthDevicePage'), {
-  ssr: false
-});
+import OAuthDevicePage from '@/pageComponents/oauth/OAuthDevicePage';
 
 export default OAuthDevicePage;

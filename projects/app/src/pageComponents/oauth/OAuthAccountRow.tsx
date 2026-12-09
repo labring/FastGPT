@@ -1,6 +1,7 @@
 import React from 'react';
 import { Box, Flex, Text } from '@chakra-ui/react';
 import Avatar from '@fastgpt/web/components/common/Avatar';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useTranslation } from 'next-i18next';
 
 type OAuthAccountRowProps = {
@@ -26,9 +27,9 @@ const OAuthAccountRow = ({
         {t('login:oauth_current_account')}
       </Text>
       <Flex alignItems={'center'} justifyContent={'space-between'} gap={'12px'} w={'100%'}>
-        <Flex alignItems={'center'} gap={'8px'} minW={0}>
+        <Flex alignItems={'center'} gap={'8px'} flex={1} minW={0}>
           {avatar ? (
-            <Avatar src={avatar} w={'36px'} h={'36px'} borderRadius={'50%'} />
+            <Avatar src={avatar} w={'36px'} h={'36px'} borderRadius={'50%'} flexShrink={0} />
           ) : (
             <Flex
               w={'36px'}
@@ -45,15 +46,21 @@ const OAuthAccountRow = ({
               {initial}
             </Flex>
           )}
-          <Text
-            fontSize={'14px'}
-            fontWeight={500}
-            color={'#485264'}
-            lineHeight={'20px'}
-            noOfLines={1}
-          >
-            {username}
-          </Text>
+          <MyTooltip label={username} showOnlyWhenOverflow>
+            <Text
+              flex={1}
+              minW={0}
+              fontSize={'14px'}
+              fontWeight={500}
+              color={'#485264'}
+              lineHeight={'20px'}
+              overflow={'hidden'}
+              textOverflow={'ellipsis'}
+              whiteSpace={'nowrap'}
+            >
+              {username}
+            </Text>
+          </MyTooltip>
         </Flex>
 
         <Box

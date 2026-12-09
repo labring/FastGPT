@@ -36,7 +36,7 @@ describeWithRedis('OAuthGrantCache real Redis Lua integration', () => {
 
     const created = await cache.createAuthCode({
       codeHash,
-      ttlMs: 60_000,
+      ttlSeconds: 60,
       data: {
         clientId: 'fastgpt-cli',
         source: 'cli',
@@ -70,7 +70,7 @@ describeWithRedis('OAuthGrantCache real Redis Lua integration', () => {
       await cache.createDeviceGrant({
         deviceCodeHash,
         userCodeHash,
-        ttlMs: 60_000,
+        ttlSeconds: 60,
         data: {
           status: 'pending',
           clientId: 'fastgpt-cli',
@@ -105,7 +105,7 @@ describeWithRedis('OAuthGrantCache real Redis Lua integration', () => {
       slowDownIncrementSeconds: 5,
       maxIntervalSeconds: 30
     });
-    expect(tooFast).toEqual({ status: 'slow_down', interval: 10 });
+    expect(tooFast).toEqual({ status: 'slow_down' });
 
     const approved = await cache.approveDeviceGrantByUserCode({
       userCodeHash,

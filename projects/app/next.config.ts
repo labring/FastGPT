@@ -2,6 +2,7 @@ import type { NextConfig } from 'next';
 import path from 'path';
 
 import { webEnv } from '@fastgpt/web/env';
+import { OAUTH_WELL_KNOWN_PATH } from '@fastgpt/global/support/user/oauth/constants';
 
 const securityHeaders = [
   {
@@ -79,10 +80,12 @@ const nextConfig: NextConfig = {
     ];
   },
   async rewrites() {
+    // Next.js rewrites 启用 basePath: false 时要求 destination 必须为绝对 http(s) URL，
+    // 这里直接按当前 basePath 挂载相对路由，避免触发 Invalid rewrite found 启动报错。
     return [
       {
-        source: '/.well-known/oauth-authorization-server',
-        destination: '/api/support/user/account/oauth/metadata'
+        source: OAUTH_WELL_KNOWN_PATH,
+        destination: '/api/support/user/account/oauth/wellKnown'
       }
     ];
   },

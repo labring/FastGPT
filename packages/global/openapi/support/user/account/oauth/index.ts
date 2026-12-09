@@ -1,7 +1,6 @@
 import type { OpenAPIPath } from '../../../../type';
 import { DevApiTagsMap } from '../../../../tag';
 import {
-  ApproveOAuthAuthorizeBodySchema,
   ApproveOAuthAuthorizeResponseSchema,
   ApproveOAuthDeviceBodySchema,
   CreateOAuthDeviceCodeBodySchema,
@@ -54,7 +53,7 @@ export const OAuthPath: OpenAPIPath = {
         required: true,
         content: {
           'application/json': {
-            schema: ApproveOAuthAuthorizeBodySchema
+            schema: GetOAuthAuthorizeQuerySchema
           }
         }
       },

@@ -1,10 +1,6 @@
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { OAuthErrEnum } from '@fastgpt/global/common/error/code/oauth';
-import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
-import {
-  OAUTH_GRANT_TYPE_AUTHORIZATION_CODE,
-  OAUTH_GRANT_TYPE_DEVICE_CODE
-} from '@fastgpt/global/support/user/oauth/constants';
+import { OAUTH_GRANT_TYPE_AUTHORIZATION_CODE } from '@fastgpt/global/support/user/oauth/constants';
 import {
   ExchangeOAuthTokenBodySchema,
   ExchangeOAuthTokenResponseSchema,
@@ -12,11 +8,17 @@ import {
   type ExchangeOAuthTokenResponse
 } from '@fastgpt/global/openapi/support/user/account/oauth/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { checkIPRateLimit } from '@fastgpt/service/common/rateLimit/interface/ip';
-import { getClientIpFromRequest } from '@fastgpt/service/common/security/clientIp';
+import {
+  getClientIpFromRequest,
+  getTrustedClientIpFromRequest
+} from '@fastgpt/service/common/security/clientIp';
 import { isNativeSessionTransport } from '@fastgpt/service/support/user/session/http';
 import { parseSessionDeviceInfo } from '@fastgpt/service/support/user/session/device';
-import { oauthService } from '@fastgpt/service/support/user/oauth';
+import {
+  assertOAuthRateLimit,
+  assertOAuthRequestMethod,
+  oauthService
+} from '@fastgpt/service/support/user/oauth';
 import { NextAPI } from '@/service/middleware/entry';
 
 /**
@@ -28,31 +30,23 @@ async function handler(
   req: ApiRequestProps<ExchangeOAuthTokenBody>,
   res: ApiResponseType
 ): Promise<ExchangeOAuthTokenResponse> {
-  if (req.method !== 'POST') {
-    res.setHeader('Allow', 'POST');
-    throw new Error(OAuthErrEnum.methodNotAllowed);
-  }
-  res.setHeader('Cache-Control', 'no-store');
+  assertOAuthRequestMethod({ req, res, method: 'POST' });
   res.setHeader('Pragma', 'no-cache');
 
   if (!isNativeSessionTransport(req)) {
     throw new Error(OAuthErrEnum.transportRequired);
   }
 
-  const clientIp = getClientIpFromRequest(req);
-  if (
-    !(await checkIPRateLimit({
-      id: 'oauth-token',
-      ip: clientIp ?? 'unknown',
-      limit: 120,
-      seconds: 60
-    }))
-  ) {
-    throw new Error(ERROR_ENUM.tooManyRequest);
-  }
+  await assertOAuthRateLimit({
+    id: 'oauth-token',
+    ip: getTrustedClientIpFromRequest(req),
+    limit: 120,
+    seconds: 60
+  });
 
   const { body } = parseApiInput({ req, bodySchema: ExchangeOAuthTokenBodySchema });
   const device = parseSessionDeviceInfo(req);
+  const ip = getClientIpFromRequest(req);
 
   const result =
     body.grant_type === OAUTH_GRANT_TYPE_AUTHORIZATION_CODE
@@ -61,21 +55,15 @@ async function handler(
           code: body.code,
           redirectUri: body.redirect_uri,
           codeVerifier: body.code_verifier,
-          source: body.source,
-          ip: clientIp,
+          ip,
           device
         })
-      : body.grant_type === OAUTH_GRANT_TYPE_DEVICE_CODE
-        ? await oauthService.exchangeDeviceCode({
-            clientId: body.client_id,
-            deviceCode: body.device_code,
-            source: body.source,
-            ip: clientIp,
-            device
-          })
-        : (() => {
-            throw new Error(OAuthErrEnum.unsupportedGrantType);
-          })();
+      : await oauthService.exchangeDeviceCode({
+          clientId: body.client_id,
+          deviceCode: body.device_code,
+          ip,
+          device
+        });
 
   return ExchangeOAuthTokenResponseSchema.parse(result);
 }

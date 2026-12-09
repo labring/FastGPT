@@ -1,18 +1,22 @@
 import React from 'react';
-import { Box, Flex, Image, Text } from '@chakra-ui/react';
+import { Box, Flex, type FlexProps } from '@chakra-ui/react';
 import I18nLngSelector from '@/components/Select/I18nLngSelector';
-import { useSystemStore } from '@/web/common/system/useSystemStore';
+import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
 
-type OAuthPageShellProps = {
+type AuthPageShellProps = {
   children: React.ReactNode;
-  compact?: boolean;
+  cardProps?: FlexProps;
+  outerProps?: FlexProps;
+  containerProps?: FlexProps;
 };
 
-/** OAuth 独立授权页面外壳，复用登录页的顶部柔光渐变与居中白卡视觉规范。 */
-const OAuthPageShell = ({ children, compact = false }: OAuthPageShellProps) => {
-  const { feConfigs } = useSystemStore();
-  const brandTitle = feConfigs?.systemTitle || 'FastGPT';
+/**
+ * 登录页与 OAuth 授权页共享的页面外壳：
+ * 统一承载顶部柔光渐变背景、PC 端右上角语言切换器与居中白卡阴影。
+ */
+const AuthPageShell = ({ children, cardProps, outerProps, containerProps }: AuthPageShellProps) => {
+  const { isPc } = useSystem();
 
   return (
     <Flex
@@ -21,10 +25,13 @@ const OAuthPageShell = ({ children, compact = false }: OAuthPageShellProps) => {
       bg={'white'}
       minH={'100vh'}
       position={'relative'}
+      {...outerProps}
     >
-      <Box position={'absolute'} top={'24px'} right={'24px'} zIndex={10}>
-        <I18nLngSelector />
-      </Box>
+      {isPc && (
+        <Box position={'absolute'} top={'24px'} right={'24px'} zIndex={10}>
+          <I18nLngSelector />
+        </Box>
+      )}
 
       <Flex
         position={'relative'}
@@ -37,8 +44,7 @@ const OAuthPageShell = ({ children, compact = false }: OAuthPageShellProps) => {
         borderRadius={[0, '24px']}
         overflowX={'hidden'}
         overflowY={'auto'}
-        px={[0, 6]}
-        py={[0, 10]}
+        {...containerProps}
       >
         <Box
           position={'absolute'}
@@ -56,11 +62,7 @@ const OAuthPageShell = ({ children, compact = false }: OAuthPageShellProps) => {
 
         <Flex
           flexDirection={'column'}
-          w={['100%', '580px']}
           bg={['transparent', 'white']}
-          px={['24px', '90px']}
-          py={compact ? ['40px', '72px'] : ['40px', '64px']}
-          gap={'24px'}
           borderRadius={[0, '16px']}
           boxShadow={[
             'none',
@@ -68,25 +70,8 @@ const OAuthPageShell = ({ children, compact = false }: OAuthPageShellProps) => {
           ]}
           position={'relative'}
           zIndex={1}
+          {...cardProps}
         >
-          <Flex alignItems={'center'} gap={'10px'}>
-            <Flex
-              w={'30px'}
-              h={'30px'}
-              borderRadius={'6px'}
-              alignItems={'center'}
-              justifyContent={'center'}
-              bgGradient={'linear(to-b, rgba(249,249,249,0.4), rgba(233,233,233,0.4))'}
-              border={'1px solid rgba(62,68,215,0.08)'}
-              flexShrink={0}
-            >
-              <Image src={getWebReqUrl('/icon/logo.svg')} w={'22px'} h={'22px'} alt={brandTitle} />
-            </Flex>
-            <Text fontSize={'18px'} fontWeight={600} color={'#000000'} lineHeight={'26px'}>
-              {brandTitle}
-            </Text>
-          </Flex>
-
           {children}
         </Flex>
       </Flex>
@@ -94,4 +79,4 @@ const OAuthPageShell = ({ children, compact = false }: OAuthPageShellProps) => {
   );
 };
 
-export default OAuthPageShell;
+export default AuthPageShell;

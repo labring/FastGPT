@@ -66,6 +66,7 @@ import { readJsonInput } from '../infra/input/json-input';
 import { createDefaultSecretStore } from '../infra/secrets/secret-store';
 import type { SecretStore } from '../infra/secrets/types';
 import { createTempFileCaptchaPreviewer } from '../infra/ui/captcha-preview';
+import { startOAuthLoopbackServer } from '../infra/oauth/loopback-server';
 import { openExternalFile, openExternalUrl } from '../infra/ui/external-opener';
 import { createClackPrompter, createNonTtyPrompter, type Prompter } from '../infra/ui/prompter';
 import { getCliVersion, type CliFetchFn, type CliFormat } from '../shared/types';
@@ -83,7 +84,10 @@ export type CliRuntimeDeps = {
   prompter?: Prompter;
   readStdin: () => Promise<string>;
   openExternal?: (targetPath: string) => Promise<boolean>;
-  openExternalUrl?: (targetUrl: string) => Promise<boolean>;
+  openExternalUrl?: (
+    targetUrl: string,
+    options?: { allowInsecureHttp?: boolean }
+  ) => Promise<boolean>;
   stdout: (value: string) => void;
   stderr: (value: string) => void;
 };
@@ -176,8 +180,13 @@ export function createCliContainer(deps: CliRuntimeDeps): CliContainer {
     createDatasetProbeHandler()
   ];
 
+  const effectiveOpenExternalUrl = deps.openExternalUrl ?? openExternalUrl;
+
   const loginStrategies = [
-    createOAuthLoginStrategy(),
+    createOAuthLoginStrategy({
+      startLoopbackServer: startOAuthLoopbackServer,
+      openExternalUrl: effectiveOpenExternalUrl
+    }),
     createPasswordLoginStrategy(),
     createApiKeyLoginStrategy(),
     createTokenLoginStrategy()
@@ -197,7 +206,7 @@ export function createCliContainer(deps: CliRuntimeDeps): CliContainer {
     prompter,
     readStdin: deps.readStdin,
     captchaPreviewer,
-    openExternalUrl: deps.openExternalUrl ?? openExternalUrl,
+    openExternalUrl: effectiveOpenExternalUrl,
     stderr: deps.stderr
   });
 

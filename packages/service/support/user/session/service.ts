@@ -31,6 +31,48 @@ export const readSessionCredentials = (req: NodeHttpRequest) => {
   return { native, ...credentials };
 };
 
+/** 复核账号、活跃团队成员及团队状态；供会话续约与 OAuth 授权复用单一事实源。 */
+export const findActiveSessionAccount = async ({
+  userId,
+  teamId,
+  tmbId,
+  isRoot
+}: {
+  userId: string;
+  teamId: string;
+  tmbId: string;
+  isRoot: boolean;
+}) => {
+  const [user, member, team] = await Promise.all([
+    MongoUser.findById(userId, 'username status').lean(),
+    MongoTeamMember.findOne(
+      {
+        _id: tmbId,
+        userId,
+        teamId,
+        status: TeamMemberStatusEnum.active
+      },
+      '_id avatar'
+    ).lean(),
+    MongoTeam.findOne({ _id: teamId, deleteTime: null }, '_id').lean()
+  ]);
+
+  if (
+    !user ||
+    user.status === UserStatusEnum.forbidden ||
+    !member ||
+    !team ||
+    (isRoot && user.username !== 'root')
+  ) {
+    return null;
+  }
+
+  return {
+    username: user.username,
+    ...(member.avatar ? { avatar: member.avatar } : {})
+  };
+};
+
 /** 校验账户与绑定团队仍有效；pending 注销允许进入账户自助页面，finalizing 不可续约。 */
 export const refreshUserSession = async ({
   refreshToken,
@@ -42,26 +84,8 @@ export const refreshUserSession = async ({
   const identity = await userSessionTokenService.verifyRefresh(refreshToken);
   return withUserLock(identity.userId, async ({ assertValid }) => {
     const data = await userSessionTokenService.verifyRefresh(refreshToken);
-    const [user, member, team] = await Promise.all([
-      MongoUser.findById(data.userId, 'username status').lean(),
-      MongoTeamMember.findOne(
-        {
-          _id: data.tmbId,
-          userId: data.userId,
-          teamId: data.teamId,
-          status: TeamMemberStatusEnum.active
-        },
-        '_id'
-      ).lean(),
-      MongoTeam.findOne({ _id: data.teamId, deleteTime: null }, '_id').lean()
-    ]);
-    if (
-      !user ||
-      user.status === UserStatusEnum.forbidden ||
-      !member ||
-      !team ||
-      (data.isRoot && user.username !== 'root')
-    ) {
+    const account = await findActiveSessionAccount(data);
+    if (!account) {
       await sessionTokenCache.delete(data.sessionId);
       throw new Error(SessionErrEnum.revoked);
     }
@@ -99,6 +123,9 @@ export const logoutUserSessions = async ({
       if (scope === 'all') {
         await delUserAllSession(userId);
       } else {
+        if (!verified.sessionId) {
+          throw new Error(SessionErrEnum.accessInvalid);
+        }
         await delUserSession(verified.sessionId);
       }
     });

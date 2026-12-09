@@ -1,6 +1,5 @@
 import { GET, POST } from '@/web/common/api/request';
 import type {
-  ApproveOAuthAuthorizeBody,
   ApproveOAuthAuthorizeResponse,
   ApproveOAuthDeviceBody,
   GetOAuthAuthorizeQuery,
@@ -15,7 +14,7 @@ export const getOAuthAuthorizeContext = (params: GetOAuthAuthorizeQuery) =>
     config: { maxQuantity: 1 }
   });
 
-export const approveOAuthAuthorize = (data: ApproveOAuthAuthorizeBody) =>
+export const approveOAuthAuthorize = (data: GetOAuthAuthorizeQuery) =>
   POST<ApproveOAuthAuthorizeResponse>({
     url: '/support/user/account/oauth/authorize/approve',
     data

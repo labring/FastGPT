@@ -5,9 +5,12 @@ import {
 } from '../../../../../support/user/oauth/constants';
 import {
   OAuthCodeChallengeMethodEnum,
+  OAuthCodeChallengeSchema,
+  OAuthCodeVerifierSchema,
   OAuthGrantTypeEnum,
   OAuthPublicClientInfoSchema,
   OAuthScopeStringSchema,
+  OAuthStateSchema,
   OAuthUserSummarySchema
 } from '../../../../../support/user/oauth/type';
 import { SessionCredentialsSchema } from '../../../../../support/user/session/type';
@@ -53,11 +56,7 @@ export const OAuthMetadataResponseSchema = z.object({
 export type OAuthMetadataResponse = z.infer<typeof OAuthMetadataResponseSchema>;
 
 /* ============================================================================
- * API: 查询 OAuth 授权确认页上下文
- * Route: GET /api/support/user/account/oauth/authorize
- * Method: GET
- * Description: 校验 Loopback PKCE 授权参数，返回客户端展示信息与当前已登录账号摘要，绝不自动签发授权码。
- * Tags: ['用户账号']
+ * API: 查询 / 确认 OAuth 授权参数（GET /authorize 与 POST /authorize/approve 共用）
  * ============================================================================ */
 export const GetOAuthAuthorizeQuerySchema = z.object({
   client_id: z.string().trim().min(1).max(64).meta({
@@ -72,12 +71,8 @@ export const GetOAuthAuthorizeQuerySchema = z.object({
     example: 'code',
     description: '响应类型，仅支持 code'
   }),
-  state: z.string().trim().min(8).max(256).meta({
-    description: '客户端生成的防 CSRF 随机 state'
-  }),
-  code_challenge: z.string().trim().min(43).max(128).meta({
-    description: 'PKCE S256 code_challenge（base64url）'
-  }),
+  state: OAuthStateSchema,
+  code_challenge: OAuthCodeChallengeSchema,
   code_challenge_method: OAuthCodeChallengeMethodEnum.meta({
     example: 'S256',
     description: 'PKCE 摘要方式，仅支持 S256'
@@ -97,15 +92,10 @@ export const GetOAuthAuthorizeResponseSchema = z.object({
 export type GetOAuthAuthorizeResponse = z.infer<typeof GetOAuthAuthorizeResponseSchema>;
 
 /* ============================================================================
- * API: 用户确认 OAuth Loopback 授权
+ * API: 用户确认 OAuth Loopback 授权响应
  * Route: POST /api/support/user/account/oauth/authorize/approve
  * Method: POST
- * Description: 在浏览器用户显式点击同意授权后签发 60 秒一次性授权码，返回安全拼接的回调跳转地址。
- * Tags: ['用户账号']
  * ============================================================================ */
-export const ApproveOAuthAuthorizeBodySchema = GetOAuthAuthorizeQuerySchema;
-export type ApproveOAuthAuthorizeBody = z.infer<typeof ApproveOAuthAuthorizeBodySchema>;
-
 export const ApproveOAuthAuthorizeResponseSchema = z.object({
   redirectTo: z.string().url().meta({
     example: 'http://127.0.0.1:54321/callback?code=fgac_xxx&state=xxx',
@@ -129,10 +119,6 @@ export const CreateOAuthDeviceCodeBodySchema = z.object({
   scope: z.string().trim().max(256).optional().meta({
     example: 'account:full',
     description: '可选授权 Scope'
-  }),
-  source: z.string().trim().min(1).max(64).optional().meta({
-    example: 'cli',
-    description: '可选客户端来源标记，预留生态细分统计'
   })
 });
 export type CreateOAuthDeviceCodeBody = z.infer<typeof CreateOAuthDeviceCodeBodySchema>;
@@ -211,7 +197,7 @@ export type ApproveOAuthDeviceBody = z.infer<typeof ApproveOAuthDeviceBodySchema
  * Description: 仅允许原生 Header 通道调用（禁止 Cookie/Origin），校验 PKCE 或 Device Code 后签发独立设备双令牌 Session。
  * Tags: ['用户账号']
  * ============================================================================ */
-export const ExchangeOAuthAuthorizationCodeBodySchema = z.object({
+const ExchangeOAuthAuthorizationCodeBodySchema = z.object({
   grant_type: z.literal(OAUTH_GRANT_TYPE_AUTHORIZATION_CODE),
   client_id: z.string().trim().min(1).max(64).meta({ description: 'OAuth 客户端 ID' }),
   code: z.string().trim().min(1).max(256).meta({ description: '一次性授权码' }),
@@ -221,20 +207,13 @@ export const ExchangeOAuthAuthorizationCodeBodySchema = z.object({
     .min(1)
     .max(2048)
     .meta({ description: '与授权阶段一致的回调地址' }),
-  code_verifier: z
-    .string()
-    .trim()
-    .min(43)
-    .max(128)
-    .meta({ description: 'PKCE code_verifier 明文' }),
-  source: z.string().trim().min(1).max(64).optional().meta({ description: '可选客户端来源标记' })
+  code_verifier: OAuthCodeVerifierSchema
 });
 
-export const ExchangeOAuthDeviceCodeBodySchema = z.object({
+const ExchangeOAuthDeviceCodeBodySchema = z.object({
   grant_type: z.literal(OAUTH_GRANT_TYPE_DEVICE_CODE),
   client_id: z.string().trim().min(1).max(64).meta({ description: 'OAuth 客户端 ID' }),
-  device_code: z.string().trim().min(1).max(256).meta({ description: '设备码' }),
-  source: z.string().trim().min(1).max(64).optional().meta({ description: '可选客户端来源标记' })
+  device_code: z.string().trim().min(1).max(256).meta({ description: '设备码' })
 });
 
 export const ExchangeOAuthTokenBodySchema = z.discriminatedUnion('grant_type', [

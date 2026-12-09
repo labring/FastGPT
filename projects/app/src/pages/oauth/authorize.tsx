@@ -1,7 +1,3 @@
-import dynamic from 'next/dynamic';
-
-const OAuthAuthorizePage = dynamic(() => import('@/pageComponents/oauth/OAuthAuthorizePage'), {
-  ssr: false
-});
+import OAuthAuthorizePage from '@/pageComponents/oauth/OAuthAuthorizePage';
 
 export default OAuthAuthorizePage;

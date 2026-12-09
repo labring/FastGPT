@@ -1,19 +1,11 @@
 import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { OAuthLoopbackServerPort } from '../../domain/auth/strategies/login-strategy';
 import { CliArgumentError, CliAuthError } from '../../shared/errors';
 
 const DEFAULT_LOOPBACK_TIMEOUT_MS = 5 * 60_000;
-
-export type OAuthLoopbackCallbackResult = {
-  code: string;
-};
-
-export type OAuthLoopbackServerHandle = {
-  readonly redirectUri: string;
-  waitForCallback: () => Promise<OAuthLoopbackCallbackResult>;
-  close: () => Promise<void>;
-};
+const FORCE_CLOSE_GRACE_MS = 100;
 
 const escapeHtml = (input: string): string =>
   input
@@ -61,7 +53,7 @@ const safeEquals = (left: string, right: string): boolean => {
 
 /**
  * 启动仅监听 127.0.0.1 随机空闲端口的临时 OAuth 回调服务（RFC 8252）。
- * 收到首次回调、超时或收到 SIGINT 后立即关闭监听，避免残留僵尸端口。
+ * 等待响应刷出后再关闭连接与监听，避免在浏览器收到页面前硬断 TCP；超时或 SIGINT 立即清理资源。
  */
 export async function startOAuthLoopbackServer({
   expectedState,
@@ -69,37 +61,98 @@ export async function startOAuthLoopbackServer({
 }: {
   expectedState: string;
   timeoutMs?: number;
-}): Promise<OAuthLoopbackServerHandle> {
+}): Promise<OAuthLoopbackServerPort> {
   let settled = false;
-  let resolveCallback!: (value: OAuthLoopbackCallbackResult) => void;
+  let resolveCallback!: (value: { code: string }) => void;
   let rejectCallback!: (error: unknown) => void;
 
-  const callbackPromise = new Promise<OAuthLoopbackCallbackResult>((resolve, reject) => {
+  const callbackPromise = new Promise<{ code: string }>((resolve, reject) => {
     resolveCallback = resolve;
     rejectCallback = reject;
   });
   // 防止在调用方 await waitForCallback() 前收到异常回调时触发未捕获 Rejection。
   callbackPromise.catch(() => {});
 
+  const writeHtml = ({
+    res,
+    status,
+    title,
+    description,
+    isError,
+    onFlushed
+  }: {
+    res: ServerResponse;
+    status: number;
+    title: string;
+    description: string;
+    isError?: boolean;
+    onFlushed?: () => void;
+  }) => {
+    res.writeHead(status, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'close'
+    });
+    const html = renderCallbackHtml({ title, description, isError });
+    if (onFlushed) {
+      res.end(html, onFlushed);
+    } else {
+      res.end(html);
+    }
+  };
+
+  const failCallback = ({
+    res,
+    description,
+    errorMessage
+  }: {
+    res: ServerResponse;
+    description: string;
+    errorMessage: string;
+  }) => {
+    settled = true;
+    writeHtml({
+      res,
+      status: 400,
+      title: 'Authorization Failed',
+      description,
+      isError: true,
+      onFlushed: () => {
+        void close().finally(() => {
+          rejectCallback(
+            new CliAuthError({
+              code: 'AUTH_INVALID',
+              message: errorMessage
+            })
+          );
+        });
+      }
+    });
+  };
+
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
-    const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    let requestUrl: URL;
+    try {
+      requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' });
+      res.end('Bad Request');
+      return;
+    }
+
     if (req.method !== 'GET' || requestUrl.pathname !== '/callback') {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' });
       res.end('Not Found');
       return;
     }
 
     if (settled) {
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store'
+      writeHtml({
+        res,
+        status: 200,
+        title: 'Authorization Completed',
+        description: 'You may close this tab and return to your terminal.'
       });
-      res.end(
-        renderCallbackHtml({
-          title: 'Authorization Completed',
-          description: 'You may close this tab and return to your terminal.'
-        })
-      );
       return;
     }
 
@@ -108,92 +161,47 @@ export async function startOAuthLoopbackServer({
     const code = requestUrl.searchParams.get('code') ?? '';
 
     if (errorParam) {
-      settled = true;
-      res.writeHead(400, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store'
-      });
-      res.end(
-        renderCallbackHtml({
-          title: 'Authorization Failed',
-          description: `OAuth authorization was not completed (${errorParam}). Return to your terminal to try again.`,
-          isError: true
-        })
-      );
-      void close().finally(() => {
-        rejectCallback(
-          new CliAuthError({
-            code: 'AUTH_INVALID',
-            message: `OAuth authorization failed: ${errorParam}`
-          })
-        );
+      failCallback({
+        res,
+        description: `OAuth authorization was not completed (${errorParam}). Return to your terminal to try again.`,
+        errorMessage: `OAuth authorization failed: ${errorParam}`
       });
       return;
     }
 
     if (!state || !safeEquals(state, expectedState)) {
-      settled = true;
-      res.writeHead(400, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store'
-      });
-      res.end(
-        renderCallbackHtml({
-          title: 'Authorization Failed',
-          description: 'State mismatch detected. Please return to your terminal and try again.',
-          isError: true
-        })
-      );
-      void close().finally(() => {
-        rejectCallback(
-          new CliAuthError({
-            code: 'AUTH_INVALID',
-            message: 'OAuth callback state mismatch (possible Login CSRF).'
-          })
-        );
+      failCallback({
+        res,
+        description: 'State mismatch detected. Please return to your terminal and try again.',
+        errorMessage: 'OAuth callback state mismatch (possible Login CSRF).'
       });
       return;
     }
 
     if (!code) {
-      settled = true;
-      res.writeHead(400, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store'
-      });
-      res.end(
-        renderCallbackHtml({
-          title: 'Authorization Failed',
-          description: 'Missing authorization code. Please return to your terminal and try again.',
-          isError: true
-        })
-      );
-      void close().finally(() => {
-        rejectCallback(
-          new CliAuthError({
-            code: 'AUTH_INVALID',
-            message: 'OAuth callback did not include an authorization code.'
-          })
-        );
+      failCallback({
+        res,
+        description: 'Missing authorization code. Please return to your terminal and try again.',
+        errorMessage: 'OAuth callback did not include an authorization code.'
       });
       return;
     }
 
     settled = true;
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(
-      renderCallbackHtml({
-        title: 'Authorization Successful',
-        description:
-          'FastGPT CLI is now signed in. You may close this page and return to your terminal.'
-      })
-    );
-    void close().finally(() => {
-      resolveCallback({ code });
+    writeHtml({
+      res,
+      status: 200,
+      title: 'Authorization Received',
+      description: 'You may close this page and return to your terminal to complete sign-in.',
+      onFlushed: () => {
+        void close().finally(() => {
+          resolveCallback({ code });
+        });
+      }
     });
   });
 
-  let closed = false;
+  let closePromise: Promise<void> | undefined;
   let timer: NodeJS.Timeout | undefined;
 
   const onSigInt = () => {
@@ -205,18 +213,27 @@ export async function startOAuthLoopbackServer({
     }
   };
 
-  const close = async (): Promise<void> => {
-    if (closed) return;
-    closed = true;
+  const close = (): Promise<void> => {
+    if (closePromise) return closePromise;
     if (timer) {
       clearTimeout(timer);
       timer = undefined;
     }
     process.off('SIGINT', onSigInt);
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-      server.closeAllConnections?.();
+
+    closePromise = new Promise<void>((resolve) => {
+      const forceTimer = setTimeout(() => {
+        server.closeAllConnections?.();
+      }, FORCE_CLOSE_GRACE_MS);
+      forceTimer.unref?.();
+
+      server.close(() => {
+        clearTimeout(forceTimer);
+        resolve();
+      });
+      server.closeIdleConnections?.();
     });
+    return closePromise;
   };
 
   await new Promise<void>((resolve, reject) => {
