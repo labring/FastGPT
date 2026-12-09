@@ -13,16 +13,25 @@ async function handler(req: ApiRequestProps<UpdateDefaultModelsBody>): Promise<v
   const actor = await authUserPer({ req, authToken: true });
   if (!actor.isRoot) throw ModelErrEnum.rootOnlyPermit;
   const defaults = parseApiInput({ req, bodySchema: UpdateDefaultModelsBodySchema }).body;
-  return updateSystemDefaultModels({
-    llm: defaults.llm,
-    embedding: defaults.embedding,
-    tts: defaults.tts,
-    stt: defaults.stt,
-    rerank: defaults.rerank,
-    datasetTextLLM: defaults.datasetTextLLMModelId,
-    datasetImageLLM: defaults.datasetImageLLMModelId,
-    chatTitleLLM: defaults.chatTitleLLMModelId
-  });
+  return updateSystemDefaultModels(
+    {
+      llm: defaults.llm,
+      embedding: defaults.embedding,
+      tts: defaults.tts,
+      stt: defaults.stt,
+      rerank: defaults.rerank,
+      datasetTextLLM: defaults.datasetTextLLMModelId,
+      datasetImageLLM: defaults.datasetImageLLMModelId,
+      chatTitleLLM: defaults.chatTitleLLMModelId
+    },
+    {
+      audit: {
+        userId: actor.userId,
+        teamId: actor.teamId,
+        tmbId: actor.tmbId
+      }
+    }
+  );
 }
 
 export default NextAPI(handler);

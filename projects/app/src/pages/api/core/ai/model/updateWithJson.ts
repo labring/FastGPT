@@ -17,7 +17,14 @@ async function handler(req: ApiRequestProps<UpdateSystemModelsWithJsonBody>): Pr
     bodySchema: UpdateSystemModelsWithJsonBodySchema
   }).body;
 
-  return importSystemModels({ config });
+  return importSystemModels({
+    config,
+    audit: {
+      userId: actor.userId,
+      teamId: actor.teamId,
+      tmbId: actor.tmbId
+    }
+  });
 }
 
 export default NextAPI(handler);

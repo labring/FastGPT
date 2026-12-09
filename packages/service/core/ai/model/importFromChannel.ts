@@ -6,6 +6,7 @@ import type {
   PreviewImportFromChannelQuery,
   PreviewImportFromChannelResponse
 } from '@fastgpt/global/openapi/core/ai/model/api';
+import { writeScopedModelAudit, type ModelAuditActor } from './audit';
 import { getSystemModelHandle, getTeamModelHandle } from './catalog/service';
 import { bindImportedModelsToChannel, hasChannelModelMappingConflict } from './channel/binding';
 import { resolveChannelForOperation } from './channel/resolve';
@@ -62,13 +63,23 @@ export const importFromChannel = async ({
   channelType,
   models,
   tmbId,
-  teamId
+  teamId,
+  audit
 }: ChannelImportScope &
-  Pick<ImportFromChannelBody, 'models'>): Promise<ImportFromChannelResponse> => {
+  Pick<ImportFromChannelBody, 'models'> & {
+    audit?: ModelAuditActor;
+  }): Promise<ImportFromChannelResponse> => {
   const scope = { channelType, tmbId };
   const channel = await resolveChannelForOperation({ id: channelId, ...scope });
   const results: ImportFromChannelResponse['results'] = [];
-  const created: { index: number; model: string; modelId: string }[] = [];
+  const created: {
+    index: number;
+    model: string;
+    modelId: string;
+    name?: string;
+    type: string;
+    provider: string;
+  }[] = [];
 
   // 1. 建模和目录刷新在锁外执行，避免长事务占用单渠道写锁。
   for (const [index, modelData] of models.entries()) {
@@ -87,7 +98,14 @@ export const importFromChannel = async ({
         ...scope,
         teamId
       });
-      created.push({ index, model, modelId });
+      created.push({
+        index,
+        model,
+        modelId,
+        name: modelData.name,
+        type: modelData.type,
+        provider: modelData.provider
+      });
     } catch (error) {
       results[index] = {
         status: 'failed',
@@ -117,6 +135,31 @@ export const importFromChannel = async ({
         error: bindResult.error
       };
     }
+  }
+
+  if (audit && created.length > 0) {
+    await writeScopedModelAudit({
+      action: 'createModel',
+      channelType,
+      audit,
+      models: created.map((item) => ({
+        modelId: item.modelId,
+        name: item.name,
+        model: item.model,
+        provider: item.provider
+      })),
+      params: {
+        ...(created.length === 1
+          ? {
+              model: created[0].model,
+              modelType: created[0].type,
+              provider: created[0].provider
+            }
+          : { count: String(created.length) }),
+        source: 'channel',
+        channelName: channel.name
+      }
+    });
   }
 
   return { results };

@@ -16,6 +16,7 @@ import {
 } from '@fastgpt/global/support/user/audit/type';
 import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
 import { auditLogMap } from './constants';
+import { formatSharedModelAuditSummary } from './modelAuditPresenter';
 import { processAuditMetadata } from './processors';
 
 export type AuditTranslator = (key: any, options?: Record<string, any>) => string;
@@ -37,7 +38,9 @@ const DELETE_TARGET_EVENTS = new Set<string>([
   AuditEventEnum.DELETE_COLLECTION,
   AuditEventEnum.DELETE_SKILL,
   AuditEventEnum.DELETE_DEPARTMENT,
-  AuditEventEnum.DELETE_GROUP
+  AuditEventEnum.DELETE_GROUP,
+  AuditEventEnum.DELETE_MODEL,
+  AuditEventEnum.DELETE_MODEL_CHANNEL
 ]);
 
 const APP_EVENTS = new Set<string>([
@@ -170,6 +173,10 @@ export const resolveAuditResourceAvatar = (resource: AuditListResourceType): str
       return resource.avatar || 'support/team/group';
     case AuditResourceTypeEnum.team:
       return resource.avatar || DEFAULT_TEAM_AVATAR;
+    case AuditResourceTypeEnum.model:
+      return resource.avatar || 'common/model';
+    case AuditResourceTypeEnum.modelChannel:
+      return resource.avatar || 'common/link';
     default:
       return undefined;
   }
@@ -470,6 +477,28 @@ const extractCollaboratorNames = (value: unknown): string[] => {
   return [];
 };
 
+const formatCollaboratorTargetLines = (
+  data: Record<string, unknown> | undefined,
+  t: AuditTranslator
+): string[] => {
+  const orgNames = extractCollaboratorNames(data?.orgList);
+  const groupNames = extractCollaboratorNames(data?.groupList);
+  const tmbNames = extractCollaboratorNames(data?.tmbList);
+  const lines: string[] = [];
+  if (orgNames.length > 0) {
+    lines.push(t('account_team:audit_detail_collaborator_org', { value: orgNames.join(' / ') }));
+  }
+  if (groupNames.length > 0) {
+    lines.push(
+      t('account_team:audit_detail_collaborator_group', { value: groupNames.join(' / ') })
+    );
+  }
+  if (tmbNames.length > 0) {
+    lines.push(t('account_team:audit_detail_collaborator_member', { value: tmbNames.join(' / ') }));
+  }
+  return lines;
+};
+
 /** 将多字段资料修改按「每行一项」输出，空值统一展示为 `-`，兼容数组与历史逗号串。 */
 const formatUpdatedFieldsLines = ({
   metadata,
@@ -586,6 +615,10 @@ const resolveResourceTypeLabel = (
       return t('account_team:audit_resource_type_department');
     case AuditResourceTypeEnum.group:
       return t('account_team:audit_resource_type_group');
+    case AuditResourceTypeEnum.model:
+      return t('account_team:audit_resource_type_model');
+    case AuditResourceTypeEnum.modelChannel:
+      return t('account_team:audit_resource_type_modelChannel');
     default:
       return undefined;
   }
@@ -806,51 +839,22 @@ export const formatAuditSummary = ({
     case AuditEventEnum.UPDATE_APP_COLLABORATOR:
     case AuditEventEnum.UPDATE_DATASET_COLLABORATOR:
     case AuditEventEnum.UPDATE_SKILL_COLLABORATOR: {
-      const orgNames = extractCollaboratorNames(processed.orgList);
-      const groupNames = extractCollaboratorNames(processed.groupList);
-      const tmbNames = extractCollaboratorNames(processed.tmbList);
+      const targetLines = formatCollaboratorTargetLines(processed, t);
       const hasPermission =
         processed.readPermission !== undefined ||
         processed.writePermission !== undefined ||
         processed.managePermission !== undefined;
-      if (
-        orgNames.length === 0 &&
-        groupNames.length === 0 &&
-        tmbNames.length === 0 &&
-        !hasPermission
-      ) {
+      if (targetLines.length === 0 && !hasPermission) {
         return '-';
       }
-      const lines: string[] = [];
-      if (orgNames.length > 0) {
-        lines.push(
-          t('account_team:audit_detail_collaborator_org', {
-            value: orgNames.join(' / ')
-          })
-        );
-      }
-      if (groupNames.length > 0) {
-        lines.push(
-          t('account_team:audit_detail_collaborator_group', {
-            value: groupNames.join(' / ')
-          })
-        );
-      }
-      if (tmbNames.length > 0) {
-        lines.push(
-          t('account_team:audit_detail_collaborator_member', {
-            value: tmbNames.join(' / ')
-          })
-        );
-      }
-      lines.push(
+      return [
+        ...targetLines,
         t('account_team:audit_detail_collaborator_permissions', {
           readPermission: processed.readPermission ?? '-',
           writePermission: processed.writePermission ?? '-',
           managePermission: processed.managePermission ?? '-'
         })
-      );
-      return lines.join('\n');
+      ].join('\n');
     }
 
     case AuditEventEnum.DELETE_APP_COLLABORATOR:
@@ -1014,7 +1018,24 @@ export const formatAuditSummary = ({
       return collectionDatasetLine ?? '-';
     }
 
+    case AuditEventEnum.UPDATE_MODEL_COLLABORATOR: {
+      const targetLines = formatCollaboratorTargetLines(metadata, t);
+      if (targetLines.length === 0) {
+        return metadata?.empty === true || metadata?.empty === 'true'
+          ? t('account_team:audit_detail_model_collaborator_cleared')
+          : '-';
+      }
+      return targetLines.join('\n');
+    }
+
     default:
-      return '-';
+      return (
+        formatSharedModelAuditSummary({
+          event,
+          data: metadata ?? {},
+          resources: normalizedResources,
+          t
+        }) ?? '-'
+      );
   }
 };

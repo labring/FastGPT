@@ -5,6 +5,7 @@ import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { getErrText, UserError } from '@fastgpt/global/common/error/utils';
 import {
+  ModelStatusProbeConfigDefaults,
   ModelStatusProbeConfigSchema,
   type ModelStatusProbeConfig
 } from '@fastgpt/global/common/system/config/modelStatus';
@@ -37,6 +38,8 @@ import {
 import { validateSystemInstanceConfigOverrides } from '../../../common/system/systemInstanceConfig/validation';
 import { MongoUser } from '../../../support/user/schema';
 import { getUserDefaultTeam } from '../../../support/user/team/controller';
+import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import { writeSystemModelAudit, type ModelAuditActor } from '../model/audit';
 import { getSystemModelHandle } from '../model/catalog/service';
 import { MODEL_TEST_TIMEOUT_MS, testModelConnection } from '../model/test';
 import type { ModelStatusProbeRecordDomainDTO } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo.type';
@@ -95,7 +98,10 @@ export const getModelStatusProbeConfig = async () => {
  * 1. webhookUrl 未传时保持旧值，传入空串或新地址则覆盖；
  * 2. webhookToken 未传时保持旧值，仅在 clearWebhookToken=true 时彻底清除已保存 Token。
  */
-export const updateModelStatusProbeConfig = async (input: UpdateModelStatusProbeConfigBody) => {
+export const updateModelStatusProbeConfig = async (
+  input: UpdateModelStatusProbeConfigBody,
+  options?: { audit?: ModelAuditActor }
+) => {
   const instanceConfigRepo = injectRepo(SystemInstanceConfigRepoToken);
   // 读取主库的原值后再应用补丁。先严格校验旧值会让管理员无法替换损坏的凭据。
   const record = await instanceConfigRepo.findByDomain({ domain: 'modelStatusProbe' });
@@ -143,6 +149,52 @@ export const updateModelStatusProbeConfig = async (input: UpdateModelStatusProbe
   await systemInstanceConfig.refresh().catch((error) => {
     logger.error('Failed to refresh model status probe config; polling will retry', { error });
   });
+
+  if (options?.audit) {
+    const prevEnabled =
+      typeof current.enabled === 'boolean'
+        ? current.enabled
+        : ModelStatusProbeConfigDefaults.enabled;
+    const prevIntervalMinutes =
+      typeof current.intervalMinutes === 'number'
+        ? current.intervalMinutes
+        : ModelStatusProbeConfigDefaults.intervalMinutes;
+    const prevWebhookUrl = typeof currentWebhookUrl === 'string' ? currentWebhookUrl.trim() : '';
+    const nextWebhookUrl = typeof value.webhookUrl === 'string' ? value.webhookUrl.trim() : '';
+    const webhookUrlAction =
+      prevWebhookUrl === nextWebhookUrl
+        ? undefined
+        : nextWebhookUrl
+          ? ('updated' as const)
+          : ('cleared' as const);
+    const prevWebhookToken =
+      typeof currentWebhookToken === 'string' ? currentWebhookToken.trim() : '';
+    const nextWebhookToken =
+      typeof value.webhookToken === 'string' ? value.webhookToken.trim() : '';
+    const webhookTokenAction =
+      prevWebhookToken === nextWebhookToken
+        ? undefined
+        : nextWebhookToken
+          ? ('updated' as const)
+          : ('cleared' as const);
+    const changed =
+      prevEnabled !== value.enabled ||
+      prevIntervalMinutes !== value.intervalMinutes ||
+      webhookUrlAction !== undefined ||
+      webhookTokenAction !== undefined;
+    if (changed) {
+      await writeSystemModelAudit({
+        audit: options.audit,
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS_CONFIG,
+        params: {
+          enabled: value.enabled,
+          intervalMinutes: value.intervalMinutes,
+          ...(webhookUrlAction ? { webhookUrlAction } : {}),
+          ...(webhookTokenAction ? { webhookTokenAction } : {})
+        }
+      });
+    }
+  }
 
   return toConfigResponse(value);
 };

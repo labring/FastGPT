@@ -312,4 +312,221 @@ describe('adminAudit presenter & event lists', () => {
       '积分区广告配置'
     );
   });
+
+  it('formats model, channel, default model, JSON import, probe config, and deprecation inform summaries', () => {
+    const modelResources = resolveAdminAuditResources({
+      event: AdminAuditEventEnum.ADMIN_DELETE_MODEL,
+      resources: [
+        {
+          type: AuditResourceTypeEnum.model,
+          id: '68ad85a7463006c963799a01',
+          name: 'GPT-4o'
+        }
+      ]
+    });
+    expect(modelResources[0]).toMatchObject({
+      type: AuditResourceTypeEnum.model,
+      name: 'GPT-4o',
+      avatar: 'common/model',
+      deleted: true
+    });
+
+    const channelResources = resolveAdminAuditResources({
+      event: AdminAuditEventEnum.ADMIN_CREATE_MODEL_CHANNEL,
+      resources: [
+        {
+          type: AuditResourceTypeEnum.modelChannel,
+          id: '12',
+          name: 'OpenAI Primary'
+        }
+      ]
+    });
+    expect(channelResources[0]).toMatchObject({
+      type: AuditResourceTypeEnum.modelChannel,
+      name: 'OpenAI Primary',
+      avatar: 'common/link'
+    });
+
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_CREATE_MODEL,
+        metadata: {
+          source: 'channel',
+          channelName: 'OpenAI Primary',
+          model: 'gpt-4o',
+          modelType: 'llm',
+          provider: 'OpenAI',
+          channelCount: 2
+        },
+        t
+      })
+    ).toBe(
+      [
+        '来源：从渠道导入',
+        '来源渠道：OpenAI Primary',
+        '模型标识：gpt-4o',
+        '模型类型：语言模型',
+        '提供商：OpenAI',
+        '渠道数量：2'
+      ].join('\n')
+    );
+
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL,
+        metadata: {
+          oldModel: 'gpt-4',
+          newModel: 'gpt-4o',
+          oldName: 'GPT 4',
+          newName: 'GPT 4o',
+          changedFields: ['pricing', 'requestAuth'],
+          addedChannels: ['Ch-A'],
+          removedChannels: ['Ch-B']
+        },
+        t
+      })
+    ).toBe(
+      [
+        '模型标识：gpt-4 → gpt-4o',
+        'GPT 4 → GPT 4o',
+        '变更项：价格配置, 自定义请求 Key',
+        '新增关联渠道：Ch-A',
+        '解除关联渠道：Ch-B'
+      ].join('\n')
+    );
+
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS,
+        metadata: { isActive: false, count: 3 },
+        t
+      })
+    ).toBe('状态：已停用\n模型数量：3');
+
+    // 排序事件不记录详情
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_ORDER,
+        metadata: {},
+        t
+      })
+    ).toBe('-');
+
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_DELETE_MODEL,
+        metadata: { modelIds: ['68ad85a7463006c963799a01'] },
+        t
+      })
+    ).toBe('模型 ID：68ad85a7463006c963799a01');
+
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_UPDATE_DEFAULT_MODEL,
+        metadata: {
+          changes: [
+            { slot: 'llm', oldName: 'GPT-4', newName: 'GPT-4o' },
+            { slot: 'chatTitleLLM', oldName: 'GPT-4o' }
+          ]
+        },
+        t
+      })
+    ).toBe('对话模型：GPT-4 → GPT-4o\n对话标题模型：GPT-4o → 未设置');
+
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_IMPORT_MODELS_JSON,
+        metadata: {
+          totalCount: 10,
+          createdCount: 2,
+          updatedCount: 8,
+          removedCount: 1,
+          renamedCount: 1
+        },
+        t
+      })
+    ).toBe('导入总数：10，新增：2，更新：8，删除：1\n重命名：1');
+
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_CREATE_MODEL_CHANNEL,
+        metadata: { channelName: 'OpenAI Primary', modelCount: 5, priority: 10, status: 1 },
+        t
+      })
+    ).toBe('模型数量：5\n优先级：10\n状态：已启用');
+
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_CHANNEL,
+        metadata: { oldName: 'Old', newName: 'New', changedFields: ['key', 'priority'] },
+        t
+      })
+    ).toBe('渠道名：Old → New\n变更项：API 密钥, 优先级');
+
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_CHANNEL_STATUS,
+        metadata: { status: 2, count: 2 },
+        t
+      })
+    ).toBe('状态：已停用\n渠道数量：2');
+
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_DELETE_MODEL_CHANNEL,
+        metadata: { channelIds: ['12'], affectedModelCount: 3 },
+        t
+      })
+    ).toBe('渠道 ID：12\n受影响模型数：3');
+
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS_CONFIG,
+        metadata: {
+          enabled: true,
+          intervalMinutes: 15,
+          webhookUrlAction: 'updated',
+          webhookTokenAction: 'cleared'
+        },
+        t
+      })
+    ).toBe('自动探测：已启用\n探测间隔：15 分钟\n告警 Webhook：已更新\n告警 Token：已清除');
+
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_CREATE_MODEL_DEPRECATION_INFORM,
+        metadata: {
+          campaignId: 'plan-1',
+          plannedDeprecationAt: '2026-12-31T08:00:00.000Z',
+          channels: ['inApp', 'sms', 'email']
+        },
+        t,
+        formatTime: formatUtc
+      })
+    ).toBe('计划 ID：plan-1\n计划下架时间：2026-12-31 08:00:00\n通知方式：站内信, 短信, 邮件');
+
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_TERMINATE_MODEL_DEPRECATION_INFORM,
+        metadata: { campaignId: 'plan-1', terminatedCount: 1, skippedCount: 2 },
+        t
+      })
+    ).toBe('计划 ID：plan-1\n终止轮次：1，跳过轮次：2');
+
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_RETRY_MODEL_DEPRECATION_INFORM,
+        metadata: { campaignId: 'plan-1', sourceRunIndex: 0, runIndex: 3 },
+        t
+      })
+    ).toBe('计划 ID：plan-1\n重发来源轮次：第 1 轮 → 新轮次：第 4 轮');
+
+    expect(
+      formatAdminAuditSummary({
+        event: AdminAuditEventEnum.ADMIN_RECOVER_MODEL_DEPRECATION_INFORM,
+        metadata: { campaignId: 'plan-1', runIndex: 1 },
+        t
+      })
+    ).toBe('计划 ID：plan-1\n执行轮次：第 2 轮');
+  });
 });

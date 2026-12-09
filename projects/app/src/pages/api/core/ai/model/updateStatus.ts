@@ -15,7 +15,7 @@ async function handler(req: ApiRequestProps<UpdateModelStatusBody>): Promise<voi
   }).body;
 
   const {
-    actor: { tmbId, teamId }
+    actor: { userId, tmbId, teamId }
   } = await authModelConfig({ req, modelIds, channelType });
 
   await updateModelStatus({
@@ -23,7 +23,8 @@ async function handler(req: ApiRequestProps<UpdateModelStatusBody>): Promise<voi
     isActive,
     channelType,
     teamId,
-    tmbId
+    tmbId,
+    audit: { userId, teamId, tmbId }
   });
 }
 

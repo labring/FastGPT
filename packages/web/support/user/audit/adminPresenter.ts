@@ -1,12 +1,14 @@
 import { DEFAULT_TEAM_AVATAR, DEFAULT_USER_AVATAR } from '@fastgpt/global/common/system/constants';
 import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
 import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import { ModelDeprecationInformChannelEnum } from '@fastgpt/global/support/user/inform/constants';
 import {
   AuditResourceTypeEnum,
   normalizeAuditListResources,
   type AuditListResourceType
 } from '@fastgpt/global/support/user/audit/type';
 import { adminAuditLogMap } from './constants';
+import { formatSharedModelAuditSummary } from './modelAuditPresenter';
 import {
   resolveAuditResourceAvatar,
   type AuditTranslator,
@@ -19,7 +21,9 @@ const ADMIN_DELETE_TARGET_EVENTS = new Set<string>([
   AdminAuditEventEnum.ADMIN_DELETE_APP_TEMPLATE,
   AdminAuditEventEnum.ADMIN_DELETE_TEMPLATE_TYPE,
   AdminAuditEventEnum.ADMIN_DELETE_PLUGIN,
-  AdminAuditEventEnum.ADMIN_DELETE_PLUGIN_GROUP
+  AdminAuditEventEnum.ADMIN_DELETE_PLUGIN_GROUP,
+  AdminAuditEventEnum.ADMIN_DELETE_MODEL,
+  AdminAuditEventEnum.ADMIN_DELETE_MODEL_CHANNEL
 ]);
 
 const USER_EVENTS = new Set<string>([
@@ -166,6 +170,42 @@ const translateConfigDomain = (domain: string, t: AuditTranslator): string => {
       return t('admin:subscription_plans');
     default:
       return domain;
+  }
+};
+
+const translateDefaultModelSlot = (slot: string, t: AuditTranslator): string => {
+  switch (slot) {
+    case 'llm':
+      return t('account_team:audit_default_model_slot_llm');
+    case 'embedding':
+      return t('account_team:audit_default_model_slot_embedding');
+    case 'tts':
+      return t('account_team:audit_default_model_slot_tts');
+    case 'stt':
+      return t('account_team:audit_default_model_slot_stt');
+    case 'rerank':
+      return t('account_team:audit_default_model_slot_rerank');
+    case 'datasetTextLLM':
+      return t('account_team:audit_default_model_slot_datasetTextLLM');
+    case 'datasetImageLLM':
+      return t('account_team:audit_default_model_slot_datasetImageLLM');
+    case 'chatTitleLLM':
+      return t('account_team:audit_default_model_slot_chatTitleLLM');
+    default:
+      return slot;
+  }
+};
+
+const translateDeprecationChannel = (channel: string, t: AuditTranslator): string => {
+  switch (channel) {
+    case ModelDeprecationInformChannelEnum.inApp:
+      return t('account_team:audit_deprecation_channel_in_app');
+    case ModelDeprecationInformChannelEnum.sms:
+      return t('account_team:audit_deprecation_channel_sms');
+    case ModelDeprecationInformChannelEnum.email:
+      return t('account_team:audit_deprecation_channel_email');
+    default:
+      return channel;
   }
 };
 
@@ -582,7 +622,164 @@ export const formatAdminAuditSummary = ({
       return lines.length > 0 ? lines.join('\n') : '-';
     }
 
+    case AdminAuditEventEnum.ADMIN_UPDATE_DEFAULT_MODEL: {
+      const changes = Array.isArray(data.changes) ? data.changes : [];
+      const lines = changes.flatMap((entry) => {
+        if (!entry || typeof entry !== 'object') return [];
+        const record = entry as Record<string, unknown>;
+        const slot = asNonEmptyString(record.slot);
+        if (!slot) return [];
+        const oldModel =
+          asNonEmptyString(record.oldName) ?? t('account_team:audit_default_model_unset');
+        const newModel =
+          asNonEmptyString(record.newName) ?? t('account_team:audit_default_model_unset');
+        return [
+          t('account_team:audit_detail_default_model_change', {
+            slot: translateDefaultModelSlot(slot, t),
+            oldModel,
+            newModel
+          })
+        ];
+      });
+      return lines.length > 0 ? lines.join('\n') : '-';
+    }
+
+    case AdminAuditEventEnum.ADMIN_IMPORT_MODELS_JSON: {
+      const lines: string[] = [];
+      const total = typeof data.totalCount === 'number' ? data.totalCount : undefined;
+      const created = typeof data.createdCount === 'number' ? data.createdCount : undefined;
+      const updated = typeof data.updatedCount === 'number' ? data.updatedCount : undefined;
+      const removed = typeof data.removedCount === 'number' ? data.removedCount : undefined;
+      if (
+        total !== undefined &&
+        created !== undefined &&
+        updated !== undefined &&
+        removed !== undefined
+      ) {
+        lines.push(
+          t('account_team:audit_detail_model_import_summary', {
+            total,
+            created,
+            updated,
+            removed
+          })
+        );
+      }
+      if (typeof data.renamedCount === 'number' && data.renamedCount > 0) {
+        lines.push(
+          t('account_team:audit_detail_model_import_renamed', { count: data.renamedCount })
+        );
+      }
+      return lines.length > 0 ? lines.join('\n') : '-';
+    }
+
+    case AdminAuditEventEnum.ADMIN_UPDATE_MODEL_STATUS_CONFIG: {
+      const lines: string[] = [];
+      if (typeof data.enabled === 'boolean') {
+        lines.push(
+          t('account_team:audit_detail_probe_enabled', {
+            status: data.enabled
+              ? t('account_team:audit_status_enabled')
+              : t('account_team:audit_status_disabled')
+          })
+        );
+      }
+      if (typeof data.intervalMinutes === 'number' && Number.isFinite(data.intervalMinutes)) {
+        lines.push(
+          t('account_team:audit_detail_probe_interval', { interval: data.intervalMinutes })
+        );
+      }
+      if (data.webhookUrlAction === 'updated' || data.webhookUrlAction === 'cleared') {
+        lines.push(
+          t('account_team:audit_detail_probe_webhook_url', {
+            action:
+              data.webhookUrlAction === 'cleared'
+                ? t('account_team:audit_action_cleared')
+                : t('account_team:audit_action_updated')
+          })
+        );
+      }
+      if (data.webhookTokenAction === 'updated' || data.webhookTokenAction === 'cleared') {
+        lines.push(
+          t('account_team:audit_detail_probe_webhook_token', {
+            action:
+              data.webhookTokenAction === 'cleared'
+                ? t('account_team:audit_action_cleared')
+                : t('account_team:audit_action_updated')
+          })
+        );
+      }
+      return lines.length > 0 ? lines.join('\n') : '-';
+    }
+
+    case AdminAuditEventEnum.ADMIN_CREATE_MODEL_DEPRECATION_INFORM:
+    case AdminAuditEventEnum.ADMIN_TERMINATE_MODEL_DEPRECATION_INFORM:
+    case AdminAuditEventEnum.ADMIN_RETRY_MODEL_DEPRECATION_INFORM:
+    case AdminAuditEventEnum.ADMIN_RECOVER_MODEL_DEPRECATION_INFORM: {
+      const lines: string[] = [];
+      const campaignId = asNonEmptyString(data.campaignId);
+      if (campaignId) {
+        lines.push(t('account_team:audit_detail_deprecation_plan_id', { id: campaignId }));
+      }
+      if (event === AdminAuditEventEnum.ADMIN_CREATE_MODEL_DEPRECATION_INFORM) {
+        const plannedAt = formatOptionalDate(data.plannedDeprecationAt, formatTime);
+        if (plannedAt) {
+          lines.push(t('account_team:audit_detail_deprecation_planned_at', { time: plannedAt }));
+        }
+        if (Array.isArray(data.channels)) {
+          const channelLabels = data.channels
+            .map((item) => asNonEmptyString(item))
+            .filter((item): item is string => Boolean(item))
+            .map((channel) => translateDeprecationChannel(channel, t));
+          if (channelLabels.length > 0) {
+            lines.push(
+              t('account_team:audit_detail_deprecation_channels', {
+                channels: channelLabels.join(', ')
+              })
+            );
+          }
+        }
+      } else if (
+        event === AdminAuditEventEnum.ADMIN_TERMINATE_MODEL_DEPRECATION_INFORM &&
+        typeof data.terminatedCount === 'number' &&
+        typeof data.skippedCount === 'number'
+      ) {
+        lines.push(
+          t('account_team:audit_detail_deprecation_terminate_result', {
+            terminatedCount: data.terminatedCount,
+            skippedCount: data.skippedCount
+          })
+        );
+      } else if (
+        event === AdminAuditEventEnum.ADMIN_RETRY_MODEL_DEPRECATION_INFORM &&
+        typeof data.sourceRunIndex === 'number' &&
+        typeof data.runIndex === 'number'
+      ) {
+        lines.push(
+          t('account_team:audit_detail_deprecation_retry_round', {
+            sourceRound: data.sourceRunIndex + 1,
+            round: data.runIndex + 1
+          })
+        );
+      } else if (
+        event === AdminAuditEventEnum.ADMIN_RECOVER_MODEL_DEPRECATION_INFORM &&
+        typeof data.runIndex === 'number'
+      ) {
+        lines.push(
+          t('account_team:audit_detail_deprecation_run_index', { round: data.runIndex + 1 })
+        );
+      }
+      return lines.length > 0 ? lines.join('\n') : '-';
+    }
+
     default:
-      return '-';
+      return (
+        formatSharedModelAuditSummary({
+          event,
+          data,
+          resources: normalizedResources,
+          t
+        }) ?? '-'
+      );
   }
 };

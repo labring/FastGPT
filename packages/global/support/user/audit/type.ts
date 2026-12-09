@@ -21,7 +21,9 @@ export enum AuditResourceTypeEnum {
   group = 'group',
   team = 'team',
   apiKey = 'apiKey',
-  enterprise = 'enterprise'
+  enterprise = 'enterprise',
+  model = 'model',
+  modelChannel = 'modelChannel'
 }
 
 const ToolAppTypes = new Set<string>([...ToolTypeList, AppTypeEnum.httpPlugin, AppTypeEnum.tool]);
@@ -57,7 +59,9 @@ const GeneralAuditResourceTypeSchema = z.enum([
   AuditResourceTypeEnum.group,
   AuditResourceTypeEnum.team,
   AuditResourceTypeEnum.apiKey,
-  AuditResourceTypeEnum.enterprise
+  AuditResourceTypeEnum.enterprise,
+  AuditResourceTypeEnum.model,
+  AuditResourceTypeEnum.modelChannel
 ]);
 
 const hasAuditResourceIdentity = (item: { id?: string; name?: string }) =>
