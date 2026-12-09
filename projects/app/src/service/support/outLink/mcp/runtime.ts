@@ -24,7 +24,7 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import {
   assertMcpTeamUsable,
   getMcpAppVersion,
-  pluginInputs2InputSchema,
+  nodeInputs2McpInputSchema,
   runMcpApp,
   workflow2InputSchema
 } from '../../mcp/utils';
@@ -38,13 +38,8 @@ const getInputSchema = ({
 }): Tool['inputSchema'] => {
   const schema =
     app.type === AppTypeEnum.workflowTool
-      ? pluginInputs2InputSchema(getWorkflowToolInputsFromStoreNodes(version.nodes))
-      : workflow2InputSchema({
-          ...version.chatConfig,
-          variables: version.chatConfig?.variables?.filter(
-            ({ key }) => key !== 'question' && key !== 'fileUrlList'
-          )
-        });
+      ? nodeInputs2McpInputSchema(getWorkflowToolInputsFromStoreNodes(version.nodes))
+      : workflow2InputSchema(version.chatConfig);
 
   return { ...schema, additionalProperties: false };
 };
@@ -136,7 +131,7 @@ export const callOutLinkMcpTool = async ({
     assertTeamFrequencyLimit({ teamId, type: LimitTypeEnum.chat })
   );
 
-  const { text, totalPoints } = await runMcpApp({
+  const { text, workflowFailed, totalPoints } = await runMcpApp({
     app,
     version,
     inputs,
@@ -148,5 +143,6 @@ export const callOutLinkMcpTool = async ({
   if (totalPoints !== undefined) {
     await addOutLinkUsage({ shareId: outLink.shareId, totalPoints });
   }
+  if (workflowFailed) throw OutLinkErrEnum.mcpWorkflowFailed;
   return text;
 };

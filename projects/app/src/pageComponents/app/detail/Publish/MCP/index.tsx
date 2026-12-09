@@ -36,6 +36,7 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { formatTimeToChatTime } from '@fastgpt/global/common/string/time';
+import { stripUrlTrailingSlash } from '@fastgpt/global/common/string/url';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type { McpOutLinkAppType, OutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
 import {
@@ -45,6 +46,7 @@ import {
   putShareChat
 } from '@/web/support/outLink/api';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
+import { getOutLinkMcpSseUrl, stringifyMcpClientConfig } from '@/web/support/mcp/utils';
 import { formatOutLinkUsagePoints } from '../utils';
 
 type McpOutLinkItem = OutLinkSchemaType<McpOutLinkAppType>;
@@ -531,37 +533,17 @@ function McpUsageModal({ link, onClose }: { link: McpOutLinkItem; onClose: () =>
   const { t } = useSafeTranslation();
   const { feConfigs } = useSystemStore();
   const [linkWay, setLinkWay] = useState<LinkWay>('http');
-  const sseBaseUrl = feConfigs?.mcpServerProxyEndpoint?.replace(/\/+$/, '') ?? '';
+  const sseBaseUrl = stripUrlTrailingSlash(feConfigs?.mcpServerProxyEndpoint);
   const currentLinkWay = linkWay === 'sse' && sseBaseUrl ? 'sse' : 'http';
-
-  const { url, jsonConfig } = (() => {
-    if (currentLinkWay === 'http') {
-      const baseUrl = feConfigs?.customApiDomain || `${location.origin}/api`;
-      const endpoint = `${baseUrl}/mcp/outLink/${link.shareId}/mcp`;
-      return {
-        url: endpoint,
-        jsonConfig: `{
-  "mcpServers": {
-    "${feConfigs?.systemTitle || 'FastGPT'}-mcp-${link._id}": {
-      "url": "${endpoint}"
-    }
-  }
-}`
-      };
-    }
-
-    const endpoint = `${sseBaseUrl}/outLink/${link.shareId}/sse`;
-    return {
-      url: endpoint,
-      jsonConfig: `{
-  "mcpServers": {
-    "${feConfigs?.systemTitle || 'FastGPT'}-mcp-${link._id}": {
-      "url": "${endpoint}"
-    }
-  }
-}`
-    };
-  })();
+  const url =
+    currentLinkWay === 'sse'
+      ? getOutLinkMcpSseUrl(sseBaseUrl, link.shareId).toString()
+      : `${feConfigs?.customApiDomain || `${location.origin}/api`}/mcp/outLink/${link.shareId}/mcp`;
+  const jsonConfig = stringifyMcpClientConfig({
+    systemTitle: feConfigs?.systemTitle,
+    id: link._id,
+    url
+  });
 
   return (
     <MyModal iconSrc="key" isOpen title={t('publish:mcp_usage_way')} onClose={onClose}>

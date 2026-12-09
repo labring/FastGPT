@@ -312,23 +312,31 @@ describe('WorkflowVariableState', () => {
     expect(state.toStoreRecord()).not.toHaveProperty('appId');
   });
 
-  it('should allow parent input to override internal variable defaults', async () => {
-    const state = await createState({
-      variablesConfig: [
-        {
-          key: 'internalToken',
-          type: VariableInputEnum.internal,
-          valueType: WorkflowIOValueTypeEnum.string,
-          defaultValue: 'internal-default'
-        } as any
-      ],
-      inputVariables: { internalToken: 'parent-value' },
-      externalVariables: { internalToken: 'external-value' }
-    });
+  it.each([
+    { parentInputs: {}, expected: 'internal-default' },
+    { parentInputs: { internalToken: 'parent-value' }, expected: 'parent-value' }
+  ])(
+    'reads internal variables by key even when a public input matches the label',
+    async ({ parentInputs, expected }) => {
+      const state = await createState({
+        variablesConfig: [
+          {
+            key: 'internalToken',
+            label: 'publicInput',
+            type: VariableInputEnum.internal,
+            valueType: WorkflowIOValueTypeEnum.string,
+            defaultValue: 'internal-default',
+            description: ''
+          }
+        ],
+        inputVariables: { publicInput: 'public-value', ...parentInputs },
+        externalVariables: { internalToken: 'external-value' }
+      });
 
-    expect(state.get('internalToken')).toBe('parent-value');
-    expect(state.toStoreRecord()).toEqual({ internalToken: 'parent-value' });
-  });
+      expect(state.get('internalToken')).toBe(expected);
+      expect(state.toStoreRecord()).toEqual({ internalToken: expected });
+    }
+  );
 
   it.each([
     { externalVariables: {}, expected: 'input-value', stored: { externalToken: 'input-value' } },

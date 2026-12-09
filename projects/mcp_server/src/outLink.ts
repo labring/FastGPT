@@ -15,6 +15,18 @@ import { callOutLinkTool, getOutLinkApiErrorMessage, getOutLinkTools } from './a
 import { getLogger, LogCategories } from './logger';
 
 const logger = getLogger(LogCategories.MODULE.MCP.SERVER);
+const SseQuerySchema = z.object({
+  pathPrefix: z
+    .string()
+    .refine((prefix) => {
+      // SDK 会解析并重发消息地址，只接受不会被重新解释的站内绝对路径前缀。
+      if (!prefix.startsWith('/') || prefix.startsWith('//') || prefix.endsWith('/')) return false;
+      const url = new URL('http://localhost');
+      url.pathname = prefix;
+      return url.pathname === prefix;
+    })
+    .optional()
+});
 const SessionQuerySchema = z.object({ sessionId: z.uuid() });
 const sessions = new Map<
   string,
@@ -25,14 +37,16 @@ export const outLinkMcpRouter = Router();
 
 outLinkMcpRouter.get('/outLink/:shareId/sse', async (req, res) => {
   const params = OutLinkMcpToolListQuerySchema.safeParse(req.params);
-  if (!params.success) {
+  const query = SseQuerySchema.safeParse(req.query);
+  if (!params.success || !query.success) {
     res.status(404).end();
     return;
   }
 
   const { shareId } = params.data;
+  const { pathPrefix = '' } = query.data;
   const connectionId = randomUUID();
-  const transport = new SSEServerTransport(`/outLink/${shareId}/messages`, res);
+  const transport = new SSEServerTransport(`${pathPrefix}/outLink/${shareId}/messages`, res);
   const server = new Server(
     { name: 'fastgpt-outlink-mcp-server', version: '1.0.0' },
     { capabilities: { tools: {} } }

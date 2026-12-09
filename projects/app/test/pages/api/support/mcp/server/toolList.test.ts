@@ -5,7 +5,7 @@ import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { McpKeyReadSchema, type McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
 import {
   callMcpServerTool,
-  pluginInputs2InputSchema,
+  nodeInputs2McpInputSchema,
   workflow2InputSchema
 } from '@/service/support/mcp/utils';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -130,9 +130,9 @@ beforeEach(() => {
 });
 
 describe('toolList', () => {
-  describe('pluginInputs2InputSchema', () => {
+  describe('nodeInputs2McpInputSchema', () => {
     it('generates the input schema for a plugin parameter', () => {
-      const schema = pluginInputs2InputSchema([
+      const schema = nodeInputs2McpInputSchema([
         {
           key: 'test',
           label: 'test',
@@ -148,6 +148,7 @@ describe('toolList', () => {
         properties: {
           test: {
             type: 'string',
+            title: 'test',
             description: 'test desc'
           }
         },
@@ -214,6 +215,7 @@ describe('toolList', () => {
           },
           var1: {
             type: 'string',
+            title: 'var1',
             description: 'test var'
           }
         },

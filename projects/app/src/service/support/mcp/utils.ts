@@ -8,9 +8,12 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import { type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { toolValueTypeList, valueTypeJsonSchemaMap } from '@fastgpt/global/core/workflow/constants';
+import { getAppVariableRenderTypeList } from '@fastgpt/global/common/workflow/input';
+import { nodeInputs2JsonSchema } from '@fastgpt/global/core/app/jsonschema';
 import type { AppChatConfigType, AppSchemaType } from '@fastgpt/global/core/app/type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { hasEnabledFileSelect } from '@fastgpt/global/core/app/utils';
+import { normalizeVariableValueType } from '@fastgpt/global/core/app/variable/utils';
 import { type FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { type toolCallProps } from './type';
 
@@ -72,45 +75,40 @@ const stringifyMcpPluginOutput = (pluginOutput: unknown) => {
   return JSON.stringify(pluginOutput);
 };
 
-/** 将工作流工具的可发布参数转成 MCP 工具契约。 */
-export const pluginInputs2InputSchema = (inputs: FlowNodeInputItemType[]) => {
-  const schema: Tool['inputSchema'] = {
-    type: 'object',
-    properties: {},
-    required: []
-  };
-
-  inputs.forEach((input) => {
-    const jsonSchema = input.valueType
-      ? valueTypeJsonSchemaMap[input.valueType] || toolValueTypeList[0].jsonSchema
-      : toolValueTypeList[0].jsonSchema;
-
-    const enumValues = input.enum?.split('\n').filter(Boolean);
-    schema.properties![input.key] = {
-      ...jsonSchema,
-      description: input.description,
-      ...(enumValues?.length ? { enum: enumValues } : {})
-    };
-
-    if (input.required) {
-      (schema.required ??= []).push(input.key);
-    }
+/** 将公开节点输入转为 MCP 参数契约，配置默认值仅在工作流内使用。 */
+export const nodeInputs2McpInputSchema = (inputs: FlowNodeInputItemType[]): Tool['inputSchema'] => {
+  const { properties, required } = nodeInputs2JsonSchema({
+    inputs: inputs.map(({ defaultValue: _defaultValue, ...input }) => input),
+    filterInternalInputs: true
   });
 
-  return schema;
+  return { type: 'object', properties, required: required ?? [] };
 };
-export const workflow2InputSchema = (chatConfig?: {
-  fileSelectConfig?: AppChatConfigType['fileSelectConfig'];
-  variables?: AppChatConfigType['variables'];
-}) => {
-  const schema: Tool['inputSchema'] = {
+
+/** 将可公开的应用变量和内建对话字段合成为同一份列举和校验契约。 */
+export const workflow2InputSchema = (
+  chatConfig?: Pick<AppChatConfigType, 'fileSelectConfig' | 'variables'>
+): Tool['inputSchema'] => {
+  const inputs = (chatConfig?.variables ?? [])
+    .filter(({ key }) => key !== 'question' && key !== 'fileUrlList')
+    .map((item) => {
+      const valueType = normalizeVariableValueType({ type: item.type, valueType: item.valueType });
+      return {
+        ...item,
+        valueType,
+        renderTypeList: getAppVariableRenderTypeList({ type: item.type, valueType })
+      };
+    });
+  const variableSchema = nodeInputs2McpInputSchema(inputs);
+
+  return {
     type: 'object',
     properties: {
       question: {
         type: 'string',
         description: 'Question from user'
       },
-      ...(chatConfig?.fileSelectConfig?.canSelectFile || chatConfig?.fileSelectConfig?.canSelectImg
+      ...(hasEnabledFileSelect(chatConfig?.fileSelectConfig)
         ? {
             fileUrlList: {
               type: 'array',
@@ -120,29 +118,11 @@ export const workflow2InputSchema = (chatConfig?: {
               description: 'File linkage'
             }
           }
-        : {})
+        : {}),
+      ...variableSchema.properties
     },
-    required: ['question']
+    required: ['question', ...(variableSchema.required ?? [])]
   };
-
-  chatConfig?.variables?.forEach((item) => {
-    const jsonSchema = item.valueType
-      ? valueTypeJsonSchemaMap[item.valueType] || toolValueTypeList[0].jsonSchema
-      : toolValueTypeList[0].jsonSchema;
-
-    const enumValues = item.enums?.map(({ value }) => value);
-    schema.properties![item.key] = {
-      ...jsonSchema,
-      description: item.description,
-      ...(enumValues?.length ? { enum: enumValues } : {})
-    };
-
-    if (item.required) {
-      (schema.required ??= []).push(item.key);
-    }
-  });
-
-  return schema;
 };
 /**
  * 获取 MCP key 当前绑定的工具列表。
@@ -199,7 +179,7 @@ export const getMcpServerTools = async (key: string): Promise<Tool[]> => {
       name: mcpApp.toolName,
       description: mcpApp.description,
       inputSchema: pluginInput
-        ? pluginInputs2InputSchema(pluginInput.inputs)
+        ? nodeInputs2McpInputSchema(pluginInput.inputs)
         : workflow2InputSchema(version.chatConfig)
     };
   });
@@ -237,7 +217,7 @@ export const runMcpApp = async ({
   publishSource: { type: ChatSourceEnum.mcp | ChatSourceEnum.mcpPublish; id: string };
   sourceName: string;
   showCite?: boolean;
-}): Promise<{ text: string; totalPoints?: number }> => {
+}): Promise<{ text: string; workflowFailed: boolean; totalPoints?: number }> => {
   const isPlugin = app.type === AppTypeEnum.workflowTool;
   const pluginFixedTitle = isPlugin ? 'Mcp call' : undefined;
 
@@ -314,7 +294,7 @@ export const runMcpApp = async ({
     })
   );
   if (preparedRound.stopped) {
-    return { text: '' };
+    return { text: '', workflowFailed: false };
   }
   let chatRoundFinalized = false;
 
@@ -371,10 +351,12 @@ export const runMcpApp = async ({
         })
     );
 
-    // dispatchWorkFlow 正常返回但工作流内部存在未捕获错误时，本次调用仍应视为失败，
-    // 避免失败请求进入成功分位数；响应与落库行为保持不变。
-    if (workflowRuntimeSummary?.errorCount || workflowRuntimeSummary?.errorText) {
-      markProfileError(workflowRuntimeSummary.errorText || 'Workflow run failed');
+    // 调度返回的未捕获错误仍有会话详情和已发生用量，完成落库后交由发布入口报告失败。
+    const workflowFailed = Boolean(
+      workflowRuntimeSummary?.errorCount || workflowRuntimeSummary?.errorText
+    );
+    if (workflowFailed) {
+      markProfileError(workflowRuntimeSummary?.errorText || 'Workflow run failed');
     }
 
     // Save chat
@@ -419,6 +401,7 @@ export const runMcpApp = async ({
 
     return {
       text: removeDatasetCiteText(responseContent.trim(), showCite),
+      workflowFailed,
       ...(source === ChatSourceEnum.mcpPublish
         ? { totalPoints: flowUsages.reduce((sum, item) => sum + (item.totalPoints ?? 0), 0) }
         : {})

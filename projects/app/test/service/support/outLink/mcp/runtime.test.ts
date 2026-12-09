@@ -7,7 +7,14 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  VariableInputEnum,
+  WorkflowIOValueTypeEnum
+} from '@fastgpt/global/core/workflow/constants';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
@@ -104,6 +111,7 @@ import { callOutLinkMcpTool, getOutLinkMcpTools } from '@/service/support/outLin
 import streamableMcp from '@/pages/api/mcp/outLink/[shareId]/mcp';
 import toolList from '@/pages/api/support/outLink/mcp/toolList';
 import toolCall from '@/pages/api/support/outLink/mcp/toolCall';
+import { getOutLinkMcpSseUrl, stringifyMcpClientConfig } from '@/web/support/mcp/utils';
 import { outLinkMcpRouter } from '../../../../../../mcp_server/src/outLink';
 
 const listen = async (server: HttpServer) => {
@@ -146,6 +154,26 @@ const mockApp = {
   type: AppTypeEnum.simple
 };
 
+const publishedVersion = {
+  versionId: 'v1',
+  nodes: [
+    { nodeId: 'start', flowNodeType: FlowNodeTypeEnum.workflowStart, inputs: [], outputs: [] }
+  ],
+  edges: [],
+  chatConfig: {},
+  resources: [],
+  referenceSnapshots: []
+};
+
+const workflowResult = {
+  flowUsages: [{ totalPoints: 12 }, { totalPoints: 8 }],
+  assistantResponses: [{ text: { content: 'Answer[68ad85a7463006c963799a01](CITE)' } }],
+  newVariables: {},
+  durationSeconds: 1.2,
+  system_memories: undefined,
+  workflowRuntimeSummary: {}
+};
+
 describe('OutLink single-app MCP runtime', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -153,15 +181,7 @@ describe('OutLink single-app MCP runtime', () => {
     mocks.findCredentialPublisherUserId.mockResolvedValue('user-1');
     mocks.assertCancellation.mockResolvedValue(undefined);
     mocks.findActiveTeamApp.mockResolvedValue(mockApp);
-    mocks.getAppLatestVersion.mockResolvedValue({
-      versionId: 'v1',
-      nodes: [
-        { nodeId: 'start', flowNodeType: FlowNodeTypeEnum.workflowStart, inputs: [], outputs: [] }
-      ],
-      edges: [],
-      chatConfig: {},
-      resources: {}
-    });
+    mocks.getAppLatestVersion.mockResolvedValue(publishedVersion);
     mocks.isProVersion.mockReturnValue(true);
     mocks.authOutLinkLimit.mockResolvedValue({ uid: mockOutLink.shareId });
     mocks.authAppByTmbId.mockResolvedValue({ app: mockApp });
@@ -184,14 +204,7 @@ describe('OutLink single-app MCP runtime', () => {
       tmbId: mockOutLink.tmbId
     });
     mocks.createWorkflowResourceContext.mockReturnValue({});
-    mocks.dispatchWorkFlow.mockResolvedValue({
-      flowUsages: [{ totalPoints: 12 }, { totalPoints: 8 }],
-      assistantResponses: [{ text: { content: 'Answer[68ad85a7463006c963799a01](CITE)' } }],
-      newVariables: {},
-      durationSeconds: 1.2,
-      system_memories: undefined,
-      workflowRuntimeSummary: {}
-    });
+    mocks.dispatchWorkFlow.mockResolvedValue(workflowResult);
     mocks.finalizeChatRound.mockResolvedValue(undefined);
     mocks.failChatRound.mockResolvedValue(undefined);
     mocks.addOutLinkUsage.mockResolvedValue(undefined);
@@ -209,6 +222,136 @@ describe('OutLink single-app MCP runtime', () => {
       }
     });
   });
+
+  it('serializes client configurations with a quoted site name for either transport', () => {
+    const systemTitle = 'Support "EU"';
+    const urls = [
+      `https://example.com/api/mcp/outLink/${mockOutLink.shareId}/mcp`,
+      getOutLinkMcpSseUrl('https://example.com/gateway/', mockOutLink.shareId).toString()
+    ];
+    for (const url of urls) {
+      const json = stringifyMcpClientConfig({ systemTitle, id: mockOutLink._id, url });
+      expect(JSON.parse(json)).toEqual({
+        mcpServers: { [`${systemTitle}-mcp-${mockOutLink._id}`]: { url } }
+      });
+    }
+  });
+
+  it('publishes and validates only public variables while keeping internal defaults in the workflow', async () => {
+    const variables = [
+      {
+        key: 'internalValue',
+        label: 'Internal value',
+        description: '',
+        type: VariableInputEnum.internal,
+        defaultValue: 'configured internally',
+        required: true
+      },
+      {
+        key: 'color',
+        label: 'Color',
+        description: '',
+        type: VariableInputEnum.select,
+        valueType: WorkflowIOValueTypeEnum.string,
+        list: [
+          { value: 'red', label: 'Red' },
+          { value: 'blue', label: 'Blue' }
+        ]
+      },
+      {
+        key: 'colors',
+        label: 'Colors',
+        description: '',
+        type: VariableInputEnum.multipleSelect,
+        valueType: WorkflowIOValueTypeEnum.arrayString,
+        enums: [
+          { value: 'red', label: 'Red' },
+          { value: 'blue', label: 'Blue' }
+        ]
+      }
+    ];
+    const chatConfig = { variables };
+    mocks.getAppLatestVersion.mockResolvedValue({ ...publishedVersion, chatConfig });
+    const [tool] = await getOutLinkMcpTools(mockOutLink.shareId);
+
+    expect(tool.inputSchema.properties).not.toHaveProperty('internalValue');
+    expect(tool.inputSchema.required).toEqual(['question']);
+    expect(tool.inputSchema.properties).toMatchObject({
+      color: { type: 'string', enum: ['red', 'blue'] },
+      colors: { type: 'array', items: { type: 'string', enum: ['red', 'blue'] } }
+    });
+
+    const call = (inputs: Record<string, unknown>) =>
+      callOutLinkMcpTool({
+        shareId: mockOutLink.shareId,
+        toolName: mockOutLink.app.toolName,
+        inputs: { question: 'hello', ...inputs }
+      });
+
+    for (const inputs of [
+      { internalValue: 'caller value' },
+      { color: 'green' },
+      { colors: ['green'] }
+    ]) {
+      await expect(call(inputs)).rejects.toBe(CommonErrEnum.invalidParams);
+    }
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+
+    await expect(call({ color: 'red', colors: ['blue'] })).resolves.toBe('Answer');
+    expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chatConfig,
+        variables: { color: 'red', colors: ['blue'] }
+      })
+    );
+  });
+
+  it('uses the workflow tool option list for array item constraints', async () => {
+    mocks.findActiveTeamApp.mockResolvedValue({ ...mockApp, type: AppTypeEnum.workflowTool });
+    mocks.getAppLatestVersion.mockResolvedValue({
+      ...publishedVersion,
+      nodes: [
+        {
+          nodeId: 'input',
+          flowNodeType: FlowNodeTypeEnum.pluginInput,
+          inputs: [
+            {
+              key: 'colors',
+              label: 'Colors',
+              renderTypeList: [FlowNodeInputTypeEnum.multipleSelect],
+              valueType: WorkflowIOValueTypeEnum.arrayString,
+              list: [{ value: 'red', label: 'Red' }]
+            }
+          ],
+          outputs: []
+        }
+      ]
+    });
+
+    const [tool] = await getOutLinkMcpTools(mockOutLink.shareId);
+    expect(tool.inputSchema.properties).toMatchObject({
+      colors: { type: 'array', items: { type: 'string', enum: ['red'] } }
+    });
+  });
+
+  it.each(['canSelectAudio', 'canSelectVideo', 'canSelectCustomFileExtension'] as const)(
+    'lists and accepts attachments when only %s is enabled',
+    async (mode) => {
+      mocks.getAppLatestVersion.mockResolvedValue({
+        ...publishedVersion,
+        chatConfig: { fileSelectConfig: { [mode]: true } }
+      });
+      const [tool] = await getOutLinkMcpTools(mockOutLink.shareId);
+      expect(tool.inputSchema.properties).toHaveProperty('fileUrlList');
+      await expect(
+        callOutLinkMcpTool({
+          shareId: mockOutLink.shareId,
+          toolName: mockOutLink.app.toolName,
+          inputs: { question: 'hello', fileUrlList: ['https://example.com/attachment'] }
+        })
+      ).resolves.toBe('Answer');
+    }
+  );
 
   it('rejects when bound app is deleted or unsupported type', async () => {
     mocks.findActiveTeamApp.mockResolvedValueOnce(null);
@@ -290,6 +433,7 @@ describe('OutLink single-app MCP runtime', () => {
   );
 
   describe('published MCP over real HTTP transports', () => {
+    const ssePathPrefix = '/gateway';
     let appServer: HttpServer;
     let sseServer: HttpServer;
     let sseOrigin: string;
@@ -350,7 +494,15 @@ describe('OutLink single-app MCP runtime', () => {
         requireFromMcp('express');
       const app = express();
       app.use(outLinkMcpRouter);
-      sseServer = createServer(app);
+      sseServer = createServer((req, res) => {
+        // 模拟只在公开前缀下接入，并在转发时剥离该前缀的反向代理。
+        if (!req.url?.startsWith(`${ssePathPrefix}/`)) {
+          res.writeHead(404).end();
+          return;
+        }
+        req.url = req.url.slice(ssePathPrefix.length);
+        app(req, res);
+      });
       sseOrigin = await listen(sseServer);
     });
 
@@ -365,7 +517,9 @@ describe('OutLink single-app MCP runtime', () => {
         const client = new Client({ name: 'outlink-test', version: '1' });
         const transport =
           protocol === 'sse'
-            ? new SSEClientTransport(new URL(`/outLink/${mockOutLink.shareId}/sse`, sseOrigin))
+            ? new SSEClientTransport(
+                getOutLinkMcpSseUrl(`${sseOrigin}${ssePathPrefix}`, mockOutLink.shareId)
+              )
             : new StreamableHTTPClientTransport(
                 new URL(`/api/mcp/outLink/${mockOutLink.shareId}/mcp`, mocks.backend.origin)
               );
@@ -397,6 +551,21 @@ describe('OutLink single-app MCP runtime', () => {
             content: [{ type: 'text', text: 'Answer' }]
           });
 
+          mocks.dispatchWorkFlow.mockResolvedValueOnce({
+            ...workflowResult,
+            workflowRuntimeSummary: { errorCount: 1 }
+          });
+          await expect(client.callTool(call, undefined, requestOptions)).resolves.toMatchObject({
+            isError: true
+          });
+          expect(mocks.finalizeChatRound).toHaveBeenCalledTimes(2);
+          expect(mocks.addOutLinkUsage).toHaveBeenCalledTimes(2);
+          expect(mocks.addOutLinkUsage).toHaveBeenLastCalledWith({
+            shareId: mockOutLink.shareId,
+            totalPoints: 20
+          });
+          expect(mocks.failChatRound).not.toHaveBeenCalled();
+
           mocks.dispatchWorkFlow.mockRejectedValueOnce(new Error('Internal diagnostic'));
           await expect(client.callTool(call, undefined, requestOptions)).resolves.toMatchObject({
             isError: true,
@@ -411,12 +580,12 @@ describe('OutLink single-app MCP runtime', () => {
     it('rejects a client configured to send SSE messages to a different publishing link', async () => {
       const client = new Client({ name: 'outlink-test', version: '1' });
       const transport = new SSEClientTransport(
-        new URL(`/outLink/${mockOutLink.shareId}/sse`, sseOrigin),
+        getOutLinkMcpSseUrl(`${sseOrigin}${ssePathPrefix}`, mockOutLink.shareId),
         {
           fetch: (input, init) => {
             if (init?.method !== 'POST') return fetch(input, init);
             const url = new URL(String(input));
-            url.pathname = '/outLink/xyzdef0123456789abcdefgh/messages';
+            url.pathname = `${ssePathPrefix}/outLink/xyzdef0123456789abcdefgh/messages`;
             return fetch(url, init);
           }
         }
