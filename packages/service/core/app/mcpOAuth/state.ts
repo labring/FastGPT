@@ -233,14 +233,7 @@ export const expirePendingMcpOAuthStates = async ({
   now?: number;
 }): Promise<void> => {
   await MongoMcpOAuthState.updateMany(
-    {
-      appId,
-      nodeId,
-      ...(tmbId ? { tmbId } : {}),
-      consumedAt: { $exists: false }
-    },
-    // 只标记已消费；保留原 purgeAt，避免 TTL 立即删除导致旧标签页回调
-    // 被误报为 state_invalid（consumedAt 过滤已能阻止复用）。
+    { appId, nodeId, ...(tmbId ? { tmbId } : {}), consumedAt: { $exists: false } },
     { $set: { consumedAt: new Date(now) } }
   );
 };
@@ -307,11 +300,7 @@ export const consumeMcpOAuthState = async ({
   now?: number;
 }): Promise<McpOAuthStateRecordType> => {
   const consumed = await MongoMcpOAuthState.findOneAndUpdate(
-    {
-      _id: stateHash,
-      consumedAt: { $exists: false },
-      expiresAt: { $gt: new Date(now) }
-    },
+    { _id: stateHash, consumedAt: { $exists: false }, expiresAt: { $gt: new Date(now) } },
     { $set: { consumedAt: new Date(now) } },
     { new: false }
   ).lean();

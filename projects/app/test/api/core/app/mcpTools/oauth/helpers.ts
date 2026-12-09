@@ -86,6 +86,7 @@ export const readToolsetOAuth = async (versionId: Types.ObjectId) => {
 
 export const buildOAuthConfig = ({
   credentialSeq = 0,
+  authorizationSeq = 0,
   clientId = 'client-1',
   includeToken = false,
   includeServer = true,
@@ -94,6 +95,7 @@ export const buildOAuthConfig = ({
   registrationAccessToken
 }: {
   credentialSeq?: number;
+  authorizationSeq?: number;
   clientId?: string;
   includeToken?: boolean;
   includeServer?: boolean;
@@ -104,6 +106,7 @@ export const buildOAuthConfig = ({
   schemaVersion: 1,
   clientMode: 'manual',
   credentialSeq,
+  authorizationSeq,
   clientSource: 'dcr',
   issuer: 'https://example.org/',
   resource: 'https://example.org/mcp',

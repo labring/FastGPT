@@ -164,12 +164,7 @@ async function handler(req: ApiRequestProps<any>, res: NextApiResponse) {
         message: 'OAuth configuration is missing'
       });
     }
-    if (oauth.credentialSeq !== payload.credentialSeq) {
-      throw new McpOAuthApiError(McpOAuthErrorCodeEnum.stateContextChanged, {
-        message: 'OAuth credentials changed during authorization'
-      });
-    }
-    if (oauth.authorizationSeq !== payload.authorizationSeq) {
+    if ((oauth.authorizationSeq ?? 0) !== payload.authorizationSeq) {
       throw new McpOAuthApiError(McpOAuthErrorCodeEnum.stateContextChanged, {
         message: 'OAuth authorization attempt changed'
       });
@@ -259,39 +254,54 @@ async function handler(req: ApiRequestProps<any>, res: NextApiResponse) {
       requestedScope: payload.scope
     });
 
-    const expectedSeq = oauth.credentialSeq ?? 0;
     const now = Date.now();
-    const written = await updateMcpOAuthNodeFields({
-      appId: payload.appId,
-      nodeId: payload.nodeId,
-      expectedCredentialSeq: expectedSeq,
-      expectedAuthorizationSeq: oauth.authorizationSeq ?? 0,
-      set: {
-        token: nextToken,
-        client: pendingClient,
-        clientMode: record.clientMode ?? oauth.clientMode,
-        clientSource: record.clientSource ?? oauth.clientSource,
-        server: pendingServer,
-        issuer: record.issuer,
-        resource: record.resource,
-        lastError: null,
-        authorizedAt: now,
-        authorizedBy: payload.tmbId
-      },
-      // 拿到 token 即视为本次授权链完成：清除 CIMD 失败后的 DCR 粘性标记。
-      unset: ['autoDcrFallback', 'credentialOwner'],
-      incrementSeq: true
-    });
-
-    if (!written.matched) {
+    let written = false;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       const latestVersion = await getMcpToolSetVersionDoc(payload.appId);
       const latestNode = resolveMcpOAuthNode(latestVersion, payload.nodeId);
-      const latestOAuth = getNodeMcpToolSet(latestNode)?.oauth;
-      if ((latestOAuth?.credentialSeq ?? 0) > expectedSeq) {
+      const latestToolSet = getNodeMcpToolSet(latestNode);
+      const latestOAuth = latestToolSet?.oauth;
+      if (
+        !latestToolSet?.url ||
+        normalizeMcpResource(latestToolSet.url) !== payload.resource ||
+        (latestOAuth?.authorizationSeq ?? 0) !== payload.authorizationSeq
+      ) {
         throw new McpOAuthApiError(McpOAuthErrorCodeEnum.stateContextChanged, {
-          message: 'OAuth credential changed before token write'
+          message: 'OAuth authorization context changed before token write'
         });
       }
+
+      const result = await updateMcpOAuthNodeFields({
+        appId: payload.appId,
+        nodeId: payload.nodeId,
+        // Refreshes intentionally bump credentialSeq. Re-read it and fence only
+        // authorizationSeq/resource so a valid browser callback remains usable.
+        expectedCredentialSeq: latestOAuth?.credentialSeq ?? 0,
+        expectedAuthorizationSeq: latestOAuth?.authorizationSeq ?? 0,
+        set: {
+          token: nextToken,
+          client: pendingClient,
+          clientMode: normalizeMcpOAuthClientMode(record.clientMode ?? latestOAuth?.clientMode),
+          ...((record.clientSource ?? latestOAuth?.clientSource)
+            ? { clientSource: record.clientSource ?? latestOAuth?.clientSource }
+            : {}),
+          server: pendingServer,
+          issuer: record.issuer,
+          resource: record.resource,
+          lastError: null,
+          authorizedAt: now,
+          authorizedBy: payload.tmbId
+        },
+        unset: ['autoDcrFallback', 'credentialOwner'],
+        incrementSeq: true
+      });
+      if (result.matched) {
+        written = true;
+        break;
+      }
+    }
+
+    if (!written) {
       throw new McpOAuthApiError(McpOAuthErrorCodeEnum.tokenPersistFailed, {
         message: 'Failed to persist OAuth token'
       });

@@ -315,6 +315,7 @@ export const IMPLICIT_DEPENDENCY_RULES = [
     tests: ['projects/app/test/pageComponents/app/mcpToolsOAuth.test.ts'],
     match: (file) =>
       matchesPrefix(file, 'projects/app/src/pageComponents/app/detail/Edit/MCPTools') ||
+      file === 'projects/app/src/components/core/app/McpAuthControls.tsx' ||
       file === 'projects/app/src/pages/dashboard/create/index.tsx' ||
       file === 'packages/web/i18n/en/common.json' ||
       file === 'packages/web/i18n/zh-CN/common.json' ||

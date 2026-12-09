@@ -91,7 +91,7 @@ async function handler(req: ApiRequestProps<McpOAuthClientResetBodyType>, res: N
       nodeId: node.nodeId,
       expectedCredentialSeq: oauth?.credentialSeq ?? 0,
       expectedAuthorizationSeq: oauth?.authorizationSeq ?? 0,
-      unset: ['issuer', 'resource', 'scope', 'autoDcrFallback'],
+      unset: ['issuer', 'resource', 'scope', 'autoDcrFallback', 'credentialOwner'],
       incrementAuthorizationSeq: true
     });
     if (!written.matched)

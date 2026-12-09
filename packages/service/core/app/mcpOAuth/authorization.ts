@@ -141,8 +141,8 @@ export const startMcpOAuthAuthorization = async ({
     redirectUri,
     cimdClientId,
     cimdAvailable,
-    savedClient: oauth?.client ?? undefined,
-    savedClientSource: oauth?.clientSource ?? undefined,
+    savedClient: oauth?.credentialOwner ? undefined : (oauth?.client ?? undefined),
+    savedClientSource: oauth?.credentialOwner ? undefined : (oauth?.clientSource ?? undefined),
     manualClient,
     forceDcr: forceDcrSelection,
     now

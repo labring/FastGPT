@@ -76,6 +76,7 @@ async function handler(req: ApiRequestProps<McpOAuthDisconnectBodyType>, res: Ne
       nodeId: node.nodeId,
       expectedCredentialSeq: oauth?.credentialSeq ?? 0,
       expectedAuthorizationSeq: oauth?.authorizationSeq ?? 0,
+      unset: ['credentialOwner'],
       incrementAuthorizationSeq: true
     });
     if (!written.matched)
@@ -100,7 +101,7 @@ async function handler(req: ApiRequestProps<McpOAuthDisconnectBodyType>, res: Ne
     nodeId: node.nodeId,
     expectedCredentialSeq: expectedSeq,
     expectedAuthorizationSeq: oauth?.authorizationSeq ?? 0,
-    unset: ['token', 'lastError', 'refreshLease', 'revokeLease'],
+    unset: ['token', 'lastError', 'refreshLease', 'revokeLease', 'credentialOwner'],
     incrementSeq: true,
     incrementAuthorizationSeq: true
   });

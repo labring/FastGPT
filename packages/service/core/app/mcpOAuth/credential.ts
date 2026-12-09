@@ -479,6 +479,7 @@ export const mergeMcpOAuthFromPublished = ({
         client,
         clientSource,
         autoDcrFallback,
+        credentialOwner,
         issuer: previousIssuer,
         resource,
         ...rest

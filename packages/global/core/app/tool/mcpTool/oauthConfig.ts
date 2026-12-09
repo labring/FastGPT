@@ -123,7 +123,8 @@ export const McpToolSetOAuthConfigSchema = z.object({
   credentialOwner: z
     .object({
       appId: z.string().min(1).max(64),
-      nodeId: z.string().min(1).max(64)
+      nodeId: z.string().min(1).max(64),
+      resource: McpOAuthUrlSchema.nullish()
     })
     .nullish(),
   refreshLease: McpOAuthLeaseSchema.nullish(),

@@ -23,6 +23,7 @@ import {
 import { MCP_OAUTH_REFRESH_LEASE_MS } from './schema';
 import { MCP_OAUTH_HTTP_TIMEOUT_MS } from './httpRuntime';
 import { getMcpOAuthChallenge, getMcpTransportHttpStatus } from '../mcpAuthError';
+import { normalizeMcpResource } from './discovery';
 
 /**
  * 运行期令牌解析。
@@ -82,10 +83,19 @@ const readOAuthContext = async ({
   }
   const owner = toolSet.oauth?.credentialOwner;
   if (owner && (owner.appId !== appId || owner.nodeId !== node.nodeId)) {
+    if (!toolSet.url || owner.resource !== normalizeMcpResource(toolSet.url)) {
+      throw new McpOAuthApiError(McpOAuthErrorCodeEnum.reauthRequired, {
+        message: 'OAuth credential owner does not match the MCP resource'
+      });
+    }
     const ownerVersion = await getMcpToolSetVersionDoc(owner.appId);
     const ownerNode = resolveMcpOAuthNode(ownerVersion, owner.nodeId);
     const ownerToolSet = getNodeMcpToolSet(ownerNode);
-    if (ownerToolSet?.authMode !== 'oauth' || !ownerToolSet.oauth) {
+    if (
+      ownerToolSet?.authMode !== 'oauth' ||
+      !ownerToolSet.oauth?.token ||
+      ownerToolSet.oauth.resource !== owner.resource
+    ) {
       throw new McpOAuthApiError(McpOAuthErrorCodeEnum.reauthRequired, {
         message: 'OAuth credential owner is no longer available'
       });

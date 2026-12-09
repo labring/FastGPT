@@ -47,14 +47,18 @@ const sanitizeMcpOAuthForCopy = ({
   if (!isRecord(oauth)) return oauth;
 
   if (keepCredentials) {
+    const resource = typeof oauth.resource === 'string' ? oauth.resource : undefined;
     return {
       ...oauth,
       credentialOwner:
         isRecord(oauth.credentialOwner) &&
         typeof oauth.credentialOwner.appId === 'string' &&
-        typeof oauth.credentialOwner.nodeId === 'string'
+        typeof oauth.credentialOwner.nodeId === 'string' &&
+        typeof oauth.credentialOwner.resource === 'string'
           ? oauth.credentialOwner
-          : { appId: sourceAppId, nodeId: sourceNodeId }
+          : resource
+            ? { appId: sourceAppId, nodeId: sourceNodeId, resource }
+            : undefined
     };
   }
 
