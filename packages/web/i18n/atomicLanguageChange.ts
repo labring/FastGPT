@@ -2,15 +2,7 @@ import type { localeType } from '@fastgpt/global/common/i18n/type';
 import type { I18nNsType } from './i18next';
 import { I18N_NAMESPACES } from './constants';
 import { loadLanguageBundleWithRetry } from './resourceLoaders';
-import {
-  getLanguageStorageKind,
-  getLangMapping,
-  getRequiredI18nLanguages,
-  persistLanguagePreference,
-  restoreLanguagePreference,
-  snapshotLanguagePreference,
-  type LanguageStorageKind
-} from './utils';
+import { getLangMapping, getRequiredI18nLanguages, persistLanguagePreference } from './utils';
 
 type I18nLike = {
   language?: string;
@@ -37,10 +29,6 @@ type StagedResource = {
   resource: Record<string, unknown>;
   existed: boolean;
   previousResource?: Record<string, unknown>;
-};
-
-type LanguagePreferenceSnapshot = ReturnType<typeof snapshotLanguagePreference> & {
-  key: string;
 };
 
 export type AtomicLanguageChangeOptions = {
@@ -111,29 +99,14 @@ const restoreLanguage = async (i18n: I18nLike, language: localeType) => {
   }
 };
 
-const restorePreference = (snapshot: LanguagePreferenceSnapshot) => {
-  try {
-    restoreLanguagePreference(snapshot, snapshot.key);
-  } catch {
-    // Storage rollback is best effort; memory state and i18next still roll back below.
-  }
-};
-
 const runAtomicLanguageChange = async ({
   i18n,
   language: rawLanguage,
   storageKey
 }: AtomicLanguageChangeOptions) => {
   const language = getLangMapping(rawLanguage);
-  const previousLanguage = getLangMapping(i18n.language || language);
   const requiredLanguages = getRequiredI18nLanguages(language);
   const activeNamespaces = [...LANGUAGE_BUNDLE_NAMESPACES];
-  const storageKind: LanguageStorageKind = getLanguageStorageKind(storageKey);
-  const storageSnapshot: LanguagePreferenceSnapshot = {
-    ...snapshotLanguagePreference(storageKey, storageKind),
-    key: storageKey,
-    kind: storageKind
-  };
   const failedLoading: unknown[] = [];
   const onFailedLoading = (failedLanguage: unknown, failedNamespace: unknown, error: unknown) => {
     if (
@@ -146,17 +119,27 @@ const runAtomicLanguageChange = async ({
     }
   };
   let stagedResources: StagedResource[] = [];
+  let previousLanguage: localeType | undefined;
 
   try {
-    // Prepare：先直接加载完整语言链，避免把 changeLanguage 的 resolve 当作成功信号。
+    // 1. Prepare：先加载并校验完整语言链，避免在资源不完整时写入存储或切换语言。
     stagedResources = await preloadResources(requiredLanguages, i18n);
     addResources(i18n, stagedResources);
+    if (!hasRequiredResources(i18n, requiredLanguages, activeNamespaces)) {
+      throw new Error(`Language resources are incomplete: ${language}`);
+    }
 
+    // 2. Persist before notify：预检通过后写入偏好，再同步进入 changeLanguage，
+    // 消除 languageChanged 触发同步渲染时的存储/内存撕裂窗口；
+    // 此时资源已就绪，不考虑后续切换失败时的存储回滚。
+    persistLanguagePreference({ value: language, key: storageKey });
+
+    // 3. Switch & verify：切换 i18next 并确认无 failedLoading、当前语言与资源链完整。
+    previousLanguage = getLangMapping(i18n.language || language);
     i18n.on('failedLoading', onFailedLoading);
     await i18n.changeLanguage(language);
     i18n.off('failedLoading', onFailedLoading);
 
-    // Commit 前同时检查实际语言、资源完整性和 failedLoading 事件。
     if (
       failedLoading.length > 0 ||
       getLangMapping(i18n.language || '') !== language ||
@@ -164,20 +147,21 @@ const runAtomicLanguageChange = async ({
     ) {
       throw new Error(`Language resources are incomplete: ${language}`);
     }
-
-    // Persist：只有 i18next 状态验证成功后，才提交权威语言偏好。
-    persistLanguagePreference({ value: language, key: storageKey, kind: storageKind });
   } catch (error) {
     i18n.off('failedLoading', onFailedLoading);
-    await restoreLanguage(i18n, previousLanguage);
+    // 加载/预检失败时尚未写入存储；预检通过后写入偏好，不考虑后续切换失败时的存储回滚，
+    // 仅回退已进入切换的 i18next 语言并清理本次暂存资源。
+    if (previousLanguage) {
+      await restoreLanguage(i18n, previousLanguage);
+    }
     removeNewResources(i18n, stagedResources);
-    restorePreference(storageSnapshot);
     throw error;
   }
 };
 
 /**
- * 以串行队列执行语言切换：资源、i18next 当前语言和权威存储要么一起成功，要么恢复旧状态。
+ * 以串行队列执行语言切换：资源加载并预检通过后先写入语言偏好，再切换 i18next 当前语言；
+ * 不考虑写入偏好后切换失败时的存储回滚，失败时回退 i18next 语言并清理本次暂存资源。
  */
 export const changeLanguageAtomically = (options: AtomicLanguageChangeOptions) => {
   const next = languageChangeQueue.then(() => runAtomicLanguageChange(options));
