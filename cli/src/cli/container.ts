@@ -13,6 +13,7 @@ import { runWhoamiProbeChain } from '../domain/auth/probe/probe-chain';
 import { createTokenLoginProbeHandler } from '../domain/auth/probe/token-login-probe';
 import { createWhoamiProbeHandler } from '../domain/auth/probe/whoami-probe';
 import { createApiKeyLoginStrategy } from '../domain/auth/strategies/api-key-login';
+import { createOAuthLoginStrategy } from '../domain/auth/strategies/oauth-login';
 import { createPasswordLoginStrategy } from '../domain/auth/strategies/password-login';
 import { createTokenLoginStrategy } from '../domain/auth/strategies/token-login';
 import { createSessionAwareClient } from '../domain/auth/session-client';
@@ -65,7 +66,7 @@ import { readJsonInput } from '../infra/input/json-input';
 import { createDefaultSecretStore } from '../infra/secrets/secret-store';
 import type { SecretStore } from '../infra/secrets/types';
 import { createTempFileCaptchaPreviewer } from '../infra/ui/captcha-preview';
-import { openExternalFile } from '../infra/ui/external-opener';
+import { openExternalFile, openExternalUrl } from '../infra/ui/external-opener';
 import { createClackPrompter, createNonTtyPrompter, type Prompter } from '../infra/ui/prompter';
 import { getCliVersion, type CliFetchFn, type CliFormat } from '../shared/types';
 
@@ -82,6 +83,7 @@ export type CliRuntimeDeps = {
   prompter?: Prompter;
   readStdin: () => Promise<string>;
   openExternal?: (targetPath: string) => Promise<boolean>;
+  openExternalUrl?: (targetUrl: string) => Promise<boolean>;
   stdout: (value: string) => void;
   stderr: (value: string) => void;
 };
@@ -175,6 +177,7 @@ export function createCliContainer(deps: CliRuntimeDeps): CliContainer {
   ];
 
   const loginStrategies = [
+    createOAuthLoginStrategy(),
     createPasswordLoginStrategy(),
     createApiKeyLoginStrategy(),
     createTokenLoginStrategy()
@@ -193,7 +196,9 @@ export function createCliContainer(deps: CliRuntimeDeps): CliContainer {
     env: deps.env,
     prompter,
     readStdin: deps.readStdin,
-    captchaPreviewer
+    captchaPreviewer,
+    openExternalUrl: deps.openExternalUrl ?? openExternalUrl,
+    stderr: deps.stderr
   });
 
   const profileService = createProfileService({

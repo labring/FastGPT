@@ -9,6 +9,12 @@ export function createLogoutCommandSpec(): CliCommandSpec {
     authModes: ['none'],
     options: [
       {
+        name: 'all',
+        flags: '--all',
+        takesValue: false,
+        description: 'Revoke all sessions across all devices instead of only this CLI session'
+      },
+      {
         name: 'local',
         flags: '--local',
         takesValue: false,
@@ -32,7 +38,8 @@ export function createLogoutCommandSpec(): CliCommandSpec {
       container.authService.logout({
         global,
         local: options.local === true,
-        purge: options.purge === true
+        purge: options.purge === true,
+        all: options.all === true
       })
   };
 }

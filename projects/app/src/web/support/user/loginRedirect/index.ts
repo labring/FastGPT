@@ -9,6 +9,15 @@ import { getInviteLinkIdFromRoute } from './invitation';
 
 const DEFAULT_LOGIN_ROUTE = '/dashboard/agent';
 
+const isOAuthConsentRoute = (route: string): boolean => {
+  try {
+    const pathname = new URL(route, 'http://fastgpt.local').pathname;
+    return pathname.endsWith('/oauth/authorize') || pathname.endsWith('/oauth/device');
+  } catch {
+    return false;
+  }
+};
+
 type RestoreWorkflowLocalDraft = (props: {
   user: UserType;
   fallbackAppId?: string;
@@ -62,6 +71,10 @@ export const resolveLoginRedirectAfterLogin = async ({
     )
   ) {
     return '/account/cancel';
+  }
+
+  if (isOAuthConsentRoute(fallbackRoute)) {
+    return fallbackRoute;
   }
 
   if (getInviteLinkIdFromRoute(fallbackRoute)) {

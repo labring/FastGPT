@@ -30,3 +30,21 @@ export type RefreshSessionResponse = z.infer<typeof RefreshSessionResponseSchema
  * ============================================================================ */
 export const SessionStatusResponseSchema = z.object({ session: SessionLifecycleSchema });
 export type SessionStatusResponse = z.infer<typeof SessionStatusResponseSchema>;
+
+/* ============================================================================
+ * API: 退出登录会话
+ * Route: POST /api/support/user/account/session/logout
+ * Method: POST
+ * Description: 默认仅退出当前设备会话（scope='current'），避免 CLI 与浏览器互踢；传 scope='all' 可撤销当前账号全部设备会话。
+ * Tags: ['用户登录']
+ * ============================================================================ */
+export const LogoutSessionScopeEnum = z.enum(['current', 'all']);
+export type LogoutSessionScope = z.infer<typeof LogoutSessionScopeEnum>;
+
+export const LogoutSessionBodySchema = z.object({
+  scope: LogoutSessionScopeEnum.optional().meta({
+    example: 'current',
+    description: "退出范围：'current' 仅退出当前设备会话（默认），'all' 退出当前账号全部设备会话"
+  })
+});
+export type LogoutSessionBody = z.infer<typeof LogoutSessionBodySchema>;

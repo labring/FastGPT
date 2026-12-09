@@ -78,6 +78,14 @@ const nextConfig: NextConfig = {
       }
     ];
   },
+  async rewrites() {
+    return [
+      {
+        source: '/.well-known/oauth-authorization-server',
+        destination: '/api/support/user/account/oauth/metadata'
+      }
+    ];
+  },
   turbopack: {
     root: path.join(__dirname, '../../'),
     rules: {

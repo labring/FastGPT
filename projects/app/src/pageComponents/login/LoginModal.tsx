@@ -61,6 +61,7 @@ const LoginModal = ({ onSuccess }: LoginModalProps) => {
           flexDirection={'column'}
           w={['100%', '560px']}
           h={['100%', 'auto']}
+          minH={['100%', '520px']}
           bg={['transparent', 'white']}
           px={['8', '90px']}
           py={['38px', '90px']}

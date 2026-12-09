@@ -13,7 +13,7 @@ import type { SecretStore } from '../../infra/secrets/types';
 import type { CaptchaPreviewer } from '../../infra/ui/captcha-preview';
 import type { Prompter } from '../../infra/ui/prompter';
 import { assertValidProfileName } from '../../shared/crypto';
-import { CliArgumentError } from '../../shared/errors';
+import { CliArgumentError, CliError } from '../../shared/errors';
 import { maskSecret } from '../../shared/redact';
 import type { CliResult, GlobalCliOptions } from '../../shared/types';
 import {
@@ -36,6 +36,7 @@ export type AuthService = {
     global: GlobalCliOptions;
     local?: boolean;
     purge?: boolean;
+    all?: boolean;
   }) => Promise<CliResult>;
   whoami: (params: {
     global: GlobalCliOptions;
@@ -62,7 +63,9 @@ export function createAuthService({
   env,
   prompter,
   readStdin,
-  captchaPreviewer
+  captchaPreviewer,
+  openExternalUrl,
+  stderr
 }: {
   configRepo: ConfigRepository;
   secretStore: SecretStore;
@@ -73,6 +76,8 @@ export function createAuthService({
   prompter: Prompter;
   readStdin: () => Promise<string>;
   captchaPreviewer?: CaptchaPreviewer;
+  openExternalUrl?: (targetUrl: string) => Promise<boolean>;
+  stderr?: (value: string) => void;
 }): AuthService {
   const strategyMap = new Map<LoginMethod, LoginStrategy>(
     loginStrategies.map((strategy) => [strategy.method, strategy])
@@ -116,6 +121,7 @@ export function createAuthService({
   };
 
   async function resolveLoginMethod(input: LoginInputOptions, selectedCount: number) {
+    if (Boolean(input.oauth) || Boolean(input.device)) return 'oauth' as const;
     if (Boolean(input.apiKeyFlag) || input.apiKeyStdin) return 'apiKey' as const;
     if (Boolean(input.tokenFlag) || input.tokenStdin) return 'token' as const;
     if (Boolean(input.username) || input.passwordStdin) return 'password' as const;
@@ -124,14 +130,24 @@ export function createAuthService({
       throw new CliArgumentError(
         'Non-interactive login requires explicit credentials.',
         undefined,
-        'Use --api-key-stdin, --token-stdin, or --username <user> --password-stdin.'
+        'Use --device, --api-key-stdin, --token-stdin, or --username <user> --password-stdin.'
       );
     }
 
+    const hasOAuth = strategyMap.has('oauth');
     return prompter.select<LoginMethod>({
       message: 'Select authentication method',
-      initialValue: 'password',
+      initialValue: hasOAuth ? 'oauth' : 'password',
       options: [
+        ...(hasOAuth
+          ? [
+              {
+                value: 'oauth' as const,
+                label: 'Browser OAuth (Recommended)',
+                hint: 'Supports SSO, 2FA, WeChat/WeCom & Password; auto Device Code on SSH'
+              }
+            ]
+          : []),
         {
           value: 'password',
           label: 'Username & Password',
@@ -145,14 +161,15 @@ export function createAuthService({
 
   return {
     login: async ({ global, input }) => {
+      const hasOAuth = Boolean(input.oauth) || Boolean(input.device);
       const hasApiKey = Boolean(input.apiKeyFlag) || Boolean(input.apiKeyStdin);
       const hasToken = Boolean(input.tokenFlag) || Boolean(input.tokenStdin);
       const hasPassword = Boolean(input.username) || Boolean(input.passwordStdin);
-      const selectedModeCount = [hasApiKey, hasToken, hasPassword].filter(Boolean).length;
+      const selectedModeCount = [hasOAuth, hasApiKey, hasToken, hasPassword].filter(Boolean).length;
 
       if (selectedModeCount > 1) {
         throw new CliArgumentError(
-          'Cannot combine API Key, Session Token, and Password login flags in one call.'
+          'Cannot combine OAuth, API Key, Session Token, and Password login flags in one call.'
         );
       }
       if (input.apiKeyFlag && input.apiKeyStdin) {
@@ -232,13 +249,64 @@ export function createAuthService({
         throw new CliArgumentError(`No login strategy registered for method "${method}".`);
       }
 
-      const auth = await strategy.authenticate({
+      const authCtx = {
         input,
         client,
         prompter,
         readStdin,
-        captchaPreviewer
-      });
+        captchaPreviewer,
+        env,
+        openExternalUrl,
+        stderr
+      };
+
+      const auth = await (async () => {
+        try {
+          return await strategy.authenticate(authCtx);
+        } catch (error) {
+          // 交互模式探测到老版本 FastGPT 服务端不支持 OAuth 时，平滑引导切换其他登录方式。
+          if (
+            method === 'oauth' &&
+            !hasOAuth &&
+            prompter.isInteractive &&
+            error instanceof CliError &&
+            error.code === 'SERVER_CLI_UNSUPPORTED' &&
+            error.details?.reason === 'oauth_unsupported'
+          ) {
+            prompter.note(
+              'This FastGPT server does not support OAuth login yet. Choose another sign-in method below.',
+              'OAuth Not Supported'
+            );
+            const fallbackMethod = await prompter.select<Exclude<LoginMethod, 'oauth'>>({
+              message: 'Select fallback authentication method',
+              initialValue: 'password',
+              options: [
+                {
+                  value: 'password',
+                  label: 'Username & Password',
+                  hint: 'Full management access (supports 2FA)'
+                },
+                {
+                  value: 'apiKey',
+                  label: 'API Key',
+                  hint: 'Recommended for CI / Agent automation'
+                },
+                {
+                  value: 'token',
+                  label: 'Session Token',
+                  hint: 'Paste browser token (SSO fallback)'
+                }
+              ]
+            });
+            const fallbackStrategy = strategyMap.get(fallbackMethod);
+            if (!fallbackStrategy) {
+              throw error;
+            }
+            return fallbackStrategy.authenticate(authCtx);
+          }
+          throw error;
+        }
+      })();
 
       const probe = await runWhoamiProbeChain({
         handlers: probeHandlers,
@@ -302,7 +370,7 @@ export function createAuthService({
       };
     },
 
-    logout: async ({ global, local, purge }) =>
+    logout: async ({ global, local, purge, all }) =>
       withCredentialLock({
         configDir: configRepo.getConfigDir(),
         fn: async (assertValid) => {
@@ -327,6 +395,7 @@ export function createAuthService({
                 await client.request({
                   method: 'POST',
                   path: '/support/user/account/session/logout',
+                  body: { scope: all ? 'all' : 'current' },
                   ...(auth.refreshToken
                     ? { headers: { [SESSION_REFRESH_HEADER_NAME]: auth.refreshToken } }
                     : {}),

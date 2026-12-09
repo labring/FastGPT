@@ -7,7 +7,13 @@ import { MongoTeam } from '../team/teamSchema';
 import { MongoTeamMember } from '../team/teamMemberSchema';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { withUserLock } from '../lock';
-import { delUserAllSession, sessionTokenCache, userSessionTokenService } from './index';
+import {
+  delUserAllSession,
+  delUserSession,
+  sessionTokenCache,
+  userSessionTokenService
+} from './index';
+import type { LogoutSessionScope } from '@fastgpt/global/openapi/support/user/account/session/api';
 import { assertUserCanLogin } from '../account/cancellation/guard';
 import { authCert, clearCookie } from '../../permission/auth/common';
 import { isNativeSessionTransport, readRequestSessionCredentials } from './http';
@@ -65,26 +71,36 @@ export const refreshUserSession = async ({
   });
 };
 
-/** 全设备退出在用户锁内重新认证，确保撤销与并发改密/切团队串行执行。 */
+/** 退出登录在用户锁内重新认证；默认仅撤销当前设备会话（scope='current'），传 'all' 时全设备下线。 */
 export const logoutUserSessions = async ({
   req,
-  res
+  res,
+  scope = 'current'
 }: {
   req: NodeHttpRequest;
   res: NodeHttpResponse;
+  scope?: LogoutSessionScope;
 }) => {
   try {
     const { refreshToken } = readSessionCredentials(req);
-    const authenticate = () =>
-      refreshToken
-        ? userSessionTokenService.authRefreshForRevocation(refreshToken)
-        : authCert({ req, authToken: true, allowAccountCancellation: true });
+    const authenticate = async (): Promise<{ userId: string; sessionId?: string }> => {
+      if (refreshToken) {
+        const data = await userSessionTokenService.authRefreshForRevocation(refreshToken);
+        return { userId: data.userId, sessionId: data.sessionId };
+      }
+      const cert = await authCert({ req, authToken: true, allowAccountCancellation: true });
+      return { userId: cert.userId, sessionId: cert.sessionId ?? cert.session?.sessionId };
+    };
     const identity = await authenticate();
     const userId = identity.userId;
     await withUserLock(userId, async ({ assertValid }) => {
-      await authenticate();
+      const verified = await authenticate();
       assertValid();
-      await delUserAllSession(userId);
+      if (scope === 'all') {
+        await delUserAllSession(userId);
+      } else {
+        await delUserSession(verified.sessionId);
+      }
     });
   } catch (error) {
     const reason = error instanceof Error ? error.message : error;
