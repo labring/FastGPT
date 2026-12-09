@@ -3,6 +3,8 @@ import trainingDetailHandler from '@/pages/api/core/dataset/collection/trainingD
 import pushHandler from '@/pages/api/core/dataset/data/pushData';
 import retryHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
@@ -31,11 +33,21 @@ vi.mock('@fastgpt/service/core/ai/llm/request', async (importOriginal) => ({
 
 const createQaContext = async () => {
   const fixture = await createDatasetCollectionFixture();
-  const { root, dataset, scope } = fixture;
+  const { root, scope } = fixture;
   const models = getModelTestDefaults();
-  await dataset.updateOne({
-    $set: { vectorModelId: models.embedding?.modelId, agentModelId: models.llm?.modelId }
-  });
+  if (models.embedding?.modelId) {
+    await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+      teamId: scope.teamId,
+      datasetId: scope.datasetId,
+      vectorModelId: models.embedding.modelId
+    });
+  }
+  if (models.llm?.modelId) {
+    await injectRepo(DatasetRepoToken).updateConfigById({
+      id: scope.datasetId,
+      data: { agentModelId: models.llm.modelId }
+    });
+  }
 
   const push = () =>
     Call(pushHandler, {

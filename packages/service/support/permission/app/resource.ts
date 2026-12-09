@@ -1,5 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 
@@ -15,7 +16,6 @@ import type { ModelHandle } from '../../../core/ai/model/catalog/handle';
 import { getTeamModelHandle } from '../../../core/ai/model/catalog/service';
 import { getAppResourceKey, mergeAppResources } from '../../../core/app/resource/utils';
 import { MongoApp } from '../../../core/app/schema';
-import { MongoDataset } from '../../../core/dataset/schema';
 
 import { getTmbInfoByTmbId } from '../../user/team/controller';
 import { authDatasetByTmbId } from '../dataset/auth';
@@ -98,10 +98,12 @@ export const getAppResourcesOutsideTeam = async ({
         .session(session ?? null)
         .lean()
     : [];
-  const datasets = datasetIds.length
-    ? await MongoDataset.find({ _id: { $in: datasetIds }, teamId, deleteTime: null }, '_id')
-        .session(session ?? null)
-        .lean()
+  const allowedDatasetIds = datasetIds.length
+    ? await injectRepo(DatasetRepoToken).findActiveIdsByTeamAndIds({
+        teamId: String(teamId),
+        ids: datasetIds,
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      })
     : [];
   const activeSkillIds = skillIds.length
     ? await injectRepo(AgentSkillRepoToken).findActiveIdsByIds({
@@ -115,7 +117,7 @@ export const getAppResourcesOutsideTeam = async ({
     ? (modelHandle ?? (await getTeamModelHandle({ teamId })))
     : undefined;
   const allowedApps = new Set(apps.map(({ _id }) => String(_id)));
-  const allowedDatasets = new Set(datasets.map(({ _id }) => String(_id)));
+  const allowedDatasets = new Set(allowedDatasetIds);
   const allowedSkills = new Set(activeSkillIds);
   const allowedModels = new Set(
     handle

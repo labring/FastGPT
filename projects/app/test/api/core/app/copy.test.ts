@@ -36,7 +36,7 @@ import {
   findOneAppVersionDoc,
   updateOneAppVersionDoc
 } from '@test/utils/appVersionFixture';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { serviceEnv } from '@fastgpt/service/env';
 import { getResourceOwnedClbs } from '@fastgpt/service/support/permission/controller';
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
@@ -108,21 +108,26 @@ describe('Copy', () => {
       targetHandle: 'target'
     };
     await MongoApp.updateOne({ _id: appId }, { type: AppTypeEnum.workflow });
-    const [readableDataset, privateDataset] = await MongoDataset.create([
-      {
-        name: 'readable-dataset',
-        teamId: users.members[0].teamId,
-        tmbId: users.members[0].tmbId,
-        vectorModel: 'text-embedding-3-small',
-        agentModel: 'gpt-4o-mini'
-      },
-      {
-        name: 'private-dataset',
-        teamId: users.members[0].teamId,
-        tmbId: users.members[0].tmbId,
-        vectorModel: 'text-embedding-3-small',
-        agentModel: 'gpt-4o-mini'
-      }
+    const datasetRepo = injectRepo(DatasetRepoToken);
+    const [readableDataset, privateDataset] = await Promise.all([
+      datasetRepo.create({
+        data: {
+          name: 'readable-dataset',
+          teamId: String(users.members[0].teamId),
+          tmbId: String(users.members[0].tmbId),
+          vectorModel: 'text-embedding-3-small',
+          agentModel: 'gpt-4o-mini'
+        }
+      }),
+      datasetRepo.create({
+        data: {
+          name: 'private-dataset',
+          teamId: String(users.members[0].teamId),
+          tmbId: String(users.members[0].tmbId),
+          vectorModel: 'text-embedding-3-small',
+          agentModel: 'gpt-4o-mini'
+        }
+      })
     ]);
     await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,

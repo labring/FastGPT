@@ -17,7 +17,9 @@ import { getOrCreateChunkImagePrefixId } from '@fastgpt/service/core/dataset/col
 import { syncCollection } from '@fastgpt/service/core/dataset/collection/utils';
 import * as datasetRead from '@fastgpt/service/core/dataset/read';
 import * as datasetS3 from '@fastgpt/service/common/s3/sources/dataset';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetSchema } from '@fastgpt/global/core/dataset/type';
 
 import { Types } from '@fastgpt/service/common/mongo';
 import { getFakeUsers } from '@test/datas/users';
@@ -30,13 +32,17 @@ describe('create collection parent checks', () => {
   const fixture = async () => {
     const { owner } = await getFakeUsers(1);
     const defaults = getModelTestDefaults();
-    const dataset = await MongoDataset.create({
-      name: 'dataset',
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      agentModelId: defaults.llm!.modelId,
-      vectorModelId: defaults.embedding!.modelId
-    });
+    const dataset = DatasetSchema.parse(
+      await injectRepo(DatasetRepoToken).create({
+        data: {
+          name: 'dataset',
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId),
+          agentModelId: defaults.llm!.modelId,
+          vectorModelId: defaults.embedding!.modelId
+        }
+      })
+    );
     return {
       owner,
       dataset,
@@ -67,7 +73,7 @@ describe('create collection parent checks', () => {
     const files = [{ name: 'external-file', apiFileId: 'file-20', parentId: String(parentId) }];
     const createCollectionParams = { ...scope, type: DatasetCollectionTypeEnum.apiFile };
     const result = await createApiFileCollectionsBatch({
-      dataset: dataset.toObject(),
+      dataset,
       files,
       createCollectionParams
     });
@@ -82,9 +88,9 @@ describe('create collection parent checks', () => {
       title: 'synced-file',
       rawText: 'updated external body'
     });
-    expect(
-      await syncCollection({ ...file!, hashRawText: 'old-hash', dataset: dataset.toObject() })
-    ).toBe(DatasetCollectionSyncResultEnum.success);
+    expect(await syncCollection({ ...file!, hashRawText: 'old-hash', dataset })).toBe(
+      DatasetCollectionSyncResultEnum.success
+    );
     const synced = await MongoDatasetCollection.findOne({
       apiFileId: 'file-20',
       name: 'synced-file'
@@ -155,7 +161,7 @@ describe('create collection parent checks', () => {
     });
     await expect(
       createApiFileCollectionsBatch({
-        dataset: dataset.toObject(),
+        dataset,
         files: [{ ...files[0], apiFileId: 'file-21', parentId: String(historical._id) }],
         createCollectionParams
       })

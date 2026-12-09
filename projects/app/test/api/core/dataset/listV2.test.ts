@@ -11,7 +11,9 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { Types } from '@fastgpt/service/common/mongo';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type { CreateDatasetWriteInput } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import {
   deleteOneResourcePermissionDoc,
@@ -24,15 +26,21 @@ import { Call } from '@test/utils/request';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setDisableApiDatasetSuperAdmin } from '@test/utils/serviceEnv';
 
+const createDataset = (data: CreateDatasetWriteInput) =>
+  injectRepo(DatasetRepoToken).create({ data });
+
+const createDatasets = (items: readonly CreateDatasetWriteInput[]) =>
+  Promise.all(items.map((data) => createDataset(data)));
+
 describe('POST /api/core/dataset/listV2 - datasetIds', () => {
   it.each(['pagination', 'ids'] as const)(
     'only queries reference counts when requested in %s mode',
     async (mode) => {
       const user = await getUser(`dataset-count-${getNanoid(6)}`);
-      const dataset = await MongoDataset.create({
+      const dataset = await createDataset({
         name: 'Selectable dataset',
-        teamId: user.teamId,
-        tmbId: user.tmbId
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId)
       });
       const countSpy = vi.spyOn(resourceLookup, 'countTeamAppsByPublishedResourceGroups');
       try {
@@ -71,13 +79,13 @@ describe('POST /api/core/dataset/listV2 - datasetIds', () => {
   it('跨目录返回全部指定资源，并排除已删除资源', async () => {
     const user = await getUser(`dataset-ids-${getNanoid(6)}`);
     const parentId = new Types.ObjectId();
-    const datasets = await MongoDataset.create(
+    const datasets = await createDatasets(
       Array.from({ length: 51 }, (_, index) => ({
         name: `Selected ${index}`,
         type: index === 0 ? DatasetTypeEnum.folder : DatasetTypeEnum.dataset,
-        teamId: user.teamId,
-        tmbId: user.tmbId,
-        parentId: index % 2 ? parentId : null
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        parentId: index % 2 ? parentId.toHexString() : null
       }))
     );
     await MongoDatasetCollection.create({
@@ -87,14 +95,14 @@ describe('POST /api/core/dataset/listV2 - datasetIds', () => {
       tmbId: user.tmbId,
       datasetId: datasets[1]._id
     });
-    const [deleted] = await MongoDataset.create([
+    const [deleted] = await createDatasets([
       {
         name: 'Deleted',
-        teamId: user.teamId,
-        tmbId: user.tmbId,
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
         deleteTime: new Date()
       },
-      { name: 'Not requested', teamId: user.teamId, tmbId: user.tmbId }
+      { name: 'Not requested', teamId: String(user.teamId), tmbId: String(user.tmbId) }
     ]);
     const ids = datasets.map((dataset) => String(dataset._id));
     const response = await Call<unknown, Record<string, never>, GetDatasetListV2Response>(handler, {
@@ -134,11 +142,11 @@ describe('POST /api/core/dataset/listV2 - datasetIds', () => {
     const { owner, members } = await getFakeUsers(1);
     const member = members[0];
     const outsider = await getUser(`dataset-ids-other-team-${getNanoid(6)}`);
-    const [readable, notRequested, forbidden, foreign] = await MongoDataset.create(
+    const [readable, notRequested, forbidden, foreign] = await createDatasets(
       ['Readable', 'Not requested', 'Forbidden', 'Other team'].map((name, index) => ({
         name,
-        teamId: index === 3 ? outsider.teamId : owner.teamId,
-        tmbId: index === 3 ? outsider.tmbId : owner.tmbId
+        teamId: String(index === 3 ? outsider.teamId : owner.teamId),
+        tmbId: String(index === 3 ? outsider.tmbId : owner.tmbId)
       }))
     );
     await insertResourcePermissionDocs(
@@ -182,15 +190,15 @@ describe('POST /api/core/dataset/listV2 - datasetIds', () => {
 
   it('保留类型、搜索和创建者筛选', async () => {
     const { owner, members } = await getFakeUsers(1);
-    const datasets = await MongoDataset.create(
+    const datasets = await createDatasets(
       [
         { name: 'Match target' },
         { name: 'Match wrong type', type: DatasetTypeEnum.websiteDataset },
-        { name: 'Match wrong creator', tmbId: members[0].tmbId },
+        { name: 'Match wrong creator', tmbId: String(members[0].tmbId) },
         { name: 'Other name' }
       ].map((dataset) => ({
-        teamId: owner.teamId,
-        tmbId: owner.tmbId,
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
         type: DatasetTypeEnum.dataset,
         ...dataset
       }))
@@ -215,12 +223,12 @@ describe('POST /api/core/dataset/listV2 - datasetIds', () => {
 
   it('不传 datasetIds 时保留目录范围和普通分页', async () => {
     const user = await getUser(`dataset-ids-empty-${getNanoid(6)}`);
-    const datasets = await MongoDataset.create(
+    const datasets = await createDatasets(
       [0, 1, 2].map((index) => ({
         name: `Dataset ${index}`,
-        teamId: user.teamId,
-        tmbId: user.tmbId,
-        parentId: index === 2 ? new Types.ObjectId() : null,
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        parentId: index === 2 ? new Types.ObjectId().toHexString() : null,
         updateTime: new Date(2026, 0, index + 1)
       }))
     );
@@ -258,24 +266,24 @@ describe('POST /api/core/dataset/listV2 - datasetIds', () => {
 
     // 造一条超过 MAX_FOLDER_DEPTH(4) 的历史嵌套：f0 -> f1 -> f2 -> f3 -> f4（5 层）。
     const chainIds = Array.from({ length: 5 }, () => new Types.ObjectId());
-    await MongoDataset.insertMany(
+    await createDatasets(
       chainIds.map((_id, index) => ({
-        _id,
-        teamId: owner.teamId,
-        tmbId: owner.tmbId,
+        _id: _id.toHexString(),
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
         name: `deep-folder-${index}`,
         type: DatasetTypeEnum.folder,
-        parentId: chainIds[index - 1] ?? null,
-        ancestorIds: chainIds.slice(0, index),
+        parentId: chainIds[index - 1] ? chainIds[index - 1].toHexString() : null,
+        ancestorIds: chainIds.slice(0, index).map((id) => id.toHexString()),
         inheritPermission: false
       }))
     );
     // 中间层不授可读权限，只在最深层放一个可读知识库。
     // 此时根视图必须能给出通往它的首层文件夹入口（navigate 模式）。
-    const deepDataset = await MongoDataset.create({
+    const deepDataset = await createDataset({
       name: 'deep-readable-dataset',
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
       type: DatasetTypeEnum.dataset,
       parentId: String(chainIds[chainIds.length - 1]),
       inheritPermission: false
@@ -310,14 +318,14 @@ describe('POST /api/core/dataset/listV2 - team owner under DISABLE_APIDATASET_SU
     setDisableApiDatasetSuperAdmin(true);
     const { owner, members } = await getFakeUsers(1);
     const member = members[0];
-    const [apiDataset, ordinaryDataset] = await MongoDataset.create([
+    const [apiDataset, ordinaryDataset] = await createDatasets([
       {
         name: 'api-dataset',
-        teamId: owner.teamId,
-        tmbId: member.tmbId,
+        teamId: String(owner.teamId),
+        tmbId: String(member.tmbId),
         apiDatasetServer: { apiServer: { baseUrl: 'https://example.com' } }
       },
-      { name: 'ordinary-dataset', teamId: owner.teamId, tmbId: member.tmbId }
+      { name: 'ordinary-dataset', teamId: String(owner.teamId), tmbId: String(member.tmbId) }
     ]);
     await MongoDatasetCollection.create({
       name: 'api-file',
@@ -367,17 +375,17 @@ describe('POST /api/core/dataset/listV2 - team owner under DISABLE_APIDATASET_SU
     setDisableApiDatasetSuperAdmin(true);
     const { owner, members } = await getFakeUsers(1);
     const member = members[0];
-    const [ownedByTeamOwner, ownedByMember] = await MongoDataset.create([
+    const [ownedByTeamOwner] = await createDatasets([
       {
         name: 'owned-by-team-owner',
-        teamId: owner.teamId,
-        tmbId: owner.tmbId,
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
         apiDatasetServer: { apiServer: { baseUrl: 'https://example.com' } }
       },
       {
         name: 'owned-by-member',
-        teamId: owner.teamId,
-        tmbId: member.tmbId,
+        teamId: String(owner.teamId),
+        tmbId: String(member.tmbId),
         apiDatasetServer: { apiServer: { baseUrl: 'https://example.com' } }
       }
     ]);

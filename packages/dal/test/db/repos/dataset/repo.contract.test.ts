@@ -1,0 +1,893 @@
+import { Types } from 'mongoose';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { ChunkSettingModeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import { MAX_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/query';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
+import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import {
+  assertLegacyMongoIndexUpgradeInPlace,
+  assertPhase1APureOceanBaseFailClosed,
+  captureAndExplainMongoQuery,
+  createContractBackends,
+  createMongoTestHarness,
+  runPhase1AHybridVerification,
+  type ContractBackendContext
+} from '@fastgpt/dal/testing';
+import {
+  DatasetCollectionName,
+  datasetMongoCollection
+} from '../../../../db/repos/dataset/mongo/schema';
+
+const backends = createContractBackends({
+  mongoCollections: [datasetMongoCollection]
+});
+
+describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
+  let ctx!: ContractBackendContext;
+  let repo!: DatasetRepository;
+
+  beforeAll(async () => {
+    ctx = await backend.setup();
+    repo = injectRepo(DatasetRepoToken);
+  }, 60_000);
+
+  afterAll(async () => {
+    await backend.teardown();
+  });
+
+  beforeEach(async () => {
+    await ctx.clearAll();
+  });
+
+  it('creates datasets preserving optional avatar/ancestorIds invariants, updates partial config/apiDatasetServer, and clears VLM', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const presetId = createEntityId();
+
+    const created = await repo.create({
+      data: {
+        _id: presetId,
+        teamId: teamId.toUpperCase(),
+        tmbId,
+        name: 'API Docs',
+        type: DatasetTypeEnum.apiDataset,
+        vectorModelId: 'vec-1',
+        agentModelId: 'llm-1',
+        vlmModelId: 'vlm-1',
+        vlmModel: 'legacy-vlm',
+        apiDatasetServer: {
+          apiServer: {
+            baseUrl: 'example.com/api',
+            authorization: 'secret-token-value',
+            basePath: '/root'
+          },
+          permissionSync: true
+        }
+      }
+    });
+
+    expect(created._id).toBe(presetId);
+    expect(created.teamId).toBe(teamId);
+    expect(created.tmbId).toBe(tmbId);
+    expect(created.parentId).toBeNull();
+    expect(created.avatar).toBeUndefined();
+    expect(created.ancestorIds).toBeUndefined();
+    expect(created.apiDatasetServer).toEqual({
+      apiServer: {
+        baseUrl: 'https://example.com/api',
+        authorization: 'secret-token-value',
+        basePath: '/root'
+      },
+      permissionSync: true
+    });
+
+    // 局部更新 apiDatasetServerPatch 必须保留未提交的兄弟敏感凭据字段，并支持 clearVlmModel 同时清除 vlmModelId 与旧 vlmModel
+    const updated = await repo.updateConfigById({
+      id: presetId,
+      data: {
+        name: 'API Docs Updated',
+        clearVlmModel: true,
+        chunkSettings: {
+          chunkSettingMode: ChunkSettingModeEnum.custom,
+          imageIndex: true
+        },
+        apiDatasetServerPatch: {
+          apiServer: {
+            baseUrl: 'new.example.com/v2'
+          }
+        }
+      }
+    });
+    expect(updated).toBe(true);
+
+    const afterUpdate = await repo.findById({ id: presetId, teamId, activeOnly: true });
+    expect(afterUpdate?.name).toBe('API Docs Updated');
+    expect(afterUpdate?.vlmModelId).toBeUndefined();
+    expect(afterUpdate?.vlmModel).toBeUndefined();
+    expect(afterUpdate?.apiDatasetServer?.apiServer?.baseUrl).toBe('https://new.example.com/v2');
+    expect(
+      afterUpdate?.apiDatasetServer?.apiServer?.authorization === 'secret-token-value',
+      'omitted sibling credential must remain intact after partial dotted patch'
+    ).toBe(true);
+    expect(afterUpdate?.apiDatasetServer?.permissionSync).toBe(true);
+    expect(afterUpdate?.chunkSettings?.chunkSettingMode).toBe(ChunkSettingModeEnum.custom);
+
+    // 存在性、窄读及非法 ID 守卫
+    expect(await repo.existsActive({ id: presetId, teamId })).toBe(true);
+    expect(await repo.existsActive({ id: presetId, teamId: createEntityId() })).toBe(false);
+    expect(await repo.existsActive({ id: 'bad', teamId })).toBe(false);
+    expect(await repo.findNameById({ id: presetId, teamId })).toEqual({
+      _id: presetId,
+      name: 'API Docs Updated'
+    });
+    expect(await repo.findActiveDetailRefById({ id: presetId, teamId })).toEqual({
+      _id: presetId,
+      avatar: undefined,
+      name: 'API Docs Updated',
+      vectorModelId: 'vec-1',
+      vectorModel: undefined
+    });
+    expect(await repo.findActiveSearchTargetById({ datasetId: presetId, teamId })).toEqual({
+      _id: presetId,
+      teamId,
+      name: 'API Docs Updated',
+      type: DatasetTypeEnum.apiDataset,
+      vectorModelId: 'vec-1',
+      vectorModel: undefined,
+      vlmModelId: undefined,
+      vlmModel: undefined
+    });
+  });
+
+  it('supports directory hierarchy, ancestorIds partial index, move/rewrite, and resource tree permission adapter queries', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+
+    const rootFolder = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: DatasetTypeEnum.folder,
+        name: 'Root Folder',
+        ancestorIds: []
+      }
+    });
+    const childFolder = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: DatasetTypeEnum.folder,
+        parentId: rootFolder._id,
+        ancestorIds: [rootFolder._id],
+        name: 'Child Folder'
+      }
+    });
+    const leafDataset = await repo.create({
+      data: {
+        teamId,
+        tmbId,
+        type: DatasetTypeEnum.dataset,
+        parentId: childFolder._id,
+        name: 'Leaf KB',
+        avatar: '/imgs/leaf.png'
+      }
+    });
+
+    expect(
+      await repo.listActiveDescendantFolderIdsByAncestor({ teamId, ancestorId: rootFolder._id })
+    ).toEqual([childFolder._id]);
+    expect(
+      await repo.hasActiveChildInFolders({
+        teamId,
+        folderIds: [childFolder._id],
+        datasetIds: [leafDataset._id]
+      })
+    ).toBe(true);
+    expect(
+      await repo.hasActiveChildInFolders({
+        teamId,
+        folderIds: [rootFolder._id],
+        datasetIds: [leafDataset._id]
+      })
+    ).toBe(false);
+
+    const directChildren = await repo.listDirectTreeChildren({
+      teamId,
+      parentIds: [rootFolder._id, childFolder._id]
+    });
+    expect(directChildren).toHaveLength(2);
+    expect(directChildren.map((node) => node._id).sort()).toEqual(
+      [childFolder._id, leafDataset._id].sort()
+    );
+
+    expect(
+      await repo.setInheritPermission({
+        id: childFolder._id,
+        teamId,
+        inheritPermission: false
+      })
+    ).toBe(true);
+    expect(
+      await repo.moveById({
+        id: childFolder._id,
+        parentId: null,
+        ancestorIds: [],
+        inheritPermission: true
+      })
+    ).toBe(true);
+    await repo.bulkUpdateFolderAncestorIds({
+      teamId,
+      updates: [{ id: childFolder._id, ancestorIds: [rootFolder._id] }]
+    });
+
+    const folderPath = await repo.findFolderPathNodeById({
+      id: childFolder._id,
+      teamId,
+      activeOnly: true
+    });
+    expect(folderPath).toEqual({
+      _id: childFolder._id,
+      parentId: null,
+      name: 'Child Folder'
+    });
+
+    const hierarchy = await repo.listFolderHierarchyNodes({
+      teamId,
+      ids: [childFolder._id],
+      activeOnly: true
+    });
+    expect(hierarchy).toEqual([
+      {
+        _id: childFolder._id,
+        parentId: null,
+        type: DatasetTypeEnum.folder,
+        ancestorIds: [rootFolder._id]
+      }
+    ]);
+
+    const deleteNodes = await repo.listDeleteNodesByParent({
+      teamId,
+      parentId: childFolder._id
+    });
+    expect(deleteNodes).toEqual([
+      {
+        _id: leafDataset._id,
+        teamId,
+        avatar: '/imgs/leaf.png',
+        deleteTime: null
+      }
+    ]);
+  });
+
+  it('supports list/listV2 access scopes, regex-escaped search, admin pagination, and explicit counts', async () => {
+    const teamId = createEntityId();
+    const ownerTmbId = createEntityId();
+    const otherTmbId = createEntityId();
+
+    const normalDs = await repo.create({
+      data: {
+        teamId,
+        tmbId: otherTmbId,
+        name: 'Product [v2] Guide',
+        intro: 'Core docs',
+        type: DatasetTypeEnum.dataset,
+        updateTime: new Date('2026-01-02T00:00:00.000Z')
+      }
+    });
+    const apiDs = await repo.create({
+      data: {
+        teamId,
+        tmbId: otherTmbId,
+        name: 'External API',
+        type: DatasetTypeEnum.apiDataset,
+        apiDatasetServer: {
+          apiServer: { baseUrl: 'https://api.example.com' }
+        },
+        updateTime: new Date('2026-01-03T00:00:00.000Z')
+      }
+    });
+    const folderDs = await repo.create({
+      data: {
+        teamId,
+        tmbId: ownerTmbId,
+        name: 'Shared Folder',
+        type: DatasetTypeEnum.folder,
+        ancestorIds: [],
+        updateTime: new Date('2026-01-01T00:00:00.000Z')
+      }
+    });
+    const deletedDs = await repo.create({
+      data: {
+        teamId,
+        tmbId: ownerTmbId,
+        name: 'Soft Deleted',
+        type: DatasetTypeEnum.dataset,
+        deleteTime: new Date('2026-01-04T00:00:00.000Z')
+      }
+    });
+
+    // teamOwnerWithoutApiDataset 放行普通知识库，同时收窄外部 API 知识库到 ACL/owner
+    const ownerScoped = await repo.listActiveForList({
+      teamId,
+      access: {
+        kind: 'teamOwnerWithoutApiDataset',
+        ownerTmbId,
+        datasetIds: []
+      },
+      parentScope: { kind: 'exact', parentId: null }
+    });
+    expect(ownerScoped.map((item) => item._id)).toEqual([normalDs._id, folderDs._id]);
+
+    // searchKey 转义正则特殊字符
+    const searched = await repo.findActivePageForList({
+      teamId,
+      access: { kind: 'all' },
+      parentScope: { kind: 'any' },
+      searchKey: '[v2]',
+      offset: 0,
+      limit: 10
+    });
+    expect(searched.total).toBe(1);
+    expect(searched.list[0]?._id).toBe(normalDs._id);
+
+    // limit: 0 绝不触发 Mongo 全表无界扫描
+    const zeroLimitPage = await repo.findActivePageForList({
+      teamId,
+      access: { kind: 'all' },
+      parentScope: { kind: 'any' },
+      offset: 0,
+      limit: 0
+    });
+    expect(zeroLimitPage).toEqual({ total: 3, list: [] });
+
+    // 管理员分页不含软删除过滤，包含已软删除记录
+    const adminPage = await repo.findAdminPage({
+      teamId,
+      offset: 0,
+      limit: 10,
+      useReadReplica: true
+    });
+    expect(adminPage.total).toBe(4);
+    expect(adminPage.list.map((row) => row._id)).toContain(deletedDs._id);
+
+    // count 不隐式加 deleteTime: null（与历史 teamLimit / residualCheck / getDatasetStats 1:1）
+    expect(await repo.count({ teamId })).toBe(4);
+    expect(await repo.count({ teamId, excludeFolder: true })).toBe(3);
+    expect(await repo.count({ teamId, excludeFolder: true, activeOnly: true })).toBe(2);
+    expect(await repo.count({ teamId, type: DatasetTypeEnum.folder })).toBe(1);
+    expect(await repo.count({ teamIds: [teamId, createEntityId()] })).toBe(4);
+    expect(await repo.count({ type: DatasetTypeEnum.apiDataset, useReadReplica: true })).toBe(1);
+    expect(apiDs._id).toBeTruthy();
+  });
+
+  it('supports heterogeneous BSON ObjectId/string model references, CAS updates, embedding switch, and vectorData CAS', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetId = createEntityId();
+    const agentOid = new Types.ObjectId();
+    const vlmUpper = createEntityId().toUpperCase();
+    const vectorOid = new Types.ObjectId();
+    const nextAgentId = createEntityId();
+
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(datasetId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        type: DatasetTypeEnum.dataset,
+        name: 'Legacy Heterogeneous Model Dataset',
+        vectorModelId: vectorOid,
+        vectorModel: 'legacy-vec',
+        agentModelId: agentOid,
+        vlmModelId: vlmUpper,
+        vlmModel: 'legacy-vlm',
+        deleteTime: null
+      }
+    });
+
+    // 普通读接口自动将 BSON ObjectId 模型 ID 归一为字符串
+    const full = await repo.findById({ id: datasetId, teamId, activeOnly: true });
+    expect(full?.vectorModelId).toBe(vectorOid.toHexString());
+    expect(full?.agentModelId).toBe(agentOid.toHexString());
+    expect(full?.vlmModelId).toBe(vlmUpper);
+
+    // 批量替换投影开关：includeLegacyModelNames=false 时不返回旧 vectorModel / vlmModel 字段
+    const batchSwitchRow = await repo.findActiveForEmbeddingSwitch({
+      teamId,
+      datasetId,
+      excludeFolder: true,
+      includeLegacyModelNames: false
+    });
+    expect(batchSwitchRow?.vectorModel).toBeUndefined();
+    expect(batchSwitchRow?.vlmModel).toBeUndefined();
+    expect(batchSwitchRow?.vectorModelId).toBe(vectorOid.toHexString());
+
+    // 模型引用流式查询大小写不敏感命中大写字符串与 BSON ObjectId
+    const refsByUpper: string[] = [];
+    for await (const row of repo.iterateModelReferences({
+      teamId,
+      modelIds: [vlmUpper.toLowerCase()]
+    })) {
+      refsByUpper.push(row._id);
+      expect(row.agentModelIdCas).toEqual({ kind: 'entityId', value: agentOid.toHexString() });
+      expect(row.vlmModelIdCas).toEqual({ kind: 'string', value: vlmUpper });
+    }
+    expect(refsByUpper).toEqual([datasetId]);
+
+    const replacementRow = await repo.findModelReplacementRow({ teamId, datasetId });
+    expect(replacementRow).not.toBeNull();
+
+    // 错误的 CAS 类型（string 冒充 entityId）必须拒绝更新
+    expect(
+      await repo.updateLanguageModelReferences({
+        teamId,
+        datasetId,
+        expected: {
+          agentModelId: { kind: 'string', value: agentOid.toHexString() },
+          vlmModelId: replacementRow!.vlmModelIdCas
+        },
+        next: { agentModelId: nextAgentId }
+      })
+    ).toBe(false);
+
+    // 精确匹配 CAS 类型时成功写回
+    expect(
+      await repo.updateLanguageModelReferences({
+        teamId,
+        datasetId,
+        expected: {
+          agentModelId: replacementRow!.agentModelIdCas,
+          vlmModelId: replacementRow!.vlmModelIdCas
+        },
+        next: { agentModelId: nextAgentId }
+      })
+    ).toBe(true);
+
+    // vectorData pending CAS 并发防重入
+    const t1 = new Date('2026-02-01T00:00:00.000Z');
+    const t2 = new Date('2026-02-01T01:00:00.000Z');
+    expect(
+      await repo.updateVectorIndexState({
+        teamId,
+        datasetId,
+        field: 'pgIndex',
+        state: 'pending',
+        checkedAt: t1
+      })
+    ).toBe(true);
+    expect(
+      await repo.updateVectorIndexState({
+        teamId,
+        datasetId,
+        field: 'pgIndex',
+        state: 'pending',
+        checkedAt: t2
+      })
+    ).toBe(false);
+    expect(
+      await repo.updateVectorIndexState({
+        teamId,
+        datasetId,
+        field: 'pgIndex',
+        state: 'ready',
+        checkedAt: t2
+      })
+    ).toBe(true);
+    expect(await repo.findActiveVectorData({ teamId, datasetId })).toEqual({
+      _id: datasetId,
+      vectorData: {
+        pgIndex: 'ready',
+        pgIndexCheckedAt: t2
+      }
+    });
+  });
+
+  it('protects audit enrichment against invalid teamId, preserves missing teamId in migration batch, and handles dirty legacy records', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const dirtyFolderId = createEntityId();
+    const missingTeamIdDocId = createEntityId();
+    const corruptedApiDocId = createEntityId();
+
+    // 历史目录脏数据：无 apiServer 却带 permissionSync: true（必须可读以便 update.ts 清除）
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(dirtyFolderId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        type: DatasetTypeEnum.folder,
+        name: 'Dirty Folder',
+        apiDatasetServer: { permissionSync: true },
+        deleteTime: null
+      }
+    });
+
+    // 历史缺失 teamId 文档（20261022 向量索引迁移必须收到并显式校验报错）
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(missingTeamIdDocId),
+        tmbId: new Types.ObjectId(tmbId),
+        type: DatasetTypeEnum.dataset,
+        name: 'Missing Team',
+        deleteTime: null
+      }
+    });
+
+    // 真正损坏的 apiDatasetServer 字段单行读必须 Fail-Fast 抛 DbRecordCorruptedError，
+    // 但仅读取 collectionPermissionEnabled 的窄投影必须隔离该脏字段，不能丢行导致 ACL 短路或锁库崩溃。
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(corruptedApiDocId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        type: DatasetTypeEnum.dataset,
+        name: 'Corrupted API',
+        collectionPermissionEnabled: true,
+        apiDatasetServer: 'corrupted-string',
+        deleteTime: null
+      }
+    });
+
+    const lockedDirtyFolder = await repo.lockPermissionUpdateState({
+      datasetId: dirtyFolderId,
+      teamId
+    });
+    expect(lockedDirtyFolder?.apiDatasetServer).toEqual({ permissionSync: true });
+
+    // 窄权限标志查询隔离无关脏字段（防止 Warn & Skip 静默丢行绕过 collection ACL，或锁库后崩溃）
+    const flagList = await repo.listCollectionPermissionFlagsByIds({
+      teamId,
+      datasetIds: [corruptedApiDocId]
+    });
+    expect(flagList).toEqual([{ _id: corruptedApiDocId, collectionPermissionEnabled: true }]);
+    expect(
+      await repo.findCollectionPermissionFlag({ datasetId: corruptedApiDocId, teamId })
+    ).toEqual({ _id: corruptedApiDocId, collectionPermissionEnabled: true });
+    expect(
+      await repo.lockCollectionPermissionFlag({ datasetId: corruptedApiDocId, teamId })
+    ).toEqual({ _id: corruptedApiDocId, collectionPermissionEnabled: true });
+
+    // 目录窄投影隔离：缺失 name 的旧目录仍能进入 listFolderHierarchyNodes；损坏 ancestorIds 的旧目录仍能进入 findFolderPathNodeById
+    const namelessFolderId = createEntityId();
+    const dirtyAncestorFolderId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(namelessFolderId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        parentId: null,
+        type: DatasetTypeEnum.folder,
+        ancestorIds: [],
+        deleteTime: null
+      }
+    });
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(dirtyAncestorFolderId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        parentId: null,
+        type: DatasetTypeEnum.folder,
+        name: 'Dirty Ancestor Folder',
+        ancestorIds: ['not-an-object-id'],
+        deleteTime: null
+      }
+    });
+    const hierarchyNodes = await repo.listFolderHierarchyNodes({
+      teamId,
+      ids: [namelessFolderId]
+    });
+    expect(hierarchyNodes).toEqual([
+      {
+        _id: namelessFolderId,
+        parentId: null,
+        type: DatasetTypeEnum.folder,
+        ancestorIds: []
+      }
+    ]);
+    expect(await repo.findFolderPathNodeById({ id: dirtyAncestorFolderId, teamId })).toEqual({
+      _id: dirtyAncestorFolderId,
+      parentId: null,
+      name: 'Dirty Ancestor Folder'
+    });
+
+    // 审计补查：非法 teamId 必须抛错而不是静默返回 []
+    await expect(
+      repo.listAuditDisplaysByIds({ teamId: 'not-a-valid-id', ids: [dirtyFolderId] })
+    ).rejects.toThrow();
+    const auditRows = await repo.listAuditDisplaysByIds({
+      teamId,
+      ids: [dirtyFolderId, corruptedApiDocId]
+    });
+    expect(auditRows.map((row) => row._id).sort()).toEqual(
+      [dirtyFolderId, corruptedApiDocId].sort()
+    );
+
+    // 迁移分批扫描保留缺失 teamId
+    const latestId = await repo.findLatestActiveNonFolderId();
+    expect(latestId).not.toBeNull();
+    const migrationRows = await repo.listActiveNonFolderMigrationBatch({
+      endId: latestId!,
+      limit: 20
+    });
+    const missingTeamRow = migrationRows.find((row) => row._id === missingTeamIdDocId);
+    expect(missingTeamRow).toEqual({ _id: missingTeamIdDocId, teamId: undefined });
+
+    await expect(repo.findById({ id: corruptedApiDocId, teamId })).rejects.toBeInstanceOf(
+      DbRecordCorruptedError
+    );
+
+    // updateVectorIndexState 按 matchedCount 判定活跃性：同毫秒幂等 building 返回 true，软删返回 false
+    const fixedAt = new Date('2026-05-01T00:00:00.000Z');
+    const vecDs = await repo.create({
+      data: { teamId, tmbId, name: 'Vec Idempotent', type: DatasetTypeEnum.dataset }
+    });
+    expect(
+      await repo.updateVectorIndexState({
+        teamId,
+        datasetId: vecDs._id,
+        field: 'pgIndex',
+        state: 'building',
+        checkedAt: fixedAt
+      })
+    ).toBe(true);
+    expect(
+      await repo.updateVectorIndexState({
+        teamId,
+        datasetId: vecDs._id,
+        field: 'pgIndex',
+        state: 'building',
+        checkedAt: fixedAt
+      })
+    ).toBe(true);
+    await repo.markDeleted({ teamId, datasetIds: [vecDs._id] });
+    expect(
+      await repo.updateVectorIndexState({
+        teamId,
+        datasetId: vecDs._id,
+        field: 'pgIndex',
+        state: 'building',
+        checkedAt: fixedAt
+      })
+    ).toBe(false);
+
+    // count 交集语义与 excludeFolder + type=folder 空集语义
+    expect(await repo.count({ teamId, type: DatasetTypeEnum.folder, excludeFolder: true })).toBe(0);
+    expect(await repo.count({ teamId, teamIds: [createEntityId()] })).toBe(0);
+  });
+
+  it('supports transfer, soft-delete, hard-delete, chunked $in beyond CHUNK_SIZE, and transaction rollback', async () => {
+    const teamId = createEntityId();
+    const oldOwner = createEntityId();
+    const newOwner = createEntityId();
+
+    const ds1 = await repo.create({
+      data: { teamId, tmbId: oldOwner, name: 'KB 1', type: DatasetTypeEnum.dataset }
+    });
+    const ds2 = await repo.create({
+      data: { teamId, tmbId: oldOwner, name: 'KB 2', type: DatasetTypeEnum.dataset }
+    });
+
+    // 事务回滚不泄露写入
+    await expect(
+      runInTransaction(
+        async (tx) => {
+          await repo.transferOwnerById({
+            id: ds1._id,
+            newOwnerTmbId: newOwner,
+            inheritPermission: false,
+            tx
+          });
+          const inside = await repo.findById({ id: ds1._id, teamId, tx });
+          expect(inside?.tmbId).toBe(newOwner);
+          expect(inside?.inheritPermission).toBe(false);
+          throw new Error('force rollback');
+        },
+        { repos: [DatasetRepoToken] }
+      )
+    ).rejects.toThrow('force rollback');
+    expect((await repo.findById({ id: ds1._id, teamId }))?.tmbId).toBe(oldOwner);
+
+    // 正常交接 + 软删 + 校验 + 硬删
+    const transferItems = await repo.listTransferItemsByOwner({ teamId, tmbId: oldOwner });
+    expect(transferItems).toHaveLength(2);
+    expect(
+      await repo.transferOwnerByIds({
+        teamId,
+        datasetIds: [ds1._id, ds2._id],
+        fromTmbId: oldOwner,
+        toTmbId: newOwner
+      })
+    ).toBe(2);
+
+    expect(await repo.markDeleted({ teamId, datasetIds: [ds1._id] })).toBe(1);
+    expect(await repo.listDeletedIdsByIds({ teamId, datasetIds: [ds1._id, ds2._id] })).toEqual([
+      ds1._id
+    ]);
+    expect(await repo.deleteByIds({ teamId, datasetIds: [ds1._id] })).toBe(1);
+    expect(await repo.findById({ id: ds1._id, teamId })).toBeNull();
+
+    // 跨分片 $in 查询（MAX_MONGO_INSERT_CHUNK_SIZE + 1）
+    const oversizedIds = [
+      ds2._id,
+      ...Array.from({ length: MAX_MONGO_INSERT_CHUNK_SIZE }, () => createEntityId())
+    ];
+    const chunkedHits = await repo.findActiveIdsByTeamAndIds({ teamId, ids: oversizedIds });
+    expect(chunkedHits).toEqual([ds2._id]);
+  });
+});
+
+describe('DatasetRepository MongoDB index, explain, legacy upgrade & Phase 1A hybrid verification', () => {
+  it('registers datasetMongoCollection in coreMongoCollections and upgrades legacy 7 indexes in place without drift', async () => {
+    expect(coreMongoCollections).toContain(datasetMongoCollection);
+
+    const harness = await createMongoTestHarness({ collections: [datasetMongoCollection] });
+    try {
+      const db = harness.client.connection.db!;
+      await db
+        .collection(DatasetCollectionName)
+        .drop()
+        .catch(() => undefined);
+
+      await assertLegacyMongoIndexUpgradeInPlace({
+        client: harness.client,
+        collection: datasetMongoCollection,
+        legacyIndexes: [
+          { key: { teamId: 1, createTime: 1 } },
+          { key: { teamId: 1, updateTime: -1 } },
+          { key: { teamId: 1, parentId: 1 } },
+          {
+            key: { teamId: 1, ancestorIds: 1 },
+            options: { partialFilterExpression: { ancestorIds: { $exists: true } } }
+          },
+          { key: { type: 1 } },
+          { key: { deleteTime: 1 } },
+          { key: { tmbId: 1 } }
+        ]
+      });
+
+      const repo = injectRepo(DatasetRepoToken);
+      const model = harness.client.model(DatasetCollectionName);
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const folder = await repo.create({
+        data: {
+          teamId,
+          tmbId,
+          type: DatasetTypeEnum.folder,
+          name: 'Explain Folder',
+          ancestorIds: []
+        }
+      });
+      await repo.create({
+        data: {
+          teamId,
+          tmbId,
+          type: DatasetTypeEnum.folder,
+          parentId: folder._id,
+          ancestorIds: [folder._id],
+          name: 'Explain Child'
+        }
+      });
+      const nonFolder = await repo.create({
+        data: {
+          teamId,
+          tmbId,
+          type: DatasetTypeEnum.dataset,
+          name: 'Non-Folder Without Ancestors'
+        }
+      });
+      // 非文件夹文档绝对不能写入 ancestorIds（保证不进入 ancestorIds 部分索引）
+      const rawNonFolder = await db
+        .collection(DatasetCollectionName)
+        .findOne({ _id: new Types.ObjectId(nonFolder._id) });
+      expect(
+        rawNonFolder && Object.prototype.hasOwnProperty.call(rawNonFolder, 'ancestorIds')
+      ).toBe(false);
+
+      // 验证关键目录与列表查询命中声明的物理索引（IXSCAN，非 COLLSCAN）
+      const explainAncestor = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listActiveDescendantFolderIdsByAncestor({ teamId, ancestorId: folder._id })
+      });
+      expect(explainAncestor.explain.hasCollscan).toBe(false);
+      expect(explainAncestor.explain.usesIndex('teamId_1_ancestorIds_1')).toBe(true);
+
+      const explainParent = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.listDirectTreeChildren({ teamId, parentIds: [folder._id] })
+      });
+      expect(explainParent.explain.hasCollscan).toBe(false);
+      expect(explainParent.explain.usesIndex('teamId_1_parentId_1')).toBe(true);
+    } finally {
+      await harness.close();
+    }
+  }, 60_000);
+
+  it('fails closed in pure OceanBase mode and routes hybrid fallbackMongo while rejecting foreign OceanBase tx on first line', async () => {
+    const teamId = createEntityId();
+    const datasetId = createEntityId();
+
+    await assertPhase1APureOceanBaseFailClosed({
+      invocations: [
+        () => injectRepo(DatasetRepoToken).findById({ id: datasetId, teamId }),
+        () => injectRepo(DatasetRepoToken).count({ teamId }),
+        () => injectRepo(DatasetRepoToken).markDeleted({ teamId, datasetIds: [datasetId] })
+      ],
+      expectedMessagePattern: /OceanBase DatasetRepository is not yet implemented/
+    });
+
+    await runPhase1AHybridVerification({
+      collections: [datasetMongoCollection],
+      verify: async ({ assertRejectsOceanBaseTx }) => {
+        const repo = injectRepo(DatasetRepoToken);
+        const tmbId = createEntityId();
+        const created = await runInTransaction(
+          (tx) =>
+            repo.create({
+              data: { teamId, tmbId, name: 'Hybrid Dataset', type: DatasetTypeEnum.dataset },
+              tx
+            }),
+          { repos: [DatasetRepoToken] }
+        );
+        expect(created.name).toBe('Hybrid Dataset');
+
+        // 即使输入为空数组或非法 ID，首行 readOpts/txOpts 仍必须 fail-closed 拒绝外方言 OceanBase tx
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findById({ id: 'invalid', teamId: 'invalid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.existsActive({ id: 'invalid', teamId: 'invalid', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.listNamesByIds({ ids: [], tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.listAuditDisplaysByIds({ teamId: 'invalid', ids: [], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.listDirectTreeChildren({ teamId: 'invalid', parentIds: [], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findActivePageForList({
+            teamId: 'invalid',
+            access: { kind: 'all' },
+            parentScope: { kind: 'any' },
+            offset: 0,
+            limit: 10,
+            tx: obTx
+          })
+        );
+        await assertRejectsOceanBaseTx((obTx) => repo.count({ teamId: 'invalid', tx: obTx }));
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.updateConfigById({ id: 'invalid', data: {}, tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.bulkUpdateFolderAncestorIds({ teamId: 'invalid', updates: [], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.markDeleted({ teamId: 'invalid', datasetIds: [], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.deleteByIds({ teamId: 'invalid', datasetIds: [], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx(async (obTx) => {
+          for await (const _ of repo.iterateModelReferences({ teamId: 'invalid', tx: obTx })) {
+            // unreachable
+          }
+        });
+      }
+    });
+  }, 60_000);
+});

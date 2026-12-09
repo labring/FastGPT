@@ -6,13 +6,14 @@ import {
 } from '@test/modelCache';
 import { describe, expect, it } from 'vitest';
 import handler from '@/pages/api/core/dataset/detail';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getUser } from '@test/datas/users';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { Call } from '@test/utils/request';
@@ -45,12 +46,14 @@ describe('GET /api/core/dataset/detail', () => {
         return {};
       })();
       try {
-        const dataset = await MongoDataset.create({
-          teamId: owner.teamId,
-          tmbId: owner.tmbId,
-          name: 'Model display',
-          type: DatasetTypeEnum.dataset,
-          ...modelConfig
+        const dataset = await injectRepo(DatasetRepoToken).create({
+          data: {
+            teamId: String(owner.teamId),
+            tmbId: String(owner.tmbId),
+            name: 'Model display',
+            type: DatasetTypeEnum.dataset,
+            ...modelConfig
+          }
         });
         const result = await Call<
           Record<string, never>,
@@ -81,19 +84,23 @@ describe('GET /api/core/dataset/detail', () => {
     'returns details without createTime (legacy missing=%s)',
     async (missing) => {
       const owner = await getUser(`dataset-detail-${getNanoid(6)}`);
-      const dataset = await MongoDataset.create({
-        teamId: owner.teamId,
-        tmbId: owner.tmbId,
-        name: 'Dataset detail',
-        type: DatasetTypeEnum.dataset
+      const dataset = await injectRepo(DatasetRepoToken).create({
+        data: {
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId),
+          name: 'Dataset detail',
+          type: DatasetTypeEnum.dataset
+        }
       });
       if (missing) {
         // 绕过新建默认值，模拟尚未补齐创建时间的旧版本记录。
-        await MongoDataset.collection.updateOne(
-          { _id: dataset._id },
-          { $unset: { createTime: '' } }
-        );
-        expect(await MongoDataset.findById(dataset._id).lean()).not.toHaveProperty('createTime');
+        const datasetOid = new Types.ObjectId(dataset._id);
+        await connectionMongo.connection
+          .collection('datasets')
+          .updateOne({ _id: datasetOid }, { $unset: { createTime: '' } });
+        expect(
+          await connectionMongo.connection.collection('datasets').findOne({ _id: datasetOid })
+        ).not.toHaveProperty('createTime');
       }
 
       const result = await Call<
@@ -115,11 +122,13 @@ describe('GET /api/core/dataset/detail', () => {
 
   it('returns task existence for ordinary failures and every rebuild status while preserving sync status', async () => {
     const owner = await getUser(`dataset-tasks-${getNanoid(6)}`);
-    const dataset = await MongoDataset.create({
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      name: 'Task status',
-      type: DatasetTypeEnum.dataset
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        name: 'Task status',
+        type: DatasetTypeEnum.dataset
+      }
     });
     const scope = {
       teamId: owner.teamId,
@@ -168,14 +177,16 @@ describe('GET /api/core/dataset/detail', () => {
 
   it('reports syncAll=true when an unmigrated API dataset still has a legacy SYSTEM_ROOT sentinel', async () => {
     const owner = await getUser(`dataset-detail-legacy-root-${getNanoid(6)}`);
-    const dataset = await MongoDataset.create({
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      name: 'Legacy API dataset',
-      type: DatasetTypeEnum.apiDataset,
-      syncAll: false,
-      apiDatasetServer: {
-        apiServer: { baseUrl: 'https://example.com', authorization: 'token' }
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        name: 'Legacy API dataset',
+        type: DatasetTypeEnum.apiDataset,
+        syncAll: false,
+        apiDatasetServer: {
+          apiServer: { baseUrl: 'https://example.com', authorization: 'token' }
+        }
       }
     });
     await MongoDatasetCollection.create({

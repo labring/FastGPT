@@ -30,7 +30,7 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import * as modelCatalog from '@fastgpt/service/core/ai/model/catalog/service';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import * as modelService from '@fastgpt/service/core/ai/model/service';
@@ -59,7 +59,7 @@ import {
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import * as datasetEntity from '@fastgpt/service/core/dataset/entity';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import * as modelAuth from '@fastgpt/service/support/permission/model/auth';
 import { findOneTeamAuditDoc, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
@@ -231,6 +231,9 @@ const readPublished = async (appId: string) => {
   return { app, version };
 };
 
+const datasetRepo = injectRepo(DatasetRepoToken);
+const getDatasetsCollection = () => connectionMongo.connection.collection('datasets');
+
 describe('replace team model references', () => {
   it('publishes one new version for invalid references and preserves old versions and other teams', async () => {
     const { activeLlm, activeTts, disabledLlm, upcomingLlm, invalidTargets } = createModels();
@@ -393,11 +396,14 @@ describe('replace team model references', () => {
 
   it('leaves an invalid index untouched unless an embedding target is supplied', async () => {
     const { activeLlm, activeEmbedding, invalidTargets } = createModels();
-    const dataset = await MongoDataset.create({
-      ...actor,
-      name: '失效索引知识库',
-      agentModelId: 'removed-llm',
-      vectorModelId: 'removed-embedding'
+    const dataset = await datasetRepo.create({
+      data: {
+        teamId: actor.teamId,
+        tmbId: actor.tmbId,
+        name: '失效索引知识库',
+        agentModelId: 'removed-llm',
+        vectorModelId: 'removed-embedding'
+      }
     });
     const { embeddingModelId: _embeddingModelId, ...replacements } = invalidTargets;
     const body: ReplaceModelReferencesBody = {
@@ -406,7 +412,7 @@ describe('replace team model references', () => {
     };
 
     await expect(replaceTeamModelReferences(actor, body)).resolves.toEqual({ completed: true });
-    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
+    await expect(datasetRepo.findById({ id: dataset._id })).resolves.toMatchObject({
       agentModelId: activeLlm.modelId,
       vectorModelId: 'removed-embedding'
     });
@@ -418,7 +424,7 @@ describe('replace team model references', () => {
         replacements: invalidTargets
       })
     ).resolves.toEqual({ completed: true });
-    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
+    await expect(datasetRepo.findById({ id: dataset._id })).resolves.toMatchObject({
       agentModelId: activeLlm.modelId,
       vectorModelId: activeEmbedding.modelId
     });
@@ -501,13 +507,16 @@ describe('replace team model references', () => {
   it('updates dataset language slots before rebuild and skips a dataset that is still training', async () => {
     const { disabledLlm, disabledEmbedding, activeLlm, activeEmbedding } = createModels();
     const createDataset = async (name: string, isTraining = false) => {
-      const dataset = await MongoDataset.create({
-        ...actor,
-        name,
-        agentModelId: disabledLlm.modelId,
-        vlmModelId: disabledLlm.modelId,
-        vectorModelId: disabledEmbedding.modelId,
-        chunkSettings: { imageIndex: true }
+      const dataset = await datasetRepo.create({
+        data: {
+          teamId: actor.teamId,
+          tmbId: actor.tmbId,
+          name,
+          agentModelId: disabledLlm.modelId,
+          vlmModelId: disabledLlm.modelId,
+          vectorModelId: disabledEmbedding.modelId,
+          chunkSettings: { imageIndex: true }
+        }
       });
       const collection = await MongoDatasetCollection.create({
         ...actor,
@@ -540,7 +549,7 @@ describe('replace team model references', () => {
       completed: false,
       error: i18nT('config_model:replace_references_failed')
     });
-    await expect(MongoDataset.findById(ready.dataset._id).lean()).resolves.toMatchObject({
+    await expect(datasetRepo.findById({ id: ready.dataset._id })).resolves.toMatchObject({
       agentModelId: activeLlm.modelId,
       vlmModelId: activeLlm.modelId,
       vectorModelId: activeEmbedding.modelId,
@@ -555,7 +564,7 @@ describe('replace team model references', () => {
     await expect(MongoDatasetData.findById(ready.data._id).lean()).resolves.toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
     });
-    await expect(MongoDataset.findById(busy.dataset._id).lean()).resolves.toMatchObject({
+    await expect(datasetRepo.findById({ id: busy.dataset._id })).resolves.toMatchObject({
       agentModelId: activeLlm.modelId,
       vlmModelId: activeLlm.modelId,
       vectorModelId: disabledEmbedding.modelId
@@ -581,7 +590,8 @@ describe('replace team model references', () => {
 
   it('preflights matching image model IDs, updates historical BSON IDs and ignores names', async () => {
     const { disabledLlm, activeLlm, textLlm } = createModels();
-    const dataset = await MongoDataset.collection.insertOne({
+    const datasetsCollection = getDatasetsCollection();
+    const dataset = await datasetsCollection.insertOne({
       teamId: new Types.ObjectId(actor.teamId),
       tmbId: new Types.ObjectId(actor.tmbId),
       name: '视觉知识库',
@@ -600,10 +610,10 @@ describe('replace team model references', () => {
     ).rejects.toThrow(i18nT('config_model:replace_target_requires_vision'));
     expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
     expect(
-      (await MongoDataset.collection.findOne({ _id: dataset.insertedId }))?.agentModelId
+      (await datasetsCollection.findOne({ _id: dataset.insertedId }))?.agentModelId
     ).toBeUndefined();
 
-    await MongoDataset.collection.updateOne(
+    await datasetsCollection.updateOne(
       { _id: dataset.insertedId },
       { $set: { vlmModelId: activeLlm.modelId } }
     );
@@ -613,17 +623,15 @@ describe('replace team model references', () => {
         replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: textLlm.modelId }]
       })
     ).resolves.toEqual({ completed: true });
-    await expect(
-      MongoDataset.collection.findOne({ _id: dataset.insertedId })
-    ).resolves.toMatchObject({
+    await expect(datasetsCollection.findOne({ _id: dataset.insertedId })).resolves.toMatchObject({
       agentModel: disabledLlm.model,
       vlmModelId: activeLlm.modelId
     });
     expect(
-      (await MongoDataset.collection.findOne({ _id: dataset.insertedId }))?.agentModelId
+      (await datasetsCollection.findOne({ _id: dataset.insertedId }))?.agentModelId
     ).toBeUndefined();
 
-    await MongoDataset.collection.updateOne(
+    await datasetsCollection.updateOne(
       { _id: dataset.insertedId },
       { $set: { vlmModelId: new Types.ObjectId(disabledLlm.modelId) } }
     );
@@ -633,9 +641,7 @@ describe('replace team model references', () => {
         replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId }]
       })
     ).resolves.toEqual({ completed: true });
-    await expect(
-      MongoDataset.collection.findOne({ _id: dataset.insertedId })
-    ).resolves.toMatchObject({
+    await expect(datasetsCollection.findOne({ _id: dataset.insertedId })).resolves.toMatchObject({
       agentModel: disabledLlm.model,
       vlmModelId: activeLlm.modelId
     });
@@ -643,16 +649,19 @@ describe('replace team model references', () => {
 
   it('returns the same vision validation key if an image reference appears after preflight', async () => {
     const { disabledLlm, textLlm } = createModels();
-    const dataset = await MongoDataset.create({
-      ...actor,
-      name: '并发修改图片理解模型',
-      agentModelId: disabledLlm.modelId
+    const dataset = await datasetRepo.create({
+      data: {
+        teamId: actor.teamId,
+        tmbId: actor.tmbId,
+        name: '并发修改图片理解模型',
+        agentModelId: disabledLlm.modelId
+      }
     });
     const iterateRows = datasetEntity.iterateDatasetModelReplacementRows;
     vi.spyOn(datasetEntity, 'iterateDatasetModelReplacementRows').mockImplementationOnce(
       async function* (teamId) {
-        await MongoDataset.updateOne(
-          { _id: dataset._id },
+        await getDatasetsCollection().updateOne(
+          { _id: new Types.ObjectId(dataset._id) },
           { $set: { vlmModelId: disabledLlm.modelId } }
         );
         yield* iterateRows(teamId);
@@ -668,7 +677,7 @@ describe('replace team model references', () => {
       completed: false,
       error: i18nT('config_model:replace_target_requires_vision')
     });
-    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
+    await expect(datasetRepo.findById({ id: dataset._id })).resolves.toMatchObject({
       agentModelId: disabledLlm.modelId,
       vlmModelId: disabledLlm.modelId
     });
@@ -676,18 +685,24 @@ describe('replace team model references', () => {
 
   it('skips application scans for an embedding-only mapping and switches an empty dataset', async () => {
     const { disabledEmbedding, activeEmbedding } = createModels();
-    const dataset = await MongoDataset.create({
-      ...actor,
-      name: '空知识库',
-      vectorModelId: disabledEmbedding.modelId,
-      vectorModel: disabledEmbedding.model,
-      vlmModel: 'legacy-vision-model',
-      chunkSettings: { imageIndex: true }
+    const dataset = await datasetRepo.create({
+      data: {
+        teamId: actor.teamId,
+        tmbId: actor.tmbId,
+        name: '空知识库',
+        vectorModelId: disabledEmbedding.modelId,
+        vectorModel: disabledEmbedding.model,
+        vlmModel: 'legacy-vision-model',
+        chunkSettings: { imageIndex: true }
+      }
     });
-    const nameOnly = await MongoDataset.create({
-      ...actor,
-      name: '仅有历史索引名称',
-      vectorModel: disabledEmbedding.model
+    const nameOnly = await datasetRepo.create({
+      data: {
+        teamId: actor.teamId,
+        tmbId: actor.tmbId,
+        name: '仅有历史索引名称',
+        vectorModel: disabledEmbedding.model
+      }
     });
     const appFind = vi.spyOn(MongoApp, 'find');
     await expect(
@@ -699,12 +714,12 @@ describe('replace team model references', () => {
       })
     ).resolves.toEqual({ completed: true });
     expect(appFind).not.toHaveBeenCalled();
-    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
+    await expect(datasetRepo.findById({ id: dataset._id })).resolves.toMatchObject({
       vectorModelId: activeEmbedding.modelId,
       vectorModel: disabledEmbedding.model,
       chunkSettings: { imageIndex: false }
     });
-    expect((await MongoDataset.findById(nameOnly._id).lean())?.vectorModelId).toBeUndefined();
+    expect((await datasetRepo.findById({ id: nameOnly._id }))?.vectorModelId).toBeUndefined();
     expect(datasetTrainingMQService.enqueueBatch).not.toHaveBeenCalled();
   });
 
@@ -874,17 +889,21 @@ describe('replace team model references', () => {
     const { teamId, tmbId, isRoot } = await getUser('replacement-revoked-owner');
     actor = { teamId, tmbId, isRoot };
     const { disabledLlm, activeLlm } = createModels();
-    const dataset = await MongoDataset.create({
-      ...actor,
-      name: '已完成替换',
-      agentModelId: disabledLlm.modelId
+    const dataset = await datasetRepo.create({
+      data: {
+        teamId: actor.teamId,
+        tmbId: actor.tmbId,
+        name: '已完成替换',
+        agentModelId: disabledLlm.modelId
+      }
     });
     const { appId, published } = await createPublishedApp({
       nodes: [chatNode('pending', disabledLlm.modelId)],
       modelIds: [disabledLlm.modelId]
     });
-    const update = MongoDataset.collection.updateOne.bind(MongoDataset.collection);
-    vi.spyOn(MongoDataset.collection, 'updateOne').mockImplementationOnce(async (...args) => {
+    const datasetsCollection = getDatasetsCollection();
+    const update = datasetsCollection.updateOne.bind(datasetsCollection);
+    vi.spyOn(datasetsCollection, 'updateOne').mockImplementationOnce(async (...args) => {
       const result = await update(...args);
       await MongoTeamMember.updateOne({ _id: tmbId }, { $unset: { role: '' } });
       return result;
@@ -899,7 +918,7 @@ describe('replace team model references', () => {
       completed: false,
       error: i18nT('config_model:replace_conditions_changed')
     });
-    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
+    await expect(datasetRepo.findById({ id: dataset._id })).resolves.toMatchObject({
       agentModelId: activeLlm.modelId
     });
     expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
@@ -910,14 +929,18 @@ describe('replace team model references', () => {
     const { teamId, tmbId, isRoot } = await getUser('replacement-revoked-before-rebuild');
     actor = { teamId, tmbId, isRoot };
     const { disabledLlm, disabledEmbedding, activeLlm, activeEmbedding } = createModels();
-    const dataset = await MongoDataset.create({
-      ...actor,
-      name: '语言模型已切换，等待重建',
-      agentModelId: disabledLlm.modelId,
-      vectorModelId: disabledEmbedding.modelId
+    const dataset = await datasetRepo.create({
+      data: {
+        teamId: actor.teamId,
+        tmbId: actor.tmbId,
+        name: '语言模型已切换，等待重建',
+        agentModelId: disabledLlm.modelId,
+        vectorModelId: disabledEmbedding.modelId
+      }
     });
-    const update = MongoDataset.collection.updateOne.bind(MongoDataset.collection);
-    vi.spyOn(MongoDataset.collection, 'updateOne').mockImplementationOnce(async (...args) => {
+    const datasetsCollection = getDatasetsCollection();
+    const update = datasetsCollection.updateOne.bind(datasetsCollection);
+    vi.spyOn(datasetsCollection, 'updateOne').mockImplementationOnce(async (...args) => {
       const result = await update(...args);
       await MongoTeamMember.updateOne({ _id: tmbId }, { $unset: { role: '' } });
       return result;
@@ -935,7 +958,7 @@ describe('replace team model references', () => {
       completed: false,
       error: i18nT('config_model:replace_conditions_changed')
     });
-    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
+    await expect(datasetRepo.findById({ id: dataset._id })).resolves.toMatchObject({
       agentModelId: activeLlm.modelId,
       vectorModelId: disabledEmbedding.modelId
     });
@@ -956,15 +979,21 @@ describe('replace team model references', () => {
     const { teamId, tmbId, isRoot } = await getUser('replacement-revoked-with-queued-writes');
     actor = { teamId, tmbId, isRoot };
     const { disabledLlm, activeLlm } = createModels();
-    await MongoDataset.create(
-      Array.from({ length: 11 }, (_, index) => ({
-        ...actor,
-        name: `待替换知识库 ${index + 1}`,
-        agentModelId: disabledLlm.modelId
-      }))
+    await Promise.all(
+      Array.from({ length: 11 }, (_, index) =>
+        datasetRepo.create({
+          data: {
+            teamId: actor.teamId,
+            tmbId: actor.tmbId,
+            name: `待替换知识库 ${index + 1}`,
+            agentModelId: disabledLlm.modelId
+          }
+        })
+      )
     );
-    const update = MongoDataset.collection.updateOne.bind(MongoDataset.collection);
-    vi.spyOn(MongoDataset.collection, 'updateOne').mockImplementationOnce(async (...args) => {
+    const datasetsCollection = getDatasetsCollection();
+    const update = datasetsCollection.updateOne.bind(datasetsCollection);
+    vi.spyOn(datasetsCollection, 'updateOne').mockImplementationOnce(async (...args) => {
       const result = await update(...args);
       await MongoTeamMember.updateOne({ _id: tmbId }, { $unset: { role: '' } });
       return result;
@@ -980,27 +1009,39 @@ describe('replace team model references', () => {
       error: i18nT('config_model:replace_conditions_changed')
     });
     await expect(
-      MongoDataset.countDocuments({ teamId, agentModelId: activeLlm.modelId })
+      datasetsCollection.countDocuments({
+        teamId: new Types.ObjectId(teamId),
+        agentModelId: activeLlm.modelId
+      })
     ).resolves.toBe(10);
     await expect(
-      MongoDataset.countDocuments({ teamId, agentModelId: disabledLlm.modelId })
+      datasetsCollection.countDocuments({
+        teamId: new Types.ObjectId(teamId),
+        agentModelId: disabledLlm.modelId
+      })
     ).resolves.toBe(1);
   });
 
   it('records one replacement audit alongside resource events and revalidates ACL before publishing', async () => {
     const { disabledLlm, activeLlm } = createModels();
-    await MongoDataset.create([
-      {
-        ...actor,
-        name: '审计知识库 A',
-        agentModelId: disabledLlm.modelId,
-        vlmModelId: disabledLlm.modelId
-      },
-      {
-        ...actor,
-        name: '审计知识库 B',
-        agentModelId: disabledLlm.modelId
-      }
+    await Promise.all([
+      datasetRepo.create({
+        data: {
+          teamId: actor.teamId,
+          tmbId: actor.tmbId,
+          name: '审计知识库 A',
+          agentModelId: disabledLlm.modelId,
+          vlmModelId: disabledLlm.modelId
+        }
+      }),
+      datasetRepo.create({
+        data: {
+          teamId: actor.teamId,
+          tmbId: actor.tmbId,
+          name: '审计知识库 B',
+          agentModelId: disabledLlm.modelId
+        }
+      })
     ]);
     await createPublishedApp({
       nodes: [chatNode('app-1', disabledLlm.modelId)],
@@ -1062,10 +1103,13 @@ describe('replace team model references', () => {
     };
     await createAIModel({ ...teamEmbedding, _id: teamEmbedding.modelId });
 
-    const dataset = await MongoDataset.create({
-      ...actor,
-      name: '未知结果知识库',
-      vectorModelId: teamEmbedding.modelId
+    const dataset = await datasetRepo.create({
+      data: {
+        teamId: actor.teamId,
+        tmbId: actor.tmbId,
+        name: '未知结果知识库',
+        vectorModelId: teamEmbedding.modelId
+      }
     });
 
     // 1. 事务应答丢失且未落库：保留未知结果。
@@ -1087,7 +1131,7 @@ describe('replace team model references', () => {
     // 2. 目标 ID 已落库时，提交与审计仍待确认，保留未知结果。
     vi.spyOn(rebuildDatasetEmbeddingModule, 'rebuildDatasetEmbedding').mockImplementationOnce(
       async ({ datasetId, vectorModel }) => {
-        await MongoDataset.collection.updateOne(
+        await getDatasetsCollection().updateOne(
           { _id: new Types.ObjectId(datasetId) },
           { $set: { vectorModelId: vectorModel.modelId } }
         );
@@ -1105,7 +1149,7 @@ describe('replace team model references', () => {
       completed: false,
       error: i18nT('config_model:replace_outcomes_unconfirmed')
     });
-    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
+    await expect(datasetRepo.findById({ id: dataset._id })).resolves.toMatchObject({
       vectorModelId: activeEmbedding.modelId
     });
   });

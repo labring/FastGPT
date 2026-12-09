@@ -1,5 +1,7 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { getDatasetModelReference } from '../dataset/model';
-import { MongoDataset } from '../dataset/schema';
 import { DatasetTypeEnum, DatasetTypeMap } from '@fastgpt/global/core/dataset/constants';
 import {
   FlowNodeInputTypeEnum,
@@ -44,8 +46,6 @@ import {
   type StoredSelectedAgentSkillItemType,
   type SelectedAgentSkillItemType
 } from '@fastgpt/global/core/app/formEdit/type';
-import { injectRepo } from '@fastgpt/dal/db/container';
-import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { authSkillByTmbId } from '../../support/permission/skill/auth';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
@@ -351,11 +351,10 @@ export async function rewriteAppWorkflowToDetail({
             })
           ).dataset,
         fetchLiveFromDb: () =>
-          MongoDataset.findOne({
-            _id: datasetId,
-            deleteTime: null,
-            ...(!isRoot && teamId && { teamId })
-          }).lean(),
+          injectRepo(DatasetRepoToken).findActiveDetailRefById({
+            id: datasetId,
+            ...(!isRoot && teamId ? { teamId: String(teamId) } : {})
+          }),
         unAuthError: DatasetErrEnum.unAuthDataset,
         formatLive: (dataset) => {
           const modelReference = getDatasetModelReference(dataset, 'embedding');

@@ -4,6 +4,7 @@ import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/con
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetDataTextRepoToken } from '@fastgpt/dal/db/repos/datasetDataText/repo';
 import { delCollection } from '@fastgpt/service/core/dataset/collection/controller';
 import { delDatasetRelevantData } from '@fastgpt/service/core/dataset/controller';
@@ -15,7 +16,6 @@ import {
 } from '@fastgpt/service/core/dataset/synonym/service';
 import { normalizeSynonymTerm } from '@fastgpt/service/core/dataset/synonym/utils';
 import { serviceEnv } from '@fastgpt/service/env';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { s3FileDeleteMQService } from '@fastgpt/dal/redis/bullmq';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
@@ -256,7 +256,7 @@ describe('delDatasetRelevantData', () => {
         })
       );
       // 事务提交后即时冲刷遇队列离线：业务提交成功，两条 Outbox 记录（oldImagePrefix + old keys）保留在 s3_ttls 等待 Cron 重试。
-      expect(await MongoDataset.findById(scope.datasetId)).toBeTruthy();
+      expect(await injectRepo(DatasetRepoToken).findById({ id: scope.datasetId })).toBeTruthy();
       expect(await MongoDatasetCollection.findById(scope.collectionId)).toBeNull();
       const pendingOutbox = await connectionMongo.connection
         .db!.collection('s3_ttls')

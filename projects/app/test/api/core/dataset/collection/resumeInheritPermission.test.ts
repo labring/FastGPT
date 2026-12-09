@@ -2,7 +2,9 @@ import handler from '@/pages/api/core/dataset/collection/resumeInheritPermission
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import {
   clearTeamAuditCollection,
@@ -18,13 +20,15 @@ vi.unmock('@fastgpt/service/support/user/audit/util');
 describe('resume collection inherit permission api', () => {
   it('does not restore permissions or write audit logs without manage permission', async () => {
     const users = await getFakeUsers(1);
-    const dataset = await MongoDataset.create({
-      name: 'denied-audit-dataset',
-      type: DatasetTypeEnum.dataset,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      vectorModelId: 'test-model',
-      collectionPermissionEnabled: true
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'denied-audit-dataset',
+        type: DatasetTypeEnum.dataset,
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId),
+        vectorModelId: 'test-model',
+        collectionPermissionEnabled: true
+      }
     });
     const collection = await MongoDatasetCollection.create({
       name: 'denied-audit-collection',
@@ -53,13 +57,15 @@ describe('resume collection inherit permission api', () => {
 
   it('writes the dedicated collection event without a generic inheritance event', async () => {
     const users = await getFakeUsers(1);
-    const dataset = await MongoDataset.create({
-      name: 'audit-dataset',
-      type: DatasetTypeEnum.dataset,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      vectorModelId: 'test-model',
-      collectionPermissionEnabled: true
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'audit-dataset',
+        type: DatasetTypeEnum.dataset,
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId),
+        vectorModelId: 'test-model',
+        collectionPermissionEnabled: true
+      }
     });
     const collection = await MongoDatasetCollection.create({
       name: 'audit-collection',
@@ -92,7 +98,7 @@ describe('resume collection inherit permission api', () => {
             type: 'collection',
             id: String(collection._id),
             name: 'audit-collection',
-            datasetId: dataset._id,
+            datasetId: new Types.ObjectId(dataset._id),
             collectionType: collection.type
           }
         ]);
@@ -112,16 +118,18 @@ describe('resume collection inherit permission api', () => {
 
   it('rejects a managed dataset without changing inheritance', async () => {
     const users = await getFakeUsers(1);
-    const dataset = await MongoDataset.create({
-      name: 'managed-resume-dataset',
-      type: DatasetTypeEnum.dataset,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      vectorModelId: 'test-model',
-      collectionPermissionEnabled: true,
-      apiDatasetServer: {
-        apiServer: { baseUrl: 'https://example.com' },
-        permissionSync: true
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'managed-resume-dataset',
+        type: DatasetTypeEnum.dataset,
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId),
+        vectorModelId: 'test-model',
+        collectionPermissionEnabled: true,
+        apiDatasetServer: {
+          apiServer: { baseUrl: 'https://example.com' },
+          permissionSync: true
+        }
       }
     });
     const collection = await MongoDatasetCollection.create({
@@ -146,13 +154,15 @@ describe('resume collection inherit permission api', () => {
 
   it.each([true, false])('records the available parent name (%s)', async (parentExists) => {
     const users = await getFakeUsers(1);
-    const dataset = await MongoDataset.create({
-      name: 'nested-audit-dataset',
-      type: DatasetTypeEnum.dataset,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      vectorModelId: 'test-model',
-      collectionPermissionEnabled: true
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'nested-audit-dataset',
+        type: DatasetTypeEnum.dataset,
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId),
+        vectorModelId: 'test-model',
+        collectionPermissionEnabled: true
+      }
     });
     const parent = await MongoDatasetCollection.create({
       name: 'audit-folder',
@@ -194,7 +204,7 @@ describe('resume collection inherit permission api', () => {
             type: 'collection',
             id: String(collection._id),
             name: 'nested-audit-collection',
-            datasetId: dataset._id,
+            datasetId: new Types.ObjectId(dataset._id),
             collectionType: collection.type
           }
         ]);

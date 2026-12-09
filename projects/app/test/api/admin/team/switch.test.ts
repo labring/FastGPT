@@ -15,7 +15,7 @@ import {
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
@@ -185,13 +185,15 @@ describe('PUT /api/admin/team/switch', () => {
       type: AppTypeEnum.workflow,
       modules: []
     });
-    const privateDataset = await MongoDataset.create({
-      teamId: tenantTeam._id,
-      tmbId: tenantOwnerTmb._id,
-      name: 'Private Tenant Dataset',
-      type: DatasetTypeEnum.dataset,
-      vectorModel: 'text-embedding-3-small',
-      agentModel: 'gpt-4o-mini'
+    const privateDataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(tenantTeam._id),
+        tmbId: String(tenantOwnerTmb._id),
+        name: 'Private Tenant Dataset',
+        type: DatasetTypeEnum.dataset,
+        vectorModel: 'text-embedding-3-small',
+        agentModel: 'gpt-4o-mini'
+      }
     });
     const tenantOutLink = await injectRepo(OutLinkRepoToken).create({
       data: {

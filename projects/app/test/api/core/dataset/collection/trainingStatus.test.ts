@@ -45,7 +45,8 @@ import {
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import {
@@ -164,13 +165,15 @@ describe('collection training status api', () => {
   it('returns each collection effective permission instead of the dataset permission', async () => {
     const users = await getFakeUsers(1);
     const member = users.members[0];
-    const dataset = await MongoDataset.create({
-      name: 'permission-test',
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test',
-      collectionPermissionEnabled: true
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'permission-test',
+        teamId: String(users.owner.teamId),
+        tmbId: String(users.owner.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test',
+        collectionPermissionEnabled: true
+      }
     });
     const collection = await MongoDatasetCollection.create({
       name: 'writable-collection',

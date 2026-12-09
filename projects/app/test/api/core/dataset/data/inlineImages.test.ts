@@ -12,7 +12,8 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import * as s3Utils from '@fastgpt/service/common/s3/utils';
 import * as datasetSource from '@fastgpt/service/common/s3/sources/dataset';
@@ -40,13 +41,15 @@ const imageText = `before  ![image](data:image/png;base64,${png})\nafter`;
 /** 本测试走真实模型选择，显式绑定 setupModels 提供的模型，避免依赖未配置的集合默认值。 */
 const createContext = async () => {
   const context = await createDatasetCollectionFixture();
-  await MongoDataset.updateOne(
-    { _id: context.scope.datasetId },
-    {
-      vectorModelId: '68ad85a7463006c963799a69',
-      agentModelId: '68ad85a7463006c963799a68'
-    }
-  );
+  await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+    teamId: context.scope.teamId,
+    datasetId: context.scope.datasetId,
+    vectorModelId: '68ad85a7463006c963799a69'
+  });
+  await injectRepo(DatasetRepoToken).updateConfigById({
+    id: context.scope.datasetId,
+    data: { agentModelId: '68ad85a7463006c963799a68' }
+  });
   return context;
 };
 

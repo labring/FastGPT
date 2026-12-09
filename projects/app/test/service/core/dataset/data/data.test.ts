@@ -46,7 +46,7 @@ import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { retryDocumentTrainingWork } from '@/service/core/dataset/training/documentActions';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { DatasetSynonymSchemaVersion } from '@fastgpt/global/core/dataset/synonym';
 import {
@@ -128,13 +128,15 @@ const visionEmbeddingModel = {
 
 const createDatasetContext = async () => {
   const root = await getRootUser();
-  const dataset = await MongoDataset.create({
-    name: 'test dataset',
-    teamId: root.teamId,
-    tmbId: root.tmbId,
-    type: DatasetTypeEnum.dataset,
-    vectorModel: 'text-embedding-3-small',
-    agentModel: 'gpt-4o-mini'
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'test dataset',
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
+      type: DatasetTypeEnum.dataset,
+      vectorModel: 'text-embedding-3-small',
+      agentModel: 'gpt-4o-mini'
+    }
   });
   const collection = await MongoDatasetCollection.create({
     name: 'test collection',

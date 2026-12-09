@@ -17,7 +17,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   return {
     ...actual,
     injectRepo: <TRepo extends object>(token: RepoToken<TRepo>) => {
-      if (token.name === 'DatasetApiSyncRepository') {
+      if (token.name === 'DatasetRepository') {
         return { findPermissionSyncContext };
       }
       if (token.name === 'ResourcePermissionRepository') {

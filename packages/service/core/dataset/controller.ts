@@ -1,6 +1,8 @@
-import { type DatasetSchemaType } from '@fastgpt/global/core/dataset/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type { DatasetDeleteNodeDTO, DatasetDTO } from '@fastgpt/dal/db/repos/dataset/repo.type';
+import { type DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import { MongoDatasetCollection } from './collection/schema';
-import { MongoDataset } from './schema';
 import { delCollectionRelatedSource } from './collection/controller';
 import { deleteCollectionPermissions } from '../../support/permission/collection/controller';
 import { type ClientSession } from '../../common/mongo';
@@ -16,8 +18,32 @@ import { scheduleS3Deletion } from '../../common/s3/utils';
 import { getChunkImageCleanupPrefixes, parseChunkImageKey } from './data/inlineImages/utils';
 import { isAuthorizedDatasetFileS3Key } from '../../common/s3/sources/dataset/key';
 
+const DELETE_NODE_ALLOWED_FIELDS = new Set(['_id', 'teamId', 'avatar', 'deleteTime']);
+
+const canUseDeleteNodeProjection = (fields?: string): boolean => {
+  if (!fields) return false;
+  const tokens = fields.trim().split(/\s+/).filter(Boolean);
+  return tokens.length > 0 && tokens.every((token) => DELETE_NODE_ALLOWED_FIELDS.has(token));
+};
+
+type NarrowDatasetTreeFields =
+  | '_id'
+  | '_id deleteTime'
+  | '_id teamId avatar'
+  | '_id teamId avatar deleteTime';
+
 /* ============= dataset ========== */
 /* find all datasetId by top datasetId */
+export async function findDatasetAndAllChildren(params: {
+  teamId: string;
+  datasetId: string;
+  fields: NarrowDatasetTreeFields;
+}): Promise<DatasetDeleteNodeDTO[]>;
+export async function findDatasetAndAllChildren(params: {
+  teamId: string;
+  datasetId: string;
+  fields?: string;
+}): Promise<DatasetEntityType[]>;
 export async function findDatasetAndAllChildren({
   teamId,
   datasetId,
@@ -26,28 +52,54 @@ export async function findDatasetAndAllChildren({
   teamId: string;
   datasetId: string;
   fields?: string;
-}): Promise<DatasetSchemaType[]> {
-  const find = async (id: string) => {
-    const children = await MongoDataset.find(
-      {
-        teamId,
+}): Promise<DatasetDeleteNodeDTO[] | DatasetEntityType[]> {
+  const datasetRepo = injectRepo(DatasetRepoToken);
+  const normalizedTeamId = String(teamId);
+  const normalizedDatasetId = String(datasetId);
+
+  if (canUseDeleteNodeProjection(fields)) {
+    const findNarrow = async (id: string): Promise<DatasetDeleteNodeDTO[]> => {
+      const children = await datasetRepo.listDeleteNodesByParent({
+        teamId: normalizedTeamId,
         parentId: id
-      },
-      fields
-    ).lean();
+      });
 
-    let datasets = children;
+      let datasets = children;
+      for (const child of children) {
+        const grandChildren = await findNarrow(child._id);
+        datasets = datasets.concat(grandChildren);
+      }
+      return datasets;
+    };
 
-    for (const child of children) {
-      const grandChildrenIds = await find(child._id);
-      datasets = datasets.concat(grandChildrenIds);
+    const [dataset, childDatasets] = await Promise.all([
+      datasetRepo.findDeleteNodeById({ id: normalizedDatasetId }),
+      findNarrow(normalizedDatasetId)
+    ]);
+    if (!dataset) {
+      return Promise.reject(new UserError('Dataset not found'));
     }
 
+    return [dataset, ...childDatasets];
+  }
+
+  const findFull = async (id: string): Promise<DatasetDTO[]> => {
+    const children = await datasetRepo.listByParent({
+      teamId: normalizedTeamId,
+      parentId: id
+    });
+
+    let datasets = children;
+    for (const child of children) {
+      const grandChildren = await findFull(child._id);
+      datasets = datasets.concat(grandChildren);
+    }
     return datasets;
   };
+
   const [dataset, childDatasets] = await Promise.all([
-    MongoDataset.findById(datasetId).lean(),
-    find(datasetId)
+    datasetRepo.findById({ id: normalizedDatasetId }),
+    findFull(normalizedDatasetId)
   ]);
 
   if (!dataset) {
@@ -58,13 +110,17 @@ export async function findDatasetAndAllChildren({
 }
 
 export async function getCollectionWithDataset(collectionId: string) {
-  const data = await MongoDatasetCollection.findById(collectionId, { training: 0 })
-    .populate<{ dataset: DatasetSchemaType }>('dataset')
-    .lean();
+  const data = await MongoDatasetCollection.findById(collectionId, { training: 0 }).lean();
   if (!data) {
     return Promise.reject(DatasetErrEnum.unExistCollection);
   }
-  return data;
+  const dataset = await injectRepo(DatasetRepoToken).findById({
+    id: String(data.datasetId)
+  });
+  return {
+    ...data,
+    dataset
+  };
 }
 
 /**

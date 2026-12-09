@@ -7,7 +7,7 @@ import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant
 import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
 import { buildLegacyApiFileDirSourceMap } from '../utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DatasetApiSyncRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgLookupRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { TeamMemberLookupRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
@@ -25,7 +25,7 @@ import type { ApiDatasetPermissionItemType } from '@fastgpt/global/core/dataset/
 import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
-const datasetRepo = injectRepo(DatasetApiSyncRepoToken);
+const datasetRepo = injectRepo(DatasetRepoToken);
 const userRepo = injectRepo(UserLookupRepoToken);
 const teamMemberRepo = injectRepo(TeamMemberLookupRepoToken);
 const memberGroupRepo = injectRepo(MemberGroupRepoToken);

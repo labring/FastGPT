@@ -54,7 +54,7 @@ import {
 } from '@fastgpt/service/common/vectorDB/controller';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { getFullTextProvider } from '@fastgpt/service/common/vectorDB/fullText/config';
 import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
@@ -432,12 +432,14 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
   it('repairs a physically missing vector and makes the new index reference searchable', async () => {
     const adapter = getFullTextAdapter();
     await adapter.prepare();
-    await MongoDataset.create({
-      _id: datasetId,
-      teamId,
-      tmbId: new Types.ObjectId(),
-      name: 'SQL full-text vector repair',
-      vectorModel: 'text-embedding-ada-002'
+    await injectRepo(DatasetRepoToken).create({
+      data: {
+        _id: datasetId,
+        teamId,
+        tmbId: new Types.ObjectId().toHexString(),
+        name: 'SQL full-text vector repair',
+        vectorModel: 'text-embedding-ada-002'
+      }
     });
     const missingText = '缺失向量 repairvectorproof';
     const healthyText = '正常向量 preservedvectorproof';

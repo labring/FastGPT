@@ -1,4 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
 import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import type { DatasetSynonymDomainDTO } from '@fastgpt/dal/db/repos/datasetSynonym/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
@@ -9,10 +11,8 @@ import {
 } from '@fastgpt/global/core/dataset/synonym';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
-import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import {
   assertDatasetSynonymEnabled,
   datasetSynonymService,
@@ -114,10 +114,12 @@ export const createDatasetSynonymMutation = async ({
   const modelHandle = await getTeamModelHandle({ teamId });
   const { affectedDataCount, collectionIds } = await runInTransaction(
     async (tx) => {
-      const session = bridgeDbSessionToClientSession(tx, 'main');
-      const dataset = await MongoDataset.findOne({ _id: datasetId, teamId, deleteTime: null })
-        .session(session ?? null)
-        .lean();
+      const dataset = await injectRepo(DatasetRepoToken).findById({
+        id: String(datasetId),
+        teamId: String(teamId),
+        activeOnly: true,
+        tx
+      });
       if (!dataset) throw new Error('Dataset not found');
       if (await hasBlockingDatasetTrainingTask({ teamId, datasetId }, tx)) {
         throw new Error('知识库正在训练或者重建中，请稍后再修改同义词');

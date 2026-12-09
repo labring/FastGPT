@@ -5,9 +5,9 @@ import {
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DatasetApiSyncRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 
 // 全局 mock 会把事务降级成无 session 的普通执行；这里只验证真实事务的提交/回滚语义。
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
@@ -15,7 +15,6 @@ vi.unmock('@fastgpt/service/common/mongo/sessionRun');
 const { applyCollectionPermissionStates } =
   await import('@fastgpt/service/core/dataset/apiDataset/permission/writer');
 const { MongoDatasetCollection } = await import('@fastgpt/service/core/dataset/collection/schema');
-const { MongoDataset } = await import('@fastgpt/service/core/dataset/schema');
 const { countResourcePermissionDocs, insertResourcePermissionDoc } =
   await import('@test/utils/resourcePermissionFixture');
 
@@ -29,13 +28,15 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
     const teamId = String(new Types.ObjectId());
     const datasetId = String(new Types.ObjectId());
     const collectionId = String(new Types.ObjectId());
-    await MongoDataset.create({
-      _id: datasetId,
-      teamId,
-      tmbId: String(new Types.ObjectId()),
-      name: 'lease-lost-dataset',
-      type: DatasetTypeEnum.dataset,
-      apiDatasetServer
+    await injectRepo(DatasetRepoToken).create({
+      data: {
+        _id: datasetId,
+        teamId,
+        tmbId: String(new Types.ObjectId()),
+        name: 'lease-lost-dataset',
+        type: DatasetTypeEnum.dataset,
+        apiDatasetServer
+      }
     });
     await MongoDatasetCollection.create({
       _id: collectionId,
@@ -92,13 +93,15 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
     const datasetId = String(new Types.ObjectId());
     const collectionId = String(new Types.ObjectId());
     const memberTmbId = String(new Types.ObjectId());
-    await MongoDataset.create({
-      _id: datasetId,
-      teamId,
-      tmbId: String(new Types.ObjectId()),
-      name: 'managed-dataset',
-      type: DatasetTypeEnum.dataset,
-      apiDatasetServer
+    await injectRepo(DatasetRepoToken).create({
+      data: {
+        _id: datasetId,
+        teamId,
+        tmbId: String(new Types.ObjectId()),
+        name: 'managed-dataset',
+        type: DatasetTypeEnum.dataset,
+        apiDatasetServer
+      }
     });
     await MongoDatasetCollection.create({
       _id: collectionId,
@@ -111,10 +114,12 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
     });
 
     // 关闭托管并写入一条人工 ACL（真实提交）
-    await MongoDataset.updateOne(
-      { _id: datasetId },
-      { $set: { apiDatasetServer: { ...apiDatasetServer, permissionSync: false } } }
-    );
+    await connectionMongo.connection
+      .collection('datasets')
+      .updateOne(
+        { _id: new Types.ObjectId(datasetId) },
+        { $set: { apiDatasetServer: { ...apiDatasetServer, permissionSync: false } } }
+      );
     await insertResourcePermissionDoc({
       teamId,
       resourceType: PerResourceTypeEnum.collection,
@@ -165,13 +170,15 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
     const ownerTmbId = String(new Types.ObjectId());
     const readerTmbId = String(new Types.ObjectId());
 
-    await MongoDataset.create({
-      _id: datasetId,
-      teamId,
-      tmbId: ownerTmbId,
-      name: 'materialize-dataset',
-      type: DatasetTypeEnum.dataset,
-      apiDatasetServer
+    await injectRepo(DatasetRepoToken).create({
+      data: {
+        _id: datasetId,
+        teamId,
+        tmbId: ownerTmbId,
+        name: 'materialize-dataset',
+        type: DatasetTypeEnum.dataset,
+        apiDatasetServer
+      }
     });
     await MongoDatasetCollection.create([
       {
@@ -255,18 +262,22 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
     const readerTmbId = String(new Types.ObjectId());
 
     // 模拟 v4.17.0 存量数据：apiServer.baseUrl 不带协议前缀，局部开启 permissionSync 后仍保留裸域名
-    await MongoDataset.create({
-      _id: datasetId,
-      teamId,
-      tmbId: ownerTmbId,
+    await connectionMongo.connection.collection('datasets').insertOne({
+      _id: new Types.ObjectId(datasetId),
+      parentId: null,
+      teamId: new Types.ObjectId(teamId),
+      tmbId: new Types.ObjectId(ownerTmbId),
       name: 'legacy-bare-domain-dataset',
       type: DatasetTypeEnum.dataset,
+      inheritPermission: true,
+      collectionPermissionEnabled: false,
+      deleteTime: null,
       apiDatasetServer: {
         apiServer: { baseUrl: 'legacy.example.com/api' }
       }
     });
-    await MongoDataset.updateOne(
-      { _id: datasetId },
+    await connectionMongo.connection.collection('datasets').updateOne(
+      { _id: new Types.ObjectId(datasetId) },
       {
         $set: {
           collectionPermissionEnabled: true,
@@ -284,7 +295,7 @@ describe('applyCollectionPermissionStates transaction boundary', () => {
       inheritPermission: true
     });
 
-    const datasetRepo = injectRepo(DatasetApiSyncRepoToken);
+    const datasetRepo = injectRepo(DatasetRepoToken);
     const snapshot = await datasetRepo.findPermissionSyncContext({ teamId, datasetId });
     expect(snapshot?.apiDatasetServer?.apiServer?.baseUrl).toBe('https://legacy.example.com/api');
 

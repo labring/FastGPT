@@ -19,7 +19,8 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { findOneAppVersionDoc, updateManyAppVersionDocs } from '@test/utils/appVersionFixture';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { getFakeUsers, getUser } from '@test/datas/users';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -79,13 +80,16 @@ describe('get app detail api', () => {
     async ({ flowNodeType, inputKey }) => {
       const owner = await getUser(`detail-dataset-${getNanoid(6)}`);
       const embeddingModel = getModelTestDefaults().embedding;
-      const dataset = await MongoDataset.create({
-        name: 'Dataset before rename',
-        avatar: '/icon/old-dataset.svg',
-        vectorModelId: embeddingModel.modelId,
-        vectorModel: embeddingModel.model,
-        teamId: owner.teamId,
-        tmbId: owner.tmbId
+      const datasetRepo = injectRepo(DatasetRepoToken);
+      const dataset = await datasetRepo.create({
+        data: {
+          name: 'Dataset before rename',
+          avatar: '/icon/old-dataset.svg',
+          vectorModelId: embeddingModel.modelId,
+          vectorModel: embeddingModel.model,
+          teamId: String(owner.teamId),
+          tmbId: String(owner.tmbId)
+        }
       });
       const datasetId = String(dataset._id);
       const appId = await onCreateApp({
@@ -139,10 +143,10 @@ describe('get app detail api', () => {
         isDatasetParams ? { datasets: [{ datasetId }], similarity: 0.5, limit: 5 } : [{ datasetId }]
       );
 
-      await MongoDataset.updateOne(
-        { _id: dataset._id },
-        { $set: { name: 'Current dataset name', avatar: '/icon/current-dataset.svg' } }
-      );
+      await datasetRepo.updateConfigById({
+        id: datasetId,
+        data: { name: 'Current dataset name', avatar: '/icon/current-dataset.svg' }
+      });
       const detail = await Call<
         Record<string, never>,
         GetAppDetailQueryType,

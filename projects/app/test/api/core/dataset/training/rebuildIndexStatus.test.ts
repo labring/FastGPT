@@ -7,7 +7,8 @@ import {
 } from '@fastgpt/global/core/dataset/data/constants';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { serviceEnv } from '@fastgpt/service/env';
 import { getRootUser } from '@test/datas/users';
 import { countLegacyDatasetTrainingDocs } from '@test/utils/legacyDatasetTrainingFixture';
@@ -25,12 +26,14 @@ let nextModel: EmbeddingModelDataType;
 
 const createContext = async () => {
   const root = testRoot;
-  const dataset = await MongoDataset.create({
-    name: 'rebuild index status',
-    teamId: root.teamId,
-    tmbId: root.tmbId,
-    vectorModelId: currentModel.modelId,
-    agentModelId: getModelTestDefaults().llm!.modelId
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'rebuild index status',
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
+      vectorModelId: currentModel.modelId,
+      agentModelId: getModelTestDefaults().llm!.modelId
+    }
   });
   const collection = await MongoDatasetCollection.create({
     name: 'collection',

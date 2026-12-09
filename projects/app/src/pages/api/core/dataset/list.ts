@@ -1,7 +1,5 @@
 /** @deprecated 使用 /api/core/dataset/listV2，旧接口仅保留兼容。 */
 import { NextAPI } from '@/service/middleware/entry';
-import { parseParentIdInMongo } from '@fastgpt/global/common/parentFolder/utils';
-import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import {
   PerResourceTypeEnum,
   ReadPermissionVal
@@ -11,7 +9,6 @@ import type { ApiRequestProps } from '@fastgpt/next/type';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { desensitizeModel } from '@fastgpt/service/core/ai/model/transform';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
@@ -32,6 +29,8 @@ import {
   isSuperAdminBypassDisabled
 } from '@fastgpt/service/support/permission/dataset/disableSuperAdmin';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type { DatasetAccessScope, DatasetListSort } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 
 async function handler(req: ApiRequestProps): Promise<GetDatasetListResponse> {
@@ -90,44 +89,33 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetListResponse> {
       myOrgSet.has(String(item.orgId))
   );
 
-  const findDatasetQuery = (() => {
-    const idList = { _id: { $in: myRoles.map((item) => item.resourceId) } };
-    const datasetPerQuery = teamOwnerFullAccess
-      ? {}
-      : teamPer.isOwner
-        ? // API 文件库按 ACL 收窄，普通知识库保留团队 owner 旁路；dataset.tmbId 是库级鉴权的 owner 兜底。
-          { $or: [{ apiDatasetServer: null }, { tmbId }, idList] }
-        : idList;
-    const searchMatch = searchKey
+  const myRoleDatasetIds = myRoles.map((item) => String(item.resourceId));
+  const access: DatasetAccessScope = teamOwnerFullAccess
+    ? { kind: 'all' }
+    : teamPer.isOwner
       ? {
-          $or: [
-            { name: { $regex: new RegExp(`${replaceRegChars(searchKey)}`, 'i') } },
-            { intro: { $regex: new RegExp(`${replaceRegChars(searchKey)}`, 'i') } }
-          ]
+          kind: 'teamOwnerWithoutApiDataset',
+          ownerTmbId: String(tmbId),
+          datasetIds: myRoleDatasetIds
         }
-      : {};
-    const typeMatch = type ? (Array.isArray(type) ? { type: { $in: type } } : { type }) : {};
-    const creatorMatch = tmbIds ? { tmbId: { $in: tmbIds } } : {};
-    const baseQuery = {
-      ...datasetPerQuery,
-      teamId,
-      deleteTime: null,
-      ...typeMatch,
-      ...creatorMatch
-    };
-    if (searchKey) return { $and: [baseQuery, searchMatch] };
-    return {
-      ...baseQuery,
-      ...parseParentIdInMongo(parentId)
-    };
-  })();
-
-  const datasetSort = ((): Record<string, 1 | -1> => {
-    if (sort === AppListSortEnum.createTimeAsc) return { _id: 1 };
-    if (sort === AppListSortEnum.createTimeDesc) return { _id: -1 };
-    return { updateTime: -1, _id: -1 };
-  })();
-  const myDatasets = await MongoDataset.find(findDatasetQuery).sort(datasetSort).lean();
+      : { kind: 'ids', datasetIds: myRoleDatasetIds };
+  const datasetSort: DatasetListSort =
+    sort === AppListSortEnum.createTimeAsc
+      ? 'createTimeAsc'
+      : sort === AppListSortEnum.createTimeDesc
+        ? 'createTimeDesc'
+        : 'updateTimeDesc';
+  const myDatasets = await injectRepo(DatasetRepoToken).listActiveForList({
+    teamId: String(teamId),
+    access,
+    parentScope: searchKey
+      ? { kind: 'any' }
+      : { kind: 'exact', parentId: parentId ? String(parentId) : null },
+    ...(type ? { types: Array.isArray(type) ? type : [type] } : {}),
+    ...(tmbIds ? { creatorTmbIds: tmbIds.map(String) } : {}),
+    ...(searchKey ? { searchKey } : {}),
+    sort: datasetSort
+  });
   const modelHandle = await getTeamModelHandle({ teamId });
   const formatDatasets = myDatasets
     .map((dataset) => {

@@ -4,6 +4,8 @@ import {
   initDatasetTrainingWorker,
   reconcileDatasetTraining
 } from '@/service/core/dataset/training/documentWorker';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { collectionUpdateMQService } from '@fastgpt/dal/redis/bullmq/services/collectionUpdate';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
@@ -104,11 +106,17 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
   serviceEnv.DATASET_SYNONYM_ENABLED = true;
 
   try {
-    const { root, dataset, scope } = await createDatasetCollectionFixture();
+    const { root, scope } = await createDatasetCollectionFixture();
     const { llm, embedding } = getModelTestDefaults();
     if (!llm || !embedding) throw new Error('Default test models are not initialized');
-    await dataset.updateOne({
-      $set: { vectorModelId: embedding.modelId, agentModelId: llm.modelId }
+    await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+      teamId: scope.teamId,
+      datasetId: scope.datasetId,
+      vectorModelId: embedding.modelId
+    });
+    await injectRepo(DatasetRepoToken).updateConfigById({
+      id: scope.datasetId,
+      data: { agentModelId: llm.modelId }
     });
     const data = await MongoDatasetData.create({
       ...scope,

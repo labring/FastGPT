@@ -51,7 +51,8 @@ import {
   createAppVersionDoc,
   findOneAppVersionDoc
 } from '@test/utils/appVersionFixture';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { getWorkflowNodeRunParams } from '@fastgpt/service/core/workflow/dispatch/utils/runtime';
 import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import {
@@ -351,14 +352,14 @@ describe('publish manually selected datasets', () => {
       'dataset-creator',
       scenario.sameTeam ? publisher.teamId : undefined
     );
-    const dataset = await MongoDataset.create(
-      withAvailableIndexModel({
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: withAvailableIndexModel({
         name: 'Manually selected dataset',
-        teamId: creator.teamId,
-        tmbId: creator.tmbId,
+        teamId: String(creator.teamId),
+        tmbId: String(creator.tmbId),
         type: DatasetTypeEnum.dataset
       })
-    );
+    });
     if (scenario.granted) {
       await insertResourcePermissionDoc({
         teamId: publisher.teamId,
@@ -410,11 +411,13 @@ describe('publish manually selected datasets', () => {
 
   it('rejects publishing a knowledge base reference without an available index model', async () => {
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'Dataset without an index model',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModelId: 'missing-embedding-model'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Dataset without an index model',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModelId: 'missing-embedding-model'
+      }
     });
     const app = await MongoApp.create({
       name: 'Missing dataset index model',
@@ -438,11 +441,13 @@ describe('publish manually selected datasets', () => {
 
   it('allows saving a knowledge base reference without an available index model', async () => {
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'Dataset without an index model',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModelId: 'missing-embedding-model'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Dataset without an index model',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModelId: 'missing-embedding-model'
+      }
     });
     const app = await MongoApp.create({
       name: 'Save without dataset index model',
@@ -467,13 +472,13 @@ describe('publish manually selected datasets', () => {
   it('rejects a foreign dataset in an old authorized snapshot and removes it from autosave authorization', async () => {
     const root = await getRootUser();
     const other = await getUser('old-cross-team-dataset-owner');
-    const dataset = await MongoDataset.create(
-      withAvailableIndexModel({
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: withAvailableIndexModel({
         name: 'Old foreign dataset',
-        teamId: other.teamId,
-        tmbId: other.tmbId
+        teamId: String(other.teamId),
+        tmbId: String(other.tmbId)
       })
-    );
+    });
     const app = await MongoApp.create({
       name: 'Old root snapshot',
       type: AppTypeEnum.workflow,
@@ -513,13 +518,13 @@ describe('publish manually selected datasets', () => {
 
   it('uses the application team when root publishes an application from another team', async () => {
     const { root, owner, app } = await createAppInAnotherTeam();
-    const dataset = await MongoDataset.create(
-      withAvailableIndexModel({
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: withAvailableIndexModel({
         name: 'Application team dataset',
-        teamId: owner.teamId,
-        tmbId: owner.tmbId
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId)
       })
-    );
+    });
 
     const result = await Call<PublishAppBodyType>(handler, {
       auth: root,
@@ -549,13 +554,13 @@ describe('publish manually selected datasets', () => {
     'rejects root login-team resources in another application team, including snapshots (%s)',
     async (hasSnapshot) => {
       const { root, app } = await createAppInAnotherTeam();
-      const dataset = await MongoDataset.create(
-        withAvailableIndexModel({
+      const dataset = await injectRepo(DatasetRepoToken).create({
+        data: withAvailableIndexModel({
           name: 'Root login-team dataset',
-          teamId: root.teamId,
-          tmbId: root.tmbId
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId)
         })
-      );
+      });
       const nodes = [createDatasetNode(String(dataset._id))];
       if (hasSnapshot) {
         await createAppVersionDoc({
@@ -583,16 +588,21 @@ describe('publish manually selected datasets', () => {
     'retains only application-team authorization when root saves another team application (%s)',
     async (autoSave) => {
       const { root, owner, app } = await createAppInAnotherTeam();
-      const [appDataset, loginDataset] = await MongoDataset.create([
-        withAvailableIndexModel({
-          name: 'Application team dataset',
-          teamId: owner.teamId,
-          tmbId: owner.tmbId
+      const datasetRepo = injectRepo(DatasetRepoToken);
+      const [appDataset, loginDataset] = await Promise.all([
+        datasetRepo.create({
+          data: withAvailableIndexModel({
+            name: 'Application team dataset',
+            teamId: String(owner.teamId),
+            tmbId: String(owner.tmbId)
+          })
         }),
-        withAvailableIndexModel({
-          name: 'Root login-team dataset',
-          teamId: root.teamId,
-          tmbId: root.tmbId
+        datasetRepo.create({
+          data: withAvailableIndexModel({
+            name: 'Root login-team dataset',
+            teamId: String(root.teamId),
+            tmbId: String(root.tmbId)
+          })
         })
       ]);
       const nodes = [
@@ -1332,14 +1342,16 @@ describe('publish optional model defaults', () => {
     setModelTestSnapshot({ models: [llm, embedding, gteRerank] });
     setModelTestSnapshot({ defaultModels: { llm, embedding, rerank: gteRerank } });
 
-    const dataset = await MongoDataset.create({
-      name: 'test-dataset',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      type: DatasetTypeEnum.dataset,
-      vectorModelId: embedding.modelId,
-      vectorModel: 'text-embedding-3-small',
-      agentModel: llm.model
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'test-dataset',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        type: DatasetTypeEnum.dataset,
+        vectorModelId: embedding.modelId,
+        vectorModel: 'text-embedding-3-small',
+        agentModel: llm.model
+      }
     });
     const app = await MongoApp.create({
       name: 'rerank-preview-vs-publish',

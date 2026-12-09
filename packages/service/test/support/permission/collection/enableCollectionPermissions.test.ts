@@ -5,9 +5,11 @@ import {
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { datasetResourceTreePermissionAdapter } from '@fastgpt/service/core/dataset/service';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { createCollectionPermission } from '@fastgpt/service/support/permission/collection/controller';
 import {
@@ -35,11 +37,13 @@ type User = parseHeaderCertRet;
 
 const createDataset = async ({ user }: { user: User }) =>
   mongoSessionRun(async (session) => {
-    const dataset = await MongoDataset.create({
-      teamId: user.teamId,
-      tmbId: user.tmbId,
-      type: DatasetTypeEnum.dataset,
-      name: 'test-dataset'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        type: DatasetTypeEnum.dataset,
+        name: 'test-dataset'
+      }
     });
     await createResourceDefaultCollaborators({
       resource: {
@@ -107,7 +111,7 @@ const setDatasetCollaborators = async ({
   await mongoSessionRun(async (session) => {
     await resourcePermissionService.updateResourceCollaborators({
       resource: { _id: datasetId, type: DatasetTypeEnum.dataset, teamId: String(user.teamId) },
-      resourceModel: MongoDataset,
+      resourceTreeAdapter: datasetResourceTreePermissionAdapter,
       resourceType: PerResourceTypeEnum.dataset,
       oldCollaborators: await getResourceOwnedClbs({
         teamId: String(user.teamId),
@@ -130,7 +134,7 @@ const collectionClbs = (teamId: string, collectionId: string) =>
 
 /** 读取 dataset 的 collection 级权限开关。 */
 const datasetSwitchState = async (datasetId: string) =>
-  (await MongoDataset.findById(datasetId).lean())?.collectionPermissionEnabled;
+  (await injectRepo(DatasetRepoToken).findById({ id: datasetId }))?.collectionPermissionEnabled;
 
 /** 统计一组 collection 的 ACL 行数，用于校验幂等（不产生重复行 / 关闭后无残留）。 */
 const countCollectionAclRows = (teamId: string, collectionIds: string[]) =>

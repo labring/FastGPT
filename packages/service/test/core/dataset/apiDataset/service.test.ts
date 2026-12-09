@@ -42,7 +42,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   return {
     ...actual,
     injectRepo: (token: { name: string }) => {
-      if (token.name === 'DatasetApiSyncRepository') {
+      if (token.name === 'DatasetRepository') {
         return {
           updateSyncScope: mockUpdateSyncScope
         };

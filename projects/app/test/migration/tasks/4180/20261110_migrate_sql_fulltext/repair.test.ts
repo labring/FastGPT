@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Types } from '@fastgpt/service/common/mongo';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import {
   DatasetDataIndexStatusEnum,
@@ -48,11 +49,13 @@ vi.mock('@fastgpt/service/core/dataset/synonym/service', () => ({
 
 const seed = async () => {
   const teamId = new Types.ObjectId();
-  const dataset = await MongoDataset.create({
-    teamId,
-    tmbId: new Types.ObjectId(),
-    name: 'repair',
-    vectorModel: 'original-embedding'
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      teamId: teamId.toHexString(),
+      tmbId: new Types.ObjectId().toHexString(),
+      name: 'repair',
+      vectorModel: 'original-embedding'
+    }
   });
   const data = await MongoDatasetData.create({
     teamId,
@@ -217,10 +220,12 @@ describe('SQL full-text missing vector repair', () => {
     const { dataset, id } = await seed();
     const objectModelId = new Types.ObjectId();
     // 复现历史迁移写入 BSON ObjectId 而 Schema 为 String 的真实存量形态。
-    await MongoDataset.collection.updateOne(
-      { _id: dataset._id },
-      { $set: { vectorModelId: objectModelId } }
-    );
+    await connectionMongo.connection
+      .collection('datasets')
+      .updateOne(
+        { _id: new Types.ObjectId(dataset._id) },
+        { $set: { vectorModelId: objectModelId } }
+      );
     expect(await migrateSqlFullTextRecord(id)).toBe(2);
     expect((await MongoDatasetData.findById(id).lean())?.indexes[0].dataId).toBe('100');
   });
@@ -276,10 +281,12 @@ describe('SQL full-text missing vector repair', () => {
         if (change === 'edit')
           await MongoDatasetData.updateOne({ _id: id }, { $set: { 'indexes.0.text': '新的编辑' } });
         if (change === 'model')
-          await MongoDataset.updateOne(
-            { _id: dataset._id },
-            { $set: { vectorModel: 'new-model' } }
-          );
+          await connectionMongo.connection
+            .collection('datasets')
+            .updateOne(
+              { _id: new Types.ObjectId(dataset._id) },
+              { $set: { vectorModel: 'new-model' } }
+            );
         return result;
       });
       await expect(migrateSqlFullTextRecord(id)).rejects.toThrow(
@@ -343,8 +350,15 @@ describe('SQL full-text missing vector repair', () => {
     'does not guess when the %s is missing',
     async (missing) => {
       const { dataset, id } = await seed();
-      if (missing === 'dataset') await MongoDataset.deleteOne({ _id: dataset._id });
-      else await MongoDataset.updateOne({ _id: dataset._id }, { $unset: { vectorModel: '' } });
+      if (missing === 'dataset')
+        await injectRepo(DatasetRepoToken).deleteByIds({
+          teamId: dataset.teamId,
+          datasetIds: [dataset._id]
+        });
+      else
+        await connectionMongo.connection
+          .collection('datasets')
+          .updateOne({ _id: new Types.ObjectId(dataset._id) }, { $unset: { vectorModel: '' } });
       await expect(migrateSqlFullTextRecord(id)).rejects.toThrow('is missing');
       expect(mockGetVectors).not.toHaveBeenCalled();
     }

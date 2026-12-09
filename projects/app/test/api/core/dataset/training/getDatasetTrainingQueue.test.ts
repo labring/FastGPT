@@ -1,5 +1,6 @@
 import handler from '@/pages/api/core/dataset/training/getDatasetTrainingQueue';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { DatasetDataIndexStatusEnum } from '@fastgpt/global/core/dataset/data/constants';
@@ -24,10 +25,12 @@ it.each([
 
 it('returns only task existence, using data for rebuilds and excluding stale or out-of-scope records', async () => {
   const root = await getRootUser();
-  const dataset = await MongoDataset.create({
-    name: 'queue-counts',
-    teamId: root.teamId,
-    tmbId: root.tmbId
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'queue-counts',
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId)
+    }
   });
   const scope = {
     teamId: root.teamId,

@@ -14,7 +14,7 @@ import {
 import * as modelCatalogService from '@fastgpt/service/core/ai/model/catalog/service';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
@@ -49,13 +49,15 @@ const createDatasetContext = async ({
   vlmModel?: LLMModelDataType;
 } = {}) => {
   const root = testRoot;
-  const dataset = await MongoDataset.create({
-    name: 'test dataset',
-    teamId: root.teamId,
-    tmbId: root.tmbId,
-    vectorModelId: currentVectorModel.modelId,
-    agentModelId: agentModel.modelId,
-    ...(vlmModel && { vlmModelId: vlmModel.modelId })
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      name: 'test dataset',
+      teamId: String(root.teamId),
+      tmbId: String(root.tmbId),
+      vectorModelId: currentVectorModel.modelId,
+      agentModelId: agentModel.modelId,
+      ...(vlmModel && { vlmModelId: vlmModel.modelId })
+    }
   });
   const collection = await MongoDatasetCollection.create({
     name: 'test collection',
@@ -153,7 +155,7 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
       }
     });
 
-    const updatedDataset = await MongoDataset.findById(dataset._id).lean();
+    const updatedDataset = await injectRepo(DatasetRepoToken).findById({ id: dataset._id });
     const updatedCollection = await MongoDatasetCollection.findById(collection._id).lean();
     const pending = await MongoDatasetData.findById(data._id).lean();
 
@@ -217,7 +219,7 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
       }
     });
 
-    const updatedDataset = await MongoDataset.findById(dataset._id).lean();
+    const updatedDataset = await injectRepo(DatasetRepoToken).findById({ id: dataset._id });
     const updatedCollection = await MongoDatasetCollection.findById(collection._id).lean();
 
     expect(res.code).toBe(200);
@@ -287,9 +289,11 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
     });
 
     expect(res.code).toBe(500);
-    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
-      vectorModelId: textOnlyEmbeddingModel.modelId
-    });
+    await expect(injectRepo(DatasetRepoToken).findById({ id: dataset._id })).resolves.toMatchObject(
+      {
+        vectorModelId: textOnlyEmbeddingModel.modelId
+      }
+    );
     await expect(countLegacyDatasetTrainingDocs({ datasetId: dataset._id })).resolves.toBe(0);
   });
 
@@ -315,9 +319,11 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
     });
     expect(res.code).toBe(200);
     expect(publish).toHaveBeenCalledWith([String(collection._id)]);
-    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
-      vectorModelId: visionEmbeddingModel.modelId
-    });
+    await expect(injectRepo(DatasetRepoToken).findById({ id: dataset._id })).resolves.toMatchObject(
+      {
+        vectorModelId: visionEmbeddingModel.modelId
+      }
+    );
     await expect(MongoDatasetData.findById(data._id).lean()).resolves.toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
     });

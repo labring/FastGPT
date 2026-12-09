@@ -8,7 +8,8 @@ import type {
   GetTrainingDataDetailResponse
 } from '@fastgpt/global/openapi/core/dataset/training/api';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { getRootUser } from '@test/datas/users';
@@ -26,12 +27,14 @@ vi.mock('@fastgpt/service/common/s3/accessLink', () => ({
 describe('get training data detail test', () => {
   it('should return training data detail', async () => {
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'test',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'test',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test'
+      }
     });
     const collection = await MongoDatasetCollection.create({
       name: 'test',
@@ -76,12 +79,14 @@ describe('get training data detail test', () => {
     mockCreateS3DownloadAccessUrl.mockResolvedValue('https://example.com/signed-url');
 
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'test',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'test',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test'
+      }
     });
     const collection = await MongoDatasetCollection.create({
       name: 'test',
@@ -126,12 +131,14 @@ describe('get training data detail test', () => {
     mockCreateS3DownloadAccessUrl.mockResolvedValue('https://example.com/signed-url');
 
     const root = await getRootUser();
-    const dataset = await MongoDataset.create({
-      name: 'test',
-      teamId: root.teamId,
-      tmbId: root.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test'
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'test',
+        teamId: String(root.teamId),
+        tmbId: String(root.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test'
+      }
     });
     const collection = await MongoDatasetCollection.create({
       name: 'test',
@@ -171,19 +178,23 @@ describe('get training data detail test', () => {
   it('should ignore legacy datasetId and only read data from the authorized collection', async () => {
     const root = await getRootUser();
     const [dataset, foreignDataset] = await Promise.all([
-      MongoDataset.create({
-        name: 'test',
-        teamId: root.teamId,
-        tmbId: root.tmbId,
-        vectorModel: 'test',
-        agentModel: 'test'
+      injectRepo(DatasetRepoToken).create({
+        data: {
+          name: 'test',
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          vectorModel: 'test',
+          agentModel: 'test'
+        }
       }),
-      MongoDataset.create({
-        name: 'foreign',
-        teamId: root.teamId,
-        tmbId: root.tmbId,
-        vectorModel: 'test',
-        agentModel: 'test'
+      injectRepo(DatasetRepoToken).create({
+        data: {
+          name: 'foreign',
+          teamId: String(root.teamId),
+          tmbId: String(root.tmbId),
+          vectorModel: 'test',
+          agentModel: 'test'
+        }
       })
     ]);
     const [collection, foreignCollection] = await Promise.all([

@@ -10,17 +10,12 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { createMongoTestHarness, type MongoTestHarness } from '@fastgpt/dal/testing';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
-import { DatasetApiSyncRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionApiSyncRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { DatasetTrainingErrorRepoToken } from '@fastgpt/dal/db/repos/datasetTrainingError/repo';
 import { OrgLookupRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { TeamMemberLookupRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserLookupRepoToken } from '@fastgpt/dal/db/repos/user/repo';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../../db/repos/_catalog/mongoCollectionNames';
-import {
-  DatasetCollectionName,
-  datasetApiSyncMongoCollection
-} from '../../../db/repos/dataset/mongo/schema';
 import {
   DatasetColCollectionName,
   datasetCollectionApiSyncMongoCollection
@@ -40,7 +35,6 @@ describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepositor
   beforeAll(async () => {
     harness = await createMongoTestHarness({
       collections: [
-        datasetApiSyncMongoCollection,
         datasetCollectionApiSyncMongoCollection,
         datasetQaTrainingMongoCollection,
         datasetTrainingErrorMongoCollection,
@@ -63,8 +57,7 @@ describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepositor
     }
   });
 
-  it('covers all 5 frozen transitional partial repos, invalid ObjectId guards, and first-line txOpts fail-closed', async () => {
-    const datasetRepo = injectRepo(DatasetApiSyncRepoToken);
+  it('covers all 4 frozen transitional partial repos, invalid ObjectId guards, and first-line txOpts fail-closed', async () => {
     const colRepo = injectRepo(DatasetCollectionApiSyncRepoToken);
     const userRepo = injectRepo(UserLookupRepoToken);
     const tmbRepo = injectRepo(TeamMemberLookupRepoToken);
@@ -78,16 +71,6 @@ describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepositor
     const childColId = createEntityId();
     const orgId = createEntityId();
 
-    await harness.insertRawRow({
-      collection: DatasetCollectionName,
-      doc: {
-        _id: new Types.ObjectId(datasetId),
-        teamId: new Types.ObjectId(teamId),
-        tmbId: new Types.ObjectId(tmbId),
-        collectionPermissionEnabled: true,
-        collectionPermissionVersion: 1
-      }
-    });
     await harness.insertRawRow({
       collection: DatasetColCollectionName,
       doc: {
@@ -127,19 +110,6 @@ describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepositor
       doc: { _id: new Types.ObjectId(orgId), teamId: new Types.ObjectId(teamId) }
     });
 
-    // DatasetApiSyncRepository
-    const syncCtx = await datasetRepo.findPermissionSyncContext({ datasetId, teamId });
-    expect(syncCtx).toEqual({
-      tmbId,
-      collectionPermissionEnabled: true,
-      apiDatasetServer: undefined
-    });
-    expect(await datasetRepo.findPermissionSyncContext({ datasetId: 'bad', teamId })).toBeNull();
-    const bumped = await datasetRepo.bumpCollectionPermissionVersion({ datasetId, teamId });
-    expect(bumped).toEqual({ apiDatasetServer: undefined });
-    const legacyMeta = await datasetRepo.findLegacySystemRootMetaById({ datasetId });
-    expect(legacyMeta).toEqual({ _id: datasetId, teamId, collectionPermissionEnabled: true });
-
     // DatasetCollectionApiSyncRepository
     expect(await colRepo.findDatasetIdById({ teamId, collectionId: childColId })).toBe(datasetId);
     const children = await colRepo.findDirectChildren({
@@ -149,7 +119,7 @@ describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepositor
     });
     expect(children).toEqual([{ _id: childColId, parentId: parentColId, inheritPermission: true }]);
 
-    // User / TeamMember / MemberGroup / Org lookup repos
+    // User / TeamMember / Org lookup repos
     const userMap = await userRepo.findUserIdMapByUsernames({
       usernames: ['alice@example.com', 'missing@example.com']
     });
@@ -174,9 +144,6 @@ describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepositor
       datasource: 'main',
       nativeTx: {}
     }).session;
-    await expect(
-      datasetRepo.findPermissionSyncContext({ datasetId: 'invalid', teamId, tx: fakeObTx })
-    ).rejects.toThrow(DbConfigurationError);
     await expect(
       colRepo.markIndependent({ teamId, datasetId, collectionIds: [], tx: fakeObTx })
     ).rejects.toThrow(DbConfigurationError);

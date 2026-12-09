@@ -13,7 +13,7 @@ import {
 } from '../collection/controller';
 import { runTransactionalReadPair } from '@fastgpt/dal/db/base';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DatasetApiSyncRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionApiSyncRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -47,14 +47,14 @@ import { Types, type ClientSession } from '../../../common/mongo';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { lockDatasetCollectionPermissionState } from '../../../support/permission/collection/datasetSwitch';
 import { getLogger, LogCategories } from '../../../common/logger';
-import type { DatasetSchemaType } from '@fastgpt/global/core/dataset/type';
+import type { DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { enqueueDatasetPermissionSync } from '../datasetPermissionSync';
 import type { DatasetPermission } from '@fastgpt/global/support/permission/dataset/controller';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
-const datasetRepo = injectRepo(DatasetApiSyncRepoToken);
+const datasetRepo = injectRepo(DatasetRepoToken);
 const datasetCollectionRepo = injectRepo(DatasetCollectionApiSyncRepoToken);
 
 export type CleanDatasetLegacySystemRootResult = {
@@ -337,7 +337,7 @@ export const createApiDatasetCollection = async ({
     tmbId: string;
     /** 仅供 V1 内部调用指定落位，V2 HTTP 入参不开放此字段。 */
     targetParentId?: CreateApiCollectionV2BodyType['parentId'];
-    dataset: DatasetSchemaType & {
+    dataset: DatasetEntityType & {
       permission: DatasetPermission;
     };
   }): Promise<CreateApiCollectionV2ResponseType> => {

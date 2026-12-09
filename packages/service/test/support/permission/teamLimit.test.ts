@@ -3,7 +3,8 @@ import {
   getTestInstanceConfig,
   setTestLicenseActive
 } from '@test/utils/instanceConfigSnapshot';
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
+import type { DatasetRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
 import {
   checkTeamAIPoints,
   checkTeamMemberLimit,
@@ -19,8 +20,8 @@ import {
 import { quotaLock } from '@fastgpt/dal/redis/lease/quotaLock';
 import * as walletUtils from '@fastgpt/service/support/wallet/sub/utils';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import * as vectorController from '@fastgpt/service/common/vectorDB/controller';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
@@ -29,8 +30,26 @@ import { effectiveTeamMemberStatuses } from '@fastgpt/global/support/user/team/c
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
 
+const datasetRepoOverrides = vi.hoisted<Partial<DatasetRepository>>(() => ({}));
+
+vi.mock('@fastgpt/dal/db/container', async () => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container')
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'DatasetRepository',
+    overrides: datasetRepoOverrides
+  });
+});
+
 beforeEach(() => {
   global.systemInstanceConfig = createDefaultInstanceConfig();
+});
+
+afterEach(() => {
+  resetDalRepoOverrides(datasetRepoOverrides);
 });
 
 // Valid ObjectId for testing
@@ -473,7 +492,7 @@ describe('checkTeamDatasetFolderLimit', () => {
   });
 
   it('当知识库文件夹数量未超限时正常通过', async () => {
-    vi.spyOn(MongoDataset, 'countDocuments').mockResolvedValue(500);
+    datasetRepoOverrides.count = vi.fn().mockResolvedValue(500);
 
     await expect(
       checkTeamDatasetFolderLimit({
@@ -484,7 +503,7 @@ describe('checkTeamDatasetFolderLimit', () => {
   });
 
   it('当知识库文件夹数量超过上限时抛出错误', async () => {
-    vi.spyOn(MongoDataset, 'countDocuments').mockResolvedValue(950);
+    datasetRepoOverrides.count = vi.fn().mockResolvedValue(950);
 
     await expect(
       checkTeamDatasetFolderLimit({
@@ -495,7 +514,7 @@ describe('checkTeamDatasetFolderLimit', () => {
   });
 
   it('当知识库文件夹数量刚好达到上限时正常通过', async () => {
-    vi.spyOn(MongoDataset, 'countDocuments').mockResolvedValue(999);
+    datasetRepoOverrides.count = vi.fn().mockResolvedValue(999);
 
     await expect(
       checkTeamDatasetFolderLimit({
@@ -506,7 +525,8 @@ describe('checkTeamDatasetFolderLimit', () => {
   });
 
   it('查询时只统计知识库 folder 类型', async () => {
-    const countSpy = vi.spyOn(MongoDataset, 'countDocuments').mockResolvedValue(0);
+    const countSpy = vi.fn().mockResolvedValue(0);
+    datasetRepoOverrides.count = countSpy;
 
     await checkTeamDatasetFolderLimit({
       teamId: mockTeamId
@@ -708,7 +728,7 @@ describe('checkTeamDatasetLimit', () => {
   });
 
   it('当数据集数量未超限时正常通过', async () => {
-    vi.spyOn(MongoDataset, 'countDocuments').mockResolvedValue(10);
+    datasetRepoOverrides.count = vi.fn().mockResolvedValue(10);
 
     const mockStandard = {
       standard: {
@@ -721,7 +741,7 @@ describe('checkTeamDatasetLimit', () => {
   });
 
   it('当数据集数量超限时抛出错误', async () => {
-    vi.spyOn(MongoDataset, 'countDocuments').mockResolvedValue(20);
+    datasetRepoOverrides.count = vi.fn().mockResolvedValue(20);
 
     const mockStandard = {
       standard: {
@@ -736,7 +756,7 @@ describe('checkTeamDatasetLimit', () => {
   });
 
   it('当数据集数量刚好达到限制时抛出错误', async () => {
-    vi.spyOn(MongoDataset, 'countDocuments').mockResolvedValue(20);
+    datasetRepoOverrides.count = vi.fn().mockResolvedValue(20);
 
     const mockStandard = {
       standard: {
@@ -751,7 +771,7 @@ describe('checkTeamDatasetLimit', () => {
   });
 
   it('当 maxDatasetAmount 未设置时不限制', async () => {
-    vi.spyOn(MongoDataset, 'countDocuments').mockResolvedValue(100);
+    datasetRepoOverrides.count = vi.fn().mockResolvedValue(100);
 
     const mockStandard = {
       standard: {}
@@ -762,7 +782,8 @@ describe('checkTeamDatasetLimit', () => {
   });
 
   it('查询时排除文件夹类型', async () => {
-    const countSpy = vi.spyOn(MongoDataset, 'countDocuments').mockResolvedValue(10);
+    const countSpy = vi.fn().mockResolvedValue(10);
+    datasetRepoOverrides.count = countSpy;
 
     const mockStandard = {
       standard: {
@@ -775,12 +796,13 @@ describe('checkTeamDatasetLimit', () => {
 
     expect(countSpy).toHaveBeenCalledWith({
       teamId: mockTeamId,
-      type: { $ne: DatasetTypeEnum.folder }
+      excludeFolder: true
     });
   });
 
   it('当系统许可证限制存在且超限时抛出系统错误', async () => {
-    vi.spyOn(MongoDataset, 'countDocuments')
+    datasetRepoOverrides.count = vi
+      .fn()
       .mockResolvedValueOnce(10) // 团队数据集数
       .mockResolvedValueOnce(150); // 系统总数据集数
 
@@ -801,7 +823,7 @@ describe('checkTeamDatasetLimit', () => {
   });
 
   it('当系统许可证限制存在但未超限时正常通过', async () => {
-    vi.spyOn(MongoDataset, 'countDocuments').mockResolvedValueOnce(10).mockResolvedValueOnce(80);
+    datasetRepoOverrides.count = vi.fn().mockResolvedValueOnce(10).mockResolvedValueOnce(80);
 
     const mockStandard = {
       standard: {
@@ -818,10 +840,8 @@ describe('checkTeamDatasetLimit', () => {
   });
 
   it('系统许可证限制检查也排除文件夹类型', async () => {
-    const countSpy = vi
-      .spyOn(MongoDataset, 'countDocuments')
-      .mockResolvedValueOnce(10)
-      .mockResolvedValueOnce(80);
+    const countSpy = vi.fn().mockResolvedValueOnce(10).mockResolvedValueOnce(80);
+    datasetRepoOverrides.count = countSpy;
 
     const mockStandard = {
       standard: {
@@ -837,7 +857,7 @@ describe('checkTeamDatasetLimit', () => {
     await checkTeamDatasetLimit(mockTeamId);
 
     expect(countSpy).toHaveBeenNthCalledWith(2, {
-      type: { $ne: DatasetTypeEnum.folder }
+      excludeFolder: true
     });
   });
 });

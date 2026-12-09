@@ -82,11 +82,11 @@ vi.mock('@fastgpt/service/common/mongo/sessionRun', async (importOriginal) => ({
 }));
 
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
-import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { findResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { createApiDatasetCollection } from '@fastgpt/service/core/dataset/apiDataset/service';
@@ -135,14 +135,16 @@ const runCreate = async (shape: Shape) => {
   const teamId = String(new Types.ObjectId());
   const tmbId = String(new Types.ObjectId());
   // 创建路径会在事务内锁定权限开关，测量输入必须是真实存在的知识库。
-  const dataset = await MongoDataset.create({
-    teamId,
-    tmbId,
-    name: 'Creation measurement',
-    type: 'apiDataset',
-    apiDatasetServer: { apiServer: { basePath: 'ROOT' } },
-    collectionPermissionEnabled: process.env.MEASURE_COLLECTION_PERMISSION_ENABLED === '1',
-    chunkSettings: {}
+  const dataset = await injectRepo(DatasetRepoToken).create({
+    data: {
+      teamId,
+      tmbId,
+      name: 'Creation measurement',
+      type: DatasetTypeEnum.apiDataset,
+      apiDatasetServer: { apiServer: { baseUrl: 'https://measure.local', basePath: 'ROOT' } },
+      collectionPermissionEnabled: process.env.MEASURE_COLLECTION_PERMISSION_ENABLED === '1',
+      chunkSettings: {}
+    }
   });
   const startedAt = Date.now();
   const result = await createApiDatasetCollection({
@@ -154,7 +156,7 @@ const runCreate = async (shape: Shape) => {
     trainingType: 'chunk',
     teamId,
     tmbId,
-    dataset: { ...dataset.toObject(), permission: { hasManagePer: true } } as any
+    dataset: { ...dataset, permission: { hasManagePer: true } } as any
   } as any);
   const wallMs = Date.now() - startedAt;
 

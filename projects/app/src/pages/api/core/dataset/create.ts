@@ -1,5 +1,6 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { NextAPI } from '@/service/middleware/entry';
-import { parseParentIdInMongo } from '@fastgpt/global/common/parentFolder/utils';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   CreateDatasetBodySchema,
@@ -12,7 +13,10 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
@@ -21,7 +25,6 @@ import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { getFolderAncestorIdsFromParentId } from '@fastgpt/service/common/parentFolder/ancestorIds';
 import { checkCreateResourceParent } from '@fastgpt/service/common/parentFolder/depth';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
@@ -68,9 +71,11 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
         per: TeamDatasetCreatePermissionVal
       });
 
+  const datasetRepo = injectRepo(DatasetRepoToken);
   await checkCreateResourceParent({
     parentId,
-    findResource: (id) => MongoDataset.findOne({ _id: id, teamId }, '_id parentId type').lean(),
+    findResource: (id) =>
+      datasetRepo.findParentLinkById({ id: String(id), teamId: String(teamId) }),
     isFolder: type === DatasetTypeEnum.folder,
     isFolderType: (parentType) => parentType === DatasetTypeEnum.folder
   });
@@ -118,42 +123,43 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
       }
 
       return mongoSessionRun(async (session) => {
+        const tx = bridgeClientSessionToDbSession(session, 'main');
         const ancestorIds = isFolder
           ? await getFolderAncestorIdsFromParentId({
               parentId: parentId ? String(parentId) : null,
               findFolder: (id) =>
-                MongoDataset.findOne({ _id: id, teamId, type: DatasetTypeEnum.folder })
-                  .select('_id parentId')
-                  .session(session)
-                  .lean()
+                datasetRepo.findParentLinkById({
+                  id: String(id),
+                  teamId: String(teamId),
+                  folderOnly: true,
+                  tx
+                })
             })
           : undefined;
-        const [dataset] = await MongoDataset.create(
-          [
-            {
-              ...parseParentIdInMongo(parentId),
-              ...(ancestorIds ? { ancestorIds } : {}),
-              name,
-              intro,
-              teamId,
-              tmbId,
-              vectorModelId: vectorModelStore.modelId,
-              agentModelId: agentModelStore.modelId,
-              ...(vlmModelStore?.modelId && { vlmModelId: vlmModelStore.modelId }),
-              avatar,
-              type,
-              apiDatasetServer,
-              // 创建即开启同步时，collection 权限同步置位，避免「同步已开但读路径未启用」；
-              // folder 类型 dataset 只承载子知识库，不开启 collection 权限。
-              ...(apiDatasetServer?.permissionSync === true &&
-                !isFolder && { collectionPermissionEnabled: true }),
-              ...(sangforFileParseConfig && { sangforFileParseConfig }),
-              // folder 与普通知识库均支持独立态创建；未传时 schema 已按继承态解析。
-              inheritPermission
-            }
-          ],
-          { session, ordered: true }
-        );
+        const dataset = await datasetRepo.create({
+          data: {
+            parentId: parentId ? String(parentId) : null,
+            ...(ancestorIds ? { ancestorIds } : {}),
+            name,
+            intro,
+            teamId: String(teamId),
+            tmbId: String(tmbId),
+            vectorModelId: vectorModelStore.modelId,
+            agentModelId: agentModelStore.modelId,
+            ...(vlmModelStore?.modelId && { vlmModelId: vlmModelStore.modelId }),
+            avatar,
+            type,
+            apiDatasetServer,
+            // 创建即开启同步时，collection 权限同步置位，避免「同步已开但读路径未启用」；
+            // folder 类型 dataset 只承载子知识库，不开启 collection 权限。
+            ...(apiDatasetServer?.permissionSync === true &&
+              !isFolder && { collectionPermissionEnabled: true }),
+            ...(sangforFileParseConfig && { sangforFileParseConfig }),
+            // folder 与普通知识库均支持独立态创建；未传时 schema 已按继承态解析。
+            inheritPermission
+          },
+          tx
+        });
 
         await createResourceDefaultCollaborators({
           resource: dataset,

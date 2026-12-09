@@ -8,7 +8,9 @@ import {
 import { Types } from '@fastgpt/service/common/mongo';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import { DatasetSchema } from '@fastgpt/global/core/dataset/type';
 import { getRootUser } from '@test/datas/users';
 import {
   addModelTestModel,
@@ -55,14 +57,18 @@ const createParse = async ({
   trainingType?: DatasetCollectionDataProcessModeEnum;
 } = {}) => {
   const user = await getRootUser();
-  const dataset = await MongoDataset.create({
-    teamId: user.teamId,
-    tmbId: user.tmbId,
-    name: 'parse models',
-    agentModelId,
-    vlmModelId,
-    vectorModelId
-  });
+  const dataset = DatasetSchema.parse(
+    await injectRepo(DatasetRepoToken).create({
+      data: {
+        teamId: String(user.teamId),
+        tmbId: String(user.tmbId),
+        name: 'parse models',
+        agentModelId,
+        vlmModelId,
+        vectorModelId
+      }
+    })
+  );
   const collection = await MongoDatasetCollection.create({
     teamId: user.teamId,
     tmbId: user.tmbId,

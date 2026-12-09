@@ -10,7 +10,8 @@ import {
   ReadPermissionVal,
   WritePermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
@@ -195,7 +196,7 @@ describe('updateTrainingData', () => {
             type: 'collection',
             id: String(collection._id),
             name: collection.name,
-            datasetId: dataset._id,
+            datasetId: new Types.ObjectId(dataset._id),
             collectionType: collection.type
           }
         ]);
@@ -265,13 +266,15 @@ describe('updateTrainingData', () => {
       owner,
       members: [writer]
     } = await getFakeUsers(1);
-    const dataset = await MongoDataset.create({
-      name: 'Collection write permissions',
-      teamId: owner.teamId,
-      tmbId: owner.tmbId,
-      vectorModel: 'test',
-      agentModel: 'test',
-      collectionPermissionEnabled: true
+    const dataset = await injectRepo(DatasetRepoToken).create({
+      data: {
+        name: 'Collection write permissions',
+        teamId: String(owner.teamId),
+        tmbId: String(owner.tmbId),
+        vectorModel: 'test',
+        agentModel: 'test',
+        collectionPermissionEnabled: true
+      }
     });
     const datasetId = String(dataset._id);
     const scope = { teamId: owner.teamId, tmbId: owner.tmbId, datasetId };

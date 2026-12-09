@@ -29,7 +29,7 @@ import { UsageItemRepoToken } from '@fastgpt/dal/db/repos/usageItem/repo';
 import { UsageItemTypeEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
@@ -54,7 +54,7 @@ vi.mock('@fastgpt/service/core/dataset/delete', async (importOriginal) => ({
 
 const createRebuildContext = async () => {
   const fixture = await createDatasetCollectionFixture();
-  const { collection, dataset, root, scope } = fixture;
+  const { collection, root, scope } = fixture;
   const { llm, embedding } = getModelTestDefaults();
   if (!llm || !embedding) throw new Error('Default test models are not initialized');
   const nextModel = {
@@ -64,8 +64,14 @@ const createRebuildContext = async () => {
     name: 'next-document-embedding'
   };
   addModelTestModel(nextModel);
-  await dataset.updateOne({
-    $set: { vectorModelId: embedding.modelId, agentModelId: llm.modelId }
+  await injectRepo(DatasetRepoToken).updateEmbeddingModel({
+    teamId: scope.teamId,
+    datasetId: scope.datasetId,
+    vectorModelId: embedding.modelId
+  });
+  await injectRepo(DatasetRepoToken).updateConfigById({
+    id: scope.datasetId,
+    data: { agentModelId: llm.modelId }
   });
   const indexed = await MongoDatasetData.create({
     ...scope,
@@ -85,7 +91,7 @@ const createRebuildContext = async () => {
 it('switches the model and reports rebuild work without writing a legacy rebuild task', async () => {
   const { detail, nextModel, rebuild, scope } = await createRebuildContext();
   expect(await rebuild()).toMatchObject({ code: 200 });
-  expect(await MongoDataset.findById(scope.datasetId).lean()).toMatchObject({
+  expect(await injectRepo(DatasetRepoToken).findById({ id: scope.datasetId })).toMatchObject({
     vectorModelId: nextModel.modelId
   });
   expect(await detail()).toMatchObject({
@@ -311,7 +317,7 @@ it.skipIf(!redisUrl)(
       expect(
         await Call(deleteDatasetHandler, { auth: root, query: { id: scope.datasetId } })
       ).toMatchObject({ code: 200 });
-      expect(await MongoDataset.findById(scope.datasetId).lean()).toMatchObject({
+      expect(await injectRepo(DatasetRepoToken).findById({ id: scope.datasetId })).toMatchObject({
         deleteTime: expect.any(Date)
       });
       release.resolve();

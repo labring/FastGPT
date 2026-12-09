@@ -1,8 +1,6 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { normalizeParentId } from '@fastgpt/global/common/parentFolder/depth';
 import { normalizePagination } from '@fastgpt/service/common/api/pagination';
-import { parseParentIdInMongo } from '@fastgpt/global/common/parentFolder/utils';
-import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { AppListSortEnum } from '@fastgpt/global/core/app/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
@@ -25,11 +23,17 @@ import { desensitizeModel } from '@fastgpt/service/core/ai/model/transform';
 import { countTeamAppsByPublishedResourceGroups } from '@fastgpt/service/core/app/resourceLookup';
 import { countDatasetCollectionsByDatasetIds } from '@fastgpt/service/core/dataset/collection/entity';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type {
+  DatasetAccessScope,
+  DatasetListItemDTO,
+  DatasetListParentScope,
+  DatasetListSort
+} from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
@@ -44,7 +48,6 @@ import {
   isDisableSuperAdmin,
   isSuperAdminBypassDisabled
 } from '@fastgpt/service/support/permission/dataset/disableSuperAdmin';
-import type { DatasetSchemaType } from '@fastgpt/global/core/dataset/type';
 
 /**
  * 分页或按 ID 列出可读知识库，仍受团队、权限及公共筛选条件约束。
@@ -137,57 +140,54 @@ async function handler(
     }
   }
 
-  const searchMatch = searchKey
-    ? {
-        $or: [
-          { name: { $regex: new RegExp(`${replaceRegChars(searchKey)}`, 'i') } },
-          { intro: { $regex: new RegExp(`${replaceRegChars(searchKey)}`, 'i') } }
-        ]
-      }
-    : undefined;
-  const baseQuery = {
-    teamId,
-    deleteTime: null,
-    ...(teamOwnerFullAccess
-      ? {}
-      : teamPer.isOwner
-        ? // API 文件库按 ACL 收窄，普通知识库保留团队 owner 旁路；dataset.tmbId 是库级鉴权的 owner 兜底。
-          {
-            $or: [{ apiDatasetServer: null }, { tmbId }, { _id: { $in: readableResourceIds } }]
-          }
-        : { _id: { $in: readableResourceIds } }),
-    ...(type ? (Array.isArray(type) ? { type: { $in: type } } : { type }) : {}),
-    ...(tmbIds ? { tmbId: { $in: tmbIds } } : {})
-  };
+  const datasetRepo = injectRepo(DatasetRepoToken);
+  const access: DatasetAccessScope = teamOwnerFullAccess
+    ? { kind: 'all' }
+    : teamPer.isOwner
+      ? {
+          kind: 'teamOwnerWithoutApiDataset',
+          ownerTmbId: String(tmbId),
+          datasetIds: readableResourceIds.map(String)
+        }
+      : { kind: 'ids', datasetIds: readableResourceIds.map(String) };
+  const types = type ? (Array.isArray(type) ? type : [type]) : undefined;
+  const creatorTmbIds = tmbIds ? tmbIds.map(String) : undefined;
   const isMergedList = !isDatasetIdsQuery && !teamOwnerFullAccess && !searchKey;
-  const parentScopeQuery = (() => {
+  const parentScope: DatasetListParentScope = (() => {
     // ID 查询不参与目录导航，保留 ACL 与请求 ID 的交集。
-    if (isDatasetIdsQuery) return { _id: { $in: datasetIds } };
-    if (!searchKey && teamOwnerFullAccess) return parseParentIdInMongo(parentId);
-    if (parentId) return { parentId: { $in: folderScope.folderIds } };
-    return {
-      $or: [
-        { parentId: null },
-        ...(folderScope.folderIds.length ? [{ parentId: { $in: folderScope.folderIds } }] : [])
-      ]
-    };
+    if (isDatasetIdsQuery) return { kind: 'ids', datasetIds: datasetIds.map(String) };
+    if (!searchKey && teamOwnerFullAccess) {
+      return { kind: 'exact', parentId: parentId ? String(parentId) : null };
+    }
+    if (parentId) return { kind: 'inFolders', folderIds: folderScope.folderIds };
+    return { kind: 'inFolders', folderIds: folderScope.folderIds, includeRoot: true };
   })();
-  const findDatasetQuery = {
-    $and: [baseQuery, parentScopeQuery, ...(searchMatch ? [searchMatch] : [])]
-  };
 
-  const datasetSort = ((): Record<string, 1 | -1> => {
-    if (sort === AppListSortEnum.createTimeAsc) return { _id: 1 };
-    if (sort === AppListSortEnum.createTimeDesc) return { _id: -1 };
-    return { updateTime: -1, _id: -1 };
-  })();
-  let myDatasets: DatasetSchemaType[];
+  const datasetSort: DatasetListSort =
+    sort === AppListSortEnum.createTimeAsc
+      ? 'createTimeAsc'
+      : sort === AppListSortEnum.createTimeDesc
+        ? 'createTimeDesc'
+        : 'updateTimeDesc';
+  const [sortField, direction] =
+    sort === AppListSortEnum.createTimeAsc
+      ? (['_id', 1] as const)
+      : sort === AppListSortEnum.createTimeDesc
+        ? (['_id', -1] as const)
+        : (['updateTime', -1] as const);
+  let myDatasets: DatasetListItemDTO[];
   let total: number;
   const folderAccessModeMap = new Map<string, 'read' | 'navigate'>();
   if (isMergedList) {
-    const readableResources = await MongoDataset.find(findDatasetQuery, '_id parentId type').lean();
-    const includedFolderTypes = type
-      ? (Array.isArray(type) ? type : [type]).filter((item) => item === DatasetTypeEnum.folder)
+    const readableResources = await datasetRepo.listActiveVisibleLinks({
+      teamId: String(teamId),
+      access,
+      parentScope,
+      ...(types ? { types } : {}),
+      ...(creatorTmbIds ? { creatorTmbIds } : {})
+    });
+    const includedFolderTypes = types
+      ? types.filter((item) => item === DatasetTypeEnum.folder)
       : [DatasetTypeEnum.folder];
     const visibleChildren = getVisibleChildren({
       currentFolderId,
@@ -205,15 +205,14 @@ async function handler(
     });
     const visibleIds = visibleChildren.map(({ id }) => id);
     const visibleDatasets = visibleIds.length
-      ? await MongoDataset.find(
-          { _id: { $in: visibleIds }, teamId, deleteTime: null },
-          '_id parentId teamId avatar name intro type vectorModelId agentModelId vlmModelId vectorModel agentModel vlmModel inheritPermission tmbId createTime updateTime apiDatasetServer'
-        ).lean()
+      ? await datasetRepo.listActiveListItemsByIds({
+          teamId: String(teamId),
+          ids: visibleIds
+        })
       : [];
-    const [sortField, direction] = Object.entries(datasetSort)[0];
     visibleDatasets.sort((a, b) => {
-      const leftValue = a[sortField as keyof typeof a];
-      const rightValue = b[sortField as keyof typeof b];
+      const leftValue = a[sortField];
+      const rightValue = b[sortField];
       const left = leftValue instanceof Date ? leftValue.getTime() : String(leftValue ?? '');
       const right = rightValue instanceof Date ? rightValue.getTime() : String(rightValue ?? '');
       const comparison =
@@ -225,16 +224,19 @@ async function handler(
     total = visibleDatasets.length;
     myDatasets = visibleDatasets.slice(offset, offset + pageSize);
   } else {
-    const [datasets, count] = await Promise.all([
-      MongoDataset.find(findDatasetQuery)
-        .sort(datasetSort)
-        .skip(offset)
-        .limit(isDatasetIdsQuery ? datasetIds.length : pageSize)
-        .lean(),
-      MongoDataset.countDocuments(findDatasetQuery)
-    ]);
-    myDatasets = datasets;
-    total = count;
+    const page = await datasetRepo.findActivePageForList({
+      teamId: String(teamId),
+      access,
+      parentScope,
+      ...(types ? { types } : {}),
+      ...(creatorTmbIds ? { creatorTmbIds } : {}),
+      ...(searchKey ? { searchKey } : {}),
+      sort: datasetSort,
+      offset,
+      limit: isDatasetIdsQuery ? datasetIds.length : pageSize
+    });
+    myDatasets = page.list;
+    total = page.total;
   }
   for (const dataset of myDatasets) {
     if (dataset.type === DatasetTypeEnum.folder && !folderAccessModeMap.has(String(dataset._id))) {
