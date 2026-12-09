@@ -16,6 +16,7 @@ import {
   deriveMcpOAuthStatus,
   getMcpToolSetVersionDoc,
   getNodeMcpToolSet,
+  resolveMcpOAuthCredentialContext,
   resolveMcpOAuthNode,
   sendMcpOAuthJson
 } from '@fastgpt/service/core/app/mcpOAuth';
@@ -62,10 +63,26 @@ async function handler(req: ApiRequestProps<any>, res: NextApiResponse) {
     expiresAt: { $gt: new Date(now) }
   }));
 
+  let statusToolSet = toolSet;
+  let statusOAuth = toolSet.oauth;
+  if (toolSet.oauth?.credentialOwner) {
+    try {
+      const credentialContext = await resolveMcpOAuthCredentialContext({
+        appId,
+        nodeId: node.nodeId,
+        version,
+        node,
+        toolSet
+      });
+      statusToolSet = credentialContext.toolSet;
+      statusOAuth = credentialContext.oauth;
+    } catch {}
+  }
+
   const status = deriveMcpOAuthStatus({
-    authMode: toolSet.authMode ?? 'headers',
-    toolSet,
-    oauth: toolSet.oauth,
+    authMode: statusToolSet.authMode ?? 'headers',
+    toolSet: statusToolSet,
+    oauth: statusOAuth,
     hasPendingState,
     now
   });

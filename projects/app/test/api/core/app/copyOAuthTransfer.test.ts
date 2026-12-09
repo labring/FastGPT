@@ -105,7 +105,7 @@ describe('copy MCP OAuth transfer scope', () => {
     mocks.authUserPer.mockResolvedValue({ tmbId: 'tmb-1', isRoot: false });
   });
 
-  it('keeps credentials for a same-team copy', async () => {
+  it('keeps only a credential owner reference for a same-team copy', async () => {
     mocks.authApp.mockResolvedValue({ app, teamId: 'source-team' });
     mocks.getAppDraftWorkflow.mockResolvedValue({
       nodes: [
@@ -130,13 +130,22 @@ describe('copy MCP OAuth transfer scope', () => {
 
     const toolSet = copiedToolSet();
     expect(toolSet.oauth).toMatchObject({
-      credentialSeq: 4,
+      schemaVersion: 1,
       clientMode: 'auto',
       scope: 'read',
-      token: { secret: expect.objectContaining({ access_token: expect.any(Object) }) },
-      client: expect.objectContaining({ clientId: 'client-id', clientSecret: expect.any(Object) }),
-      credentialOwner: { appId: app._id, nodeId: 'node-1' }
+      issuer: 'https://as.example.com',
+      resource: 'https://mcp.example.com',
+      credentialOwner: {
+        appId: app._id,
+        nodeId: 'node-1',
+        resource: 'https://mcp.example.com'
+      }
     });
+    expect(toolSet.oauth).not.toHaveProperty('token');
+    expect(toolSet.oauth).not.toHaveProperty('client');
+    expect(toolSet.oauth).not.toHaveProperty('refreshLease');
+    expect(toolSet.oauth).not.toHaveProperty('revokeLease');
+    expect(toolSet.oauth).not.toHaveProperty('lastError');
     expect(toolSet.authMode).toBe('oauth');
   });
 

@@ -1,6 +1,8 @@
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import * as copyapi from '@/pages/api/core/app/copy';
 import * as createapi from '@/pages/api/core/app/create';
+import * as disconnectapi from '@/pages/api/core/app/mcpTools/oauth/disconnect';
+import * as resetapi from '@/pages/api/core/app/mcpTools/oauth/client/reset';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { configureAgentQuota } from './quotaTestUtils';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
@@ -466,7 +468,16 @@ describe('Copy', () => {
           oauth: {
             schemaVersion: 1,
             clientMode: 'auto',
+            clientSource: 'dcr',
             credentialSeq: 4,
+            resource: 'https://mcp.example.com',
+            server: {
+              issuer: 'https://as.example.com',
+              authorizationEndpoint: 'https://as.example.com/authorize',
+              tokenEndpoint: 'https://as.example.com/token',
+              source: 'discovered',
+              fetchedAt: 1
+            },
             token: { secret: tokenSecret, expiresAt: 0, obtainedAt: 1 },
             client: {
               clientId: 'client-id',
@@ -490,13 +501,38 @@ describe('Copy', () => {
     }).lean();
     expect(copiedVersion?.nodes[0].toolConfig?.mcpToolSet?.oauth).toMatchObject({
       schemaVersion: 1,
-      credentialSeq: 4,
-      token: { secret: tokenSecret },
-      client: { clientId: 'client-id', clientSecret },
+      resource: 'https://mcp.example.com',
       credentialOwner: {
         appId: sourceId,
-        nodeId: expect.any(String)
+        nodeId: expect.any(String),
+        resource: 'https://mcp.example.com'
       }
+    });
+    expect(copiedVersion?.nodes[0].toolConfig?.mcpToolSet?.oauth).not.toHaveProperty('token');
+    expect(copiedVersion?.nodes[0].toolConfig?.mcpToolSet?.oauth).not.toHaveProperty('client');
+
+    const copiedNodeId = copiedVersion?.nodes[0].nodeId;
+    expect(copiedNodeId).toEqual(expect.any(String));
+    const disconnect = await Call(disconnectapi.default, {
+      auth: owner,
+      body: { appId: copied.data?.appId, nodeId: copiedNodeId, confirm: true }
+    });
+    expect(disconnect.code).toBe(200);
+
+    const reset = await Call(resetapi.default, {
+      auth: owner,
+      body: { appId: copied.data?.appId, nodeId: copiedNodeId, confirm: true }
+    });
+    expect(reset.code).toBe(200);
+
+    const sourceVersionAfterCopyActions = await MongoAppVersion.findOne({
+      appId: sourceId,
+      isPublish: true
+    }).lean();
+    expect(sourceVersionAfterCopyActions?.nodes[0].toolConfig?.mcpToolSet?.oauth).toMatchObject({
+      token: { secret: tokenSecret },
+      client: { clientId: 'client-id', clientSecret },
+      resource: 'https://mcp.example.com'
     });
   });
 

@@ -20,6 +20,7 @@ import { MongoApp } from '../schema';
 import { MongoAppVersion } from '../version/schema';
 import { MCP_OAUTH_NODE_MAX_BYTES } from './schema';
 import type { ClientSession } from 'mongoose';
+import { normalizeMcpResource } from './discovery';
 
 /**
  * 目标版本文档与 OAuth 字段写。
@@ -129,6 +130,61 @@ export const resolveMcpOAuthNode = (
 };
 
 export const getNodeMcpToolSet = (node: ToolSetNodeType) => node?.toolConfig?.mcpToolSet;
+
+export const resolveMcpOAuthCredentialContext = async ({
+  appId,
+  nodeId,
+  version,
+  node,
+  toolSet
+}: {
+  appId: string;
+  nodeId: string;
+  version: AppVersionSchemaType;
+  node: ToolSetNodeType;
+  toolSet: NonNullable<ReturnType<typeof getNodeMcpToolSet>>;
+}) => {
+  const oauth = toolSet.oauth;
+  const owner = oauth?.credentialOwner;
+  if (!owner || (owner.appId === appId && owner.nodeId === node.nodeId)) {
+    return { appId, nodeId, version, node, toolSet, oauth };
+  }
+
+  let resource: string;
+  try {
+    if (!toolSet.url || typeof owner.resource !== 'string') throw new Error('missing resource');
+    resource = normalizeMcpResource(owner.resource);
+    if (resource !== normalizeMcpResource(toolSet.url)) throw new Error('resource mismatch');
+  } catch {
+    throw new McpOAuthApiError(McpOAuthErrorCodeEnum.reauthRequired, {
+      message: 'OAuth credential owner does not match the MCP resource'
+    });
+  }
+
+  const ownerVersion = await getMcpToolSetVersionDoc(owner.appId);
+  const ownerNode = resolveMcpOAuthNode(ownerVersion, owner.nodeId);
+  const ownerToolSet = getNodeMcpToolSet(ownerNode);
+  const ownerOAuth = ownerToolSet?.oauth;
+  if (
+    ownerToolSet?.authMode !== 'oauth' ||
+    !ownerOAuth?.token ||
+    typeof ownerOAuth.resource !== 'string' ||
+    normalizeMcpResource(ownerOAuth.resource) !== resource
+  ) {
+    throw new McpOAuthApiError(McpOAuthErrorCodeEnum.reauthRequired, {
+      message: 'OAuth credential owner is no longer available'
+    });
+  }
+
+  return {
+    appId: owner.appId,
+    nodeId: owner.nodeId,
+    version: ownerVersion,
+    node: ownerNode,
+    toolSet: ownerToolSet,
+    oauth: ownerOAuth
+  };
+};
 
 /** start 前置校验：oauth 模式、URL 存在、节点 OAuth 配置 ≤16KB。 */
 export const assertMcpOAuthNodeReady = (node: ToolSetNodeType) => {
@@ -315,8 +371,8 @@ export const deriveMcpOAuthStatus = ({
   }
 
   const canStart = !!toolSet.url;
-  const canDisconnect = hasAccessToken;
-  const canResetClient = !!oauth?.client || !!oauth?.token;
+  const canDisconnect = hasAccessToken || !!oauth?.credentialOwner;
+  const canResetClient = !!oauth?.client || !!oauth?.token || !!oauth?.credentialOwner;
   const withActions = { ...base, canStart, canDisconnect, canResetClient };
 
   if (!oauth || oauth.schemaVersion !== 1) {
@@ -336,14 +392,18 @@ export const deriveMcpOAuthStatus = ({
     return { ...withActions, state: McpOAuthStatusEnum.refreshing };
   }
 
+  if (lastError && !lastError.retryable) {
+    return { ...withActions, state: McpOAuthStatusEnum.reauthRequired };
+  }
+
+  if (oauth.credentialOwner && !oauth.client && !oauth.token) {
+    return { ...withActions, state: McpOAuthStatusEnum.reauthRequired };
+  }
+
   // client / 非可重试错误的优先级高于 token 可用性：否则 client_missing 永远不会出现，
   // 且持久化的鉴权失败会被一个刚好仍可用的旧 token 掩盖。
   if (toolSet.url && !oauth.client) {
     return { ...withActions, state: McpOAuthStatusEnum.clientMissing };
-  }
-
-  if (lastError && !lastError.retryable) {
-    return { ...withActions, state: McpOAuthStatusEnum.reauthRequired };
   }
 
   if (hasAccessToken) {

@@ -27,11 +27,9 @@ const isRecord = (value: unknown): value is Record<string, any> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
- * 复制边界上的 OAuth 清洗：
- * - 复制始终剥离 token、clientSecret、registrationAccessToken 与租约，避免副本与原件
- *   独立刷新/撤销同一远端授权而互相使凭据失效；副本需单独完成授权；
- * - 跨团队 / 导出 / 公共模板剥离 token、clientSecret、registrationAccessToken 与租约，
- *   仅保留 authMode、clientMode、scope、issuer/server 等非密配置；CIMD 可保留 clientId。
+ * 复制边界上的 OAuth 清洗：副本不携带 token、client 或租约。
+ * 同团队副本只保留非密配置和源节点引用，由源节点负责凭据生命周期。
+ * 跨团队 / 导出 / 公共模板同样剥离所有凭据；CIMD 可保留公开的 clientId。
  */
 const sanitizeMcpOAuthForCopy = ({
   oauth,
@@ -46,23 +44,30 @@ const sanitizeMcpOAuthForCopy = ({
 }) => {
   if (!isRecord(oauth)) return oauth;
 
-  if (keepCredentials) {
-    const resource = typeof oauth.resource === 'string' ? oauth.resource : undefined;
+  const {
+    token,
+    refreshLease,
+    revokeLease,
+    client,
+    credentialOwner,
+    lastError,
+    authorizedAt,
+    authorizedBy,
+    autoDcrFallback,
+    ...rest
+  } = oauth;
+
+  if (keepCredentials && typeof oauth.resource === 'string') {
     return {
-      ...oauth,
-      credentialOwner:
-        isRecord(oauth.credentialOwner) &&
-        typeof oauth.credentialOwner.appId === 'string' &&
-        typeof oauth.credentialOwner.nodeId === 'string' &&
-        typeof oauth.credentialOwner.resource === 'string'
-          ? oauth.credentialOwner
-          : resource
-            ? { appId: sourceAppId, nodeId: sourceNodeId, resource }
-            : undefined
+      ...rest,
+      credentialOwner: {
+        appId: sourceAppId,
+        nodeId: sourceNodeId,
+        resource: oauth.resource
+      }
     };
   }
 
-  const { token, refreshLease, revokeLease, client, credentialOwner, ...rest } = oauth;
   // clientId 只在 CIMD 场景可复用（公开文档标识，不含密钥）。
   const keepCimdClientId =
     oauth.clientSource === 'cimd' && isRecord(client) && typeof client.clientId === 'string';

@@ -101,7 +101,10 @@ function getDeduplicatedRequestKey({
   method: Method;
   url: string;
   data: unknown;
-  config: Pick<ConfigType, 'headers' | 'timeout' | 'withCredentials' | 'dataAsBody'>;
+  config: Pick<
+    ConfigType,
+    'headers' | 'timeout' | 'withCredentials' | 'dataAsBody' | 'rawResponse'
+  >;
 }) {
   return stringifyRequestData({ method: method.toUpperCase(), url, data, config });
 }
@@ -194,9 +197,8 @@ function checkRes(data: ResponseDataType) {
  * 响应错误
  */
 function responseError(err: any) {
-  if (err instanceof SessionRequestContextChangedError) {
+  if (err instanceof SessionRequestContextChangedError)
     return Promise.reject(new ToastHandledError('Ignore request from an old session context'));
-  }
   console.log('error->', 'Request failed', err);
   const pathname = window.location.pathname;
   const isOutlinkPage = {
@@ -317,7 +319,13 @@ function request({
           method,
           url,
           data,
-          config: { headers: config.headers, timeout: config.timeout, withCredentials, dataAsBody }
+          config: {
+            headers: config.headers,
+            timeout: config.timeout,
+            withCredentials,
+            dataAsBody,
+            rawResponse
+          }
         })
       : undefined;
   const existingRequest = deduplicatedRequestKey
@@ -359,10 +367,8 @@ function request({
         data,
         origin: typeof window === 'undefined' ? undefined : window.location.origin
       })
-    ) {
+    )
       return send();
-    }
-
     const snapshot = await browserSession.beforeRequest({
       initialize: /\/(?:tokenLogin|whoami)$/.test(url),
       signal: cancelToken?.signal ?? abortSignal
@@ -375,16 +381,14 @@ function request({
           snapshot,
           signal: cancelToken?.signal ?? abortSignal
         })
-      ) {
+      )
         return send(snapshot.context).catch((retryError) => {
           browserSession.assertContext(snapshot);
           throw retryError;
         });
-      }
       throw error;
     }
   };
-
   const requestPromise = perform()
     .catch((err) => responseError(err))
     .finally(() => {
