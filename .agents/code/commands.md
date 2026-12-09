@@ -18,6 +18,8 @@
 pnpm test packages/global/test/common/error/s3.test.ts -- -t 'raw string EntityTooLarge'
 ```
 
+**测试类型检查**。在根目录用 `pnpm typecheck:test <文件...>` 检查指定 TypeScript 测试及夹具，或用 `pnpm typecheck:test --diff [基线分支]`（默认 `upstream/main`）检查从共同祖先到当前工作树的改动，包含未跟踪文件及已初始化的 `pro`。检查按所属 tsconfig 分组解析依赖，输出选中文件与编译配置的诊断。行为验证仍运行上面的 Vitest 命令，生产代码使用所属 workspace 的 typecheck。
+
 使用公共 [Mongo 测试初始化](../../test/globalSetup.ts)的套件会读取 `FASTGPT_TEST_MONGODB_URI`。需要复用已有数据库时，运行前将它设为专用测试副本集的 URI。省略时会在本机启动临时副本集。
 
 | 命令 | 执行范围 |

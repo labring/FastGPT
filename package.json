@@ -19,6 +19,7 @@
     "clean:unused:pro": "node --experimental-strip-types ./pro/scripts/cleanup-unused.ts",
     "clean:unused:pro:write": "node --experimental-strip-types ./pro/scripts/cleanup-unused.ts --write",
     "test": "node ./scripts/test/run.mjs",
+    "typecheck:test": "node ./scripts/test/typecheck.mjs",
     "test:cases": "node .agents/skills/system/fastgpt-integration-test-runner/scripts/execute.mjs",
     "test:all": "pnpm test:workspace && pnpm test:vector",
     "test:repo": "vitest run --config vitest.config.mts --coverage --passWithNoTests",
