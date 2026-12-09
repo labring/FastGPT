@@ -1,5 +1,7 @@
 // @ts-check
 
+import { unwrapExpr } from './astUtils.mjs';
+
 /**
  * ESLint 规则：禁止业务源码裸写 `z.enum()` / `z.nativeEnum()`，
  * 强制统一使用 `@fastgpt/global/common/zod/enum` 中的语义化枚举原语，
@@ -20,30 +22,6 @@
  */
 
 const FAST_PATH_RE = /(?:\.(?:enum|nativeEnum)\s*\(|\bstrictEnum\s*\()/;
-
-/**
- * 剥离括号/TS 包装表达式，保留底层真实表达式节点。
- *
- * @param {any} node
- * @returns {any}
- */
-const unwrapExpr = (node) => {
-  let current = node;
-  while (current) {
-    if (
-      current.type === 'ChainExpression' ||
-      current.type === 'TSAsExpression' ||
-      current.type === 'TSTypeAssertion' ||
-      current.type === 'TSNonNullExpression' ||
-      current.type === 'TSSatisfiesExpression'
-    ) {
-      current = current.expression;
-      continue;
-    }
-    break;
-  }
-  return current;
-};
 
 /**
  * @param {any} node

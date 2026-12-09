@@ -1,6 +1,9 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { ESLint } from 'eslint';
 import { describe, expect, it } from 'vitest';
+import lintStagedConfig from '../../lint-staged.config.mjs';
+import { filterLintResultsByChangedLines } from '../../scripts/eslint/diff.mjs';
 import { legacyZodEnumFiles } from '../../scripts/eslint/zodEnumBaseline.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
@@ -115,6 +118,34 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
       'projects/marketplace/test/demo.test.ts'
     );
     expect(testMessages).toHaveLength(0);
+
+    // 验证仅新增单个市场 API 文件时，提交钩子、lint:diff 过滤与双轨 CI 触发入口均覆盖该路径。
+    const newMarketplaceRoute = 'projects/marketplace/src/pages/api/demo/newRoute.ts';
+    const stagedCommands = lintStagedConfig['**/*.{ts,tsx}']([
+      path.resolve(REPO_ROOT, newMarketplaceRoute)
+    ]);
+    expect(stagedCommands.some((cmd: string) => cmd.includes('eslint --fix'))).toBe(true);
+    expect(stagedCommands.some((cmd: string) => cmd.includes(newMarketplaceRoute))).toBe(true);
+
+    const rawDiffResults = await eslint.lintText(
+      "import z from 'zod';\nexport const s = z.enum(['a', 'b']);\n",
+      { filePath: path.resolve(REPO_ROOT, newMarketplaceRoute) }
+    );
+    const filteredDiffResults = filterLintResultsByChangedLines({
+      results: rawDiffResults,
+      changedLinesByFile: new Map([[newMarketplaceRoute, new Set([1, 2])]]),
+      repoRoot: REPO_ROOT
+    });
+    expect(filteredDiffResults[0].errorCount).toBe(1);
+    expect(filteredDiffResults[0].messages[0].ruleId).toBe('fastgpt/no-raw-zod-enum');
+
+    for (const wf of [
+      '.github/workflows/test-fastgpt.yaml',
+      '.forgejo/workflows/test-fastgpt.yaml'
+    ]) {
+      const wfText = fs.readFileSync(path.resolve(REPO_ROOT, wf), 'utf8');
+      expect(wfText).not.toContain('!projects/marketplace/**');
+    }
   });
 
   it('downgrades legacy baseline and pro files to warn while preserving chat-source-semantics error', async () => {
