@@ -36,10 +36,15 @@ type DataItem = {
   indexStatus?: string;
   indexError?: boolean;
 };
+type TrainingJob = {
+  id: string;
+  collectionId: string;
+};
 type TrainingSnapshot = {
   collections: { _id: string; training: CollectionTraining }[];
   data: DataItem[];
   qa: { _id: string; collectionId: string; status: string }[];
+  jobs: TrainingJob[];
 };
 type DataSnapshot = {
   collections: Collection[];
@@ -107,6 +112,8 @@ const { delCollection } =
 const { mongoSessionRun } = await import('../../../../packages/service/common/mongo/sessionRun');
 const { datasetSyncMQService } =
   await import('../../../../packages/service/core/dataset/datasetSync');
+const { datasetTrainingMQService } =
+  await import('../../../../packages/dal/redis/bullmq/services/datasetTraining');
 const { getConfiguredRedisBullMQRuntime } = await import('../../../../packages/dal/redis/bullmq');
 const { initDatasetSyncWorker } = await import(
   path.join(fixture.pro, 'admin/src/service/core/dataset/dataset/sync.ts')
@@ -149,10 +156,18 @@ const routeSet = (urls = ['/', '/a', '/b']) => {
       )
     });
 };
-/** 所有业务数据查询仅覆盖本例 teamId 与 datasetId。 */
+const trainingQueueStates = [
+  'waiting',
+  'prioritized',
+  'active',
+  'delayed',
+  'paused',
+  'waiting-children'
+] as const;
+/** 所有业务数据查询仅覆盖本例 teamId 与 datasetId，训练队列按本例 collectionId 过滤。 */
 const snapshot = async (id: string) => {
   const scope = { teamId: fixture.teamId, datasetId: id };
-  const [collections, data, trainingData, qa] = await Promise.all([
+  const [collections, data, trainingData, qa, queuedJobs] = await Promise.all([
     MongoDatasetCollection.find(scope)
       .select('_id rawLink hashRawText name training')
       .sort({ rawLink: 1 })
@@ -165,8 +180,19 @@ const snapshot = async (id: string) => {
       .select('_id collectionId indexStatus indexError')
       .sort({ _id: 1 })
       .lean(),
-    datasetQaTrainingService.list({ teamId: fixture.teamId, datasetId: id, sort: 'idAsc' })
+    datasetQaTrainingService.list({ teamId: fixture.teamId, datasetId: id, sort: 'idAsc' }),
+    datasetTrainingMQService.getQueue().getJobs([...trainingQueueStates])
   ]);
+  const collectionIds = new Set(collections.map((item) => String(item._id).toLowerCase()));
+  const jobs: TrainingJob[] = queuedJobs
+    .flatMap((job) => {
+      const jobId = job?.id !== undefined && job.id !== null ? String(job.id) : '';
+      const collectionId =
+        typeof job?.data?.collectionId === 'string' ? job.data.collectionId.toLowerCase() : '';
+      if (!jobId || !collectionId || !collectionIds.has(collectionId)) return [];
+      return [{ id: jobId, collectionId }];
+    })
+    .sort((a, b) => a.collectionId.localeCompare(b.collectionId) || a.id.localeCompare(b.id));
   return {
     collections,
     data,
@@ -175,7 +201,8 @@ const snapshot = async (id: string) => {
         .flatMap((item) => (item.training ? [{ _id: item._id, training: item.training }] : []))
         .sort((a, b) => String(a._id).localeCompare(String(b._id))),
       data: trainingData,
-      qa: qa.map(({ _id, collectionId, status }) => ({ _id, collectionId, status }))
+      qa: qa.map(({ _id, collectionId, status }) => ({ _id, collectionId, status })),
+      jobs
     }
   };
 };
@@ -274,6 +301,25 @@ async function baseline() {
   assert.equal(endLog(r)?.crawlCompleted, true, '基线必须完整同步');
   return { id, r };
 }
+/** 断言每个已同步页面在文档训练队列中恰有一条非空 Job，避免漏投或重复入队。 */
+function assertOneTrainingJobPerCollection(observation: Observation) {
+  assert.equal(
+    observation.training.jobs.length,
+    observation.collections.length,
+    '每个已同步页面应恰有一条文档训练队列任务'
+  );
+  assert.equal(
+    new Set(observation.training.jobs.map((job) => job.id)).size,
+    observation.collections.length,
+    '文档训练队列 Job ID 必须唯一'
+  );
+  for (const collection of observation.collections) {
+    const collectionId = String(collection._id).toLowerCase();
+    const matched = observation.training.jobs.filter((job) => job.collectionId === collectionId);
+    assert.equal(matched.length, 1, `集合 ${collectionId} 应恰有一条文档训练队列任务`);
+    assert.ok(matched[0].id.length > 0, `集合 ${collectionId} 缺少文档训练队列 Job ID`);
+  }
+}
 const handlers: Record<string, () => Promise<unknown>> = {
   C1: async () => {
     const { r } = await baseline();
@@ -300,10 +346,12 @@ const handlers: Record<string, () => Promise<unknown>> = {
         )
       )
     );
+    assertOneTrainingJobPerCollection(r);
     return r;
   },
   C2: async () => {
     const { id, r: before } = await baseline();
+    assertOneTrainingJobPerCollection(before);
     const repeat = await sync(id);
     assert.deepEqual(signature(repeat.collections), signature(before.collections));
     assert.deepEqual(repeat.data, before.data);
