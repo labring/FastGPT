@@ -56,7 +56,8 @@ async function handler(
           clientMode: clientMode ?? ('auto' as const),
           ...(scope !== undefined ? { scope } : {}),
           // 新节点不做迁移：首次启用 OAuth 从 seq 0 开始。
-          credentialSeq: 0
+          credentialSeq: 0,
+          authorizationSeq: 0
         }
       : undefined;
 
