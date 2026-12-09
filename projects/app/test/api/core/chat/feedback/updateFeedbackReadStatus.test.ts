@@ -1,4 +1,9 @@
 import handler from '@/pages/api/core/chat/feedback/updateFeedbackReadStatus';
+import getLogRow from '@/pages/api/core/app/logs/getRow';
+import type {
+  GetAppChatLogRowBody,
+  GetAppChatLogRowResponse
+} from '@fastgpt/global/openapi/core/app/log/api';
 import {
   type UpdateFeedbackReadStatusBodyType,
   type UpdateFeedbackReadStatusResponseType
@@ -98,7 +103,7 @@ describe('updateFeedbackReadStatus api test', () => {
       dataId
     });
 
-    expect(updatedChatItem?.isFeedbackRead).toBe(true);
+    expect(updatedChatItem).toHaveProperty('isFeedbackRead', true);
   });
 
   it('should mark feedback as unread', async () => {
@@ -130,7 +135,49 @@ describe('updateFeedbackReadStatus api test', () => {
       dataId
     });
 
-    expect(updatedChatItem?.isFeedbackRead).toBe(false);
+    expect(updatedChatItem).toHaveProperty('isFeedbackRead', false);
+  });
+
+  it('reads back only the affected log when it matches the active filters', async () => {
+    const log = await MongoChat.findOneAndUpdate(
+      { appId, chatId },
+      { title: 'Feedback needle', hasGoodFeedback: true, hasUnreadGoodFeedback: true },
+      { new: true }
+    ).orFail();
+    const body: GetAppChatLogRowBody = {
+      appId,
+      logId: String(log._id),
+      dateStart: new Date('2020-01-01'),
+      dateEnd: new Date('2099-01-01'),
+      feedbackType: 'good',
+      unreadOnly: true,
+      searchType: 'title',
+      chatSearch: 'needle'
+    };
+    const readRow = (filters: Partial<GetAppChatLogRowBody> = {}) =>
+      Call<GetAppChatLogRowBody, Record<string, never>, GetAppChatLogRowResponse>(getLogRow, {
+        auth: testUser,
+        body: { ...body, ...filters }
+      });
+
+    const before = await readRow();
+    expect(before.code).toBe(200);
+    expect(before.data).toMatchObject({ _id: body.logId, userGoodFeedbackCount: 1 });
+
+    const saved = await Call<UpdateFeedbackReadStatusBodyType>(handler, {
+      auth: testUser,
+      body: { appId, chatId, dataId, isRead: true }
+    });
+    expect(saved.code).toBe(200);
+
+    const filtered = await readRow();
+    expect(filtered.code).toBe(200);
+    expect(filtered.data).toBeNull();
+    expect((await readRow({ unreadOnly: false })).data).toMatchObject({
+      _id: body.logId,
+      userGoodFeedbackCount: 1
+    });
+    expect((await readRow({ unreadOnly: false, chatSearch: 'another title' })).data).toBeNull();
   });
 
   it('should fail when user does not have permission', async () => {
@@ -228,8 +275,8 @@ describe('updateFeedbackReadStatus api test', () => {
       obj: ChatRoleEnum.AI
     });
 
-    expect(humanChatItem?.isFeedbackRead).toBe(false);
-    expect(aiChatItem?.isFeedbackRead).toBe(true);
+    expect(humanChatItem).toHaveProperty('isFeedbackRead', false);
+    expect(aiChatItem).toHaveProperty('isFeedbackRead', true);
   });
 
   it('should not update human chat items without feedback', async () => {
@@ -279,7 +326,7 @@ describe('updateFeedbackReadStatus api test', () => {
       dataId: humanDataId
     });
 
-    expect(humanChatItem?.isFeedbackRead).toBe(false);
+    expect(humanChatItem).toHaveProperty('isFeedbackRead', false);
   });
 
   it('should handle non-existent dataId gracefully', async () => {

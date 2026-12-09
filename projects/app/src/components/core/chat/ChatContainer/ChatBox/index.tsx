@@ -102,7 +102,7 @@ type Props = ChatProviderProps &
     >;
     /** 普通生成和刷新续流共用的业务事件回调，在聊天消息合并前调用。 */
     onGeneratingMessage?: (message: generatingMessageProps) => void;
-    onTriggerRefresh?: () => void;
+    onFeedbackSaved?: () => void;
     /** 已读标记由外部页面注入，ChatBox 不直接耦合普通 App history 接口。 */
     onMarkChatRead?: (data: MarkChatReadBodyType) => Promise<unknown>;
     /** 生成状态变化只通过 props 通知外部，ChatBox 不直接同步侧栏历史或最近使用。 */
@@ -161,7 +161,7 @@ const ChatBox = ({
   onStartChat,
   onGeneratingMessage,
   chatType,
-  onTriggerRefresh,
+  onFeedbackSaved,
   onMarkChatRead,
   onChatGenerateStatusChange,
   boxBodyProps,
@@ -747,7 +747,7 @@ const ChatBox = ({
       chatId={chatId}
       chatAuthTarget={chatAuthTarget}
       setChatRecords={setChatRecords}
-      onTriggerRefresh={onTriggerRefresh}
+      onFeedbackSaved={onFeedbackSaved}
     >
       <ChatInstanceActionsContext.Provider value={instanceActions}>
         <MyBox

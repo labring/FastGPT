@@ -7,6 +7,8 @@ import {
   GetAppChatLogsResponseSchema,
   SearchAppChatLogsBodySchema,
   SearchAppChatLogsResponseSchema,
+  GetAppChatLogRowBodySchema,
+  GetAppChatLogRowResponseSchema,
   ExportChatLogsBodySchema,
   ExportChatLogsResponseSchema,
   GetChartDataBodySchema,
@@ -115,6 +117,22 @@ export const AppLogPath: OpenAPIPath = {
               schema: SearchAppChatLogsResponseSchema
             }
           }
+        }
+      }
+    }
+  },
+  '/core/app/logs/getRow': {
+    post: {
+      summary: '获取应用日志行',
+      description: '按行 ID 回读符合当前筛选的对话日志',
+      tags: [DevApiTagsMap.appLog],
+      requestBody: {
+        content: { 'application/json': { schema: GetAppChatLogRowBodySchema } }
+      },
+      responses: {
+        200: {
+          description: '返回匹配的日志行或 null',
+          content: { 'application/json': { schema: GetAppChatLogRowResponseSchema } }
         }
       }
     }

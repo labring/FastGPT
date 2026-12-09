@@ -2,7 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { ChatItemResponseRepoToken } from '@fastgpt/dal/db/repos/chatItemResponse/repo';
 import { MongoChat } from '../../chat/chatSchema';
 import { MongoChatItem } from '../../chat/chatItemSchema';
-import { Types } from '../../../common/mongo';
+import { ReadPreference, Types } from '../../../common/mongo';
 import { readFromSecondary } from '../../../common/mongo/utils';
 import { MongoAppVersion } from '../../app/version/schema';
 import type { AppLogsListItemType } from '@fastgpt/global/openapi/core/app/log/api';
@@ -110,13 +110,15 @@ export type ExportChatItemBatchStats = {
   markItems?: Array<{ _id: Types.ObjectId; adminFeedback: any }>;
 };
 
-/** 批量统计一页会话在 chatitems 中的消息、耗时、反馈与历史内联积分（弱一致性只读从库）。 */
+/** 批量统计一页会话在 chatitems 中的消息、耗时、反馈与历史内联积分。 */
 const findChatItemPageStatsMap = async ({
   appId,
-  chatIds
+  chatIds,
+  readPreference
 }: {
   appId: string;
   chatIds: string[];
+  readPreference: typeof ReadPreference.PRIMARY | typeof ReadPreference.SECONDARY_PREFERRED;
 }): Promise<Map<string, ChatItemPageStats>> => {
   if (chatIds.length === 0) return new Map();
 
@@ -150,7 +152,7 @@ const findChatItemPageStatsMap = async ({
         }
       }
     ],
-    { ...readFromSecondary }
+    { ...readFromSecondary, readPreference }
   );
 
   return new Map(stats.map((item) => [item._id, item]));
@@ -415,21 +417,25 @@ export const findAppChatLogPage = async ({
   filter,
   sort,
   skip,
-  limit
+  limit,
+  logId
 }: {
   appId: string;
   filter: FilterQuery<ChatSchemaType>;
   sort: Record<string, 1 | -1>;
   skip: number;
   limit: number;
+  logId?: string;
 }) => {
+  // 反馈写入后按 ID 回读时，筛选标记和消息统计都必须读主库。
+  const readPreference = logId ? ReadPreference.PRIMARY : ReadPreference.SECONDARY_PREFERRED;
   const chats = await MongoChat.find(
-    filter,
+    logId ? { ...filter, _id: new Types.ObjectId(logId) } : filter,
     {
       ...APP_CHAT_LOG_BASE_PROJECTION,
       appVersionId: 1
     },
-    readFromSecondary
+    { ...readFromSecondary, readPreference }
   )
     .sort(sort)
     .skip(skip)
@@ -441,7 +447,7 @@ export const findAppChatLogPage = async ({
   const chatIds = Array.from(new Set(chats.map((chat) => chat.chatId).filter(Boolean)));
 
   const [itemStatsMap, responsePointsMap, versionNameMap] = await Promise.all([
-    findChatItemPageStatsMap({ appId, chatIds }),
+    findChatItemPageStatsMap({ appId, chatIds, readPreference }),
     findChatResponsePointsMap({ appId, chatIds }),
     findAppVersionNameMap(chats.map((chat) => chat.appVersionId))
   ]);

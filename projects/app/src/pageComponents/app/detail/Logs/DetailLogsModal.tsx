@@ -33,6 +33,7 @@ type Props = {
   appId: string;
   chatId: string;
   feedbackUserName?: string;
+  onFeedbackSaved: () => void;
   onClose: () => void;
 };
 
@@ -40,6 +41,7 @@ const DetailLogsModal = ({
   appId,
   chatId,
   feedbackUserName,
+  onFeedbackSaved,
   onClose,
 
   feedbackRecordId,
@@ -51,7 +53,6 @@ const DetailLogsModal = ({
   const { t } = useTranslation();
   const { isPc } = useSystem();
 
-  const [, setRefreshTrigger] = useState(false);
   const [feedbackType, setFeedbackType] = useState<'all' | 'has_feedback' | 'good' | 'bad'>('all');
   const [unreadOnly, setUnreadOnly] = useState<boolean>(false);
 
@@ -227,7 +228,7 @@ const DetailLogsModal = ({
                   }}
                   chatType={ChatTypeEnum.log}
                   feedbackUserName={feedbackUserName}
-                  onTriggerRefresh={() => setRefreshTrigger((prev) => !prev)}
+                  onFeedbackSaved={onFeedbackSaved}
                 />
               )}
             </Box>

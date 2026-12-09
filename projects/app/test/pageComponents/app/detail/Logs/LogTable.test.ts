@@ -7,14 +7,20 @@ import { downloadFetch } from '@/web/common/system/utils';
 import { getLogKeys, searchAppChatLogs, updateLogKeys } from '@/web/core/app/api/log';
 
 const getLogRows = vi.hoisted(() => vi.fn());
+const getLogRow = vi.hoisted(() => vi.fn());
 const translate = vi.hoisted(() => vi.fn());
 
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
 vi.mock('next/dynamic', () => ({
   default:
     () =>
-    ({ onClose }: { onClose: () => void }) =>
-      React.createElement('button', { onClick: onClose }, 'common:Close')
+    ({ onClose, onFeedbackSaved }: { onClose: () => void; onFeedbackSaved?: () => void }) =>
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement('button', { onClick: onClose }, 'common:Close'),
+        React.createElement('button', { onClick: onFeedbackSaved }, 'feedback-saved')
+      )
 }));
 vi.mock('ahooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('ahooks')>()),
@@ -27,6 +33,7 @@ vi.mock('@/pageComponents/app/detail/context', () => ({ AppContext: {} }));
 vi.mock('use-context-selector', () => ({ useContextSelector: () => 'App' }));
 vi.mock('@/web/common/system/utils', () => ({ downloadFetch: vi.fn() }));
 vi.mock('@/web/core/app/api/log', () => ({
+  getAppChatLogRow: getLogRow,
   getLogKeys: vi.fn(async () => ({ logKeys: [] })),
   searchAppChatLogs: vi.fn(),
   updateLogKeys: vi.fn()
@@ -80,7 +87,25 @@ vi.mock('@/pageComponents/app/detail/Logs/UserFilter', () => ({
   default: () => null,
   parseUserKey: () => ({})
 }));
-vi.mock('@/pageComponents/app/detail/Logs/FeedbackTypeFilter', () => ({ default: () => null }));
+vi.mock('@/pageComponents/app/detail/Logs/FeedbackTypeFilter', () => ({
+  default: ({
+    setFeedbackType,
+    setUnreadOnly
+  }: {
+    setFeedbackType: (type: 'bad') => void;
+    setUnreadOnly: (unread: boolean) => void;
+  }) =>
+    React.createElement(
+      'button',
+      {
+        onClick: () => {
+          setFeedbackType('bad');
+          setUnreadOnly(true);
+        }
+      },
+      'unread-dislikes'
+    )
+}));
 vi.mock('@/pageComponents/app/detail/Logs/UserIpTypeFilter', () => ({ default: () => null }));
 vi.mock('@/pageComponents/app/detail/Logs/ErrorCountFilter', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Icon', async () => {
@@ -249,6 +274,20 @@ describe('LogTable identity columns UI', () => {
     expect(element).toBeTruthy();
     await act(async () => element!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
   };
+  const findButton = (label: string) =>
+    [...container.querySelectorAll('button')].find((button) => button.textContent === label);
+  const findLog = (title: string) =>
+    [...container.querySelectorAll('tbody tr')].find((row) => row.textContent?.includes(title));
+  const scrollToNextPage = async () => {
+    const scrollContainer = container.querySelector('table')!.parentElement!;
+    Object.defineProperties(scrollContainer, {
+      clientHeight: { value: 50 },
+      scrollHeight: { value: 57 }
+    });
+    scrollContainer.scrollTop = 7;
+    await act(async () => scrollContainer.dispatchEvent(new Event('scroll')));
+    return scrollContainer;
+  };
   const setSearch = async () => {
     const input = container.querySelector('button[aria-label="app:logs_search_title_placeholder"]');
     expect(input).toBeTruthy();
@@ -414,10 +453,11 @@ describe('LogTable identity columns UI', () => {
     expect(container.textContent).not.toContain('common:request_end');
     expect(container.textContent).toContain('app:logs_empty');
   });
-  it('keeps the loaded page and scroll position when closing log details', async () => {
+  const createPagedLogs = () => {
     const firstLog = ChatLogItemSchema.parse({
       ...getLogRows()[0],
       _id: '68ad85a7463006c963799a05',
+      title: 'Question on the first page',
       updateTime: new Date('2026-01-02T00:00:00Z')
     });
     const nextLog = {
@@ -427,37 +467,102 @@ describe('LogTable identity columns UI', () => {
       title: 'Question on the next page'
     };
     const cursor = { timestamp: firstLog.updateTime.getTime(), id: firstLog._id };
+    return { firstLog, nextLog, cursor };
+  };
+  it('keeps the loaded page and scroll position when closing log details', async () => {
+    const { firstLog, nextLog, cursor } = createPagedLogs();
     vi.mocked(searchAppChatLogs)
       .mockResolvedValueOnce({ list: [firstLog], nextCursor: cursor })
       .mockResolvedValueOnce({ list: [nextLog] });
     await render();
 
-    const scrollContainer = container.querySelector('table')!.parentElement!;
-    Object.defineProperties(scrollContainer, {
-      clientHeight: { value: 50 },
-      scrollHeight: { value: 57 }
-    });
-    scrollContainer.scrollTop = 7;
-    await act(async () => scrollContainer.dispatchEvent(new Event('scroll')));
+    const scrollContainer = await scrollToNextPage();
     expect(searchAppChatLogs).toHaveBeenLastCalledWith(
       expect.objectContaining({ cursor }),
       expect.any(AbortController)
     );
 
-    await click(
-      [...container.querySelectorAll('tbody tr')].find((row) =>
-        row.textContent?.includes(nextLog.title)
-      )
-    );
-    const closeButton = [...container.querySelectorAll('button')].find(
-      (button) => button.textContent === 'common:Close'
-    );
+    await click(findLog(nextLog.title));
+    const closeButton = findButton('common:Close');
     await click(closeButton);
 
     expect(closeButton?.isConnected).toBe(false);
     expect(container.querySelector('tbody')?.textContent).toContain(nextLog.title);
     expect(searchAppChatLogs).toHaveBeenCalledTimes(2);
+    expect(getLogRow).not.toHaveBeenCalled();
     expect(scrollContainer.scrollTop).toBe(7);
+  });
+  it('removes a later-page log after its last unread dislike is read', async () => {
+    const { firstLog, nextLog, cursor } = createPagedLogs();
+    const nextCursor = { timestamp: nextLog.updateTime.getTime(), id: nextLog._id };
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({ list: [firstLog], nextCursor: cursor })
+      .mockResolvedValueOnce({ list: [firstLog], nextCursor: cursor })
+      .mockResolvedValueOnce({ list: [nextLog], nextCursor })
+      .mockResolvedValueOnce({ list: [] });
+    getLogRow.mockResolvedValueOnce(null);
+    await render();
+    await click(findButton('unread-dislikes'));
+    const scrollContainer = await scrollToNextPage();
+    expect(searchAppChatLogs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor, feedbackType: 'bad', unreadOnly: true }),
+      expect.any(AbortController)
+    );
+    const requestCount = vi.mocked(searchAppChatLogs).mock.calls.length;
+
+    await click(findLog(nextLog.title));
+    await click(findButton('feedback-saved'));
+    await click(findButton('common:Close'));
+
+    expect(findLog(nextLog.title)).toBeUndefined();
+    expect(findLog('Question on the first page')).toBeDefined();
+    expect(getLogRow).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ logId: nextLog._id, feedbackType: 'bad', unreadOnly: true }),
+      expect.any(AbortController)
+    );
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(requestCount);
+    expect(scrollContainer.scrollTop).toBe(7);
+
+    await act(async () => scrollContainer.dispatchEvent(new Event('scroll')));
+    expect(searchAppChatLogs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: nextCursor, feedbackType: 'bad', unreadOnly: true }),
+      expect.any(AbortController)
+    );
+  });
+  it('restores a hidden log at its original position when feedback matches again', async () => {
+    const { firstLog, nextLog, cursor } = createPagedLogs();
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({ list: [firstLog], nextCursor: cursor })
+      .mockResolvedValueOnce({ list: [firstLog], nextCursor: cursor })
+      .mockResolvedValueOnce({ list: [nextLog] });
+    const refreshedTitle = 'Refreshed question';
+    getLogRow
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ ...nextLog, title: refreshedTitle });
+    await render();
+    await click(findButton('unread-dislikes'));
+    await scrollToNextPage();
+    await click(findLog(nextLog.title));
+    await click(findButton('feedback-saved'));
+    expect(findLog(nextLog.title)).toBeUndefined();
+    await click(findButton('feedback-saved'));
+    expect(container.querySelectorAll('tbody tr')[1]?.textContent).toContain(refreshedTitle);
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(3);
+  });
+  it('discards a row refresh when the list query changes', async () => {
+    const { nextLog } = createPagedLogs();
+    vi.mocked(searchAppChatLogs).mockResolvedValue({ list: [nextLog] });
+    const refresh = Promise.withResolvers<null>();
+    getLogRow.mockReturnValueOnce(refresh.promise);
+    await render();
+    await click(findLog(nextLog.title));
+    await click(findButton('feedback-saved'));
+    await click(findButton('common:Close'));
+
+    await setSearch();
+    expect(getLogRow.mock.lastCall?.[1].signal.aborted).toBe(true);
+    await act(async () => refresh.resolve(null));
+    expect(findLog(nextLog.title)).toBeDefined();
   });
   it('uses the export confirmation without total in search mode', async () => {
     await render();
