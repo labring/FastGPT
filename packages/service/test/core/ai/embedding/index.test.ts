@@ -2,6 +2,7 @@ import { decodeEmbedding, formatVectors } from '@fastgpt/service/core/ai/embeddi
 import { EmbeddingRequestError } from '@fastgpt/service/core/ai/embedding/error';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { getErrText } from '@fastgpt/global/common/error/utils';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import type {
   EmbeddingModelConfigType,
   EmbeddingModelDataType
@@ -1033,6 +1034,109 @@ describe('getVectors function test', () => {
         proSpy.mockRestore();
         resetOpsPerfBufferForTest();
       }
+    });
+
+    it('should log warn instead of error for fixed upstream image/content errors', async () => {
+      const logger = getLogger(LogCategories.MODULE.AI.EMBEDDING);
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+
+      const rawErr = Object.assign(new Error('400 get feature error: Failed to process image'), {
+        status: 400,
+        code: 'BadRequest',
+        type: 'upstream_error'
+      });
+      mockCreate.mockRejectedValue(rawErr);
+
+      const err = await getVectors({
+        model: buildModel(),
+        inputs: [imageInput('https://example.com/bad.png')]
+      }).catch((e) => e);
+
+      expect(err).toBeInstanceOf(EmbeddingRequestError);
+      expect(err).toMatchObject({
+        category: 'invalidImage',
+        message: ModelErrEnum.invalidImage,
+        retryable: false
+      });
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Embedding request failed',
+        expect.objectContaining({ errorCode: ModelErrEnum.invalidImage })
+      );
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('get feature error');
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    });
+
+    it('should still log error when retryable 500 image download fails after retries are exhausted', async () => {
+      const logger = getLogger(LogCategories.MODULE.AI.EMBEDDING);
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+
+      const transientErr = Object.assign(
+        new Error("400 Failed to download images: 500, message='Internal Server Error'"),
+        {
+          status: 400,
+          code: 'BadRequest',
+          type: 'upstream_error'
+        }
+      );
+      mockCreate.mockRejectedValue(transientErr);
+
+      const err = await getVectors({
+        model: buildModel(),
+        inputs: [imageInput('https://example.com/transient.png')]
+      }).catch((e) => e);
+
+      expect(err).toBeInstanceOf(EmbeddingRequestError);
+      expect(err).toMatchObject({
+        category: 'imageDownloadFailed',
+        message: ModelErrEnum.imageDownloadFailed,
+        retryable: true
+      });
+      expect(errorSpy).toHaveBeenCalledWith(
+        'Embedding request failed',
+        expect.objectContaining({ errorCode: ModelErrEnum.imageDownloadFailed, retryable: true })
+      );
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    });
+
+    it('should still log error for invalid_argument / invalidRequest instead of downgrading to warn', async () => {
+      const logger = getLogger(LogCategories.MODULE.AI.EMBEDDING);
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+
+      const invalidArgErr = Object.assign(new Error('400 inner error'), {
+        status: 400,
+        code: 'invalid_argument',
+        type: 'invalid_request_error'
+      });
+      mockCreate.mockRejectedValue(invalidArgErr);
+
+      const err = await getVectors({
+        model: buildModel(),
+        inputs: [imageInput('https://example.com/bad-arg.png')]
+      }).catch((e) => e);
+
+      expect(err).toBeInstanceOf(EmbeddingRequestError);
+      expect(err).toMatchObject({
+        category: 'invalidRequest',
+        message: ModelErrEnum.invalidRequest,
+        retryable: false
+      });
+      expect(errorSpy).toHaveBeenCalledWith(
+        'Embedding request failed',
+        expect.objectContaining({ errorCode: ModelErrEnum.invalidRequest, retryable: false })
+      );
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
     });
   });
 });
