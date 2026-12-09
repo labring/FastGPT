@@ -1,6 +1,7 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { fallbackEnum } from '@fastgpt/global/common/zod/enum';
 import {
   AgentSkillCreationStatusEnum,
   AgentSkillTypeEnum,
@@ -95,15 +96,6 @@ const TolerantDisplayNameSchema = z
   .optional()
   .transform((value): string => (typeof value === 'string' ? value : ''));
 
-/** 展示/回表用技能类型容错归一化：合法枚举原样保留，缺失或未知历史值降级为 `AgentSkillTypeEnum.skill`，避免存活记录被丢弃。 */
-const TolerantDisplaySkillTypeSchema = z
-  .unknown()
-  .optional()
-  .transform((value): AgentSkillTypeEnum => {
-    const parsed = AgentSkillTypeSchema.safeParse(value);
-    return parsed.success ? parsed.data : AgentSkillTypeEnum.skill;
-  });
-
 /** 目录父链/深度校验与权限树级联共用的极窄结构边视图，不读取 `source`/`name`/`teamId`/`tmbId`/`deleteTime`。 */
 export const AgentSkillTreeLinkReadSchema = AgentSkillReadSchema.pick({
   _id: true,
@@ -139,7 +131,7 @@ export const AgentSkillSummaryReadSchema = AgentSkillReadSchema.pick({
 }).extend({
   name: TolerantDisplayNameSchema,
   avatar: TolerantOptionalDisplayStringSchema,
-  type: TolerantDisplaySkillTypeSchema
+  type: fallbackEnum(AgentSkillTypeEnum, AgentSkillTypeEnum.skill)
 });
 export type AgentSkillSummaryDTO = z.infer<typeof AgentSkillSummaryReadSchema>;
 
