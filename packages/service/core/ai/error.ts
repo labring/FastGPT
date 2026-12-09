@@ -753,10 +753,7 @@ export const classifyModelUpstreamError = (
   if (
     signals.status === 413 ||
     intersects(codeKeys, INPUT_TOO_LONG_CODES) ||
-    intersects(signals.types, INPUT_TOO_LONG_CODES) ||
-    /maximum context length|context[_\s-]?length[_\s-]?exceeded|too many tokens|exceeds? (the )?(max(imum)? )?(context|token|input|content|sequence|batch)[_\s-]?(length|size|limit)|range of input length|input (is )?too long|payload too large|request entity too large|token limit|长度超限|超过最大(长度|限制|token)/i.test(
-      signals.payloadText
-    )
+    intersects(signals.types, INPUT_TOO_LONG_CODES)
   ) {
     return classified({
       category: 'inputTooLong',
@@ -765,6 +762,8 @@ export const classifyModelUpstreamError = (
     });
   }
 
+  // 在通用长度/超限正文匹配之前先识别明确的图片尺寸、格式与像素限制，
+  // 避免“图片尺寸超过最大限制”等报错被通用超限规则抢先归类为 inputTooLong。
   if (
     /unsupported image|invalid image|invalid base64 url|image format|corrupt(ed)? image|cannot decode image|decode image|failed to process image|unidentifiedimageerror|image (?:size|resolution|dimensions?|length|width|height|aspect ratio|pixels?)|does not support image|multimodal.*not support|image_url.*not support|不支持图片|图片(?:格式|尺寸|分辨率|宽高|长宽|像素)/i.test(
       signals.payloadText
@@ -774,6 +773,18 @@ export const classifyModelUpstreamError = (
       category: 'invalidImage',
       retryable: false,
       errorCode: ModelErrEnum.invalidImage
+    });
+  }
+
+  if (
+    /maximum context length|context[_\s-]?length[_\s-]?exceeded|too many tokens|exceeds? (the )?(max(imum)? )?(context|token|input|content|sequence|batch)[_\s-]?(length|size|limit)|range of input length|input (is )?too long|payload too large|request entity too large|token limit|长度超限|超过最大(长度|限制|token)/i.test(
+      signals.payloadText
+    )
+  ) {
+    return classified({
+      category: 'inputTooLong',
+      retryable: false,
+      errorCode: ModelErrEnum.inputTooLong
     });
   }
 

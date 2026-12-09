@@ -760,6 +760,26 @@ describe('classifyModelUpstreamError & normalizeEmbeddingError', () => {
         errorCode: ModelErrEnum.invalidImage
       },
       {
+        name: 'Chinese image dimension limit exceeded',
+        status: 400,
+        code: 'InvalidParameter',
+        type: 'invalid_request_error',
+        message: '图片尺寸超过最大限制',
+        category: 'invalidImage',
+        retryable: false,
+        errorCode: ModelErrEnum.invalidImage
+      },
+      {
+        name: 'Chinese text length limit exceeded',
+        status: 400,
+        code: 'InvalidParameter',
+        type: 'invalid_request_error',
+        message: '文本长度超过最大限制',
+        category: 'inputTooLong',
+        retryable: false,
+        errorCode: ModelErrEnum.inputTooLong
+      },
+      {
         name: 'VLM invalid_argument inner error',
         status: 400,
         code: 'invalid_argument',

@@ -543,6 +543,22 @@ describe('createChatCompletion', () => {
       expectedCode: ModelErrEnum.invalidImage
     },
     {
+      name: 'Chinese image dimension limit exceeded',
+      status: 400,
+      code: 'InvalidParameter',
+      type: 'invalid_request_error',
+      message: '400 图片尺寸超过最大限制',
+      expectedCode: ModelErrEnum.invalidImage
+    },
+    {
+      name: 'Chinese text length limit exceeded',
+      status: 400,
+      code: 'InvalidParameter',
+      type: 'invalid_request_error',
+      message: '400 文本长度超过最大限制',
+      expectedCode: ModelErrEnum.inputTooLong
+    },
+    {
       name: 'input token limit exceeded',
       status: 400,
       code: 'invalid_argument',
