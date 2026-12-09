@@ -19,11 +19,7 @@ const agentSkillRepoOverrides = vi.hoisted(
   (): Partial<
     Pick<
       AgentSkillRepository,
-      | 'listTeamTransferItems'
-      | 'reassignOwnerByIds'
-      | 'bindCurrentVersion'
-      | 'findSubtree'
-      | 'findSubtreeIds'
+      'listTeamTransferItems' | 'reassignOwnerByIds' | 'bindCurrentVersion' | 'findSubtree'
     >
   > => ({})
 );
@@ -155,11 +151,12 @@ describe('skill manage dual-session fail-closed guard', () => {
   it('rejects mismatched ClientSession and DbSession before hitting repository', async () => {
     resetDalRepoOverrides(agentSkillRepoOverrides);
     const bindCurrentVersion = vi.fn<AgentSkillRepository['bindCurrentVersion']>();
-    const findSubtree = vi.fn<AgentSkillRepository['findSubtree']>();
-    const findSubtreeIds = vi.fn<AgentSkillRepository['findSubtreeIds']>();
+    const findSubtreeCalls: unknown[] = [];
     agentSkillRepoOverrides.bindCurrentVersion = bindCurrentVersion;
-    agentSkillRepoOverrides.findSubtree = findSubtree;
-    agentSkillRepoOverrides.findSubtreeIds = findSubtreeIds;
+    agentSkillRepoOverrides.findSubtree = async (params: unknown) => {
+      findSubtreeCalls.push(params);
+      throw new Error('findSubtree should not be called');
+    };
 
     const sessionA = await connectionMongo.startSession();
     const sessionB = await connectionMongo.startSession();
@@ -200,9 +197,18 @@ describe('skill manage dual-session fail-closed guard', () => {
         })
       ).rejects.toThrow(DbConfigurationError);
 
+      await expect(
+        findSkillAndAllChildren({
+          teamId: '68ad85a7463006c963799a00',
+          skillId: '68ad85a7463006c963799a01',
+          fields: '_id parentId',
+          tx: nonMongoTx,
+          session: sessionA
+        })
+      ).rejects.toThrow(DbConfigurationError);
+
       expect(bindCurrentVersion).not.toHaveBeenCalled();
-      expect(findSubtree).not.toHaveBeenCalled();
-      expect(findSubtreeIds).not.toHaveBeenCalled();
+      expect(findSubtreeCalls).toEqual([]);
     } finally {
       await sessionA.endSession();
       await sessionB.endSession();

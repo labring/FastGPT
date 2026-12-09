@@ -86,6 +86,97 @@ describe('createSkillFolder', () => {
     expect(idOnlySubtree).toEqual([{ _id: String(folder._id) }, { _id: String(child._id) }]);
   });
 
+  it('honors explicit multi-field and exclusion projections in findSkillAndAllChildren', async () => {
+    const scope = fixture();
+    const folder = await createSkillFolder({ ...scope, name: 'proj-parent' });
+    const child = await insertAgentSkillDoc({
+      ...scope,
+      parentId: folder._id,
+      name: 'proj-child',
+      source: AgentSkillSourceEnum.personal,
+      type: AgentSkillTypeEnum.skill
+    });
+
+    await connectionMongo.connection.db!.collection('agent_skills').updateOne(
+      { _id: new Types.ObjectId(String(child._id)) },
+      {
+        $set: {
+          name: 12345,
+          avatar: 999,
+          type: 'legacy_corrupt_type',
+          currentRuntimeSkills: [{ name: 42, path: null }]
+        }
+      }
+    );
+
+    const parentProjected = await findSkillAndAllChildren({
+      teamId: scope.teamId,
+      skillId: String(folder._id),
+      fields: '_id parentId'
+    });
+    expect(parentProjected).toEqual([
+      { _id: String(folder._id), parentId: null },
+      { _id: String(child._id), parentId: String(folder._id) }
+    ]);
+    expect(Object.keys(parentProjected[0]!).sort()).toEqual(['_id', 'parentId']);
+    expect(Object.keys(parentProjected[1]!).sort()).toEqual(['_id', 'parentId']);
+
+    // 不显式写 _id 的正选与 -_id 反选同样符合 Mongo 投影语义
+    const implicitIdProjected = await findSkillAndAllChildren({
+      teamId: scope.teamId,
+      skillId: String(folder._id),
+      fields: 'parentId'
+    });
+    expect(implicitIdProjected).toEqual([
+      { _id: String(folder._id), parentId: null },
+      { _id: String(child._id), parentId: String(folder._id) }
+    ]);
+
+    const withoutIdProjected = await findSkillAndAllChildren({
+      teamId: scope.teamId,
+      skillId: String(folder._id),
+      fields: '-_id parentId'
+    });
+    expect(withoutIdProjected).toEqual([{ parentId: null }, { parentId: String(folder._id) }]);
+
+    // 恢复 child 的 name/avatar/type，保留损坏的 currentRuntimeSkills，验证反选可隔离被排除脏字段
+    await connectionMongo.connection.db!.collection('agent_skills').updateOne(
+      { _id: new Types.ObjectId(String(child._id)) },
+      {
+        $set: {
+          name: 'proj-child-fixed',
+          avatar: '/img/ok.png',
+          type: AgentSkillTypeEnum.skill
+        }
+      }
+    );
+    const excludedRuntimeSubtree = await findSkillAndAllChildren({
+      teamId: scope.teamId,
+      skillId: String(folder._id),
+      fields: '-currentRuntimeSkills'
+    });
+    expect(excludedRuntimeSubtree).toHaveLength(2);
+    expect(excludedRuntimeSubtree[1]?.parentId).toBe(String(folder._id));
+    expect(excludedRuntimeSubtree[1]?.name).toBe('proj-child-fixed');
+    expect('currentRuntimeSkills' in excludedRuntimeSubtree[1]!).toBe(false);
+
+    // 混用非 _id 正反选或未知字段名时 fail-closed 报错
+    await expect(
+      findSkillAndAllChildren({
+        teamId: scope.teamId,
+        skillId: String(folder._id),
+        fields: 'parentId -name'
+      })
+    ).rejects.toThrow(/mix inclusion and exclusion/);
+    await expect(
+      findSkillAndAllChildren({
+        teamId: scope.teamId,
+        skillId: String(folder._id),
+        fields: '_id unknownField'
+      })
+    ).rejects.toThrow(/Unsupported findSkillAndAllChildren field projection/);
+  });
+
   it('persists inheritPermission and defaults it to true', async () => {
     const scope = fixture();
     const inherited = await createSkillFolder({ ...scope, name: 'inherited-folder' });

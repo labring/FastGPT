@@ -4,8 +4,10 @@ import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
 import * as imageController from '@fastgpt/service/common/file/image/controller';
 import { getS3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
+import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import * as sandboxSourceCleanupModule from '@fastgpt/service/core/ai/sandbox/interface/resource/sourceCleanup';
 import * as skillUpdateModule from '@fastgpt/service/core/ai/skill/manage/update';
 import {
   countAgentSkillDocs,
@@ -750,6 +752,95 @@ describe('AgentSkill Controller', () => {
       } finally {
         sessionRunSpy.mockRestore();
         deleteObjectSpy.mockRestore();
+      }
+    });
+
+    it('hard-deletes a soft-deleted folder subtree when a child skill has corrupted non-consumed name, and rethrows corrupted consumed fields to the queue', async () => {
+      const folder = await createSkillFolder({
+        name: 'Dirty Child Name Folder',
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      const childAvatar = `/api/system/img/avatar/${testTeamId}/dirty-name-child.png`;
+      const childSkillId = await createSkill({
+        name: 'Child Skill Before Corruption',
+        description: 'Valid child before name corruption',
+        avatar: childAvatar,
+        parentId: String(folder._id),
+        category: [],
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+
+      // 仅污染清理过程未消费的 name 字段，保持 type 与 avatar 合法
+      await connectionMongo.connection
+        .db!.collection('agent_skills')
+        .updateOne({ _id: new Types.ObjectId(childSkillId) }, { $set: { name: 12345 } });
+
+      await markSkillSubtreeDeleted(String(folder._id));
+
+      const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
+        '@fastgpt/service/common/mongo/sessionRun'
+      );
+      const sessionRunSpy = vi
+        .spyOn(sessionRunModule, 'mongoSessionRun')
+        .mockImplementation((fn, options) => actualSessionRun.mongoSessionRun(fn, options));
+      const sandboxCleanupSpy = vi
+        .spyOn(sandboxSourceCleanupModule, 'deleteSkillEditSandboxes')
+        .mockResolvedValue(undefined);
+      const removeAvatarSpy = vi.spyOn(imageController, 'removeImageByPath');
+
+      try {
+        await agentSkillDeleteProcessor({
+          data: { teamId: testTeamId, skillId: String(folder._id) }
+        } as Parameters<typeof agentSkillDeleteProcessor>[0]);
+
+        expect(sandboxCleanupSpy).toHaveBeenCalledExactlyOnceWith([childSkillId]);
+        expect(removeAvatarSpy).toHaveBeenCalledWith(childAvatar, expect.anything());
+        expect(await findAgentSkillById(folder._id)).toBeNull();
+        expect(await findAgentSkillById(childSkillId)).toBeNull();
+
+        // 目标真正不存在时按空结果幂等返回
+        await expect(
+          agentSkillDeleteProcessor({
+            data: { teamId: testTeamId, skillId: String(folder._id) }
+          } as Parameters<typeof agentSkillDeleteProcessor>[0])
+        ).resolves.toBeUndefined();
+
+        // 消费字段（type）损坏时不得吞错当“不存在”，必须抛回队列触发重试
+        const brokenFolder = await createSkillFolder({
+          name: 'Corrupt Consumed Type Folder',
+          teamId: testTeamId,
+          tmbId: testTmbId
+        });
+        const brokenChildId = await createSkill({
+          name: 'Corrupt Type Child',
+          description: '',
+          parentId: String(brokenFolder._id),
+          category: [],
+          teamId: testTeamId,
+          tmbId: testTmbId
+        });
+        await markSkillSubtreeDeleted(String(brokenFolder._id));
+        await connectionMongo.connection
+          .db!.collection('agent_skills')
+          .updateOne(
+            { _id: new Types.ObjectId(brokenChildId) },
+            { $set: { type: 'corrupted_type' } }
+          );
+
+        await expect(
+          agentSkillDeleteProcessor({
+            data: { teamId: testTeamId, skillId: String(brokenFolder._id) }
+          } as Parameters<typeof agentSkillDeleteProcessor>[0])
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        // 抛错后不应把未清理的软删记录误判为已完成
+        expect(await findAgentSkillById(brokenFolder._id)).not.toBeNull();
+        expect(await findAgentSkillById(brokenChildId)).not.toBeNull();
+      } finally {
+        removeAvatarSpy.mockRestore();
+        sandboxCleanupSpy.mockRestore();
+        sessionRunSpy.mockRestore();
       }
     });
   });

@@ -12,7 +12,7 @@ const isDbSession = (value: ClientSession | DbSession): value is DbSession =>
 /**
  * 将 skill 或 folder 子树标记为逻辑删除。
  *
- * 根节点与子树分别使用窄节点/纯 ID 视图（`findNodeById` / `findSubtreeIds`），隔离非节点及后代历史脏字段
+ * 根节点与子树分别使用窄节点/纯 ID 视图（`findNodeById` / `findSubtree({ fields: ['_id'] })`），隔离非节点及后代历史脏字段
  * （如损坏的 `currentRuntimeSkills`/`category`/`creationStatus`/`avatar`），确保异常记录仍可正常删除。
  *
  * 这里不做真正的外部资源清理。API 删除流程会先在事务中把整棵子树标记为删除，

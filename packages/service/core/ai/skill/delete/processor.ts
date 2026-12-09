@@ -1,6 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
-import type { AgentSkillSummaryDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
+import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import type { Processor } from '@fastgpt/dal/redis/bullmq';
@@ -18,12 +18,13 @@ import { getSkillPackagePrefix } from '../../../../common/s3/sources/skill';
 import { scheduleS3Deletion } from '../../../../common/s3/utils';
 import { deleteChatResourcesBySource } from '../../../chat/delete';
 import { deleteSkillEditSandboxes } from '../../sandbox/interface/resource/sourceCleanup';
-import { findSkillAndAllChildren } from '../manage/folder';
 import type { AgentSkillDeleteJobData } from './index';
 
 const logger = getLogger(LogCategories.MODULE.AGENT_SKILLS.CREATION);
 
-const deleteSkillExternalData = async ({ skills }: { skills: AgentSkillSummaryDTO[] }) => {
+type DeleteTargetSkill = Pick<AgentSkillDTO, '_id' | 'type' | 'avatar'>;
+
+const deleteSkillExternalData = async ({ skills }: { skills: DeleteTargetSkill[] }) => {
   const nonFolderSkillIds = skills
     .filter((skill) => skill.type !== AgentSkillTypeEnum.folder)
     .map((skill) => skill._id);
@@ -56,17 +57,15 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
   logger.info('Agent skill delete started', { teamId, skillId });
 
   try {
-    let skills: AgentSkillSummaryDTO[];
-    try {
-      skills = await findSkillAndAllChildren({
-        teamId,
-        skillId,
-        includeDeleted: true
-      });
-    } catch (error) {
-      logger.warn('Agent skill not found for deletion', { teamId, skillId, error });
-      return;
-    }
+    const skillRepo = injectRepo(AgentSkillRepoToken);
+    // 后台清理仅消费 _id/type/avatar，隔离 name 等无关历史脏字段；
+    // 真实空结果才视为目标不存在并正常返回，读取/校验异常交回外层 catch 触发队列重试，避免误把损坏当完成。
+    const skills = await skillRepo.findSubtree({
+      teamId,
+      skillId,
+      fields: ['_id', 'type', 'avatar'],
+      includeDeleted: true
+    });
 
     if (skills.length === 0) {
       logger.warn('Agent skill not found for deletion', { teamId, skillId });
@@ -74,7 +73,6 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
     }
 
     const skillIds = skills.map((skill) => skill._id);
-    const skillRepo = injectRepo(AgentSkillRepoToken);
 
     // 安全检查：后台任务只应该清理已经被 API 标记为 deleteTime 的记录。
     const markedForDeleteIds = await skillRepo.findDeletedIdsByIds({

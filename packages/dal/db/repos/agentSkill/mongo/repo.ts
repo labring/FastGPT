@@ -33,6 +33,7 @@ import {
   UpdateAgentSkillMetadataWriteSchema,
   type AgentSkillAvatarSnapshotDTO,
   type AgentSkillDTO,
+  type AgentSkillField,
   type AgentSkillListItemDTO,
   type AgentSkillNameStatusDTO,
   type AgentSkillNodeDTO,
@@ -562,31 +563,82 @@ export class MongoAgentSkillRepository
     });
   }
 
+  /** 按显式字段集构建子树 Mongo 投影与对应窄 Zod Schema（始终包含 `_id` 用于环路守卫与递归展开）。 */
+  private resolveSubtreeProjection(fields?: readonly AgentSkillField[]): {
+    projection: Record<string, 1>;
+    readSchema: z.ZodType<Partial<AgentSkillDTO> & { _id: string }>;
+  } {
+    if (!fields || fields.length === 0) {
+      return {
+        projection: AGENT_SKILL_FULL_PROJECTION,
+        readSchema: AgentSkillReadSchema
+      };
+    }
+
+    const projection: Record<string, 1> = { _id: 1 };
+    const pickMask: { _id: true } & { [K in AgentSkillField]?: true } = { _id: true };
+    for (const field of fields) {
+      if (Object.hasOwn(AgentSkillReadSchema.shape, field)) {
+        projection[field] = 1;
+        pickMask[field] = true;
+      }
+    }
+
+    return {
+      projection,
+      readSchema: AgentSkillReadSchema.pick(pickMask)
+    };
+  }
+
   /**
    * 保持与原递归 `findSkillAndAllChildren` 一致的遍历顺序（先追加当前层直接子节点，再按序递归展开各子节点），
    * 串行执行以兼容活跃事务会话，同时用 `visited` 阻断异常环路，并按调用方实际投影收窄解析边界。
    */
-  private async collectSubtree<TSchema extends z.ZodType<{ _id: string }>>({
+  findSubtree<TField extends AgentSkillField>(
+    params: {
+      teamId: string;
+      skillId: string;
+      fields: readonly [TField, ...TField[]];
+      includeDeleted?: boolean;
+    } & DbReadOptions
+  ): Promise<Array<Pick<AgentSkillDTO, '_id' | TField>>>;
+  findSubtree(
+    params: {
+      teamId: string;
+      skillId: string;
+      fields?: undefined;
+      includeDeleted?: boolean;
+    } & DbReadOptions
+  ): Promise<AgentSkillDTO[]>;
+  findSubtree(
+    params: {
+      teamId: string;
+      skillId: string;
+      fields?: readonly AgentSkillField[];
+      includeDeleted?: boolean;
+    } & DbReadOptions
+  ): Promise<Array<Partial<AgentSkillDTO> & { _id: string }>>;
+  async findSubtree({
     teamId,
     skillId,
+    fields,
     includeDeleted = false,
-    projection,
-    readSchema,
-    readOpts
+    tx,
+    useReadReplica
   }: {
     teamId: string;
     skillId: string;
+    fields?: readonly AgentSkillField[];
     includeDeleted?: boolean;
-    projection: Record<string, 1>;
-    readSchema: TSchema;
-    readOpts: ReturnType<MongoAgentSkillRepository['readOpts']>;
-  }): Promise<z.output<TSchema>[]> {
+  } & DbReadOptions): Promise<Array<Partial<AgentSkillDTO> & { _id: string }>> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     const rootOid = this.tryOid(skillId);
     if (teamOid === null || rootOid === null) {
       return [];
     }
 
+    const { projection, readSchema } = this.resolveSubtreeProjection(fields);
     const deleteFilter: FilterQuery<AgentSkillMongoDoc> = includeDeleted
       ? {}
       : { deleteTime: null };
@@ -599,7 +651,7 @@ export class MongoAgentSkillRepository
     }
 
     const root = this.parseRow(rootDoc, readSchema);
-    const result: z.output<TSchema>[] = [root];
+    const result: Array<Partial<AgentSkillDTO> & { _id: string }> = [root];
     const visited = new Set<string>([root._id]);
 
     const collectChildren = async (parentOid: Types.ObjectId): Promise<void> => {
@@ -615,7 +667,7 @@ export class MongoAgentSkillRepository
         )
         .lean();
 
-      const freshChildren: z.output<TSchema>[] = [];
+      const freshChildren: Array<Partial<AgentSkillDTO> & { _id: string }> = [];
       for (const doc of childDocs) {
         const parsed = this.parseRow(doc, readSchema);
         if (visited.has(parsed._id)) {
@@ -633,51 +685,6 @@ export class MongoAgentSkillRepository
 
     await collectChildren(rootOid);
     return result;
-  }
-
-  async findSubtreeIds({
-    teamId,
-    skillId,
-    includeDeleted = false,
-    tx,
-    useReadReplica
-  }: {
-    teamId: string;
-    skillId: string;
-    includeDeleted?: boolean;
-  } & DbReadOptions): Promise<string[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const rows = await this.collectSubtree({
-      teamId,
-      skillId,
-      includeDeleted,
-      projection: AGENT_SKILL_ID_PROJECTION,
-      readSchema: AgentSkillIdReadSchema,
-      readOpts
-    });
-    return rows.map((row) => row._id);
-  }
-
-  async findSubtree({
-    teamId,
-    skillId,
-    includeDeleted = false,
-    tx,
-    useReadReplica
-  }: {
-    teamId: string;
-    skillId: string;
-    includeDeleted?: boolean;
-  } & DbReadOptions): Promise<AgentSkillSummaryDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    return this.collectSubtree({
-      teamId,
-      skillId,
-      includeDeleted,
-      projection: AGENT_SKILL_SUMMARY_PROJECTION,
-      readSchema: AgentSkillSummaryReadSchema,
-      readOpts
-    });
   }
 
   async listActivePersonalFolders({

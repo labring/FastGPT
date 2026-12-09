@@ -1,8 +1,9 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
-import type {
-  AgentSkillDTO,
-  AgentSkillSummaryDTO
+import {
+  AgentSkillFieldNames,
+  type AgentSkillDTO,
+  type AgentSkillField
 } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -19,6 +20,9 @@ import { getFolderParentPathItems } from '../../../../common/parentFolder/ancest
 import { checkCreateResourceParent } from '../../../../common/parentFolder/depth';
 
 const logger = getLogger(LogCategories.MODULE.AGENT_SKILLS.CREATION);
+const AGENT_SKILL_FIELD_SET = new Set<string>(AgentSkillFieldNames);
+const isAgentSkillField = (value: string): value is AgentSkillField =>
+  AGENT_SKILL_FIELD_SET.has(value);
 
 type SkillFolderPathItem = {
   _id: string;
@@ -72,7 +76,8 @@ export const getSkillFolderListScope = async ({
  *
  * 删除、移动和权限同步都会依赖这个子树快照。传入 session / tx 时，整棵树的读取会参与同一个
  * 数据库事务，避免删除流程在事务内写入、事务外读子节点造成不一致。
- * 传入 `fields: '_id'` 时仅投影与解析 `_id`（经 `findSubtreeIds`），隔离后代记录的无关历史脏字段。
+ * 显式传入 `fields` 时按空格投影语义（支持正选、反选与 `-_id`）透传至 DAL 精确投影并隔离未消费字段；
+ * 省略 `fields` 时返回完整 `AgentSkillDTO`。
  */
 export async function findSkillAndAllChildren(params: {
   teamId: string;
@@ -89,7 +94,7 @@ export async function findSkillAndAllChildren(params: {
   includeDeleted?: boolean;
   session?: ClientSession;
   tx?: DbSession;
-}): Promise<AgentSkillSummaryDTO[]>;
+}): Promise<AgentSkillDTO[]>;
 export async function findSkillAndAllChildren(params: {
   teamId: string;
   skillId: string;
@@ -97,7 +102,7 @@ export async function findSkillAndAllChildren(params: {
   includeDeleted?: boolean;
   session?: ClientSession;
   tx?: DbSession;
-}): Promise<Array<{ _id: string }> | AgentSkillSummaryDTO[]>;
+}): Promise<Array<Partial<AgentSkillDTO>>>;
 export async function findSkillAndAllChildren({
   teamId,
   skillId,
@@ -112,38 +117,92 @@ export async function findSkillAndAllChildren({
   includeDeleted?: boolean;
   session?: ClientSession;
   tx?: DbSession;
-}): Promise<Array<{ _id: string }> | AgentSkillSummaryDTO[]> {
+}): Promise<Array<Partial<AgentSkillDTO>>> {
   const effectiveTx = resolveBridgedDbSession({
     session,
     tx,
     operationName: 'findSkillAndAllChildren'
   });
-  const repo = injectRepo(AgentSkillRepoToken);
-  const fieldTokens = fields?.trim().split(/\s+/).filter(Boolean);
-  if (fieldTokens?.length === 1 && fieldTokens[0] === '_id') {
-    const ids = await repo.findSubtreeIds({
-      teamId,
-      skillId,
-      includeDeleted,
-      tx: effectiveTx
-    });
 
-    if (ids.length === 0) {
-      throw new Error('Skill not found');
+  // 规则全集：空/缺省走全量；纯正选自动包含 _id（除非显式 -_id）；纯反选排除指定字段；
+  // 混用非 _id 正反选或含未知/嵌套字段名时 fail-closed 报错，防止静默丢失请求字段。
+  const parseSubtreeFields = (
+    rawFields?: string
+  ): { projectedFields?: readonly AgentSkillField[]; excludeId: boolean } => {
+    const tokens = rawFields?.trim().split(/\s+/).filter(Boolean);
+    if (!tokens || tokens.length === 0) {
+      return { excludeId: false };
     }
 
-    return ids.map((_id) => ({ _id }));
-  }
+    const included: AgentSkillField[] = [];
+    const excluded = new Set<AgentSkillField>();
+    let excludeId = false;
 
+    for (const rawToken of tokens) {
+      const isExclude = rawToken.startsWith('-');
+      const normalized = isExclude || rawToken.startsWith('+') ? rawToken.slice(1) : rawToken;
+      if (!isAgentSkillField(normalized)) {
+        throw new Error(`Unsupported findSkillAndAllChildren field projection: ${rawToken}`);
+      }
+      if (isExclude) {
+        if (normalized === '_id') {
+          excludeId = true;
+        } else {
+          excluded.add(normalized);
+        }
+      } else {
+        if (normalized === '_id') {
+          excludeId = false;
+        }
+        if (!included.includes(normalized)) {
+          included.push(normalized);
+        }
+      }
+    }
+
+    if (included.length > 0 && excluded.size > 0) {
+      throw new Error(`Cannot mix inclusion and exclusion in fields projection: ${rawFields}`);
+    }
+
+    if (excluded.size > 0) {
+      return {
+        projectedFields: AgentSkillFieldNames.filter((field) => !excluded.has(field)),
+        excludeId
+      };
+    }
+
+    if (included.length === 0) {
+      return {
+        projectedFields: AgentSkillFieldNames,
+        excludeId: true
+      };
+    }
+
+    if (!included.includes('_id')) {
+      included.unshift('_id');
+    }
+    return {
+      projectedFields: included,
+      excludeId
+    };
+  };
+
+  const { projectedFields, excludeId } = parseSubtreeFields(fields);
+  const repo = injectRepo(AgentSkillRepoToken);
   const subtree = await repo.findSubtree({
     teamId,
     skillId,
+    ...(projectedFields ? { fields: projectedFields } : {}),
     includeDeleted,
     tx: effectiveTx
   });
 
   if (subtree.length === 0) {
     throw new Error('Skill not found');
+  }
+
+  if (excludeId) {
+    return subtree.map(({ _id: _omittedId, ...rest }) => rest);
   }
 
   return subtree;

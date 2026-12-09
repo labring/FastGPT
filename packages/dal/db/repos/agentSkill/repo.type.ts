@@ -54,6 +54,29 @@ export const AgentSkillReadSchema = z.object({
 });
 export type AgentSkillDTO = z.infer<typeof AgentSkillReadSchema>;
 
+/** `AgentSkillDTO` 的合法领域字段白名单（DB 无关，供子树按需投影与服务边界校验复用）。 */
+export const AgentSkillFieldNames = [
+  '_id',
+  'parentId',
+  'type',
+  'inheritPermission',
+  'source',
+  'name',
+  'description',
+  'avatar',
+  'teamId',
+  'tmbId',
+  'category',
+  'createTime',
+  'updateTime',
+  'deleteTime',
+  'currentVersionId',
+  'currentRuntimeSkills',
+  'creationStatus',
+  'creationError'
+] as const;
+export type AgentSkillField = (typeof AgentSkillFieldNames)[number];
+
 /** 列表查询读模型：`includeRuntimeSkills` 未开启时不投影 `currentRuntimeSkills`，降低传输并隔离数组历史脏数据。 */
 export const AgentSkillListItemReadSchema = AgentSkillReadSchema.omit({
   currentRuntimeSkills: true
@@ -86,7 +109,7 @@ export const AgentSkillTreeLinkReadSchema = AgentSkillReadSchema.pick({
 });
 export type AgentSkillTreeLinkDTO = z.infer<typeof AgentSkillTreeLinkReadSchema>;
 
-/** 审计补查与后台删除清理共用的 5 字段展示摘要视图，隔离 `source`/`teamId`/`tmbId`/`parentId` 等无关历史脏字段。 */
+/** 审计补查使用的 5 字段展示摘要视图，隔离 `source`/`teamId`/`tmbId`/`parentId` 等无关历史脏字段。 */
 export const AgentSkillSummaryReadSchema = AgentSkillReadSchema.pick({
   _id: true,
   avatar: true,
@@ -285,15 +308,37 @@ export type AgentSkillRepository = {
     } & DbReadOptions
   ) => Promise<AgentSkillTreeLinkDTO[]>;
 
-  /** 按原递归顺序仅返回指定节点及其全部后代 ID（防环、事务串行、仅投影 `_id`），供删除与所有权交接隔离无关历史脏字段。 */
-  findSubtreeIds: (
-    params: { teamId: string; skillId: string; includeDeleted?: boolean } & DbReadOptions
-  ) => Promise<string[]>;
-
-  /** 按原递归顺序返回指定节点及其全部后代 5 字段展示摘要（防环、事务串行），供实际消费 `avatar`/`type` 的后台删除清理使用。 */
-  findSubtree: (
-    params: { teamId: string; skillId: string; includeDeleted?: boolean } & DbReadOptions
-  ) => Promise<AgentSkillSummaryDTO[]>;
+  /**
+   * 按原递归顺序返回指定节点及其全部后代（防环、事务串行）。
+   * 显式传入 `fields` 时仅投影并解析 `_id` 与指定字段，隔离未消费的历史脏字段；
+   * 省略 `fields` 时返回完整 `AgentSkillDTO`。
+   */
+  findSubtree: {
+    <TField extends AgentSkillField>(
+      params: {
+        teamId: string;
+        skillId: string;
+        fields: readonly [TField, ...TField[]];
+        includeDeleted?: boolean;
+      } & DbReadOptions
+    ): Promise<Array<Pick<AgentSkillDTO, '_id' | TField>>>;
+    (
+      params: {
+        teamId: string;
+        skillId: string;
+        fields?: undefined;
+        includeDeleted?: boolean;
+      } & DbReadOptions
+    ): Promise<AgentSkillDTO[]>;
+    (
+      params: {
+        teamId: string;
+        skillId: string;
+        fields?: readonly AgentSkillField[];
+        includeDeleted?: boolean;
+      } & DbReadOptions
+    ): Promise<Array<Partial<AgentSkillDTO> & { _id: string }>>;
+  };
 
   listActivePersonalFolders: (
     params: { teamId: string } & DbReadOptions
