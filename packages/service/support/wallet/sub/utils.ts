@@ -37,12 +37,27 @@ const getTeamSubscriptionRepo = () => injectRepo(TeamSubscriptionRepoToken);
 /** 兼容历史 `TeamSubSchemaType` 与 DAL `TeamSubscriptionDTO` 的只读订阅记录形态。 */
 type TeamSubPlanRecord = Omit<
   TeamSubSchemaType,
-  'startTime' | 'currentSubLevel' | 'totalPoints' | 'surplusPoints'
+  'startTime' | 'expiredTime' | 'currentSubLevel' | 'totalPoints' | 'surplusPoints'
 > & {
   startTime?: TeamSubSchemaType['startTime'] | null;
+  expiredTime?: TeamSubSchemaType['expiredTime'] | null;
   currentSubLevel?: TeamSubSchemaType['currentSubLevel'];
   totalPoints?: TeamSubSchemaType['totalPoints'] | null;
   surplusPoints?: TeamSubSchemaType['surplusPoints'] | null;
+};
+
+/** 内部标准套餐读模型：如实保留 `startTime` / `expiredTime` 的可空或缺失形态，公开 API 仍由既有响应 Schema 校验。 */
+export type ResolvedTeamPlanStandardType = Omit<
+  TeamPlanStandardType,
+  'startTime' | 'expiredTime'
+> & {
+  startTime?: TeamPlanStandardType['startTime'] | null;
+  expiredTime?: TeamPlanStandardType['expiredTime'] | null;
+};
+
+/** 内部团队套餐状态读模型：与 `TeamPlanStatusType` 字段对齐，仅如实放宽标准套餐日期字段的可空/缺失类型。 */
+export type ResolvedTeamPlanStatusType = Omit<TeamPlanStatusType, `${SubTypeEnum.standard}`> & {
+  [SubTypeEnum.standard]?: ResolvedTeamPlanStandardType;
 };
 
 /** 将非有限套餐数值归一化为 null，统一表示无限或不限制。 */
@@ -77,12 +92,9 @@ export const sortStandPlans = <T extends Pick<TeamSubscriptionDTO, 'currentSubLe
 export const buildStandardPlan = (
   standard: TeamSubPlanRecord & { currentSubLevel: StandardSubLevelEnum },
   standardConstants: TeamStandardSubPlanItemType
-): Omit<TeamPlanStandardType, 'canHideShareBrand'> => ({
-  // 历史标准套餐记录的 startTime 在 Mongo 中可能为 null/缺失；原样透传不在读路径伪造时间。
-  ...(standard as TeamSubPlanRecord & {
-    currentSubLevel: StandardSubLevelEnum;
-    startTime: Date;
-  }),
+): Omit<ResolvedTeamPlanStandardType, 'canHideShareBrand'> => ({
+  // 历史标准套餐记录的 startTime / expiredTime 在 Mongo 中可能为 null 或缺失；原样透传不在读路径伪造时间。
+  ...standard,
   currentMode: standard.currentMode ?? SubModeEnum.month,
   nextMode: standard.nextMode ?? standard.currentMode ?? SubModeEnum.month,
   nextSubLevel: standard.nextSubLevel ?? standard.currentSubLevel,
@@ -127,7 +139,11 @@ export const getPlansCanHideShareBrand = ({
   now: number;
 }): boolean => {
   const activePlans = plans.filter(
-    (plan) => plan.type === SubTypeEnum.standard && new Date(plan.expiredTime).getTime() > now
+    (plan) =>
+      plan.type === SubTypeEnum.standard &&
+      plan.expiredTime !== null &&
+      plan.expiredTime !== undefined &&
+      new Date(plan.expiredTime).getTime() > now
   );
   const plan = sortStandPlans(activePlans)[0];
   return (
@@ -264,7 +280,7 @@ export const resolveTeamStandardPlan = <T extends TeamSubPlanRecord>({
   teamStandardPlans: T[];
   standardPlan?: T;
   standardConstants?: TeamStandardSubPlanItemType;
-  resolvedStandard?: TeamPlanStandardType;
+  resolvedStandard?: ResolvedTeamPlanStandardType;
 } => {
   const teamStandardPlans = sortStandPlans(
     plans.filter((plan) => plan.type === SubTypeEnum.standard)
@@ -326,7 +342,7 @@ export const getTeamPlanStatus = async ({
   teamId
 }: {
   teamId: string;
-}): Promise<TeamPlanStatusType> => {
+}): Promise<ResolvedTeamPlanStatusType> => {
   /** 配置里的套餐 */
   const standardPlans = getSystemInstanceConfig().commercial.subPlans?.standard;
 

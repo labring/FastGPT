@@ -100,6 +100,8 @@ describe('getPlansCanHideShareBrand', () => {
         plans: [
           { ...activePlan, expiredTime: new Date(now) },
           { ...activePlan, expiredTime: new Date(now - 1) },
+          { ...activePlan, expiredTime: null },
+          { ...activePlan, expiredTime: undefined },
           { ...activePlan, type: SubTypeEnum.extraPoints }
         ],
         standardPlans,
@@ -600,6 +602,24 @@ describe('buildStandardPlan', () => {
       expect(result.nextMode).toBe(SubModeEnum.month);
       expect(result.currentSubLevel).toBe(StandardSubLevelEnum.basic);
       expect(result.nextSubLevel).toBe(StandardSubLevelEnum.basic);
+    });
+
+    it('如实透传历史记录中的 null 与缺失 startTime / expiredTime，不伪造日期', () => {
+      const nullDatesResult = buildStandardPlan(
+        {
+          ...baseStandard,
+          startTime: null,
+          expiredTime: null
+        },
+        baseConstants
+      );
+      expect(nullDatesResult.startTime).toBeNull();
+      expect(nullDatesResult.expiredTime).toBeNull();
+
+      const { startTime: _s, expiredTime: _e, ...withoutDates } = baseStandard;
+      const missingDatesResult = buildStandardPlan(withoutDates, baseConstants);
+      expect(missingDatesResult.startTime).toBeUndefined();
+      expect(missingDatesResult.expiredTime).toBeUndefined();
     });
 
     it('totalPoints/surplusPoints/currentExtraDatasetSize 来自 standard', () => {
@@ -1339,6 +1359,57 @@ describe('getTeamPlanStatus', () => {
 
     expect(result.totalPoints).toBe(7000); // 2000 + 5000
     expect(result.usedPoints).toBe(2500); // 7000 - (1500 + 3000)
+  });
+
+  it('包含 expiredTime 为 null 或缺失的额外积分套餐时不漏算余额', async () => {
+    const teamId = mockTeamId;
+    const mockFreePlan: TeamSubscriptionDTO = {
+      _id: mockPlanId,
+      teamId,
+      type: SubTypeEnum.standard,
+      currentSubLevel: StandardSubLevelEnum.free,
+      totalPoints: 10,
+      surplusPoints: 10,
+      startTime: new Date('2026-01-01'),
+      expiredTime: new Date('2099-01-01'),
+      currentMode: SubModeEnum.month,
+      nextMode: SubModeEnum.month,
+      nextSubLevel: StandardSubLevelEnum.free,
+      currentExtraDatasetSize: 0
+    };
+    const mockNullExpiredExtraPoints: TeamSubscriptionDTO = {
+      _id: '507f1f77bcf86cd799439014',
+      teamId,
+      type: SubTypeEnum.extraPoints,
+      totalPoints: 100,
+      surplusPoints: 100,
+      startTime: new Date('2026-01-01'),
+      expiredTime: null
+    };
+
+    teamSubRepoOverrides.listByTeam = vi
+      .fn<TeamSubscriptionRepository['listByTeam']>()
+      .mockResolvedValue([mockFreePlan, mockNullExpiredExtraPoints]);
+
+    (getTestInstanceConfig().commercial as any).subPlans = {
+      standard: {
+        [StandardSubLevelEnum.free]: {
+          name: 'Free Plan',
+          price: 0,
+          totalPoints: 10,
+          maxTeamMember: 5,
+          maxAppAmount: 10,
+          maxDatasetAmount: 10,
+          maxDatasetSize: 100,
+          chatHistoryStoreDuration: 30
+        }
+      }
+    };
+
+    const result = await getTeamPlanStatus({ teamId });
+
+    expect(result.totalPoints).toBe(110);
+    expect(result.usedPoints).toBe(0);
   });
 
   it('包含额外数据集大小套餐', async () => {

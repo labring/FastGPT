@@ -13,6 +13,7 @@ import {
   type TeamSubscriptionMongoDoc
 } from '../../../../db/repos/teamSubscription/mongo/schema';
 import { TeamSubscriptionRepoToken } from '@fastgpt/dal/db/repos/teamSubscription/repo';
+import { CreateTeamSubscriptionWriteSchema } from '@fastgpt/dal/db/repos/teamSubscription/repo.type';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
@@ -849,6 +850,105 @@ describe.each(createContractBackends({ mongoCollections: [teamSubscriptionMongoC
       );
       expect(trackedMissingStart).toBeDefined();
       expect(Object.hasOwn(trackedMissingStart!, 'startTime')).toBe(false);
+
+      // 7. 存量可空/缺失 expiredTime：create 仍强制要求 expiredTime，updateById 支持写回 null 与后续修正，
+      //    全量读（findById / listByTeam / findAdminPage）保留 null 与缺失不跳过，且日期范围查询/清理不误命中。
+      expect(
+        CreateTeamSubscriptionWriteSchema.safeParse({
+          teamId: nullableCompatTeamId,
+          type: SubTypeEnum.extraPoints,
+          expiredTime: null,
+          totalPoints: 100,
+          surplusPoints: 100
+        }).success
+      ).toBe(false);
+      expect(
+        CreateTeamSubscriptionWriteSchema.safeParse({
+          teamId: nullableCompatTeamId,
+          type: SubTypeEnum.extraPoints,
+          totalPoints: 100,
+          surplusPoints: 100
+        }).success
+      ).toBe(false);
+      await expect(
+        repo.create({
+          data: JSON.parse(
+            JSON.stringify({
+              teamId: nullableCompatTeamId,
+              type: SubTypeEnum.extraPoints,
+              expiredTime: null,
+              totalPoints: 100,
+              surplusPoints: 100
+            })
+          )
+        })
+      ).rejects.toThrow();
+
+      expect(
+        await repo.updateById({
+          id: defaultStartCreated._id,
+          data: { expiredTime: null }
+        })
+      ).toBe(true);
+      const nullExpiredRow = await repo.findById({ id: defaultStartCreated._id });
+      expect(nullExpiredRow?.expiredTime).toBeNull();
+      expect(Object.hasOwn(nullExpiredRow!, 'expiredTime')).toBe(true);
+
+      const missingExpiredId = new Types.ObjectId();
+      await ctx.insertRawRow({
+        table: TeamSubscriptionCollectionName,
+        row: {
+          _id: missingExpiredId,
+          teamId: new Types.ObjectId(nullableCompatTeamId),
+          type: SubTypeEnum.extraPoints,
+          startTime,
+          totalPoints: 30,
+          surplusPoints: 30
+        }
+      });
+
+      const listWithNullableExpired = await repo.listByTeam({ teamId: nullableCompatTeamId });
+      expect(listWithNullableExpired).toHaveLength(7);
+      const listedNullExpired = listWithNullableExpired.find(
+        (r) => r._id === defaultStartCreated._id
+      );
+      expect(listedNullExpired?.expiredTime).toBeNull();
+      expect(Object.hasOwn(listedNullExpired!, 'expiredTime')).toBe(true);
+      const listedMissingExpired = listWithNullableExpired.find(
+        (r) => r._id === missingExpiredId.toHexString()
+      );
+      expect(listedMissingExpired).toBeDefined();
+      expect(Object.hasOwn(listedMissingExpired!, 'expiredTime')).toBe(false);
+
+      const adminPageWithNullableExpired = await repo.findAdminPage({
+        teamId: nullableCompatTeamId,
+        offset: 0,
+        limit: 20
+      });
+      expect(adminPageWithNullableExpired.total).toBe(7);
+      expect(adminPageWithNullableExpired.list).toHaveLength(7);
+
+      // 日期范围过滤（过期追踪 / 过期清理 / 到期提醒）遵循 MongoDB BSON 类型比较，绝不误命中 null 或缺失 expiredTime
+      const farFuture = new Date(now + 365 * 24 * 3600 * 1000);
+      const trackedAfterNullExpired = await repo.listExpiredForTrack({
+        before: farFuture,
+        standardLevels: [StandardSubLevelEnum.basic]
+      });
+      expect(trackedAfterNullExpired.some((r) => r._id === defaultStartCreated._id)).toBe(false);
+      expect(trackedAfterNullExpired.some((r) => r._id === missingExpiredId.toHexString())).toBe(
+        false
+      );
+
+      // 管理员后续为同一条 expiredTime: null 记录重新写入合法到期日，读写均恢复正常
+      const repairedExpiredTime = new Date(now + 10 * 24 * 3600 * 1000);
+      expect(
+        await repo.updateById({
+          id: defaultStartCreated._id,
+          data: { expiredTime: repairedExpiredTime }
+        })
+      ).toBe(true);
+      const repairedRow = await repo.findById({ id: defaultStartCreated._id });
+      expect(repairedRow?.expiredTime).toEqual(repairedExpiredTime);
     });
 
     it('commits and rolls back atomically in runInTransaction and enforces line-1 session validation across all methods', async () => {

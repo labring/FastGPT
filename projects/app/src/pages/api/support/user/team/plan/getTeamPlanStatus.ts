@@ -3,7 +3,6 @@ import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { getTeamPlanStatus } from '@fastgpt/service/support/wallet/sub/utils';
 import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
 import { NextAPI } from '@/service/middleware/entry';
-import type { ClientTeamPlanStatusType } from '@fastgpt/global/support/wallet/sub/type';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppTypeList } from '@fastgpt/global/core/app/constants';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
@@ -34,7 +33,7 @@ async function handler(
     });
   }
 
-  const planStatusResult: ClientTeamPlanStatusType | undefined = await (async () => {
+  const planStatusResult = await (async () => {
     try {
       const { teamId } = await authCert({
         req,

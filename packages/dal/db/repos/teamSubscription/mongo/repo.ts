@@ -148,7 +148,7 @@ const buildMongoUpdatePayload = (
   parsed: z.output<typeof UpdateTeamSubscriptionWriteSchema>
 ): UpdateQuery<TeamSubscriptionMongoDoc> | null => {
   const { canHideShareBrandOverride, enableSandbox, ...directFields } = parsed;
-  // startTime 与 13 个数值配额覆盖字段保留显式 null，其余未传字段（undefined）由 omitUndefinedFields 过滤。
+  // startTime、expiredTime 与 13 个数值配额覆盖字段保留显式 null，其余未传字段（undefined）由 omitUndefinedFields 过滤。
   const setFields: Record<string, unknown> = omitUndefinedFields(directFields);
   const unsetFields: Record<string, 1> = {};
 

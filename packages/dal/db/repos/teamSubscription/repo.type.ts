@@ -90,9 +90,10 @@ const TeamSubscriptionBaseReadSchema = z.object({
   teamId: EntityIdSchema,
   type: TeamSubscriptionTypeSchema,
   // 历史管理接口传空串 startTime 时旧 Mongoose castDate 会落库 BSON null，且 Mongo Schema 未设 required；
-  // 保留 null 与缺失（undefined）的区分，避免 listByTeam / 过期埋点在汇总前跳过存量积分包。
+  // 旧管理更新接口（updateOne 默认不触发 required 校验）传空串 expiredTime 也会落库 BSON null；
+  // 两者均保留 null 与缺失（undefined）的区分，避免 listByTeam 汇总积分包时跳过记录或 findById 修正日期时 500。
   startTime: PersistedDateSchema.nullish(),
-  expiredTime: PersistedDateSchema,
+  expiredTime: PersistedDateSchema.nullish(),
 
   currentMode: optionalFallbackEnum(SubModeEnum),
   nextMode: optionalFallbackEnum(SubModeEnum),
@@ -130,37 +131,39 @@ const TeamSubscriptionBaseReadSchema = z.object({
 
 /** 团队订阅完整领域读模型契约（剔除 `undefined` 可选属性、保留显式 `null` 以与 `.lean()` 形态 1:1 对齐）。 */
 export const TeamSubscriptionReadSchema = TeamSubscriptionBaseReadSchema.transform(
-  ({ _id, teamId, type, expiredTime, ...optionalFields }) => ({
+  ({ _id, teamId, type, ...optionalFields }) => ({
     _id,
     teamId,
     type,
-    expiredTime,
     ...omitUndefinedFields(optionalFields)
   })
 );
 export type TeamSubscriptionDTO = z.infer<typeof TeamSubscriptionReadSchema>;
 
-/** 过期套餐清理埋点窄投影读契约（仅包含埋点消费的 7 个基础字段）。 */
+/** 过期套餐清理埋点窄投影读契约（仅包含埋点消费的 7 个基础字段；查询条件限定 `expiredTime <= before`，故必为有效日期）。 */
 export const TeamSubscriptionExpiredTrackReadSchema = TeamSubscriptionBaseReadSchema.pick({
   _id: true,
   teamId: true,
   type: true,
   startTime: true,
-  expiredTime: true,
   totalPoints: true,
   surplusPoints: true
-}).transform(({ _id, teamId, type, expiredTime, ...optionalFields }) => ({
-  _id,
-  teamId,
-  type,
-  expiredTime,
-  ...omitUndefinedFields(optionalFields)
-}));
+})
+  .extend({
+    expiredTime: PersistedDateSchema
+  })
+  .transform(({ _id, teamId, type, expiredTime, ...optionalFields }) => ({
+    _id,
+    teamId,
+    type,
+    expiredTime,
+    ...omitUndefinedFields(optionalFields)
+  }));
 export type TeamSubscriptionExpiredTrackDTO = z.infer<
   typeof TeamSubscriptionExpiredTrackReadSchema
 >;
 
-/** 到期提醒扫描窄投影读契约（仅包含提醒文案所需的 8 个字段）。 */
+/** 到期提醒扫描窄投影读契约（仅包含提醒文案所需的 8 个字段；查询条件限定日期范围，故 `expiredTime` 必为有效日期）。 */
 export const TeamSubscriptionExpireSoonReadSchema = TeamSubscriptionBaseReadSchema.pick({
   _id: true,
   teamId: true,
@@ -168,22 +171,26 @@ export const TeamSubscriptionExpireSoonReadSchema = TeamSubscriptionBaseReadSche
   currentSubLevel: true,
   currentExtraDatasetSize: true,
   totalPoints: true,
-  surplusPoints: true,
-  expiredTime: true
-}).transform(({ _id, teamId, type, expiredTime, ...optionalFields }) => ({
-  _id,
-  teamId,
-  type,
-  expiredTime,
-  ...omitUndefinedFields(optionalFields)
-}));
+  surplusPoints: true
+})
+  .extend({
+    expiredTime: PersistedDateSchema
+  })
+  .transform(({ _id, teamId, type, expiredTime, ...optionalFields }) => ({
+    _id,
+    teamId,
+    type,
+    expiredTime,
+    ...omitUndefinedFields(optionalFields)
+  }));
 export type TeamSubscriptionExpireSoonDTO = z.infer<typeof TeamSubscriptionExpireSoonReadSchema>;
 
-/** 免费账号清理扫描窄投影读契约（仅包含 `_id`、`teamId`、`expiredTime`）。 */
+/** 免费账号清理扫描窄投影读契约（仅包含 `_id`、`teamId`、`expiredTime`；查询条件限定日期范围，故 `expiredTime` 必为有效日期）。 */
 export const TeamSubscriptionFreeExpireReadSchema = TeamSubscriptionBaseReadSchema.pick({
   _id: true,
-  teamId: true,
-  expiredTime: true
+  teamId: true
+}).extend({
+  expiredTime: PersistedDateSchema
 });
 export type TeamSubscriptionFreeExpireDTO = z.infer<typeof TeamSubscriptionFreeExpireReadSchema>;
 
@@ -206,12 +213,13 @@ export type TeamSubscriptionRetentionDTO = z.infer<typeof TeamSubscriptionRetent
 /**
  * 团队订阅可写共享字段单一事实源（创建与局部更新共用）：
  * - `startTime` 支持 `null`（兼容管理接口空串经旧 Mongoose `castDate` 持久化为 `null`）与 `undefined`（创建走默认当前时间，更新跳过）；
+ * - `expiredTime` 在共享字段中允许 `null` / `undefined`（对齐旧管理后台 `updateOne` 空串写回 `null`），创建契约单独收紧为必填 `Date`；
  * - 13 个数值配额覆盖字段支持 `null` 显式清空与 `undefined` 跳过；
  * - 后续调整配额覆盖字段仅需在此处（及读模型）同步，避免创建与更新契约漂移。
  */
 const TeamSubscriptionMutableFieldsWriteSchema = z.object({
   startTime: PersistedDateSchema.nullable().optional(),
-  expiredTime: PersistedDateSchema.optional(),
+  expiredTime: PersistedDateSchema.nullable().optional(),
 
   currentMode: TeamSubscriptionModeSchema.optional(),
   nextMode: TeamSubscriptionModeSchema.optional(),
@@ -254,6 +262,7 @@ export type CreateTeamSubscriptionWriteInput = z.input<typeof CreateTeamSubscrip
 /**
  * 局部更新团队订阅写契约（从共享可写字段派生）：
  * - `undefined` 表示不修改对应字段；
+ * - `startTime` / `expiredTime` 传入 `null` 显式写回 `null`（与既有管理后台 `updateOne` 空串经 Mongoose `castDate` 落库行为 1:1 一致）；
  * - 13 个数值配额覆盖字段传入 `null` 显式写回 `null`（与既有管理后台清空覆盖行为 1:1 一致）；
  * - `canHideShareBrandOverride` / `enableSandbox` 传入 `null` 显式移除该字段（MongoDB `$unset`）。
  */
