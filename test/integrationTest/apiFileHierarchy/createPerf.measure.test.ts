@@ -81,14 +81,13 @@ vi.mock('@fastgpt/service/common/mongo/sessionRun', async (importOriginal) => ({
   ...(await importOriginal<object>())
 }));
 
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { findResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { MongoTeamSub } from '@fastgpt/service/support/wallet/sub/schema';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { createApiDatasetCollection } from '@fastgpt/service/core/dataset/apiDataset/service';
 import { createRemoteTree, generateRemoteTree } from '@test/fixtures/apiDataset/tree';
 
@@ -100,7 +99,6 @@ const opCounts = { collectionCreate: 0, collectionInsertMany: 0, usageInsertMany
 
 const originalCollectionCreate = MongoDatasetCollection.create.bind(MongoDatasetCollection);
 const originalCollectionInsertMany = MongoDatasetCollection.insertMany.bind(MongoDatasetCollection);
-const originalUsageInsertMany = MongoUsage.insertMany.bind(MongoUsage);
 
 /** 4 层结构：根目录 -> L1 -> L2 -> L3 -> 文件 */
 type Shape = { l1: number; l2: number; l3: number; filesPerLeaf: number };
@@ -180,9 +178,14 @@ const runCreate = async (shape: Shape) => {
       expect(parent?.apiFileId).toBe(remoteParent);
     } else expect(remoteParent).toBe('ROOT');
   }
-  const bills = await MongoUsage.find({ teamId, trainingCollectionId: { $exists: true } })
-    .select('_id trainingCollectionId')
-    .lean();
+  const bills =
+    (await connectionMongo.connection.db
+      ?.collection('usages')
+      .find(
+        { teamId: new Types.ObjectId(teamId), trainingCollectionId: { $exists: true } },
+        { projection: { _id: 1, trainingCollectionId: 1 } }
+      )
+      .toArray()) ?? [];
   expect(bills).toHaveLength(files);
   const billsByCollection = new Map(
     bills.map((bill) => [String(bill.trainingCollectionId), String(bill._id)])
@@ -253,6 +256,7 @@ const shapeFromEnv = (): Shape => ({
 
 describe.runIf(process.env.MEASURE_CREATE_PERF === '1')('创建路径耗时测量', () => {
   beforeAll(() => {
+    const originalNativeInsertMany = connectionMongo.mongo.Collection.prototype.insertMany;
     vi.spyOn(MongoDatasetCollection, 'create').mockImplementation(((...args: any[]) => {
       opCounts.collectionCreate++;
       return (originalCollectionCreate as any)(...args);
@@ -261,9 +265,15 @@ describe.runIf(process.env.MEASURE_CREATE_PERF === '1')('创建路径耗时测�
       opCounts.collectionInsertMany++;
       return (originalCollectionInsertMany as any)(...args);
     }) as any);
-    vi.spyOn(MongoUsage, 'insertMany').mockImplementation((...args) => {
-      opCounts.usageInsertMany++;
-      return originalUsageInsertMany(...args);
+    // 在 Mongo 原生集合 insertMany 上按目标集合统计真实分片写入批次（DAL 每 500 条执行一次物理写入）。
+    vi.spyOn(connectionMongo.mongo.Collection.prototype, 'insertMany').mockImplementation(function (
+      this: InstanceType<typeof connectionMongo.mongo.Collection>,
+      ...args: Parameters<typeof originalNativeInsertMany>
+    ) {
+      if (this.collectionName === 'usages') {
+        opCounts.usageInsertMany++;
+      }
+      return originalNativeInsertMany.apply(this, args);
     });
   });
 

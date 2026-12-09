@@ -16,14 +16,13 @@ import {
   DatasetDataIndexStatusEnum,
   DatasetDataIndexTypeEnum
 } from '@fastgpt/global/core/dataset/data/constants';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import { serviceEnv } from '@fastgpt/service/env';
-import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { getModelTestDefaults } from '@test/modelCache';
@@ -188,7 +187,11 @@ it.skipIf(!redisUrl)('rebuilds changed indexes after a legacy synonym failure', 
     });
     expect(indexed?.indexStatus).toBeUndefined();
     expect(indexed?.indexes[0].dataId).not.toBe('old-refund-vector');
-    expect(await MongoUsage.countDocuments({ teamId: scope.teamId })).toBe(1);
+    expect(
+      await connectionMongo.connection.db
+        ?.collection('usages')
+        .countDocuments({ teamId: new Types.ObjectId(scope.teamId) })
+    ).toBe(1);
   } finally {
     serviceEnv.DATASET_SYNONYM_ENABLED = previousSynonymEnabled;
     await closeRedisRuntime();
