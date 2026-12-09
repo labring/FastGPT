@@ -1,7 +1,6 @@
 import {
   AuditEventEnum,
   AdminAuditEventEnum,
-  type AdminAuditEventParamsType,
   type AuditEventParamsType,
   type DatasetAuditEventParamsType
 } from '@fastgpt/global/support/user/audit/constants';
@@ -9,169 +8,104 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 
 export const adminAuditLogMap = {
   [AdminAuditEventEnum.ADMIN_LOGIN]: {
-    content: i18nT('account_team:log_admin_login'),
-    typeLabel: i18nT('account_team:admin_login'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_LOGIN]
+    typeLabel: i18nT('account_team:admin_login')
   },
   [AdminAuditEventEnum.ADMIN_EXPORT_AUDIT_LOGS]: {
-    content: i18nT('account_team:log_export_audit_logs'),
-    typeLabel: i18nT('account_team:export_audit_logs'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_EXPORT_AUDIT_LOGS]
+    typeLabel: i18nT('account_team:export_audit_logs')
   },
   [AdminAuditEventEnum.ADMIN_ADD_USER]: {
-    content: i18nT('account_team:log_admin_add_user'),
-    typeLabel: i18nT('account_team:admin_add_user'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_ADD_USER]
+    typeLabel: i18nT('account_team:admin_add_user')
   },
   [AdminAuditEventEnum.ADMIN_UPDATE_USER]: {
-    content: i18nT('account_team:log_admin_update_user'),
-    typeLabel: i18nT('account_team:admin_update_user'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_UPDATE_USER]
+    typeLabel: i18nT('account_team:admin_update_user')
   },
   [AdminAuditEventEnum.ADMIN_DELETE_USER]: {
-    content: i18nT('account_team:log_admin_delete_user'),
-    typeLabel: i18nT('account_team:admin_delete_user'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_DELETE_USER]
+    typeLabel: i18nT('account_team:admin_delete_user')
   },
   [AdminAuditEventEnum.ADMIN_UPDATE_TEAM]: {
-    content: i18nT('account_team:log_admin_update_team'),
-    typeLabel: i18nT('account_team:admin_update_team'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_UPDATE_TEAM]
+    typeLabel: i18nT('account_team:admin_update_team')
   },
   [AdminAuditEventEnum.ADMIN_SWITCH_TEAM]: {
-    content: i18nT('account_team:log_admin_switch_team'),
-    typeLabel: i18nT('account_team:admin_switch_team'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_SWITCH_TEAM]
+    typeLabel: i18nT('account_team:admin_switch_team')
   },
   [AdminAuditEventEnum.ADMIN_ADD_PLAN]: {
-    content: i18nT('account_team:log_admin_add_plan'),
-    typeLabel: i18nT('account_team:admin_add_plan'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_ADD_PLAN]
+    typeLabel: i18nT('account_team:admin_add_plan')
   },
   [AdminAuditEventEnum.ADMIN_UPDATE_PLAN]: {
-    content: i18nT('account_team:log_admin_update_plan'),
-    typeLabel: i18nT('account_team:admin_update_plan'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_UPDATE_PLAN]
+    typeLabel: i18nT('account_team:admin_update_plan')
   },
   [AdminAuditEventEnum.ADMIN_FINISH_INVOICE]: {
-    content: i18nT('account_team:log_admin_finish_invoice'),
-    typeLabel: i18nT('account_team:admin_finish_invoice'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_FINISH_INVOICE]
+    typeLabel: i18nT('account_team:admin_finish_invoice')
   },
   [AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG]: {
-    content: i18nT('account_team:log_admin_update_system_config'),
-    typeLabel: i18nT('account_team:admin_update_system_config'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG]
+    typeLabel: i18nT('account_team:admin_update_system_config')
   },
   [AdminAuditEventEnum.ADMIN_CREATE_APP_TEMPLATE]: {
-    content: i18nT('account_team:log_admin_create_app_template'),
-    typeLabel: i18nT('account_team:admin_create_app_template'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_CREATE_APP_TEMPLATE]
+    typeLabel: i18nT('account_team:admin_create_app_template')
   },
   [AdminAuditEventEnum.ADMIN_UPDATE_APP_TEMPLATE]: {
-    content: i18nT('account_team:log_admin_update_app_template'),
-    typeLabel: i18nT('account_team:admin_update_app_template'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_UPDATE_APP_TEMPLATE]
+    typeLabel: i18nT('account_team:admin_update_app_template')
   },
   [AdminAuditEventEnum.ADMIN_DELETE_APP_TEMPLATE]: {
-    content: i18nT('account_team:log_admin_delete_app_template'),
-    typeLabel: i18nT('account_team:admin_delete_app_template'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_DELETE_APP_TEMPLATE]
+    typeLabel: i18nT('account_team:admin_delete_app_template')
   },
   [AdminAuditEventEnum.ADMIN_SAVE_TEMPLATE_TYPE]: {
-    content: i18nT('account_team:log_admin_save_template_type'),
-    typeLabel: i18nT('account_team:admin_save_template_type'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_SAVE_TEMPLATE_TYPE]
+    typeLabel: i18nT('account_team:admin_save_template_type')
   },
   [AdminAuditEventEnum.ADMIN_DELETE_TEMPLATE_TYPE]: {
-    content: i18nT('account_team:log_admin_delete_template_type'),
-    typeLabel: i18nT('account_team:admin_delete_template_type'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_DELETE_TEMPLATE_TYPE]
+    typeLabel: i18nT('account_team:admin_delete_template_type')
   },
   [AdminAuditEventEnum.ADMIN_CREATE_PLUGIN]: {
-    content: i18nT('account_team:log_admin_create_plugin'),
-    typeLabel: i18nT('account_team:admin_create_plugin'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_CREATE_PLUGIN]
+    typeLabel: i18nT('account_team:admin_create_plugin')
   },
   [AdminAuditEventEnum.ADMIN_UPDATE_PLUGIN]: {
-    content: i18nT('account_team:log_admin_update_plugin'),
-    typeLabel: i18nT('account_team:admin_update_plugin'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_UPDATE_PLUGIN]
+    typeLabel: i18nT('account_team:admin_update_plugin')
   },
   [AdminAuditEventEnum.ADMIN_DELETE_PLUGIN]: {
-    content: i18nT('account_team:log_admin_delete_plugin'),
-    typeLabel: i18nT('account_team:admin_delete_plugin'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_DELETE_PLUGIN]
+    typeLabel: i18nT('account_team:admin_delete_plugin')
   },
   [AdminAuditEventEnum.ADMIN_CREATE_PLUGIN_GROUP]: {
-    content: i18nT('account_team:log_admin_create_plugin_group'),
-    typeLabel: i18nT('account_team:admin_create_plugin_group'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_CREATE_PLUGIN_GROUP]
+    typeLabel: i18nT('account_team:admin_create_plugin_group')
   },
   [AdminAuditEventEnum.ADMIN_UPDATE_PLUGIN_GROUP]: {
-    content: i18nT('account_team:log_admin_update_plugin_group'),
-    typeLabel: i18nT('account_team:admin_update_plugin_group'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_UPDATE_PLUGIN_GROUP]
+    typeLabel: i18nT('account_team:admin_update_plugin_group')
   },
   [AdminAuditEventEnum.ADMIN_DELETE_PLUGIN_GROUP]: {
-    content: i18nT('account_team:log_admin_delete_plugin_group'),
-    typeLabel: i18nT('account_team:admin_delete_plugin_group'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_DELETE_PLUGIN_GROUP]
+    typeLabel: i18nT('account_team:admin_delete_plugin_group')
   },
 
   // Inform
   [AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_MODAL]: {
-    content: i18nT('account_team:log_admin_update_system_modal'),
-    typeLabel: i18nT('account_team:admin_update_system_modal'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_MODAL]
+    typeLabel: i18nT('account_team:admin_update_system_modal')
   },
   [AdminAuditEventEnum.ADMIN_SEND_SYSTEM_INFORM]: {
-    content: i18nT('account_team:log_admin_send_system_inform'),
-    typeLabel: i18nT('account_team:admin_send_system_inform'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_SEND_SYSTEM_INFORM]
+    typeLabel: i18nT('account_team:admin_send_system_inform')
   },
   [AdminAuditEventEnum.ADMIN_UPDATE_ACTIVITY_AD]: {
-    content: i18nT('account_team:log_admin_update_activity_ad'),
-    typeLabel: i18nT('account_team:admin_update_activity_ad'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_UPDATE_ACTIVITY_AD]
+    typeLabel: i18nT('account_team:admin_update_activity_ad')
   },
   [AdminAuditEventEnum.ADMIN_UPDATE_OPERATIONAL_AD]: {
-    content: i18nT('account_team:log_admin_update_operational_ad'),
-    typeLabel: i18nT('account_team:admin_update_operational_ad'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_UPDATE_OPERATIONAL_AD]
+    typeLabel: i18nT('account_team:admin_update_operational_ad')
   },
 
   // Moderation
   [AdminAuditEventEnum.ADMIN_ENABLE_MODERATION_PLUGIN]: {
-    content: i18nT('account_team:log_admin_enable_moderation_plugin'),
-    typeLabel: i18nT('account_team:admin_enable_moderation_plugin'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_ENABLE_MODERATION_PLUGIN]
+    typeLabel: i18nT('account_team:admin_enable_moderation_plugin')
   },
   [AdminAuditEventEnum.ADMIN_DISABLE_MODERATION_PLUGIN]: {
-    content: i18nT('account_team:log_admin_disable_moderation_plugin'),
-    typeLabel: i18nT('account_team:admin_disable_moderation_plugin'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_DISABLE_MODERATION_PLUGIN]
+    typeLabel: i18nT('account_team:admin_disable_moderation_plugin')
   },
   [AdminAuditEventEnum.ADMIN_INSTALL_MODERATION_PLUGIN]: {
-    content: i18nT('account_team:log_admin_install_moderation_plugin'),
-    typeLabel: i18nT('account_team:admin_install_moderation_plugin'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_INSTALL_MODERATION_PLUGIN]
+    typeLabel: i18nT('account_team:admin_install_moderation_plugin')
   },
   [AdminAuditEventEnum.ADMIN_UNINSTALL_MODERATION_PLUGIN]: {
-    content: i18nT('account_team:log_admin_uninstall_moderation_plugin'),
-    typeLabel: i18nT('account_team:admin_uninstall_moderation_plugin'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_UNINSTALL_MODERATION_PLUGIN]
+    typeLabel: i18nT('account_team:admin_uninstall_moderation_plugin')
   },
   [AdminAuditEventEnum.ADMIN_UPDATE_MODERATION_PLUGIN_CONFIG]: {
-    content: i18nT('account_team:log_admin_update_moderation_plugin_config'),
-    typeLabel: i18nT('account_team:admin_update_moderation_plugin_config'),
-    params:
-      {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_UPDATE_MODERATION_PLUGIN_CONFIG]
+    typeLabel: i18nT('account_team:admin_update_moderation_plugin_config')
   },
   [AdminAuditEventEnum.ADMIN_UPDATE_MODERATION_POLICY]: {
-    content: i18nT('account_team:log_admin_update_moderation_policy'),
-    typeLabel: i18nT('account_team:admin_update_moderation_policy'),
-    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_UPDATE_MODERATION_POLICY]
+    typeLabel: i18nT('account_team:admin_update_moderation_policy')
   }
 };
 

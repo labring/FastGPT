@@ -71,17 +71,6 @@ const TEAM_AUDIT_PROJECTION = {
   metadata: 1
 } as const;
 
-const ADMIN_AUDIT_PROJECTION = {
-  _id: 1,
-  teamId: 1,
-  tmbId: 1,
-  scope: 1,
-  timestamp: 1,
-  event: 1,
-  resources: 1,
-  metadata: 1
-} as const;
-
 const ADMIN_AUDIT_EVENT_VALUES: readonly AdminAuditEventEnum[] = Object.values(AdminAuditEventEnum);
 const ADMIN_AUDIT_EVENT_SET = new Set<string>(ADMIN_AUDIT_EVENT_VALUES);
 const TEAM_SYSTEM_AUDIT_EVENT_SET = new Set<string>(TeamSystemAuditEventList);
@@ -370,7 +359,7 @@ export class MongoTeamAuditRepository
     const hasDateFilter = dateStart !== undefined || dateEnd !== undefined;
     return this.findOffsetPage({
       filter,
-      projection: ADMIN_AUDIT_PROJECTION,
+      projection: TEAM_AUDIT_PROJECTION,
       // 未按时间范围过滤时保持 {_id: -1} 以命中 event_1__id_-1 索引；带时间范围时按 timestamp 倒序对齐团队审计。
       sort: hasDateFilter ? { timestamp: -1, _id: -1 } : { _id: -1 },
       offset,
@@ -463,12 +452,12 @@ export class MongoTeamAuditRepository
           tmbId: { $exists: true, $ne: null },
           event: { $in: [...ADMIN_AUDIT_EVENT_VALUES] }
         },
-        ADMIN_AUDIT_PROJECTION,
+        TEAM_AUDIT_PROJECTION,
         readOpts
       )
       .lean();
 
-    const parsed = docs.map((doc) => AdminAuditLogReadSchema.parse(doc));
+    const parsed = docs.map((doc) => this.parseRow(doc, AdminAuditLogReadSchema));
     const byId = new Map(parsed.map((item) => [item._id, item]));
     const ordered: AdminAuditLogDTO[] = [];
     for (const id of uniqueIds) {
