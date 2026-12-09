@@ -157,7 +157,9 @@ async function handler(
     // ID 查询不参与目录导航，保留 ACL 与请求 ID 的交集。
     if (isDatasetIdsQuery) return { kind: 'ids', datasetIds: datasetIds.map(String) };
     if (!searchKey && teamOwnerFullAccess) {
-      return { kind: 'exact', parentId: parentId ? String(parentId) : null };
+      return parentId === undefined
+        ? { kind: 'any' }
+        : { kind: 'exact', parentId: parentId ? String(parentId) : null };
     }
     if (parentId) return { kind: 'inFolders', folderIds: folderScope.folderIds };
     return { kind: 'inFolders', folderIds: folderScope.folderIds, includeRoot: true };

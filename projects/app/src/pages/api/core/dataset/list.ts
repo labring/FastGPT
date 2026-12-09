@@ -108,9 +108,10 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetListResponse> {
   const myDatasets = await injectRepo(DatasetRepoToken).listActiveForList({
     teamId: String(teamId),
     access,
-    parentScope: searchKey
-      ? { kind: 'any' }
-      : { kind: 'exact', parentId: parentId ? String(parentId) : null },
+    parentScope:
+      searchKey || parentId === undefined
+        ? { kind: 'any' }
+        : { kind: 'exact', parentId: parentId ? String(parentId) : null },
     ...(type ? { types: Array.isArray(type) ? type : [type] } : {}),
     ...(tmbIds ? { creatorTmbIds: tmbIds.map(String) } : {}),
     ...(searchKey ? { searchKey } : {}),

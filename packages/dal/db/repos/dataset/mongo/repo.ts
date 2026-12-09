@@ -1,4 +1,5 @@
 import { Types, type AnyBulkWriteOperation, type FilterQuery } from 'mongoose';
+import type z from 'zod';
 import {
   EntityIdStringSchema,
   isValidEntityId,
@@ -26,6 +27,7 @@ import {
   DatasetCollectionPermissionMetaReadSchema,
   DatasetCollectionPermissionStateReadSchema,
   DatasetDeleteNodeReadSchema,
+  DatasetDeleteStateReadSchema,
   DatasetDetailRefReadSchema,
   DatasetEmbeddingSwitchReadSchema,
   DatasetFolderHierarchyNodeReadSchema,
@@ -63,7 +65,6 @@ import {
   type DatasetCollectionPermissionFlagDTO,
   type DatasetCollectionPermissionMetaDTO,
   type DatasetCollectionPermissionStateDTO,
-  type DatasetDeleteNodeDTO,
   type DatasetDetailRefDTO,
   type DatasetDTO,
   type DatasetEmbeddingSwitchDTO,
@@ -86,6 +87,8 @@ import {
   type DatasetPermissionUpdateLockDTO,
   type DatasetRepository,
   type DatasetSearchTargetDTO,
+  type DatasetSubtreeNodeView,
+  type DatasetSubtreeNodeViewMap,
   type DatasetSummaryDTO,
   type DatasetSyncScopeDTO,
   type DatasetTransferItemDTO,
@@ -139,7 +142,8 @@ const FOLDER_HIERARCHY_NODE_PROJECTION = {
   ancestorIds: 1
 } as const;
 const TREE_NODE_PROJECTION = { _id: 1, parentId: 1, inheritPermission: 1 } as const;
-const DELETE_NODE_PROJECTION = { _id: 1, teamId: 1, avatar: 1, deleteTime: 1 } as const;
+const DELETE_STATE_PROJECTION = { _id: 1, deleteTime: 1 } as const;
+const DELETE_NODE_PROJECTION = { _id: 1, teamId: 1, avatar: 1 } as const;
 const TRANSFER_ITEM_PROJECTION = { _id: 1, name: 1, type: 1, deleteTime: 1 } as const;
 const LIST_ITEM_PROJECTION = {
   _id: 1,
@@ -262,27 +266,37 @@ const MODEL_REPLACEMENT_PROJECTION = {
 } as const;
 
 const LEGACY_MODEL_ID_FIELDS = ['vectorModelId', 'agentModelId', 'vlmModelId'] as const;
+const MONGO_ENTITY_ID_KEYS = new Set(['_id', 'parentId', 'userId', 'teamId', 'tmbId']);
 const DATASET_TYPE_VALUES = new Set<string>(Object.values(DatasetTypeEnum));
 
-/** 将历史存储为 BSON `ObjectId` 的模型引用字段归一为十六进制字符串，避免 Zod 出口报错。 */
-const normalizeLegacyModelIdFields = (doc: unknown): unknown => {
+const isBsonObjectId = (value: unknown): value is { toHexString: () => string } =>
+  value instanceof Types.ObjectId ||
+  (typeof value === 'object' &&
+    value !== null &&
+    '_bsontype' in value &&
+    value._bsontype === 'ObjectId' &&
+    'toHexString' in value &&
+    typeof value.toHexString === 'function');
+
+/**
+ * 复刻旧 `getMongoModel` `convertObjectIds` find 后置钩子的顶层 BSON ObjectId 字符串化行为：
+ * 统一在仓储读出口将历史存为 BSON `ObjectId` 的非实体 ID 顶层字段（如 `vectorModelId`/`agentModelId`/
+ * `vlmModelId`/`avatar` 等）归一为十六进制字符串，单处维护兼容规则且对干净文档零浅拷贝开销。
+ */
+const normalizeLegacyTopLevelObjectIds = (doc: unknown): unknown => {
   if (!isPlainRecord(doc)) {
     return doc;
   }
 
   let patched: Record<string, unknown> | undefined;
-  for (const field of LEGACY_MODEL_ID_FIELDS) {
-    const raw = doc[field];
-    if (raw instanceof Types.ObjectId) {
+  for (const [key, raw] of Object.entries(doc)) {
+    if (!MONGO_ENTITY_ID_KEYS.has(key) && isBsonObjectId(raw)) {
       patched ??= { ...doc };
-      patched[field] = raw.toHexString();
+      patched[key] = raw.toHexString();
     }
   }
   return patched ?? doc;
 };
-
-const normalizeLegacyModelIdList = (docs: readonly unknown[]): unknown[] =>
-  docs.map(normalizeLegacyModelIdFields);
 
 /** 提取原始 BSON 模型槽位的归一化字符串与精确 CAS 预期态。 */
 const extractModelSlotState = (
@@ -418,6 +432,58 @@ export class MongoDatasetRepository
     });
   }
 
+  protected override parseRow(row: unknown, customSchema?: undefined): DatasetDTO;
+  protected override parseRow<TSchema extends z.ZodTypeAny>(
+    row: unknown,
+    customSchema: TSchema
+  ): z.output<TSchema>;
+  protected override parseRow<TSchema extends z.ZodTypeAny>(
+    row: unknown,
+    customSchema: TSchema | undefined
+  ): DatasetDTO | z.output<TSchema>;
+  protected override parseRow<TSchema extends z.ZodTypeAny>(
+    row: unknown,
+    customSchema?: TSchema
+  ): DatasetDTO | z.output<TSchema> {
+    return super.parseRow(normalizeLegacyTopLevelObjectIds(row), customSchema);
+  }
+
+  protected override parseList(rows: readonly unknown[], customSchema?: undefined): DatasetDTO[];
+  protected override parseList<TSchema extends z.ZodTypeAny>(
+    rows: readonly unknown[],
+    customSchema: TSchema
+  ): z.output<TSchema>[];
+  protected override parseList<TSchema extends z.ZodTypeAny>(
+    rows: readonly unknown[],
+    customSchema: TSchema | undefined
+  ): Array<DatasetDTO | z.output<TSchema>>;
+  protected override parseList<TSchema extends z.ZodTypeAny>(
+    rows: readonly unknown[],
+    customSchema?: TSchema
+  ): Array<DatasetDTO | z.output<TSchema>> {
+    return super.parseList(rows.map(normalizeLegacyTopLevelObjectIds), customSchema);
+  }
+
+  private getSubtreeNodeViewConfig(view: DatasetSubtreeNodeView) {
+    switch (view) {
+      case 'id':
+        return {
+          projection: ID_PROJECTION,
+          readSchema: DatasetIdReadSchema
+        };
+      case 'deleteState':
+        return {
+          projection: DELETE_STATE_PROJECTION,
+          readSchema: DatasetDeleteStateReadSchema
+        };
+      case 'deleteCleanup':
+        return {
+          projection: DELETE_NODE_PROJECTION,
+          readSchema: DatasetDeleteNodeReadSchema
+        };
+    }
+  }
+
   /**
    * 构造列表与归并路径共用的活跃知识库查询条件；任意过滤维度退化为空集时返回 `null` 短路。
    */
@@ -550,7 +616,7 @@ export class MongoDatasetRepository
         readOpts
       )
       .lean();
-    return this.parseNullable(normalizeLegacyModelIdFields(doc));
+    return this.parseNullable(doc);
   }
 
   async existsActive({
@@ -686,7 +752,7 @@ export class MongoDatasetRepository
         readOpts
       )
       .lean();
-    return this.parseNullable(normalizeLegacyModelIdFields(doc), DatasetDetailRefReadSchema);
+    return this.parseNullable(doc, DatasetDetailRefReadSchema);
   }
 
   async findActiveSearchTargetById({
@@ -716,7 +782,7 @@ export class MongoDatasetRepository
         readOpts
       )
       .lean();
-    return this.parseNullable(normalizeLegacyModelIdFields(doc), DatasetSearchTargetReadSchema);
+    return this.parseNullable(doc, DatasetSearchTargetReadSchema);
   }
 
   async listActiveByIds({
@@ -735,24 +801,16 @@ export class MongoDatasetRepository
       return [];
     }
 
-    const results: DatasetDTO[] = [];
-    for (const chunk of this.chunkBatch(oids, MAX_MONGO_INSERT_CHUNK_SIZE)) {
-      const docs = await this.model
-        .find(
-          {
-            _id: buildEqOrInFilter(chunk),
-            deleteTime: null,
-            ...(teamOid !== undefined ? { teamId: teamOid } : {})
-          },
-          undefined,
-          readOpts
-        )
-        .lean();
-      for (const row of this.parseList(normalizeLegacyModelIdList(docs))) {
-        results.push(row);
-      }
-    }
-    return results;
+    return this.findManyByInChunks({
+      values: oids,
+      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
+      readOpts,
+      buildFilter: (idFilter) => ({
+        _id: idFilter,
+        deleteTime: null,
+        ...(teamOid !== undefined ? { teamId: teamOid } : {})
+      })
+    });
   }
 
   async findActiveIdsByTeamAndIds({
@@ -829,7 +887,7 @@ export class MongoDatasetRepository
       rawDocs.sort((a, b) => (b.updateTime?.getTime() ?? 0) - (a.updateTime?.getTime() ?? 0));
     }
     return this.parseList(
-      normalizeLegacyModelIdList(rawDocs.map((item) => item.doc)),
+      rawDocs.map((item) => item.doc),
       DatasetAccessibleCardReadSchema
     );
   }
@@ -1208,30 +1266,37 @@ export class MongoDatasetRepository
     const docs = await this.model
       .find({ teamId: teamOid, parentId: parentOid }, undefined, readOpts)
       .lean();
-    return this.parseList(normalizeLegacyModelIdList(docs));
+    return this.parseList(docs);
   }
 
-  async findDeleteNodeById({
+  async findSubtreeNodeById<TView extends DatasetSubtreeNodeView>({
     id,
+    view,
     tx,
     useReadReplica
-  }: { id: string } & DbReadOptions): Promise<DatasetDeleteNodeDTO | null> {
+  }: { id: string; view: TView } & DbReadOptions): Promise<
+    DatasetSubtreeNodeViewMap[TView] | null
+  > {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const datasetOid = this.tryOid(id);
     if (datasetOid === null) {
       return null;
     }
 
-    const doc = await this.model.findById(datasetOid, DELETE_NODE_PROJECTION, readOpts).lean();
-    return this.parseNullable(doc, DatasetDeleteNodeReadSchema);
+    const { projection, readSchema } = this.getSubtreeNodeViewConfig(view);
+    const doc = await this.model.findById(datasetOid, projection, readOpts).lean();
+    return this.parseNullable(doc, readSchema) as DatasetSubtreeNodeViewMap[TView] | null;
   }
 
-  async listDeleteNodesByParent({
+  async listSubtreeNodesByParent<TView extends DatasetSubtreeNodeView>({
     teamId,
     parentId,
+    view,
     tx,
     useReadReplica
-  }: { teamId: string; parentId: string } & DbReadOptions): Promise<DatasetDeleteNodeDTO[]> {
+  }: { teamId: string; parentId: string; view: TView } & DbReadOptions): Promise<
+    DatasetSubtreeNodeViewMap[TView][]
+  > {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const teamOid = this.tryOid(teamId);
     const parentOid = this.tryOid(parentId);
@@ -1239,10 +1304,13 @@ export class MongoDatasetRepository
       return [];
     }
 
+    const { projection, readSchema } = this.getSubtreeNodeViewConfig(view);
     const docs = await this.model
-      .find({ teamId: teamOid, parentId: parentOid }, DELETE_NODE_PROJECTION, readOpts)
+      .find({ teamId: teamOid, parentId: parentOid }, projection, readOpts)
       .lean();
-    return this.parseList(docs, DatasetDeleteNodeReadSchema);
+    // 子树遍历禁止 Warn & Skip 静默丢行（会漏掉整棵后代分支导致删除/清理留下孤儿）；
+    // 逐行 Fail-Fast 确保必需字段无法解析时显式失败并保留任务重试机会。
+    return docs.map((doc) => this.parseRow(doc, readSchema)) as DatasetSubtreeNodeViewMap[TView][];
   }
 
   async listActiveForList({
@@ -1283,7 +1351,7 @@ export class MongoDatasetRepository
         sort: toMongoListSort(sort)
       })
       .lean();
-    return this.parseList(normalizeLegacyModelIdList(docs), DatasetListItemReadSchema);
+    return this.parseList(docs, DatasetListItemReadSchema);
   }
 
   async listActiveVisibleLinks({
@@ -1333,27 +1401,18 @@ export class MongoDatasetRepository
       return [];
     }
 
-    const results: DatasetListItemDTO[] = [];
-    for (const chunk of this.chunkBatch(oids, MAX_MONGO_INSERT_CHUNK_SIZE)) {
-      const docs = await this.model
-        .find(
-          {
-            _id: buildEqOrInFilter(chunk),
-            teamId: teamOid,
-            deleteTime: null
-          },
-          LIST_ITEM_PROJECTION,
-          readOpts
-        )
-        .lean();
-      for (const row of this.parseList(
-        normalizeLegacyModelIdList(docs),
-        DatasetListItemReadSchema
-      )) {
-        results.push(row);
-      }
-    }
-    return results;
+    return this.findManyByInChunks({
+      values: oids,
+      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
+      projection: LIST_ITEM_PROJECTION,
+      readSchema: DatasetListItemReadSchema,
+      readOpts,
+      buildFilter: (idFilter) => ({
+        _id: idFilter,
+        teamId: teamOid,
+        deleteTime: null
+      })
+    });
   }
 
   async findActivePageForList({
@@ -1416,7 +1475,7 @@ export class MongoDatasetRepository
 
     return {
       total,
-      list: this.parseList(normalizeLegacyModelIdList(docs), DatasetListItemReadSchema)
+      list: this.parseList(docs, DatasetListItemReadSchema)
     };
   }
 
@@ -1967,27 +2026,18 @@ export class MongoDatasetRepository
       return [];
     }
 
-    const results: DatasetIndexModelRefDTO[] = [];
-    for (const chunk of this.chunkBatch(oids, MAX_MONGO_INSERT_CHUNK_SIZE)) {
-      const docs = await this.model
-        .find(
-          {
-            _id: buildEqOrInFilter(chunk),
-            teamId: teamOid,
-            deleteTime: null
-          },
-          INDEX_MODEL_REF_PROJECTION,
-          readOpts
-        )
-        .lean();
-      for (const row of this.parseList(
-        normalizeLegacyModelIdList(docs),
-        DatasetIndexModelRefReadSchema
-      )) {
-        results.push(row);
-      }
-    }
-    return results;
+    return this.findManyByInChunks({
+      values: oids,
+      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
+      projection: INDEX_MODEL_REF_PROJECTION,
+      readSchema: DatasetIndexModelRefReadSchema,
+      readOpts,
+      buildFilter: (idFilter) => ({
+        _id: idFilter,
+        teamId: teamOid,
+        deleteTime: null
+      })
+    });
   }
 
   async listVlmModelRefsByIds({
@@ -2008,26 +2058,17 @@ export class MongoDatasetRepository
       return [];
     }
 
-    const results: DatasetVlmModelRefDTO[] = [];
-    for (const chunk of this.chunkBatch(oids, MAX_MONGO_INSERT_CHUNK_SIZE)) {
-      const docs = await this.model
-        .find(
-          {
-            _id: buildEqOrInFilter(chunk),
-            teamId: teamOid
-          },
-          VLM_MODEL_REF_PROJECTION,
-          readOpts
-        )
-        .lean();
-      for (const row of this.parseList(
-        normalizeLegacyModelIdList(docs),
-        DatasetVlmModelRefReadSchema
-      )) {
-        results.push(row);
-      }
-    }
-    return results;
+    return this.findManyByInChunks({
+      values: oids,
+      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
+      projection: VLM_MODEL_REF_PROJECTION,
+      readSchema: DatasetVlmModelRefReadSchema,
+      readOpts,
+      buildFilter: (idFilter) => ({
+        _id: idFilter,
+        teamId: teamOid
+      })
+    });
   }
 
   async findActiveForEmbeddingSwitch({
@@ -2064,7 +2105,7 @@ export class MongoDatasetRepository
         readOpts
       )
       .lean();
-    return this.parseNullable(normalizeLegacyModelIdFields(doc), DatasetEmbeddingSwitchReadSchema);
+    return this.parseNullable(doc, DatasetEmbeddingSwitchReadSchema);
   }
 
   async updateEmbeddingModel({
@@ -2538,8 +2579,7 @@ export class MongoDatasetRepository
 
     return this.createOne({
       doc,
-      txOpts,
-      transformRaw: normalizeLegacyModelIdFields
+      txOpts
     });
   }
 

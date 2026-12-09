@@ -250,18 +250,37 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       }
     ]);
 
-    const deleteNodes = await repo.listDeleteNodesByParent({
+    const deleteIds = await repo.listSubtreeNodesByParent({
       teamId,
-      parentId: childFolder._id
+      parentId: childFolder._id,
+      view: 'id'
+    });
+    expect(deleteIds).toEqual([{ _id: leafDataset._id }]);
+
+    const deleteStates = await repo.listSubtreeNodesByParent({
+      teamId,
+      parentId: childFolder._id,
+      view: 'deleteState'
+    });
+    expect(deleteStates).toEqual([{ _id: leafDataset._id, deleteTime: null }]);
+
+    const deleteNodes = await repo.listSubtreeNodesByParent({
+      teamId,
+      parentId: childFolder._id,
+      view: 'deleteCleanup'
     });
     expect(deleteNodes).toEqual([
       {
         _id: leafDataset._id,
         teamId,
-        avatar: '/imgs/leaf.png',
-        deleteTime: null
+        avatar: '/imgs/leaf.png'
       }
     ]);
+    expect(await repo.findSubtreeNodeById({ id: leafDataset._id, view: 'deleteCleanup' })).toEqual({
+      _id: leafDataset._id,
+      teamId,
+      avatar: '/imgs/leaf.png'
+    });
   });
 
   it('supports list/listV2 access scopes, regex-escaped search, admin pagination, and explicit counts', async () => {
@@ -602,17 +621,150 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
       name: 'Dirty Ancestor Folder'
     });
 
-    // 审计补查：非法 teamId 必须抛错而不是静默返回 []
+    // 审计补查：非法 teamId 必须抛错而不是静默返回 []；
+    // 顶层 BSON ObjectId 头像与非字符串脏展示字段必须保留身份和删除状态，绝不静默丢行误标 deleted: true。
+    const objectIdAvatar = new Types.ObjectId();
+    const legacyModelOid = createEntityId();
+    const bsonAvatarDocId = createEntityId();
+    const dirtyDisplayDocId = createEntityId();
+    const nonDateDeletedDocId = createEntityId();
+    const falsyDeleteTimeDocId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(bsonAvatarDocId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        parentId: new Types.ObjectId(dirtyFolderId),
+        type: DatasetTypeEnum.dataset,
+        name: 'BSON Avatar KB',
+        avatar: objectIdAvatar,
+        vectorModelId: new Types.ObjectId(legacyModelOid),
+        vlmModelId: new Types.ObjectId(legacyModelOid),
+        deleteTime: null
+      }
+    });
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(dirtyDisplayDocId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        parentId: new Types.ObjectId(dirtyFolderId),
+        type: 123,
+        name: { corrupted: true },
+        avatar: { broken: true },
+        deleteTime: null
+      }
+    });
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(nonDateDeletedDocId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        parentId: null,
+        type: DatasetTypeEnum.dataset,
+        name: 'String DeleteTime KB',
+        deleteTime: '2026-01-01T00:00:00.000Z'
+      }
+    });
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(falsyDeleteTimeDocId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        parentId: null,
+        type: DatasetTypeEnum.dataset,
+        name: 'Falsy DeleteTime KB',
+        deleteTime: ''
+      }
+    });
+
     await expect(
       repo.listAuditDisplaysByIds({ teamId: 'not-a-valid-id', ids: [dirtyFolderId] })
     ).rejects.toThrow();
     const auditRows = await repo.listAuditDisplaysByIds({
       teamId,
-      ids: [dirtyFolderId, corruptedApiDocId]
+      ids: [
+        dirtyFolderId,
+        corruptedApiDocId,
+        bsonAvatarDocId,
+        dirtyDisplayDocId,
+        nonDateDeletedDocId,
+        falsyDeleteTimeDocId
+      ]
+    });
+    const auditById = new Map(auditRows.map((row) => [row._id, row]));
+    expect(auditById.get(bsonAvatarDocId)).toEqual({
+      _id: bsonAvatarDocId,
+      name: 'BSON Avatar KB',
+      avatar: objectIdAvatar.toHexString(),
+      type: DatasetTypeEnum.dataset,
+      deleteTime: null
+    });
+    expect(auditById.get(dirtyDisplayDocId)).toEqual({
+      _id: dirtyDisplayDocId,
+      name: undefined,
+      avatar: undefined,
+      type: undefined,
+      deleteTime: null
+    });
+    expect(auditById.get(nonDateDeletedDocId)?.name).toBe('String DeleteTime KB');
+    expect(auditById.get(nonDateDeletedDocId)?.deleteTime).toBeInstanceOf(Date);
+    expect(auditById.get(falsyDeleteTimeDocId)).toEqual({
+      _id: falsyDeleteTimeDocId,
+      name: 'Falsy DeleteTime KB',
+      avatar: undefined,
+      type: DatasetTypeEnum.dataset,
+      deleteTime: null
     });
     expect(auditRows.map((row) => row._id).sort()).toEqual(
-      [dirtyFolderId, corruptedApiDocId].sort()
+      [
+        dirtyFolderId,
+        corruptedApiDocId,
+        bsonAvatarDocId,
+        dirtyDisplayDocId,
+        nonDateDeletedDocId,
+        falsyDeleteTimeDocId
+      ].sort()
     );
+
+    // 顶层 BSON ObjectId 头像与模型 ID 在完整读及窄读均按旧 convertObjectIds 规则归一为字符串
+    const bsonAvatarLoaded = await repo.findById({ id: bsonAvatarDocId, teamId });
+    expect(bsonAvatarLoaded?.avatar).toBe(objectIdAvatar.toHexString());
+    expect(bsonAvatarLoaded?.vectorModelId).toBe(legacyModelOid);
+
+    // 子树最小窄视图：id / deleteState 隔离无关脏 avatar 字段；deleteCleanup 归一化 ObjectId 头像，遇到真正损坏的必需字段 Fail-Fast 抛错
+    const idSubtree = await repo.listSubtreeNodesByParent({
+      teamId,
+      parentId: dirtyFolderId,
+      view: 'id'
+    });
+    expect(idSubtree.map((row) => row._id).sort()).toEqual(
+      [bsonAvatarDocId, dirtyDisplayDocId].sort()
+    );
+    const stateSubtree = await repo.listSubtreeNodesByParent({
+      teamId,
+      parentId: dirtyFolderId,
+      view: 'deleteState'
+    });
+    expect(stateSubtree.map((row) => row._id).sort()).toEqual(
+      [bsonAvatarDocId, dirtyDisplayDocId].sort()
+    );
+    expect(await repo.findSubtreeNodeById({ id: bsonAvatarDocId, view: 'deleteCleanup' })).toEqual({
+      _id: bsonAvatarDocId,
+      teamId,
+      avatar: objectIdAvatar.toHexString()
+    });
+    await expect(
+      repo.listSubtreeNodesByParent({
+        teamId,
+        parentId: dirtyFolderId,
+        view: 'deleteCleanup'
+      })
+    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
     // 迁移分批扫描保留缺失 teamId
     const latestId = await repo.findLatestActiveNonFolderId();
@@ -718,13 +870,66 @@ describe.each(backends)('DatasetRepository contract ($name)', (backend) => {
     expect(await repo.deleteByIds({ teamId, datasetIds: [ds1._id] })).toBe(1);
     expect(await repo.findById({ id: ds1._id, teamId })).toBeNull();
 
-    // 跨分片 $in 查询（MAX_MONGO_INSERT_CHUNK_SIZE + 1）
+    // 跨分片 $in 查询（MAX_MONGO_INSERT_CHUNK_SIZE + 1）覆盖收口后的批量读取与顶层 BSON ObjectId 模型/头像归一化
+    const legacyChunkModelOid = new Types.ObjectId();
+    const legacyChunkAvatarOid = new Types.ObjectId();
+    const legacyChunkDocId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetCollectionName,
+      row: {
+        _id: new Types.ObjectId(legacyChunkDocId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(newOwner),
+        parentId: null,
+        type: DatasetTypeEnum.dataset,
+        name: 'Chunked Legacy BSON KB',
+        avatar: legacyChunkAvatarOid,
+        vectorModelId: legacyChunkModelOid,
+        vlmModelId: legacyChunkModelOid,
+        deleteTime: null
+      }
+    });
     const oversizedIds = [
       ds2._id,
-      ...Array.from({ length: MAX_MONGO_INSERT_CHUNK_SIZE }, () => createEntityId())
+      ...Array.from({ length: MAX_MONGO_INSERT_CHUNK_SIZE }, () => createEntityId()),
+      legacyChunkDocId
     ];
     const chunkedHits = await repo.findActiveIdsByTeamAndIds({ teamId, ids: oversizedIds });
-    expect(chunkedHits).toEqual([ds2._id]);
+    expect(chunkedHits.sort()).toEqual([ds2._id, legacyChunkDocId].sort());
+
+    const chunkedActive = await repo.listActiveByIds({ teamId, ids: oversizedIds });
+    const chunkedLegacyActive = chunkedActive.find((row) => row._id === legacyChunkDocId);
+    expect(chunkedLegacyActive).toMatchObject({
+      _id: legacyChunkDocId,
+      avatar: legacyChunkAvatarOid.toHexString(),
+      vectorModelId: legacyChunkModelOid.toHexString(),
+      vlmModelId: legacyChunkModelOid.toHexString()
+    });
+
+    const chunkedListItems = await repo.listActiveListItemsByIds({ teamId, ids: oversizedIds });
+    expect(chunkedListItems.find((row) => row._id === legacyChunkDocId)).toMatchObject({
+      _id: legacyChunkDocId,
+      avatar: legacyChunkAvatarOid.toHexString(),
+      vectorModelId: legacyChunkModelOid.toHexString()
+    });
+
+    const chunkedIndexRefs = await repo.listActiveIndexModelRefsByIds({
+      teamId,
+      datasetIds: oversizedIds
+    });
+    expect(chunkedIndexRefs.find((row) => row._id === legacyChunkDocId)).toEqual({
+      _id: legacyChunkDocId,
+      vectorModelId: legacyChunkModelOid.toHexString()
+    });
+
+    const chunkedVlmRefs = await repo.listVlmModelRefsByIds({
+      teamId,
+      datasetIds: oversizedIds
+    });
+    expect(chunkedVlmRefs.find((row) => row._id === legacyChunkDocId)).toEqual({
+      _id: legacyChunkDocId,
+      vlmModelId: legacyChunkModelOid.toHexString()
+    });
   });
 });
 
@@ -858,6 +1063,17 @@ describe('DatasetRepository MongoDB index, explain, legacy upgrade & Phase 1A hy
         );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.listDirectTreeChildren({ teamId: 'invalid', parentIds: [], tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.findSubtreeNodeById({ id: 'invalid', view: 'id', tx: obTx })
+        );
+        await assertRejectsOceanBaseTx((obTx) =>
+          repo.listSubtreeNodesByParent({
+            teamId: 'invalid',
+            parentId: 'invalid',
+            view: 'deleteCleanup',
+            tx: obTx
+          })
         );
         await assertRejectsOceanBaseTx((obTx) =>
           repo.findActivePageForList({

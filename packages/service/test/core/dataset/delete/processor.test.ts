@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -563,6 +564,103 @@ describe('datasetDeleteProcessor', () => {
     } finally {
       removeAvatarSpy.mockRestore();
     }
+  });
+
+  it('cleans 3-level subtree with BSON ObjectId avatar and fails fast without orphaning when a required cleanup field is unreadable', async () => {
+    const user = await getUser('dataset-delete-corrupted-branch');
+    const teamOid = new Types.ObjectId(user.teamId);
+    const tmbOid = new Types.ObjectId(user.tmbId);
+    const deletedAt = new Date();
+    const rawDatasets = connectionMongo.connection.collection('datasets');
+
+    // 1. 历史 BSON ObjectId avatar 正常归一化并清理整棵三级树
+    const bsonRootId = new Types.ObjectId();
+    const bsonMidId = new Types.ObjectId();
+    const bsonLeafId = new Types.ObjectId();
+    const legacyAvatarOid = new Types.ObjectId();
+    await rawDatasets.insertMany([
+      {
+        _id: bsonRootId,
+        teamId: teamOid,
+        tmbId: tmbOid,
+        parentId: null,
+        type: DatasetTypeEnum.folder,
+        name: 'bson-root',
+        deleteTime: deletedAt
+      },
+      {
+        _id: bsonMidId,
+        teamId: teamOid,
+        tmbId: tmbOid,
+        parentId: bsonRootId,
+        type: DatasetTypeEnum.folder,
+        name: 'bson-mid',
+        avatar: legacyAvatarOid,
+        deleteTime: deletedAt
+      },
+      {
+        _id: bsonLeafId,
+        teamId: teamOid,
+        tmbId: tmbOid,
+        parentId: bsonMidId,
+        type: DatasetTypeEnum.dataset,
+        name: 'bson-leaf',
+        deleteTime: deletedAt
+      }
+    ]);
+
+    await datasetDeleteProcessor(
+      createDeleteJob({ teamId: user.teamId, datasetId: bsonRootId.toHexString() })
+    );
+    expect(
+      await rawDatasets.countDocuments({ _id: { $in: [bsonRootId, bsonMidId, bsonLeafId] } })
+    ).toBe(0);
+
+    // 2. 物理删除必需字段无法解析时任务必须失败并保留全部记录，绝不删掉根节点留下孤儿后代
+    const corruptRootId = new Types.ObjectId();
+    const corruptMidId = new Types.ObjectId();
+    const corruptLeafId = new Types.ObjectId();
+    await rawDatasets.insertMany([
+      {
+        _id: corruptRootId,
+        teamId: teamOid,
+        tmbId: tmbOid,
+        parentId: null,
+        type: DatasetTypeEnum.folder,
+        name: 'corrupt-root',
+        deleteTime: deletedAt
+      },
+      {
+        _id: corruptMidId,
+        teamId: teamOid,
+        tmbId: tmbOid,
+        parentId: corruptRootId,
+        type: DatasetTypeEnum.folder,
+        name: 'corrupt-mid',
+        avatar: { invalid: true },
+        deleteTime: deletedAt
+      },
+      {
+        _id: corruptLeafId,
+        teamId: teamOid,
+        tmbId: tmbOid,
+        parentId: corruptMidId,
+        type: DatasetTypeEnum.dataset,
+        name: 'corrupt-leaf',
+        deleteTime: deletedAt
+      }
+    ]);
+
+    await expect(
+      datasetDeleteProcessor(
+        createDeleteJob({ teamId: user.teamId, datasetId: corruptRootId.toHexString() })
+      )
+    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+    expect(
+      await rawDatasets.countDocuments({
+        _id: { $in: [corruptRootId, corruptMidId, corruptLeafId] }
+      })
+    ).toBe(3);
   });
 });
 

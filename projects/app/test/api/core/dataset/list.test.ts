@@ -700,4 +700,99 @@ describe('POST /api/core/dataset/list - team owner under DISABLE_APIDATASET_SUPE
     expect(response.data.map((item) => String(item._id))).toEqual([String(ownedByTeamOwner._id)]);
     expect(response.data[0].permission.isOwner).toBe(true);
   });
+
+  it('省略 parentId 时 list 与 listV2 对团队 owner 均不限目录，显式 null 或空串仅查根目录', async () => {
+    const owner = await getUser(`dataset-nested-parent-${getNanoid(6)}`);
+    const rootFolder = await createDataset({
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
+      parentId: null,
+      type: DatasetTypeEnum.folder,
+      ancestorIds: [],
+      name: 'Root Folder',
+      updateTime: new Date('2026-01-01T00:00:00.000Z')
+    });
+    const subFolder = await createDataset({
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
+      parentId: rootFolder._id,
+      type: DatasetTypeEnum.folder,
+      ancestorIds: [rootFolder._id],
+      name: 'Sub Folder',
+      updateTime: new Date('2026-01-02T00:00:00.000Z')
+    });
+    const leafDataset = await createDataset({
+      teamId: String(owner.teamId),
+      tmbId: String(owner.tmbId),
+      parentId: subFolder._id,
+      type: DatasetTypeEnum.dataset,
+      name: 'Leaf Dataset',
+      updateTime: new Date('2026-01-03T00:00:00.000Z')
+    });
+    const allIds = [rootFolder._id, subFolder._id, leafDataset._id].sort();
+
+    // 1. 省略 parentId（undefined）：与基线 parseParentIdInMongo(undefined) === {} 一致，不限目录返回全部 3 条。
+    const listAll = await Call<GetDatasetListBody, Record<string, never>, GetDatasetListResponse>(
+      handler,
+      { auth: owner, body: {} }
+    );
+    expect(listAll.code).toBe(200);
+    expect(listAll.data.map((item) => String(item._id)).sort()).toEqual(allIds);
+
+    const listV2All = await Call<
+      GetDatasetListV2Body,
+      Record<string, never>,
+      GetDatasetListV2Response
+    >(handlerV2, { auth: owner, body: {} });
+    expect(listV2All.code).toBe(200);
+    expect(listV2All.data.total).toBe(3);
+    expect(listV2All.data.list.map((item) => String(item._id)).sort()).toEqual(allIds);
+
+    // V2 分页场景下 total 同样覆盖全部嵌套目录，不退化为根目录条数。
+    const listV2Paged = await Call<
+      GetDatasetListV2Body,
+      Record<string, never>,
+      GetDatasetListV2Response
+    >(handlerV2, { auth: owner, body: { pageNum: 1, pageSize: 2 } });
+    expect(listV2Paged.code).toBe(200);
+    expect(listV2Paged.data.total).toBe(3);
+    expect(listV2Paged.data.list).toHaveLength(2);
+
+    // 2. 显式传入 parentId: null 或 ''：仅查根目录（1 条）。
+    for (const rootParentId of [null, ''] as const) {
+      const listRoot = await Call<
+        GetDatasetListBody,
+        Record<string, never>,
+        GetDatasetListResponse
+      >(handler, { auth: owner, body: { parentId: rootParentId } });
+      expect(listRoot.code).toBe(200);
+      expect(listRoot.data.map((item) => String(item._id))).toEqual([rootFolder._id]);
+
+      const listV2Root = await Call<
+        GetDatasetListV2Body,
+        Record<string, never>,
+        GetDatasetListV2Response
+      >(handlerV2, { auth: owner, body: { parentId: rootParentId } });
+      expect(listV2Root.code).toBe(200);
+      expect(listV2Root.data.total).toBe(1);
+      expect(listV2Root.data.list.map((item) => String(item._id))).toEqual([rootFolder._id]);
+    }
+
+    // 3. 显式指定父目录 ID：仅查直接子项。
+    const listSub = await Call<GetDatasetListBody, Record<string, never>, GetDatasetListResponse>(
+      handler,
+      { auth: owner, body: { parentId: rootFolder._id } }
+    );
+    expect(listSub.code).toBe(200);
+    expect(listSub.data.map((item) => String(item._id))).toEqual([subFolder._id]);
+
+    const listV2Sub = await Call<
+      GetDatasetListV2Body,
+      Record<string, never>,
+      GetDatasetListV2Response
+    >(handlerV2, { auth: owner, body: { parentId: rootFolder._id } });
+    expect(listV2Sub.code).toBe(200);
+    expect(listV2Sub.data.total).toBe(1);
+    expect(listV2Sub.data.list.map((item) => String(item._id))).toEqual([subFolder._id]);
+  });
 });

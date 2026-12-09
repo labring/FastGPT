@@ -1,6 +1,11 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
-import type { DatasetDeleteNodeDTO, DatasetDTO } from '@fastgpt/dal/db/repos/dataset/repo.type';
+import type {
+  DatasetDeleteNodeDTO,
+  DatasetDeleteStateDTO,
+  DatasetIdDTO,
+  DatasetSubtreeNodeView
+} from '@fastgpt/dal/db/repos/dataset/repo.type';
 import { type DatasetEntityType } from '@fastgpt/global/core/dataset/type';
 import { MongoDatasetCollection } from './collection/schema';
 import { delCollectionRelatedSource } from './collection/controller';
@@ -18,26 +23,36 @@ import { scheduleS3Deletion } from '../../common/s3/utils';
 import { getChunkImageCleanupPrefixes, parseChunkImageKey } from './data/inlineImages/utils';
 import { isAuthorizedDatasetFileS3Key } from '../../common/s3/sources/dataset/key';
 
-const DELETE_NODE_ALLOWED_FIELDS = new Set(['_id', 'teamId', 'avatar', 'deleteTime']);
+const DELETE_STATE_FIELDS = new Set(['_id', 'deleteTime']);
+const DELETE_CLEANUP_FIELDS = new Set(['_id', 'teamId', 'avatar']);
 
-const canUseDeleteNodeProjection = (fields?: string): boolean => {
-  if (!fields) return false;
+/** 将调用方请求的空格字段串精确收敛为对应的最小子树窄视图，避免多投无关字段触发脏行报错或漏分支。 */
+const resolveSubtreeNodeView = (fields?: string): DatasetSubtreeNodeView | undefined => {
+  if (!fields) return undefined;
   const tokens = fields.trim().split(/\s+/).filter(Boolean);
-  return tokens.length > 0 && tokens.every((token) => DELETE_NODE_ALLOWED_FIELDS.has(token));
+  if (tokens.length === 0) return undefined;
+  if (tokens.every((token) => token === '_id')) return 'id';
+  if (tokens.every((token) => DELETE_STATE_FIELDS.has(token))) return 'deleteState';
+  if (tokens.every((token) => DELETE_CLEANUP_FIELDS.has(token))) return 'deleteCleanup';
+  return undefined;
 };
-
-type NarrowDatasetTreeFields =
-  | '_id'
-  | '_id deleteTime'
-  | '_id teamId avatar'
-  | '_id teamId avatar deleteTime';
 
 /* ============= dataset ========== */
 /* find all datasetId by top datasetId */
 export async function findDatasetAndAllChildren(params: {
   teamId: string;
   datasetId: string;
-  fields: NarrowDatasetTreeFields;
+  fields: '_id';
+}): Promise<DatasetIdDTO[]>;
+export async function findDatasetAndAllChildren(params: {
+  teamId: string;
+  datasetId: string;
+  fields: '_id deleteTime';
+}): Promise<DatasetDeleteStateDTO[]>;
+export async function findDatasetAndAllChildren(params: {
+  teamId: string;
+  datasetId: string;
+  fields: '_id teamId avatar';
 }): Promise<DatasetDeleteNodeDTO[]>;
 export async function findDatasetAndAllChildren(params: {
   teamId: string;
@@ -52,61 +67,59 @@ export async function findDatasetAndAllChildren({
   teamId: string;
   datasetId: string;
   fields?: string;
-}): Promise<DatasetDeleteNodeDTO[] | DatasetEntityType[]> {
+}): Promise<
+  DatasetIdDTO[] | DatasetDeleteStateDTO[] | DatasetDeleteNodeDTO[] | DatasetEntityType[]
+> {
   const datasetRepo = injectRepo(DatasetRepoToken);
   const normalizedTeamId = String(teamId);
   const normalizedDatasetId = String(datasetId);
 
-  if (canUseDeleteNodeProjection(fields)) {
-    const findNarrow = async (id: string): Promise<DatasetDeleteNodeDTO[]> => {
-      const children = await datasetRepo.listDeleteNodesByParent({
-        teamId: normalizedTeamId,
-        parentId: id
-      });
-
+  const collectSubtree = async <TNode extends { _id: string }>({
+    findRoot,
+    findChildren
+  }: {
+    findRoot: () => Promise<TNode | null>;
+    findChildren: (parentId: string) => Promise<TNode[]>;
+  }): Promise<TNode[]> => {
+    const walk = async (id: string): Promise<TNode[]> => {
+      const children = await findChildren(id);
       let datasets = children;
       for (const child of children) {
-        const grandChildren = await findNarrow(child._id);
+        const grandChildren = await walk(child._id);
         datasets = datasets.concat(grandChildren);
       }
       return datasets;
     };
 
-    const [dataset, childDatasets] = await Promise.all([
-      datasetRepo.findDeleteNodeById({ id: normalizedDatasetId }),
-      findNarrow(normalizedDatasetId)
-    ]);
+    const [dataset, childDatasets] = await Promise.all([findRoot(), walk(normalizedDatasetId)]);
     if (!dataset) {
       return Promise.reject(new UserError('Dataset not found'));
     }
 
     return [dataset, ...childDatasets];
-  }
-
-  const findFull = async (id: string): Promise<DatasetDTO[]> => {
-    const children = await datasetRepo.listByParent({
-      teamId: normalizedTeamId,
-      parentId: id
-    });
-
-    let datasets = children;
-    for (const child of children) {
-      const grandChildren = await findFull(child._id);
-      datasets = datasets.concat(grandChildren);
-    }
-    return datasets;
   };
 
-  const [dataset, childDatasets] = await Promise.all([
-    datasetRepo.findById({ id: normalizedDatasetId }),
-    findFull(normalizedDatasetId)
-  ]);
-
-  if (!dataset) {
-    return Promise.reject(new UserError('Dataset not found'));
+  const view = resolveSubtreeNodeView(fields);
+  if (view !== undefined) {
+    return collectSubtree({
+      findRoot: () => datasetRepo.findSubtreeNodeById({ id: normalizedDatasetId, view }),
+      findChildren: (parentId) =>
+        datasetRepo.listSubtreeNodesByParent({
+          teamId: normalizedTeamId,
+          parentId,
+          view
+        })
+    });
   }
 
-  return [dataset, ...childDatasets];
+  return collectSubtree({
+    findRoot: () => datasetRepo.findById({ id: normalizedDatasetId }),
+    findChildren: (parentId) =>
+      datasetRepo.listByParent({
+        teamId: normalizedTeamId,
+        parentId
+      })
+  });
 }
 
 export async function getCollectionWithDataset(collectionId: string) {

@@ -289,14 +289,28 @@ export const DatasetFolderHierarchyNodeReadSchema = DatasetReadSchema.pick({
 });
 export type DatasetFolderHierarchyNodeDTO = z.infer<typeof DatasetFolderHierarchyNodeReadSchema>;
 
-/** 删库与引用统计子树遍历窄 Read Schema。 */
+/** 引用查询子树遍历最小窄 Read Schema（仅投影 `_id`/`deleteTime`，隔离无关历史脏字段）。 */
+export const DatasetDeleteStateReadSchema = DatasetReadSchema.pick({
+  _id: true,
+  deleteTime: true
+});
+export type DatasetDeleteStateDTO = z.infer<typeof DatasetDeleteStateReadSchema>;
+
+/** 物理删库子树清理窄 Read Schema（仅投影 `_id`/`teamId`/`avatar`，隔离 `deleteTime` 等非清理字段）。 */
 export const DatasetDeleteNodeReadSchema = DatasetReadSchema.pick({
   _id: true,
   teamId: true,
-  avatar: true,
-  deleteTime: true
+  avatar: true
 });
 export type DatasetDeleteNodeDTO = z.infer<typeof DatasetDeleteNodeReadSchema>;
+
+/** 子树遍历最小窄视图映射（按调用方实际消费字段收口，避免无关历史脏字段导致漏标或漏删分支）。 */
+export type DatasetSubtreeNodeViewMap = {
+  id: DatasetIdDTO;
+  deleteState: DatasetDeleteStateDTO;
+  deleteCleanup: DatasetDeleteNodeDTO;
+};
+export type DatasetSubtreeNodeView = keyof DatasetSubtreeNodeViewMap;
 
 /** 成员离职知识库交接窄 Read Schema。 */
 export const DatasetTransferItemReadSchema = DatasetReadSchema.pick({
@@ -413,16 +427,37 @@ export const DatasetVectorDataRowReadSchema = DatasetReadSchema.pick({
 });
 export type DatasetVectorDataRowDTO = z.infer<typeof DatasetVectorDataRowReadSchema>;
 
+const optionalAuditDisplayStringSchema = z
+  .unknown()
+  .optional()
+  .transform((value): string | undefined => (typeof value === 'string' ? value : undefined));
+
+const auditDisplayDeleteTimeSchema = z
+  .unknown()
+  .optional()
+  .transform((value): Date | null | undefined => {
+    if (value === undefined || value === null) {
+      return value;
+    }
+    const parsed = PersistedDateSchema.safeParse(value);
+    if (parsed.success) {
+      return parsed.data;
+    }
+    // 兼容历史非 Date 脏值：按旧 .lean() 真值语义保留删除状态，绝不因单字段损坏丢弃整行而误标 deleted: true。
+    return value ? new Date(0) : null;
+  });
+
 /**
  * 审计日志资源补查容错 Read Schema：
- * 历史脏记录（如缺名、非标准类型）必须保留为存在状态，绝不能因窄解析失败被丢弃而误标 `deleted: true`。
+ * 始终保留命中记录的身份（`_id`）与删除状态（`deleteTime`），对 `name`/`avatar`/`type` 等展示字段独立归一或降级，
+ * 绝不因历史脏记录（如非标准类型、非字符串展示字段）丢弃整行而使 Pro 补查误标 `deleted: true` / `datasetDeleted: true`。
  */
 export const DatasetAuditDisplayReadSchema = z.object({
   _id: EntityIdSchema,
-  name: optionalNullToUndefined(z.string()),
-  avatar: optionalNullToUndefined(z.string()),
-  type: optionalNullToUndefined(z.string()),
-  deleteTime: PersistedDateSchema.nullish()
+  name: optionalAuditDisplayStringSchema,
+  avatar: optionalAuditDisplayStringSchema,
+  type: optionalAuditDisplayStringSchema,
+  deleteTime: auditDisplayDeleteTimeSchema
 });
 export type DatasetAuditDisplayDTO = z.infer<typeof DatasetAuditDisplayReadSchema>;
 
@@ -681,15 +716,15 @@ export type DatasetRepository = {
     params: { teamId: string; parentId: string } & DbReadOptions
   ) => Promise<DatasetDTO[]>;
 
-  /** 按主键窄读取删库/引用统计所需的最小节点信息（不限团队，与历史 `findById` 保持一致）。 */
-  findDeleteNodeById: (
-    params: { id: string } & DbReadOptions
-  ) => Promise<DatasetDeleteNodeDTO | null>;
+  /** 按主键窄读取子树节点（按视图仅投影调用方所需最小字段，不限团队，Fail-Fast 防止静默丢行）。 */
+  findSubtreeNodeById: <TView extends DatasetSubtreeNodeView>(
+    params: { id: string; view: TView } & DbReadOptions
+  ) => Promise<DatasetSubtreeNodeViewMap[TView] | null>;
 
-  /** 按团队与父级窄读取删库/引用统计所需的直接子节点信息。 */
-  listDeleteNodesByParent: (
-    params: { teamId: string; parentId: string } & DbReadOptions
-  ) => Promise<DatasetDeleteNodeDTO[]>;
+  /** 按团队与父级窄读取子树直接子节点（按视图仅投影调用方所需最小字段，Fail-Fast 防止静默丢弃后代分支）。 */
+  listSubtreeNodesByParent: <TView extends DatasetSubtreeNodeView>(
+    params: { teamId: string; parentId: string; view: TView } & DbReadOptions
+  ) => Promise<DatasetSubtreeNodeViewMap[TView][]>;
 
   /** 列出当前用户可见的知识库列表项（旧版 list 接口，保持原有无界查询与排序语义）。 */
   listActiveForList: (

@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
@@ -7,7 +8,10 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetDataTextRepoToken } from '@fastgpt/dal/db/repos/datasetDataText/repo';
 import { delCollection } from '@fastgpt/service/core/dataset/collection/controller';
-import { delDatasetRelevantData } from '@fastgpt/service/core/dataset/controller';
+import {
+  delDatasetRelevantData,
+  findDatasetAndAllChildren
+} from '@fastgpt/service/core/dataset/controller';
 import { clearExpiredMinioFiles } from '@fastgpt/service/common/s3/lifecycle/cleanup';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import {
@@ -403,5 +407,112 @@ describe('legacy dataset_data_texts bridged transaction deletion', () => {
       })
     );
     expect(await dataTextCol.countDocuments({ teamId: new Types.ObjectId(teamId) })).toBe(0);
+  });
+});
+
+describe('findDatasetAndAllChildren', () => {
+  it('uses minimal caller projections, normalizes BSON ObjectId avatar, and fails fast on unreadable cleanup fields', async () => {
+    const teamId = new Types.ObjectId();
+    const tmbId = new Types.ObjectId();
+    const rootId = new Types.ObjectId();
+    const midFolderId = new Types.ObjectId();
+    const leafId = new Types.ObjectId();
+    const avatarObjectId = new Types.ObjectId();
+
+    const rawCollection = connectionMongo.connection.collection('datasets');
+    await rawCollection.insertMany([
+      {
+        _id: rootId,
+        teamId,
+        tmbId,
+        parentId: null,
+        type: DatasetTypeEnum.folder,
+        name: 'Root Folder',
+        deleteTime: null
+      },
+      {
+        _id: midFolderId,
+        teamId,
+        tmbId,
+        parentId: rootId,
+        type: DatasetTypeEnum.folder,
+        name: 'Legacy ObjectId Avatar Folder',
+        avatar: avatarObjectId,
+        deleteTime: null
+      },
+      {
+        _id: leafId,
+        teamId,
+        tmbId,
+        parentId: midFolderId,
+        type: DatasetTypeEnum.dataset,
+        name: 'Healthy Leaf Dataset',
+        avatar: '/imgs/leaf.png',
+        deleteTime: null
+      }
+    ]);
+
+    const expectedIds = [rootId, midFolderId, leafId].map((id) => id.toHexString());
+
+    const idOnly = await findDatasetAndAllChildren({
+      teamId: teamId.toHexString(),
+      datasetId: rootId.toHexString(),
+      fields: '_id'
+    });
+    expect(idOnly.map((item) => item._id)).toEqual(expectedIds);
+
+    const stateOnly = await findDatasetAndAllChildren({
+      teamId: teamId.toHexString(),
+      datasetId: rootId.toHexString(),
+      fields: '_id deleteTime'
+    });
+    expect(stateOnly.map((item) => item._id)).toEqual(expectedIds);
+
+    const cleanupNodes = await findDatasetAndAllChildren({
+      teamId: teamId.toHexString(),
+      datasetId: rootId.toHexString(),
+      fields: '_id teamId avatar'
+    });
+    expect(cleanupNodes).toEqual([
+      { _id: rootId.toHexString(), teamId: teamId.toHexString(), avatar: undefined },
+      {
+        _id: midFolderId.toHexString(),
+        teamId: teamId.toHexString(),
+        avatar: avatarObjectId.toHexString()
+      },
+      { _id: leafId.toHexString(), teamId: teamId.toHexString(), avatar: '/imgs/leaf.png' }
+    ]);
+
+    const fullNodes = await findDatasetAndAllChildren({
+      teamId: teamId.toHexString(),
+      datasetId: rootId.toHexString()
+    });
+    expect(fullNodes.map((item) => item._id)).toEqual(expectedIds);
+
+    // 子目录头像损坏为非字符串对象时：仅查 _id 与 _id deleteTime 仍必须完整收集整棵三级树；
+    // 物理清理投影 _id teamId avatar 必须显式 Fail-Fast 抛错，避免静默跳过分支留下孤儿记录。
+    await rawCollection.updateOne({ _id: midFolderId }, { $set: { avatar: { broken: true } } });
+
+    const idOnlyWithDirtyAvatar = await findDatasetAndAllChildren({
+      teamId: teamId.toHexString(),
+      datasetId: rootId.toHexString(),
+      fields: '_id'
+    });
+    expect(idOnlyWithDirtyAvatar.map((item) => item._id)).toEqual(expectedIds);
+
+    const stateOnlyWithDirtyAvatar = await findDatasetAndAllChildren({
+      teamId: teamId.toHexString(),
+      datasetId: rootId.toHexString(),
+      fields: '_id deleteTime'
+    });
+    expect(stateOnlyWithDirtyAvatar.map((item) => item._id)).toEqual(expectedIds);
+
+    await expect(
+      findDatasetAndAllChildren({
+        teamId: teamId.toHexString(),
+        datasetId: rootId.toHexString(),
+        fields: '_id teamId avatar'
+      })
+    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
   });
 });
