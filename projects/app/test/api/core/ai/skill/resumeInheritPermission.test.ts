@@ -1,17 +1,11 @@
 import handler from '@/pages/api/core/ai/skill/resumeInheritPermission';
-import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import {
   OwnerRoleVal,
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import {
-  findAgentSkillById,
-  insertAgentSkillDoc,
-  updateOneAgentSkillDoc
-} from '@test/utils/agentSkillFixture';
-import * as skillAuth from '@fastgpt/service/support/permission/skill/auth';
+import { findAgentSkillById, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
 import { findOneTeamAuditDoc } from '@test/utils/teamAuditFixture';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import {
@@ -274,117 +268,5 @@ describe('resume agent skill inherit permission api', () => {
       },
       { timeout: 5000 }
     );
-  });
-
-  it('rejects with unExist and skips audit log when root setInheritPermission matches no live record', async () => {
-    const users = await getFakeUsers(1);
-    const skill = await insertAgentSkillDoc({
-      name: 'concurrently-deleted-resume-skill',
-      type: AgentSkillTypeEnum.skill,
-      source: AgentSkillSourceEnum.personal,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      inheritPermission: false
-    });
-
-    const originalAuthSkillNode = skillAuth.authSkillNode;
-    const authSpy = vi.spyOn(skillAuth, 'authSkillNode').mockImplementationOnce(async (params) => {
-      const authResult = await originalAuthSkillNode(params);
-      await updateOneAgentSkillDoc({
-        filter: { _id: skill._id },
-        update: { $set: { deleteTime: new Date() } }
-      });
-      return authResult;
-    });
-
-    try {
-      const res = await Call(handler, {
-        auth: users.owner,
-        query: { skillId: String(skill._id) }
-      });
-
-      expect(res.code).toBe(500);
-      expect(res.error).toBe(SkillErrEnum.unExist);
-      await expect(findAgentSkillById(skill._id)).resolves.toMatchObject({
-        inheritPermission: false
-      });
-      await expect(
-        findOneTeamAuditDoc({
-          teamId: users.owner.teamId,
-          event: AuditEventEnum.RESUME_INHERIT_PERMISSION,
-          'metadata.targetResource': 'concurrently-deleted-resume-skill'
-        })
-      ).resolves.toBeNull();
-    } finally {
-      authSpy.mockRestore();
-    }
-  });
-
-  it('rejects with unExist, rolls back ACL changes, and skips audit log when child skill is soft-deleted after auth', async () => {
-    const users = await getFakeUsers(2);
-    const parent = await insertAgentSkillDoc({
-      name: 'concurrently-deleted-child-parent',
-      type: AgentSkillTypeEnum.folder,
-      source: AgentSkillSourceEnum.personal,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId
-    });
-    const child = await insertAgentSkillDoc({
-      name: 'concurrently-deleted-child-resume-skill',
-      type: AgentSkillTypeEnum.skill,
-      source: AgentSkillSourceEnum.personal,
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      parentId: parent._id,
-      inheritPermission: false
-    });
-    await insertResourcePermissionDocs([
-      {
-        resourceType: PerResourceTypeEnum.agentSkill,
-        teamId: users.owner.teamId,
-        resourceId: String(parent._id),
-        tmbId: users.members[0].tmbId,
-        permission: ReadRoleVal
-      }
-    ]);
-
-    const originalAuthSkillNode = skillAuth.authSkillNode;
-    const authSpy = vi.spyOn(skillAuth, 'authSkillNode').mockImplementationOnce(async (params) => {
-      const authResult = await originalAuthSkillNode(params);
-      await updateOneAgentSkillDoc({
-        filter: { _id: child._id },
-        update: { $set: { deleteTime: new Date() } }
-      });
-      return authResult;
-    });
-
-    try {
-      const res = await Call(handler, {
-        auth: users.owner,
-        query: { skillId: String(child._id) }
-      });
-
-      expect(res.code).toBe(500);
-      expect(res.error).toBe(SkillErrEnum.unExist);
-      await expect(findAgentSkillById(child._id)).resolves.toMatchObject({
-        inheritPermission: false
-      });
-      await expect(
-        findResourcePermissions({
-          resourceType: PerResourceTypeEnum.agentSkill,
-          teamId: users.owner.teamId,
-          resourceId: String(child._id)
-        })
-      ).resolves.toEqual([]);
-      await expect(
-        findOneTeamAuditDoc({
-          teamId: users.owner.teamId,
-          event: AuditEventEnum.RESUME_INHERIT_PERMISSION,
-          'metadata.targetResource': 'concurrently-deleted-child-resume-skill'
-        })
-      ).resolves.toBeNull();
-    } finally {
-      authSpy.mockRestore();
-    }
   });
 });

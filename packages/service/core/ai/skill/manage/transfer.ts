@@ -17,7 +17,7 @@ export const transferMemberSkills = async ({
   tx?: DbSession;
 }): Promise<{ ids: string[]; resources: TransferredResourceItem[] }> => {
   const repo = injectRepo(AgentSkillRepoToken);
-  const rows = await repo.listTeamNodes({
+  const rows = await repo.listTeamSummaries({
     teamId,
     tmbId: fromTmbId,
     includeDeleted: true,

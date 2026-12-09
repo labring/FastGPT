@@ -290,7 +290,7 @@ export const listReadableAgentSkills = async (params: ListReadableAgentSkillsPar
           ? { currentRuntimeSkills: skill.currentRuntimeSkills ?? [] }
           : {}),
         creationStatus: skill.creationStatus,
-        tmbId: skill.tmbId ?? '',
+        tmbId: skill.tmbId,
         parentId: skill.parentId,
         createTime: skill.createTime,
         updateTime: skill.updateTime,
@@ -328,12 +328,12 @@ export const listReadableAgentSkills = async (params: ListReadableAgentSkillsPar
     const visiblePageRes =
       visibleIds.length > 0
         ? await agentSkillRepo.listActive({
-            teamId,
             ids: visibleIds,
             sort,
             offset: paged ? skip : undefined,
             limit: paged ? pageSize : undefined,
             paged,
+            includeTotal: false,
             includeRuntimeSkills: withCurrentRuntimeSkills
           })
         : { list: [], total: 0 };

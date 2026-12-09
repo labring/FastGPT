@@ -48,7 +48,7 @@ export async function importSkill({
   await checkCreateResourceParent({
     parentId,
     findResource: (id) =>
-      skillRepo.findNodeById({
+      skillRepo.findTreeLinkById({
         id,
         teamId,
         includeDeleted: true
@@ -107,7 +107,6 @@ export async function importSkill({
 
     await updateCurrentVersion({
       skillId: newSkillId,
-      teamId,
       currentVersionId: versionId,
       runtimeSkills,
       tx

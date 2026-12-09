@@ -1,6 +1,9 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
-import type { AgentSkillDTO, AgentSkillNodeDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
+import type {
+  AgentSkillDTO,
+  AgentSkillSummaryDTO
+} from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { defaultSubtreeMaxDepth } from '@fastgpt/global/common/parentFolder/subtree';
@@ -82,7 +85,7 @@ export async function findSkillAndAllChildren({
   includeDeleted?: boolean;
   session?: ClientSession;
   tx?: DbSession;
-}): Promise<AgentSkillNodeDTO[]> {
+}): Promise<AgentSkillSummaryDTO[]> {
   const effectiveTx = resolveBridgedDbSession({
     session,
     tx,
@@ -123,7 +126,7 @@ export async function createSkillFolder(
   await checkCreateResourceParent({
     parentId,
     findResource: (id) =>
-      repo.findNodeById({
+      repo.findTreeLinkById({
         id,
         teamId,
         tx: effectiveTx

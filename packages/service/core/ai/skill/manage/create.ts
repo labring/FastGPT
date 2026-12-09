@@ -24,7 +24,7 @@ export async function createSkill(data: CreateSkillData, session?: ClientSession
   await checkCreateResourceParent({
     parentId: createData.parentId,
     findResource: (id) =>
-      repo.findNodeById({
+      repo.findTreeLinkById({
         id,
         teamId: createData.teamId,
         includeDeleted: true,

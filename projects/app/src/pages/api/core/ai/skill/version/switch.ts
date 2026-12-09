@@ -24,7 +24,7 @@ async function handler(
     req,
     bodySchema: SwitchSkillVersionBodySchema
   }).body;
-  const { skill } = await authSkillNode({
+  await authSkillNode({
     skillId,
     req,
     per: WritePermissionVal,
@@ -43,10 +43,8 @@ async function handler(
 
   await runInTransaction(
     async (tx) => {
-      // 使用鉴权后资源自身归属的 skill.teamId（系统技能为 undefined），兼容 isRoot 跨团队或系统技能版本切换。
       const updated = await injectRepo(AgentSkillRepoToken).bindCurrentVersion({
         id: skillId,
-        teamId: skill.teamId,
         data: {
           currentVersionId: targetVersion._id,
           runtimeSkills: targetVersion.runtimeSkills,

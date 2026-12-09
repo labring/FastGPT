@@ -15,14 +15,8 @@ import {
   RuntimeSkillMetadataSchema
 } from '@fastgpt/global/core/ai/skill/type';
 import type { AppListSortEnum } from '@fastgpt/global/core/app/constants';
-import { PaginationPageSizeLimit } from '@fastgpt/global/openapi/api';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbReadOptions, DbWriteOptions } from '../../types';
-
-/** Skill 列表分页查询默认每页条数。 */
-export const DEFAULT_AGENT_SKILL_PAGE_LIMIT = 20;
-/** Skill 列表分页查询单页最大条数上限（与 OpenAPI `PaginationPageSizeLimit` 对齐）。 */
-export const MAX_AGENT_SKILL_PAGE_LIMIT = PaginationPageSizeLimit;
 
 /** 子 Skill 运行时元数据读路径归一化 Schema（兼容历史缺省或 `null` 描述）。 */
 const AgentSkillRuntimeSkillReadSchema = RuntimeSkillMetadataSchema.extend({
@@ -33,7 +27,7 @@ const AgentSkillRuntimeSkillReadSchema = RuntimeSkillMetadataSchema.extend({
  * AgentSkill 领域完整读模型契约：
  * - `teamId`/`tmbId` 对全局 `system` 技能与历史缺失归属记录宽容允许 `undefined`；
  * - 历史缺失或 `null` 的 `parentId`/`type`/`inheritPermission`/`description`/`category`/`creationStatus`/`currentRuntimeSkills`/`deleteTime`
- *   均在读出口与服务端查询谓词保持对称归约。
+ *   均在读出口归一化为安全默认值。
  */
 export const AgentSkillReadSchema = z.object({
   _id: EntityIdSchema,
@@ -68,7 +62,7 @@ export const AgentSkillListItemReadSchema = AgentSkillReadSchema.omit({
 });
 export type AgentSkillListItemDTO = z.infer<typeof AgentSkillListItemReadSchema>;
 
-/** 目录树、权限同步、批量回表、审计补查与交接共用的轻量节点窄视图（排除描述、分类与运行时子技能数组）。 */
+/** 鉴权与删除入口共用的轻量节点窄视图（排除描述、分类与运行时子技能数组）。 */
 export const AgentSkillNodeReadSchema = AgentSkillReadSchema.pick({
   _id: true,
   teamId: true,
@@ -82,6 +76,26 @@ export const AgentSkillNodeReadSchema = AgentSkillReadSchema.pick({
   deleteTime: true
 });
 export type AgentSkillNodeDTO = z.infer<typeof AgentSkillNodeReadSchema>;
+
+/** 目录父链/深度校验与权限树级联共用的极窄结构边视图，不读取 `source`/`name`/`teamId`/`tmbId`/`deleteTime`。 */
+export const AgentSkillTreeLinkReadSchema = AgentSkillReadSchema.pick({
+  _id: true,
+  parentId: true,
+  type: true,
+  inheritPermission: true
+});
+export type AgentSkillTreeLinkDTO = z.infer<typeof AgentSkillTreeLinkReadSchema>;
+
+/** 审计补查、名称/删除态回表、子树遍历与成员交接共用的 5 字段极窄摘要视图，隔离 `source`/`teamId`/`tmbId`/`parentId` 等无关历史脏字段。 */
+export const AgentSkillSummaryReadSchema = AgentSkillReadSchema.pick({
+  _id: true,
+  avatar: true,
+  type: true,
+  deleteTime: true
+}).extend({
+  name: nullishToDefault(z.string(), '')
+});
+export type AgentSkillSummaryDTO = z.infer<typeof AgentSkillSummaryReadSchema>;
 
 /** 沙盒存活围栏、祖先时间戳刷新与后台恢复共用的极窄归属/父链视图，隔离无关历史脏字段。 */
 export const AgentSkillScopeReadSchema = AgentSkillReadSchema.pick({
@@ -123,7 +137,7 @@ export type CreateAgentSkillWriteInput = z.input<typeof CreateAgentSkillWriteSch
 
 /** 局部更新 Skill 基础元数据写契约：仅写入调用方显式传入的字段，严禁覆写未传存量字段。 */
 export const UpdateAgentSkillMetadataWriteSchema = z.object({
-  name: z.string().min(1).optional(),
+  name: z.string().optional(),
   description: z.string().optional(),
   category: z.array(AgentSkillCategorySchema).optional(),
   avatar: z.string().optional(),
@@ -169,15 +183,12 @@ export type ListActiveAgentSkillsQuery = {
   sort?: AppListSortEnum;
   offset?: number;
   limit?: number;
-  /** 为 true 时计算匹配总数并按 `offset`/`limit` 分页；为 false 时返回全量匹配项。 */
+  /** 为 true 时按 `offset`/`limit` 分页；为 false 时返回全量匹配项。 */
   paged?: boolean;
+  /** `paged: true` 时是否同步统计 `total`（默认 `true`；导航目录二次按 ID 分页可设 `false` 跳过多余计数）。 */
+  includeTotal?: boolean;
   includeRuntimeSkills?: boolean;
 } & DbReadOptions;
-
-/** `setInheritPermission` 显式作用域契约：区分团队资源写入与全局无团队归属系统技能写入，防止缺 `teamId` 时静默回退或越权跨团队写入。 */
-export type AgentSkillInheritPermissionScope =
-  | { teamId: string; allowGlobalSystem?: false }
-  | { teamId?: undefined; allowGlobalSystem: true };
 
 /** AgentSkill 公开领域仓储契约（DB 无关，供业务服务与权限适配器消费）。 */
 export type AgentSkillRepository = {
@@ -207,18 +218,27 @@ export type AgentSkillRepository = {
       teamId?: string;
       type?: AgentSkillTypeEnum;
       source?: AgentSkillSourceEnum;
-      includeDeleted?: boolean;
     } & DbReadOptions
   ) => Promise<AgentSkillNodeDTO | null>;
 
-  findNodesByIds: (
+  /** 极窄树结构单点读取（仅 `_id`/`parentId`/`type`/`inheritPermission`），用于父级类型与目录深度检查。 */
+  findTreeLinkById: (
+    params: {
+      id: string;
+      teamId?: string;
+      includeDeleted?: boolean;
+    } & DbReadOptions
+  ) => Promise<AgentSkillTreeLinkDTO | null>;
+
+  /** 批量 5 字段展示/删除摘要回表，供审计日志补查与名称删除态映射使用。 */
+  findSummariesByIds: (
     params: {
       ids: readonly string[];
       teamId?: string;
       allowSystem?: boolean;
       includeDeleted?: boolean;
     } & DbReadOptions
-  ) => Promise<AgentSkillNodeDTO[]>;
+  ) => Promise<AgentSkillSummaryDTO[]>;
 
   /** 权威有效技能 ID 集合查询（仅投影 `_id`、按 ID 分片、默认主库读取），用于应用权限快照归属校验并隔离无关历史字段。 */
   findActiveIdsByIds: (
@@ -234,26 +254,28 @@ export type AgentSkillRepository = {
     params: { ids: readonly string[]; teamId?: string } & DbReadOptions
   ) => Promise<string[]>;
 
-  findChildrenNodesByParentIds: (
+  /** 极窄树结构子节点批量读取（仅 `_id`/`parentId`/`type`/`inheritPermission`），用于权限树级联与移动深度检查。 */
+  findChildrenLinksByParentIds: (
     params: {
       teamId: string;
       parentIds: readonly string[];
       includeDeleted?: boolean;
     } & DbReadOptions
-  ) => Promise<AgentSkillNodeDTO[]>;
+  ) => Promise<AgentSkillTreeLinkDTO[]>;
 
-  /** 按层遍历并返回指定节点及其全部后代（防环、事务串行、返回 `[root, ...descendants]`）。 */
+  /** 按原递归顺序返回指定节点及其全部后代（防环、事务串行、仅投影 5 字段摘要）。 */
   findSubtree: (
     params: { teamId: string; skillId: string; includeDeleted?: boolean } & DbReadOptions
-  ) => Promise<AgentSkillNodeDTO[]>;
+  ) => Promise<AgentSkillSummaryDTO[]>;
 
   listActivePersonalFolders: (
     params: { teamId: string } & DbReadOptions
   ) => Promise<AgentSkillNodeDTO[]>;
 
-  listTeamNodes: (
+  /** 查询团队或指定成员的全部技能 5 字段摘要（含已软删记录），供成员转移与批量换主使用。 */
+  listTeamSummaries: (
     params: { teamId: string; tmbId?: string; includeDeleted?: boolean } & DbReadOptions
-  ) => Promise<AgentSkillNodeDTO[]>;
+  ) => Promise<AgentSkillSummaryDTO[]>;
 
   listPendingCreationSkills: (params?: DbReadOptions) => Promise<AgentSkillScopeDTO[]>;
 
@@ -300,7 +322,7 @@ export type AgentSkillRepository = {
   moveById: (
     params: {
       id: string;
-      teamId: string;
+      teamId?: string;
       parentId: string | null;
       inheritPermission?: boolean;
       updateTime?: Date;
@@ -310,9 +332,9 @@ export type AgentSkillRepository = {
   setInheritPermission: (
     params: {
       id: string;
+      teamId?: string;
       inheritPermission: boolean;
-    } & AgentSkillInheritPermissionScope &
-      DbWriteOptions
+    } & DbWriteOptions
   ) => Promise<boolean>;
 
   /** 原子刷新节点 `updateTime` 并返回其窄父链快照，用于沿目录链向上刷新更新时间。 */
@@ -323,7 +345,7 @@ export type AgentSkillRepository = {
   updateOwnerAndInheritPermission: (
     params: {
       id: string;
-      teamId: string;
+      teamId?: string;
       tmbId: string;
       inheritPermission: boolean;
     } & DbWriteOptions

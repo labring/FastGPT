@@ -8,7 +8,6 @@ import type { UpdateSkillData } from './types';
 
 type UpdateCurrentVersionParams = {
   skillId: string;
-  teamId?: string;
   currentVersionId: string;
   runtimeSkills: RuntimeSkillMetadataType[];
   updateTime?: Date;
@@ -25,25 +24,28 @@ type UpdateCurrentVersionParams = {
  */
 export async function updateSkill({
   skillId,
-  teamId,
   data,
+  session,
   tx
 }: {
   skillId: string;
-  teamId?: string;
   data: UpdateSkillData;
+  session?: ClientSession;
   tx?: DbSession;
-}): Promise<{ avatar?: string } | null> {
-  const snapshot = await injectRepo(AgentSkillRepoToken).updateMetadataById({
+}): Promise<{ _id: string; avatar?: string } | null> {
+  const effectiveTx = resolveBridgedDbSession({
+    session,
+    tx,
+    operationName: 'updateSkill'
+  });
+  return injectRepo(AgentSkillRepoToken).updateMetadataById({
     id: skillId,
-    teamId,
     data: {
       ...data,
       updateTime: new Date()
     },
-    tx
+    tx: effectiveTx
   });
-  return snapshot !== null ? { avatar: snapshot.avatar } : null;
 }
 
 /**
@@ -54,7 +56,6 @@ export async function updateSkill({
  */
 export async function updateCurrentVersion({
   skillId,
-  teamId,
   currentVersionId,
   runtimeSkills,
   updateTime = new Date(),
@@ -68,7 +69,6 @@ export async function updateCurrentVersion({
   });
   return injectRepo(AgentSkillRepoToken).bindCurrentVersion({
     id: skillId,
-    teamId,
     data: {
       currentVersionId,
       runtimeSkills,
@@ -87,19 +87,23 @@ export async function updateCurrentVersion({
  */
 export async function updateSkillCreationFailed({
   skillId,
-  teamId,
   error,
+  session,
   tx
 }: {
   skillId: string;
-  teamId?: string;
   error: string;
+  session?: ClientSession;
   tx?: DbSession;
 }): Promise<void> {
+  const effectiveTx = resolveBridgedDbSession({
+    session,
+    tx,
+    operationName: 'updateSkillCreationFailed'
+  });
   await injectRepo(AgentSkillRepoToken).markCreationFailed({
     id: skillId,
-    teamId,
     error,
-    tx
+    tx: effectiveTx
   });
 }

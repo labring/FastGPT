@@ -9,8 +9,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { resumeInheritPermission } from '@fastgpt/service/support/permission/inheritPermission';
 import { agentSkillTreePermissionAdapter } from '@fastgpt/service/core/ai/skill/manage/permissionAdapter';
-import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
-import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
+import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import {
   ResumeSkillInheritPermissionQuerySchema,
   ResumeSkillInheritPermissionResponseSchema,
@@ -41,43 +40,28 @@ async function handler(
   });
 
   const agentSkillRepo = injectRepo(AgentSkillRepoToken);
-  let parentResourceName: string | undefined;
+  const parentSkill = skill.parentId
+    ? (
+        await agentSkillRepo.findSummariesByIds({
+          ids: [skill.parentId],
+          includeDeleted: true
+        })
+      )[0]
+    : undefined;
+  const parentResourceName = parentSkill?.name;
 
   if (skill.parentId) {
-    if (!skill.teamId) {
-      return Promise.reject(SkillErrEnum.unExist);
-    }
-    const parentSkill = await agentSkillRepo.findNodeById({
-      id: skill.parentId,
-      teamId: skill.teamId,
-      includeDeleted: true
-    });
-    parentResourceName = parentSkill?.name;
     await resumeInheritPermission({
-      resource: { ...skill, teamId: skill.teamId },
+      resource: { ...skill, teamId: skill.teamId! },
       folderTypeList: [AgentSkillTypeEnum.folder],
       resourceType: PerResourceTypeEnum.agentSkill,
       resourceTreeAdapter: agentSkillTreePermissionAdapter
     });
   } else {
-    // 个人技能按资源自身 teamId 精准命中；无 teamId 的全局系统技能显式走 allowGlobalSystem，避免回退管理员团队导致 0 命中。
-    const updated = skill.teamId
-      ? await agentSkillRepo.setInheritPermission({
-          id: skillId,
-          teamId: skill.teamId,
-          inheritPermission: true
-        })
-      : skill.source === AgentSkillSourceEnum.system
-        ? await agentSkillRepo.setInheritPermission({
-            id: skillId,
-            allowGlobalSystem: true,
-            inheritPermission: true
-          })
-        : false;
-
-    if (!updated) {
-      return Promise.reject(SkillErrEnum.unExist);
-    }
+    await agentSkillRepo.setInheritPermission({
+      id: skillId,
+      inheritPermission: true
+    });
   }
 
   addAuditLog({

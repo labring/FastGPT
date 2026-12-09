@@ -115,7 +115,6 @@ export async function completePendingSkillCreation(data: AgentSkillCreateJobData
       const tx = bridgeClientSessionToDbSession(session, 'main');
       const isUpdated = await updateCurrentVersion({
         skillId,
-        teamId,
         currentVersionId: versionId,
         runtimeSkills,
         tx
@@ -142,7 +141,6 @@ export async function completePendingSkillCreation(data: AgentSkillCreateJobData
     const errorText = getErrText(error, 'Skill creation failed');
     await updateSkillCreationFailed({
       skillId,
-      teamId,
       error: errorText
     });
     logger.error('Pending skill creation failed', {
@@ -169,7 +167,6 @@ export const initAgentSkillCreateWorker = () => {
         // completePendingSkillCreation 内部会优先写失败态；updateSkillCreationFailed 原子校验 creating 且未绑定版本。
         await updateSkillCreationFailed({
           skillId,
-          teamId: job?.data.teamId,
           error: getErrText(error, 'Skill creation failed')
         });
       } catch (failedEventError) {

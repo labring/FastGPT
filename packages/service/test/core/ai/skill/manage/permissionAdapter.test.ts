@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import type {
-  AgentSkillNodeDTO,
-  AgentSkillRepository
+  AgentSkillRepository,
+  AgentSkillSummaryDTO,
+  AgentSkillTreeLinkDTO
 } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
-import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
-import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { bridgeClientSessionToDbSession } from '@fastgpt/service/common/mongo/sessionRun';
 import { findSkillAndAllChildren } from '@fastgpt/service/core/ai/skill/manage/folder';
@@ -19,7 +19,7 @@ const agentSkillRepoOverrides = vi.hoisted(
   (): Partial<
     Pick<
       AgentSkillRepository,
-      'listTeamNodes' | 'reassignOwnerByIds' | 'bindCurrentVersion' | 'findSubtree'
+      'listTeamSummaries' | 'reassignOwnerByIds' | 'bindCurrentVersion' | 'findSubtree'
     >
   > => ({})
 );
@@ -36,15 +36,19 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   });
 });
 
-const createNode = (overrides: Partial<AgentSkillNodeDTO> = {}): AgentSkillNodeDTO => ({
+const createTreeLink = (overrides: Partial<AgentSkillTreeLinkDTO> = {}): AgentSkillTreeLinkDTO => ({
   _id: '68ad85a7463006c963799a01',
-  teamId: '68ad85a7463006c963799a00',
-  tmbId: '68ad85a7463006c963799a10',
   parentId: null,
   type: AgentSkillTypeEnum.skill,
-  source: AgentSkillSourceEnum.personal,
-  name: 'Skill A',
   inheritPermission: true,
+  ...overrides
+});
+
+const createSummary = (overrides: Partial<AgentSkillSummaryDTO> = {}): AgentSkillSummaryDTO => ({
+  _id: '68ad85a7463006c963799a01',
+  name: 'Skill A',
+  avatar: undefined,
+  type: AgentSkillTypeEnum.skill,
   deleteTime: null,
   ...overrides
 });
@@ -56,10 +60,10 @@ describe('createAgentSkillTreePermissionAdapter', () => {
       datasource: 'main',
       nativeTx: {}
     });
-    const findChildrenNodesByParentIds = vi
-      .fn<AgentSkillRepository['findChildrenNodesByParentIds']>()
+    const findChildrenLinksByParentIds = vi
+      .fn<AgentSkillRepository['findChildrenLinksByParentIds']>()
       .mockResolvedValue([
-        createNode({
+        createTreeLink({
           _id: '68ad85a7463006c963799a02',
           parentId: '68ad85a7463006c963799a01',
           inheritPermission: false
@@ -71,7 +75,7 @@ describe('createAgentSkillTreePermissionAdapter', () => {
 
     const adapter = createAgentSkillTreePermissionAdapter({
       agentSkillRepo: {
-        findChildrenNodesByParentIds,
+        findChildrenLinksByParentIds,
         setInheritPermission
       }
     });
@@ -79,14 +83,14 @@ describe('createAgentSkillTreePermissionAdapter', () => {
     await expect(
       adapter.findDirectChildren({ teamId: '68ad85a7463006c963799a00', parentIds: [], tx })
     ).resolves.toEqual([]);
-    expect(findChildrenNodesByParentIds).not.toHaveBeenCalled();
+    expect(findChildrenLinksByParentIds).not.toHaveBeenCalled();
 
     const children = await adapter.findDirectChildren({
       teamId: '68ad85a7463006c963799a00',
       parentIds: ['68ad85a7463006c963799a01'],
       tx
     });
-    expect(findChildrenNodesByParentIds).toHaveBeenCalledExactlyOnceWith({
+    expect(findChildrenLinksByParentIds).toHaveBeenCalledExactlyOnceWith({
       teamId: '68ad85a7463006c963799a00',
       parentIds: ['68ad85a7463006c963799a01'],
       includeDeleted: true,
@@ -114,7 +118,7 @@ describe('createAgentSkillTreePermissionAdapter', () => {
     });
   });
 
-  it('rejects with SkillErrEnum.unExist when setInheritPermission matches no live skill', async () => {
+  it('completes without throwing when setInheritPermission matches zero rows (parity with Mongoose updateOne)', async () => {
     const { session: tx } = createManagedDbSession({
       dialect: 'mongo',
       datasource: 'main',
@@ -126,7 +130,7 @@ describe('createAgentSkillTreePermissionAdapter', () => {
 
     const adapter = createAgentSkillTreePermissionAdapter({
       agentSkillRepo: {
-        findChildrenNodesByParentIds: vi.fn<AgentSkillRepository['findChildrenNodesByParentIds']>(),
+        findChildrenLinksByParentIds: vi.fn<AgentSkillRepository['findChildrenLinksByParentIds']>(),
         setInheritPermission
       }
     });
@@ -138,16 +142,7 @@ describe('createAgentSkillTreePermissionAdapter', () => {
         inheritPermission: true,
         tx
       })
-    ).rejects.toBe(SkillErrEnum.unExist);
-
-    await expect(
-      adapter.setInheritPermission({
-        teamId: '68ad85a7463006c963799a00',
-        resourceId: '68ad85a7463006c963799a02',
-        inheritPermission: false,
-        tx
-      })
-    ).rejects.toBe(SkillErrEnum.unExist);
+    ).resolves.toBeUndefined();
   });
 });
 
@@ -205,14 +200,14 @@ describe('transferMemberSkills', () => {
       datasource: 'main',
       nativeTx: {}
     });
-    const listTeamNodes = vi.fn<AgentSkillRepository['listTeamNodes']>().mockResolvedValue([
-      createNode({ _id: '68ad85a7463006c963799a01', name: 'Active Skill' }),
-      createNode({
+    const listTeamSummaries = vi.fn<AgentSkillRepository['listTeamSummaries']>().mockResolvedValue([
+      createSummary({ _id: '68ad85a7463006c963799a01', name: 'Active Skill' }),
+      createSummary({
         _id: '68ad85a7463006c963799a02',
         type: AgentSkillTypeEnum.folder,
         name: 'Owned Folder'
       }),
-      createNode({
+      createSummary({
         _id: '68ad85a7463006c963799a03',
         name: 'Soft Deleted Skill',
         deleteTime: new Date('2026-01-01T00:00:00.000Z')
@@ -221,7 +216,7 @@ describe('transferMemberSkills', () => {
     const reassignOwnerByIds = vi
       .fn<AgentSkillRepository['reassignOwnerByIds']>()
       .mockResolvedValue(3);
-    agentSkillRepoOverrides.listTeamNodes = listTeamNodes;
+    agentSkillRepoOverrides.listTeamSummaries = listTeamSummaries;
     agentSkillRepoOverrides.reassignOwnerByIds = reassignOwnerByIds;
 
     const result = await transferMemberSkills({
@@ -231,7 +226,7 @@ describe('transferMemberSkills', () => {
       tx
     });
 
-    expect(listTeamNodes).toHaveBeenCalledExactlyOnceWith({
+    expect(listTeamSummaries).toHaveBeenCalledExactlyOnceWith({
       teamId: '68ad85a7463006c963799a00',
       tmbId: '68ad85a7463006c963799a10',
       includeDeleted: true,
@@ -255,9 +250,11 @@ describe('transferMemberSkills', () => {
 
   it('short-circuits write when member owns no skills', async () => {
     resetDalRepoOverrides(agentSkillRepoOverrides);
-    const listTeamNodes = vi.fn<AgentSkillRepository['listTeamNodes']>().mockResolvedValue([]);
+    const listTeamSummaries = vi
+      .fn<AgentSkillRepository['listTeamSummaries']>()
+      .mockResolvedValue([]);
     const reassignOwnerByIds = vi.fn<AgentSkillRepository['reassignOwnerByIds']>();
-    agentSkillRepoOverrides.listTeamNodes = listTeamNodes;
+    agentSkillRepoOverrides.listTeamSummaries = listTeamSummaries;
     agentSkillRepoOverrides.reassignOwnerByIds = reassignOwnerByIds;
 
     await expect(

@@ -29,16 +29,15 @@ export const deleteSkill = async ({
     authToken: true,
     authApiKey: true
   });
-  const targetTeamId = skill.teamId ?? teamId;
   let deletedIds = [skillId];
   if (skill.type === AgentSkillTypeEnum.folder) {
-    const children = await findSkillAndAllChildren({ teamId: targetTeamId, skillId });
+    const children = await findSkillAndAllChildren({ teamId, skillId });
     deletedIds = children.map((item) => item._id);
   }
-  await runInTransaction((tx) => markSkillSubtreeDeleted({ skillId, tx }), {
+  await runInTransaction((tx) => markSkillSubtreeDeleted(skillId, tx), {
     repos: [AgentSkillRepoToken]
   });
-  await addAgentSkillDeleteJob({ teamId: targetTeamId, skillId });
+  await addAgentSkillDeleteJob({ teamId, skillId });
   addAuditLog({
     tmbId,
     teamId,
