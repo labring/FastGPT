@@ -12,6 +12,7 @@
   "select_file_amount_limit": "الحد الأقصى لعدد الملفات المحددة: {{max}}",
   "some_file_count_exceeds_limit": "تجاوز عدد الملفات الحد {{maxCount}}، وتم الاقتصار عليه تلقائيًا",
   "some_file_size_exceeds_limit": "تتجاوز بعض الملفات الحد {{maxSize}} وتمت تصفيتها",
+  "upload_file_limit_tip": "حتى {{maxCount}} ملفات، بحد أقصى {{maxSize}} لكل ملف",
   "support_file_type": "تدعم أنواع الملفات {{fileType}}",
   "template_csv_file_select_tip": "تُدعم فقط ملفات {{fileType}} المُعدّة <highlight>وفقًا للقالب تمامًا</highlight>",
   "upload_error_description": "لا يمكن رفع سوى عدة ملفات أو مجلد واحد في كل مرة",

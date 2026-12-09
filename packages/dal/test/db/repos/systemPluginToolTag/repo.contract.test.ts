@@ -270,7 +270,7 @@ describe.each(createContractBackends({ mongoCollections: [systemPluginToolTagMon
         row: {
           _id: new Types.ObjectId(),
           tagId: 'null-optional-locales',
-          tagName: { en: 'Tools', 'zh-CN': '工具', 'ko-KR': null, 'tr-TR': null },
+          tagName: { en: 'Tools', 'zh-CN': '工具', 'ko-KR': null, 'tr-TR': null, ar: null },
           tagOrder: 3,
           isSystem: true
         }
@@ -291,6 +291,9 @@ describe.each(createContractBackends({ mongoCollections: [systemPluginToolTagMon
         false
       );
       expect(typeof nullOptionals?.tagName === 'object' && 'tr-TR' in nullOptionals.tagName).toBe(
+        false
+      );
+      expect(typeof nullOptionals?.tagName === 'object' && 'ar' in nullOptionals.tagName).toBe(
         false
       );
     });

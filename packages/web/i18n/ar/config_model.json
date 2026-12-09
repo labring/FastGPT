@@ -356,7 +356,6 @@
   "replace_inactive": "معطّل",
   "replace_add": "إضافة بديل",
   "replace_remove": "إزالة صف البديل",
-  "replace_disable_sources": "تعطيل النماذج المصدر أيضًا",
   "replace_action": "استبدال",
   "replace_app_count": "التطبيقات المتأثرة ({{count}})",
   "replace_dataset_count": "مجموعات البيانات المتأثرة ({{count}})",
@@ -393,6 +392,7 @@
   "model.stt_billing_type": "نوع الفوترة",
   "model.stt_billing_duration": "حسب المدة",
   "model.stt_billing_tokens": "حسب الرموز",
+  "model.tts_billing_characters": "حسب الأحرف",
   "model.stt_input_price": "سعر الإدخال (نقاط)",
   "model.stt_output_price": "سعر الإخراج (نقاط)",
   "model.cache_price_tip": "الأسعار بالنقاط لكل مليون رمز، بحد أقصى منزلتين عشريتين."
