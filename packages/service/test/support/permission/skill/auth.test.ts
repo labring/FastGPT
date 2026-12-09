@@ -14,19 +14,28 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 
 import type {
-  AgentSkillDTO,
+  AgentSkillListItemDTO,
+  AgentSkillNodeDTO,
   AgentSkillRepository
 } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const agentSkillRepoOverrides = vi.hoisted(
-  (): Partial<Pick<AgentSkillRepository, 'findActiveById'>> => ({})
+  (): Partial<Pick<AgentSkillRepository, 'findActiveById' | 'findNodeById'>> => ({})
 );
 
-const { mockFindActiveById, mockGetTmbInfoByTmbId, mockGetTmbPermission } = vi.hoisted(() => ({
+const {
+  mockFindActiveById,
+  mockFindNodeById,
+  mockGetTmbInfoByTmbId,
+  mockGetTmbPermission,
+  mockParseHeaderCert
+} = vi.hoisted(() => ({
   mockFindActiveById: vi.fn<AgentSkillRepository['findActiveById']>(),
+  mockFindNodeById: vi.fn<AgentSkillRepository['findNodeById']>(),
   mockGetTmbInfoByTmbId: vi.fn(),
-  mockGetTmbPermission: vi.fn()
+  mockGetTmbPermission: vi.fn(),
+  mockParseHeaderCert: vi.fn()
 }));
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -49,11 +58,15 @@ vi.mock('@fastgpt/service/support/permission/controller', () => ({
   getTmbPermission: mockGetTmbPermission
 }));
 
-import { authSkillByTmbId } from '@fastgpt/service/support/permission/skill/auth';
+vi.mock('@fastgpt/service/support/permission/auth/common', () => ({
+  parseHeaderCert: mockParseHeaderCert
+}));
+
+import { authSkillByTmbId, authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 
 const skillId = '507f1f77bcf86cd799439011';
 
-const createSkillDto = (overrides: Partial<AgentSkillDTO> = {}): AgentSkillDTO => ({
+const createSkillDto = (overrides: Partial<AgentSkillListItemDTO> = {}): AgentSkillListItemDTO => ({
   _id: skillId,
   parentId: null,
   type: AgentSkillTypeEnum.skill,
@@ -67,12 +80,11 @@ const createSkillDto = (overrides: Partial<AgentSkillDTO> = {}): AgentSkillDTO =
   createTime: new Date('2026-01-01T00:00:00.000Z'),
   updateTime: new Date('2026-01-01T00:00:00.000Z'),
   deleteTime: null,
-  currentRuntimeSkills: [],
   creationStatus: AgentSkillCreationStatusEnum.ready,
   ...overrides
 });
 
-const systemSkill: AgentSkillDTO = createSkillDto({
+const systemSkill: AgentSkillListItemDTO = createSkillDto({
   _id: 'system-skill',
   source: AgentSkillSourceEnum.system,
   type: AgentSkillTypeEnum.skill,
@@ -83,18 +95,26 @@ const systemSkill: AgentSkillDTO = createSkillDto({
   inheritPermission: true
 });
 
-const mockSkillQuery = (skill: Partial<AgentSkillDTO> | null) => {
+const mockSkillQuery = (skill: Partial<AgentSkillListItemDTO> | null) => {
   mockFindActiveById.mockResolvedValue(skill ? createSkillDto(skill) : null);
 };
 
 const setup = () => {
   resetDalRepoOverrides(agentSkillRepoOverrides);
   agentSkillRepoOverrides.findActiveById = mockFindActiveById;
+  agentSkillRepoOverrides.findNodeById = mockFindNodeById;
   mockGetTmbInfoByTmbId.mockResolvedValue({
     teamId: 'team-a',
     permission: { isOwner: false }
   });
   mockGetTmbPermission.mockResolvedValue(ReadPermissionVal);
+  mockParseHeaderCert.mockResolvedValue({
+    userId: 'user-a',
+    teamId: 'team-a',
+    tmbId: 'owner-tmb',
+    isRoot: false,
+    authType: 'token'
+  });
   mockSkillQuery({
     _id: skillId,
     teamId: 'team-a',
@@ -218,5 +238,36 @@ describe('authSkillByTmbId', () => {
       })
     ).resolves.toMatchObject({ skill: { permission: { hasReadPer: true } } });
     expect(mockGetTmbInfoByTmbId).not.toHaveBeenCalled();
+  });
+
+  it('uses narrow findNodeById in authSkillNode without invoking full metadata read', async () => {
+    const node: AgentSkillNodeDTO = {
+      _id: skillId,
+      parentId: null,
+      type: AgentSkillTypeEnum.skill,
+      inheritPermission: true,
+      source: AgentSkillSourceEnum.personal,
+      name: 'Narrow Node Skill',
+      avatar: undefined,
+      teamId: 'team-a',
+      tmbId: 'owner-tmb',
+      deleteTime: null
+    };
+    mockFindNodeById.mockResolvedValueOnce(node);
+
+    const res = await authSkillNode({
+      req: {} as any,
+      skillId,
+      per: OwnerPermissionVal,
+      authToken: true
+    });
+
+    expect(res.skill).toMatchObject({
+      _id: skillId,
+      name: 'Narrow Node Skill',
+      permission: { isOwner: true }
+    });
+    expect(mockFindNodeById).toHaveBeenCalledExactlyOnceWith({ id: skillId });
+    expect(mockFindActiveById).not.toHaveBeenCalled();
   });
 });

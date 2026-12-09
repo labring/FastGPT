@@ -103,8 +103,8 @@ export const getAppResourcesOutsideTeam = async ({
         .session(session ?? null)
         .lean()
     : [];
-  const skills = skillIds.length
-    ? await injectRepo(AgentSkillRepoToken).findNodesByIds({
+  const activeSkillIds = skillIds.length
+    ? await injectRepo(AgentSkillRepoToken).findActiveIdsByIds({
         ids: skillIds,
         teamId,
         allowSystem: true,
@@ -116,7 +116,7 @@ export const getAppResourcesOutsideTeam = async ({
     : undefined;
   const allowedApps = new Set(apps.map(({ _id }) => String(_id)));
   const allowedDatasets = new Set(datasets.map(({ _id }) => String(_id)));
-  const allowedSkills = new Set(skills.map(({ _id }) => String(_id)));
+  const allowedSkills = new Set(activeSkillIds);
   const allowedModels = new Set(
     handle
       ?.getAllModels()

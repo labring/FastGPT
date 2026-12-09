@@ -12,7 +12,7 @@ import {
   AgentSkillSourceEnum,
   AgentSkillTypeEnum
 } from '@fastgpt/global/core/ai/skill/constants';
-import { AppListSortEnum } from '@fastgpt/global/core/app/constants';
+import { AppListSortEnum, appListSortMongoMap } from '@fastgpt/global/core/app/constants';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { buildEqOrInFilter } from '../../../mongo/query';
 import { PersistedDateSchema } from '../../../parse';
@@ -31,6 +31,7 @@ import {
   UpdateAgentSkillMetadataWriteSchema,
   type AgentSkillAvatarSnapshotDTO,
   type AgentSkillDTO,
+  type AgentSkillInheritPermissionScope,
   type AgentSkillListItemDTO,
   type AgentSkillNodeDTO,
   type AgentSkillRepository,
@@ -141,16 +142,6 @@ const buildCreationStatusFilter = (status: AgentSkillCreationStatusEnum) =>
     ? { $in: [AgentSkillCreationStatusEnum.ready, null] }
     : status;
 
-const resolveListSortSpec = (sort?: AppListSortEnum): Record<string, 1 | -1> => {
-  if (sort === AppListSortEnum.createTimeAsc) {
-    return { createTime: 1, _id: -1 };
-  }
-  if (sort === AppListSortEnum.createTimeDesc) {
-    return { createTime: -1, _id: -1 };
-  }
-  return { updateTime: -1, _id: -1 };
-};
-
 /** AgentSkill 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoAgentSkillRepository
   extends MongoRepositoryBase<AgentSkillMongoDoc, typeof AgentSkillReadSchema>
@@ -200,44 +191,63 @@ export class MongoAgentSkillRepository
     return this.createOne({ doc, txOpts });
   }
 
+  /** 统一构造 `teamId` 与 `allowSystem` 作用域过滤条件；`teamId` 非法且不允许系统技能时返回 `null` 触发调用方空短路。 */
+  private resolveTeamOrSystemScopeFilter({
+    teamId,
+    allowSystem = false
+  }: {
+    teamId?: string;
+    allowSystem?: boolean;
+  }): FilterQuery<AgentSkillMongoDoc> | null {
+    if (teamId === undefined) {
+      return {};
+    }
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
+      return allowSystem ? { source: AgentSkillSourceEnum.system } : null;
+    }
+    return allowSystem
+      ? { $or: [{ teamId: teamOid }, { source: AgentSkillSourceEnum.system }] }
+      : { teamId: teamOid };
+  }
+
   async findActiveById({
     id,
     teamId,
     allowSystem = false,
+    includeRuntimeSkills = false,
     tx,
     useReadReplica
   }: {
     id: string;
     teamId?: string;
     allowSystem?: boolean;
-  } & DbReadOptions): Promise<AgentSkillDTO | null> {
+    includeRuntimeSkills?: boolean;
+  } & DbReadOptions): Promise<AgentSkillListItemDTO | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const idOid = this.tryOid(id);
     if (idOid === null) {
       return null;
     }
 
+    const scopeFilter = this.resolveTeamOrSystemScopeFilter({ teamId, allowSystem });
+    if (scopeFilter === null) {
+      return null;
+    }
+
     const filter: FilterQuery<AgentSkillMongoDoc> = {
+      ...scopeFilter,
       _id: idOid,
       deleteTime: null
     };
 
-    if (teamId !== undefined) {
-      const teamOid = this.tryOid(teamId);
-      if (teamOid === null) {
-        if (!allowSystem) {
-          return null;
-        }
-        filter.source = AgentSkillSourceEnum.system;
-      } else if (allowSystem) {
-        filter.$or = [{ teamId: teamOid }, { source: AgentSkillSourceEnum.system }];
-      } else {
-        filter.teamId = teamOid;
-      }
-    }
-
-    const doc = await this.model.findOne(filter, AGENT_SKILL_FULL_PROJECTION, readOpts).lean();
-    return this.parseNullable(doc);
+    const projection = includeRuntimeSkills
+      ? AGENT_SKILL_FULL_PROJECTION
+      : AGENT_SKILL_LIST_PROJECTION;
+    const doc = await this.model.findOne(filter, projection, readOpts).lean();
+    return includeRuntimeSkills
+      ? this.parseNullable(doc, AgentSkillReadSchema)
+      : this.parseNullable(doc, AgentSkillListItemReadSchema);
   }
 
   async findActiveTeamScopeById({
@@ -322,20 +332,15 @@ export class MongoAgentSkillRepository
       return [];
     }
 
-    const scopeFilter: FilterQuery<AgentSkillMongoDoc> = includeDeleted ? {} : { deleteTime: null };
-    if (teamId !== undefined) {
-      const teamOid = this.tryOid(teamId);
-      if (teamOid === null) {
-        if (!allowSystem) {
-          return [];
-        }
-        scopeFilter.source = AgentSkillSourceEnum.system;
-      } else if (allowSystem) {
-        scopeFilter.$or = [{ teamId: teamOid }, { source: AgentSkillSourceEnum.system }];
-      } else {
-        scopeFilter.teamId = teamOid;
-      }
+    const teamScopeFilter = this.resolveTeamOrSystemScopeFilter({ teamId, allowSystem });
+    if (teamScopeFilter === null) {
+      return [];
     }
+
+    const scopeFilter: FilterQuery<AgentSkillMongoDoc> = {
+      ...teamScopeFilter,
+      ...(includeDeleted ? {} : { deleteTime: null })
+    };
 
     return this.findManyByInChunks({
       values: idOids,
@@ -344,6 +349,44 @@ export class MongoAgentSkillRepository
       readSchema: AgentSkillNodeReadSchema,
       readOpts
     });
+  }
+
+  async findActiveIdsByIds({
+    ids,
+    teamId,
+    allowSystem = false,
+    tx,
+    useReadReplica
+  }: {
+    ids: readonly string[];
+    teamId?: string;
+    allowSystem?: boolean;
+  } & DbReadOptions): Promise<string[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const idOids = this.validUniqueOids(ids);
+    if (idOids.length === 0) {
+      return [];
+    }
+
+    const teamScopeFilter = this.resolveTeamOrSystemScopeFilter({ teamId, allowSystem });
+    if (teamScopeFilter === null) {
+      return [];
+    }
+
+    const scopeFilter: FilterQuery<AgentSkillMongoDoc> = {
+      ...teamScopeFilter,
+      deleteTime: null
+    };
+
+    const rows = await this.findManyStrictByInChunks({
+      values: idOids,
+      buildFilter: (idFilter) => ({ ...scopeFilter, _id: idFilter }),
+      projection: AGENT_SKILL_ID_PROJECTION,
+      readSchema: AgentSkillIdReadSchema,
+      readOpts
+    });
+
+    return rows.map((row) => row._id);
   }
 
   /**
@@ -676,20 +719,12 @@ export class MongoAgentSkillRepository
       clauses.push({ source });
     }
 
-    if (teamId !== undefined) {
-      const teamOid = this.tryOid(teamId);
-      if (teamOid === null) {
-        if (!allowSystem) {
-          return { list: [], total: 0 };
-        }
-        clauses.push({ source: AgentSkillSourceEnum.system });
-      } else if (allowSystem) {
-        clauses.push({
-          $or: [{ teamId: teamOid }, { source: AgentSkillSourceEnum.system }]
-        });
-      } else {
-        clauses.push({ teamId: teamOid });
-      }
+    const teamScopeFilter = this.resolveTeamOrSystemScopeFilter({ teamId, allowSystem });
+    if (teamScopeFilter === null) {
+      return { list: [], total: 0 };
+    }
+    if (Object.keys(teamScopeFilter).length > 0) {
+      clauses.push(teamScopeFilter);
     }
 
     if (ids !== undefined || allowedIds !== undefined) {
@@ -783,7 +818,11 @@ export class MongoAgentSkillRepository
     const projection = includeRuntimeSkills
       ? AGENT_SKILL_FULL_PROJECTION
       : AGENT_SKILL_LIST_PROJECTION;
-    const sortSpec = resolveListSortSpec(sort);
+    const sortSpec: Record<string, 1 | -1> = {
+      ...(appListSortMongoMap[sort ?? AppListSortEnum.updateTimeDesc] ??
+        appListSortMongoMap[AppListSortEnum.updateTimeDesc]),
+      _id: -1
+    };
 
     if (paged) {
       return this.findOffsetPage({
@@ -1013,25 +1052,42 @@ export class MongoAgentSkillRepository
   async setInheritPermission({
     id,
     teamId,
+    allowGlobalSystem,
     inheritPermission,
     tx
   }: {
     id: string;
-    teamId: string;
     inheritPermission: boolean;
-  } & DbWriteOptions): Promise<boolean> {
+  } & AgentSkillInheritPermissionScope &
+    DbWriteOptions): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const idOid = this.tryOid(id);
-    const teamOid = this.tryOid(teamId);
-    if (idOid === null || teamOid === null) {
+    if (idOid === null) {
       return false;
     }
 
-    const res = await this.model.updateOne(
-      { _id: idOid, teamId: teamOid },
-      { $set: { inheritPermission } },
-      txOpts
-    );
+    let filter: FilterQuery<AgentSkillMongoDoc>;
+    if (allowGlobalSystem === true) {
+      // 全局系统技能无 teamId，显式限定 source='system' 且 teamId 为 null/缺失，避免越权改写团队资源。
+      filter = {
+        _id: idOid,
+        source: AgentSkillSourceEnum.system,
+        teamId: null,
+        deleteTime: null
+      };
+    } else {
+      const teamOid = teamId !== undefined ? this.tryOid(teamId) : null;
+      if (teamOid === null) {
+        return false;
+      }
+      filter = {
+        _id: idOid,
+        teamId: teamOid,
+        deleteTime: null
+      };
+    }
+
+    const res = await this.model.updateOne(filter, { $set: { inheritPermission } }, txOpts);
     return res.matchedCount > 0;
   }
 

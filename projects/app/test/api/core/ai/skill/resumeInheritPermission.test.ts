@@ -1,11 +1,17 @@
 import handler from '@/pages/api/core/ai/skill/resumeInheritPermission';
+import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import {
   OwnerRoleVal,
   PerResourceTypeEnum,
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
-import { findAgentSkillById, insertAgentSkillDoc } from '@test/utils/agentSkillFixture';
+import {
+  findAgentSkillById,
+  insertAgentSkillDoc,
+  updateOneAgentSkillDoc
+} from '@test/utils/agentSkillFixture';
+import * as skillAuth from '@fastgpt/service/support/permission/skill/auth';
 import { findOneTeamAuditDoc } from '@test/utils/teamAuditFixture';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import {
@@ -236,5 +242,81 @@ describe('resume agent skill inherit permission api', () => {
       },
       { timeout: 5000 }
     );
+  });
+
+  it('allows system root to resume inheritance on a global system skill without teamId and persists it', async () => {
+    const root = await getRootUser();
+    const systemSkill = await insertAgentSkillDoc({
+      name: 'global-system-resume-skill',
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.system,
+      inheritPermission: false
+    });
+
+    const res = await Call(handler, {
+      auth: root,
+      query: { skillId: String(systemSkill._id) }
+    });
+
+    expect(res.code).toBe(200);
+    await expect(findAgentSkillById(systemSkill._id)).resolves.toMatchObject({
+      inheritPermission: true
+    });
+
+    await vi.waitFor(
+      async () => {
+        const audit = await findOneTeamAuditDoc({
+          teamId: root.teamId,
+          event: AuditEventEnum.RESUME_INHERIT_PERMISSION,
+          'metadata.targetResource': 'global-system-resume-skill'
+        });
+        expect(audit?.metadata).toEqual({ targetResource: 'global-system-resume-skill' });
+      },
+      { timeout: 5000 }
+    );
+  });
+
+  it('rejects with unExist and skips audit log when root setInheritPermission matches no live record', async () => {
+    const users = await getFakeUsers(1);
+    const skill = await insertAgentSkillDoc({
+      name: 'concurrently-deleted-resume-skill',
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.personal,
+      teamId: users.owner.teamId,
+      tmbId: users.owner.tmbId,
+      inheritPermission: false
+    });
+
+    const originalAuthSkillNode = skillAuth.authSkillNode;
+    const authSpy = vi.spyOn(skillAuth, 'authSkillNode').mockImplementationOnce(async (params) => {
+      const authResult = await originalAuthSkillNode(params);
+      await updateOneAgentSkillDoc({
+        filter: { _id: skill._id },
+        update: { $set: { deleteTime: new Date() } }
+      });
+      return authResult;
+    });
+
+    try {
+      const res = await Call(handler, {
+        auth: users.owner,
+        query: { skillId: String(skill._id) }
+      });
+
+      expect(res.code).toBe(500);
+      expect(res.error).toBe(SkillErrEnum.unExist);
+      await expect(findAgentSkillById(skill._id)).resolves.toMatchObject({
+        inheritPermission: false
+      });
+      await expect(
+        findOneTeamAuditDoc({
+          teamId: users.owner.teamId,
+          event: AuditEventEnum.RESUME_INHERIT_PERMISSION,
+          'metadata.targetResource': 'concurrently-deleted-resume-skill'
+        })
+      ).resolves.toBeNull();
+    } finally {
+      authSpy.mockRestore();
+    }
   });
 });

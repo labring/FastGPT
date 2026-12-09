@@ -3,12 +3,13 @@ import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import type { AgentSkillNodeDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
-import type { ClientSession } from '../../../../common/mongo';
-import { bridgeClientSessionToDbSession } from '../../../../common/mongo/sessionRun';
 import { findSkillAndAllChildren } from './folder';
 
 /**
  * 将 skill 或 folder 子树标记为逻辑删除。
+ *
+ * 根节点与子树统一使用窄节点视图（`findNodeById` / `findSubtree`），隔离非节点历史脏字段
+ * （如损坏的 `currentRuntimeSkills`/`category`/`creationStatus`），确保异常记录仍可正常删除。
  *
  * 这里不做真正的外部资源清理。API 删除流程会先在事务中把整棵子树标记为删除，
  * 让列表、鉴权、运行时注入立即不可见；事务提交后再投递 MQ，由后台 worker 清理 S3、
@@ -25,7 +26,7 @@ export async function markSkillSubtreeDeleted({
   tx?: DbSession;
 }): Promise<void> {
   const repo = injectRepo(AgentSkillRepoToken);
-  const skill = await repo.findActiveById({
+  const skill = await repo.findNodeById({
     id: skillId,
     tx
   });
@@ -57,17 +58,5 @@ export async function markSkillSubtreeDeleted({
     teamId: skill.teamId,
     deleteTime: new Date(),
     tx
-  });
-}
-
-/**
- * 兼容旧调用名。
- *
- * 当前函数语义是“标记删除”，真正清理由 agentSkillDelete MQ worker 完成。
- */
-export async function deleteSkill(skillId: string, session?: ClientSession): Promise<void> {
-  return markSkillSubtreeDeleted({
-    skillId,
-    tx: bridgeClientSessionToDbSession(session, 'main')
   });
 }

@@ -174,13 +174,27 @@ export type ListActiveAgentSkillsQuery = {
   includeRuntimeSkills?: boolean;
 } & DbReadOptions;
 
+/** `setInheritPermission` 显式作用域契约：区分团队资源写入与全局无团队归属系统技能写入，防止缺 `teamId` 时静默回退或越权跨团队写入。 */
+export type AgentSkillInheritPermissionScope =
+  | { teamId: string; allowGlobalSystem?: false }
+  | { teamId?: undefined; allowGlobalSystem: true };
+
 /** AgentSkill 公开领域仓储契约（DB 无关，供业务服务与权限适配器消费）。 */
 export type AgentSkillRepository = {
   create: (params: { data: CreateAgentSkillWriteInput } & DbWriteOptions) => Promise<AgentSkillDTO>;
 
+  /**
+   * 按 ID 查询有效 Skill：`includeRuntimeSkills` 默认为 `false`（不投影 `currentRuntimeSkills`），
+   * 避免损坏的运行时缓存字段阻断鉴权、详情与元数据维护；仅在明确消费运行时缓存时开启 `includeRuntimeSkills: true`。
+   */
   findActiveById: (
-    params: { id: string; teamId?: string; allowSystem?: boolean } & DbReadOptions
-  ) => Promise<AgentSkillDTO | null>;
+    params: {
+      id: string;
+      teamId?: string;
+      allowSystem?: boolean;
+      includeRuntimeSkills?: boolean;
+    } & DbReadOptions
+  ) => Promise<AgentSkillListItemDTO | null>;
 
   /** 沙盒存活围栏极窄读取：仅投影 `_id`/`teamId`，隔离无关历史脏字段。 */
   findActiveTeamScopeById: (
@@ -205,6 +219,15 @@ export type AgentSkillRepository = {
       includeDeleted?: boolean;
     } & DbReadOptions
   ) => Promise<AgentSkillNodeDTO[]>;
+
+  /** 权威有效技能 ID 集合查询（仅投影 `_id`、按 ID 分片、默认主库读取），用于应用权限快照归属校验并隔离无关历史字段。 */
+  findActiveIdsByIds: (
+    params: {
+      ids: readonly string[];
+      teamId?: string;
+      allowSystem?: boolean;
+    } & DbReadOptions
+  ) => Promise<string[]>;
 
   /** 权威已软删除 ID 集合查询（仅投影 `_id`，用于删除安全检查与沙盒清理围栏）。 */
   findDeletedIdsByIds: (
@@ -287,9 +310,9 @@ export type AgentSkillRepository = {
   setInheritPermission: (
     params: {
       id: string;
-      teamId: string;
       inheritPermission: boolean;
-    } & DbWriteOptions
+    } & AgentSkillInheritPermissionScope &
+      DbWriteOptions
   ) => Promise<boolean>;
 
   /** 原子刷新节点 `updateTime` 并返回其窄父链快照，用于沿目录链向上刷新更新时间。 */

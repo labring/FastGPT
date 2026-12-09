@@ -13,7 +13,7 @@ import { TeamSkillCreatePermissionVal } from '@fastgpt/global/support/permission
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
-import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
+import { authSkill, authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { updateParentFoldersUpdateTime } from '@fastgpt/service/core/ai/skill/manage';
 import { agentSkillTreePermissionAdapter } from '@fastgpt/service/core/ai/skill/manage/permissionAdapter';
@@ -81,7 +81,7 @@ export const moveSkill = async ({
   }
   let targetFolderName = 'root';
   if (parentId) {
-    const { skill: targetSkill } = await authSkill({
+    const { skill: targetSkill } = await authSkillNode({
       req,
       skillId: parentId,
       per: ManagePermissionVal,
@@ -91,7 +91,7 @@ export const moveSkill = async ({
     targetFolderName = targetSkill.name;
   }
   if (skill.parentId) {
-    await authSkill({
+    await authSkillNode({
       req,
       skillId: String(skill.parentId),
       per: ManagePermissionVal,

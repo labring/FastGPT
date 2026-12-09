@@ -5,9 +5,10 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { TeamSkillCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
+import { authSkill, authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import {
   bridgeClientSessionToDbSession,
@@ -55,7 +56,7 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
 
   // 2. Auth: require write permission on the parent folder, or team-level create permission for root
   const { tmbId } = skill.parentId
-    ? await authSkill({
+    ? await authSkillNode({
         req,
         skillId: String(skill.parentId),
         per: WritePermissionVal,
@@ -83,6 +84,17 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
   if (!sourceVersion?.storageKey) {
     return Promise.reject(SkillErrEnum.noStorage);
   }
+
+  // `AgentSkillsVersionReadSchema` 将历史缺省 `runtimeSkills` 归一为空数组，仅在该历史回退分支按需读取源 Skill 的运行时缓存快照。
+  const runtimeSkills =
+    sourceVersion.runtimeSkills.length > 0
+      ? sourceVersion.runtimeSkills
+      : ((
+          await injectRepo(AgentSkillRepoToken).findActiveById({
+            id: skillId,
+            includeRuntimeSkills: true
+          })
+        )?.currentRuntimeSkills ?? []);
 
   const preassignedSkillId = createEntityId();
   const versionId = createEntityId();
@@ -122,12 +134,6 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
       },
       session
     );
-
-    // `AgentSkillsVersionReadSchema` 将历史缺省 `runtimeSkills` 归一为空数组，历史版本需回退到 skill 上的快照。
-    const runtimeSkills =
-      sourceVersion.runtimeSkills.length > 0
-        ? sourceVersion.runtimeSkills
-        : (skill.currentRuntimeSkills ?? []);
 
     // Point the copied skill to the copied package version.
     await updateCurrentVersion({

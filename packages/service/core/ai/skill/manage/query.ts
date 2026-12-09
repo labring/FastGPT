@@ -1,15 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
-import type { AgentSkillDTO } from '@fastgpt/dal/db/repos/agentSkill/repo.type';
 import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
-import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
-
-/**
- * Get a live skill by ID.
- */
-export async function getSkillById(skillId: string): Promise<AgentSkillDTO | null> {
-  return injectRepo(AgentSkillRepoToken).findActiveById({ id: skillId });
-}
 
 /**
  * 按 Skill ID 批量查询名称与软删除标记（包含已软删除记录），返回以规范化 Skill ID 为键的映射。
@@ -35,24 +26,4 @@ export async function getSkillNameAndDeletedMap(
       }
     ])
   );
-}
-
-/**
- * Check if user can modify/delete a skill.
- *
- * This is a narrow ownership helper; API routes should prefer authSkill for
- * full permission and inheritance semantics.
- */
-export async function canModifySkill(skillId: string, tmbId: string): Promise<boolean> {
-  const skill = await injectRepo(AgentSkillRepoToken).findNodeById({ id: skillId });
-
-  if (!skill) {
-    return false;
-  }
-
-  if (skill.source === AgentSkillSourceEnum.system) {
-    return false;
-  }
-
-  return skill.tmbId === tmbId;
 }

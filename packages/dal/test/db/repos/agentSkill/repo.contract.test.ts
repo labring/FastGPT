@@ -54,6 +54,7 @@ describe('AgentSkillRepository Phase 1A dialect, schema purity & contract guards
         () => repo.findActiveTeamScopeById({ id }),
         () => repo.findNodeById({ id }),
         () => repo.findNodesByIds({ ids: [id] }),
+        () => repo.findActiveIdsByIds({ ids: [id] }),
         () => repo.findDeletedIdsByIds({ ids: [id] }),
         () => repo.findChildrenNodesByParentIds({ teamId: id, parentIds: [id] }),
         () => repo.findSubtree({ teamId: id, skillId: id }),
@@ -77,6 +78,7 @@ describe('AgentSkillRepository Phase 1A dialect, schema purity & contract guards
         () => repo.markCreationFailed({ id, error: 'boom' }),
         () => repo.moveById({ id, teamId: id, parentId: null }),
         () => repo.setInheritPermission({ id, teamId: id, inheritPermission: true }),
+        () => repo.setInheritPermission({ id, allowGlobalSystem: true, inheritPermission: true }),
         () => repo.touchUpdateTimeById({ id }),
         () =>
           repo.updateOwnerAndInheritPermission({
@@ -144,6 +146,9 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findNodeById({ id: 'bad-id' })).toBeNull();
         expect(await repo.findNodesByIds({ ids: [] })).toEqual([]);
         expect(await repo.findNodesByIds({ ids: ['bad-id'] })).toEqual([]);
+        expect(await repo.findActiveIdsByIds({ ids: [] })).toEqual([]);
+        expect(await repo.findActiveIdsByIds({ ids: ['bad-id'] })).toEqual([]);
+        expect(await repo.findActiveIdsByIds({ ids: [teamId1], teamId: 'bad-team' })).toEqual([]);
         expect(await repo.findDeletedIdsByIds({ ids: [] })).toEqual([]);
         expect(await repo.findDeletedIdsByIds({ ids: ['bad-id'] })).toEqual([]);
         expect(
@@ -300,11 +305,46 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findActiveById({ id: systemSkill._id, teamId: teamId1 })).toBeNull();
         expect(
           await repo.findActiveById({ id: systemSkill._id, teamId: teamId1, allowSystem: true })
+        ).toEqual({
+          ...systemSkill,
+          currentRuntimeSkills: undefined
+        });
+        expect(
+          await repo.findActiveById({
+            id: systemSkill._id,
+            teamId: teamId1,
+            allowSystem: true,
+            includeRuntimeSkills: true
+          })
         ).toEqual(systemSkill);
         expect(
           await repo.findActiveById({ id: systemSkill._id, teamId: 'bad-team', allowSystem: true })
-        ).toEqual(systemSkill);
+        ).toEqual({
+          ...systemSkill,
+          currentRuntimeSkills: undefined
+        });
         expect(await repo.findActiveById({ id: createdSkill._id, teamId: teamId2 })).toBeNull();
+        expect(
+          await repo.findActiveIdsByIds({
+            ids: [createdSkill._id, systemSkill._id],
+            teamId: teamId1,
+            allowSystem: true
+          })
+        ).toEqual(expect.arrayContaining([createdSkill._id, systemSkill._id]));
+        expect(
+          await repo.findActiveIdsByIds({
+            ids: [createdSkill._id, systemSkill._id],
+            teamId: teamId1,
+            allowSystem: false
+          })
+        ).toEqual([createdSkill._id]);
+        expect(
+          await repo.findActiveIdsByIds({
+            ids: [createdSkill._id, systemSkill._id],
+            teamId: teamId2,
+            allowSystem: true
+          })
+        ).toEqual([systemSkill._id]);
 
         // 5. 局部元数据更新：仅修改传入字段，不覆写未传存量字段，并返回更新前头像窄快照
         const beforeSnapshot = await repo.updateMetadataById({
@@ -423,6 +463,17 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
           failingSkill._id
         ]);
 
+        const createTimeDescList = await repo.listActive({
+          teamId: teamId1,
+          parentScope: { mode: 'in', parentIds: [folderId], includeRoot: true },
+          sort: AppListSortEnum.createTimeDesc
+        });
+        expect(createTimeDescList.list.map((item) => item._id)).toEqual([
+          failingSkill._id,
+          skillId,
+          folderId
+        ]);
+
         expect(
           await repo.existsActivePersonalSkillInFolders({
             teamId: teamId1,
@@ -496,6 +547,37 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
             inheritPermission: true
           })
         ).toBe(true);
+        // 全局系统技能写入作用域：团队条件拒绝命中，显式 allowGlobalSystem 仅命中无 teamId 的系统技能且不越权命中个人技能
+        expect(
+          await repo.setInheritPermission({
+            id: systemSkill._id,
+            teamId: teamId1,
+            inheritPermission: false
+          })
+        ).toBe(false);
+        expect(
+          await repo.setInheritPermission({
+            id: nestedSkill._id,
+            allowGlobalSystem: true,
+            inheritPermission: false
+          })
+        ).toBe(false);
+        expect(
+          await repo.setInheritPermission({
+            id: systemSkill._id,
+            allowGlobalSystem: true,
+            inheritPermission: false
+          })
+        ).toBe(true);
+        expect((await repo.findNodeById({ id: systemSkill._id }))?.inheritPermission).toBe(false);
+        expect(
+          await repo.setInheritPermission({
+            id: systemSkill._id,
+            allowGlobalSystem: true,
+            inheritPermission: true
+          })
+        ).toBe(true);
+        expect((await repo.findNodeById({ id: systemSkill._id }))?.inheritPermission).toBe(true);
         expect(
           await repo.updateOwnerAndInheritPermission({
             id: nestedSkill._id,
@@ -527,6 +609,13 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
             teamId: teamId1
           })
         ).toEqual(expect.arrayContaining([folderId, skillId]));
+        expect(
+          await repo.setInheritPermission({
+            id: skillId,
+            teamId: teamId1,
+            inheritPermission: false
+          })
+        ).toBe(false);
         expect((await repo.listMarkedDeletedPersonalSkills()).map((row) => row._id)).toEqual(
           expect.arrayContaining([folderId, skillId])
         );
@@ -568,6 +657,9 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         const ids = docs.map((doc) => doc._id.toHexString());
 
         expect(await repo.findNodesByIds({ ids, teamId })).toHaveLength(count);
+        expect(await repo.findActiveIdsByIds({ ids, teamId, allowSystem: true })).toHaveLength(
+          count
+        );
         expect(
           await repo.findChildrenNodesByParentIds({
             teamId,
@@ -686,12 +778,21 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
           updateTime: new Date(0),
           deleteTime: null,
           currentVersionId: undefined,
-          currentRuntimeSkills: [],
+          currentRuntimeSkills: undefined,
           creationStatus: AgentSkillCreationStatusEnum.ready,
           creationError: undefined
         });
 
-        const withNulls = await repo.findActiveById({ id: legacyNullsId });
+        const minimalWithRuntime = await repo.findActiveById({
+          id: legacyMinimalId,
+          includeRuntimeSkills: true
+        });
+        expect(minimalWithRuntime?.currentRuntimeSkills).toEqual([]);
+
+        const withNulls = await repo.findActiveById({
+          id: legacyNullsId,
+          includeRuntimeSkills: true
+        });
         expect(withNulls?.type).toBe(AgentSkillTypeEnum.skill);
         expect(withNulls?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
         expect(withNulls?.currentRuntimeSkills).toEqual([
@@ -712,15 +813,26 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
         );
         expect(symmetricRes.list.map((item) => item._id)).not.toContain(corruptedNameId);
 
-        // 单条完整读取对坏行 Fail-Fast
+        // 单条默认元数据读隔离损坏的 currentRuntimeSkills；显式开启 includeRuntimeSkills 或核心字段损坏时 Fail-Fast
         await expect(repo.findActiveById({ id: corruptedNameId })).rejects.toBeInstanceOf(
           DbRecordCorruptedError
         );
-        await expect(repo.findActiveById({ id: corruptedRuntimeId })).rejects.toBeInstanceOf(
-          DbRecordCorruptedError
-        );
+        const corruptedRuntimeMeta = await repo.findActiveById({ id: corruptedRuntimeId });
+        expect(corruptedRuntimeMeta?._id).toBe(corruptedRuntimeId);
+        expect(corruptedRuntimeMeta?.name).toBe('Corrupted Runtime Array');
+        expect(corruptedRuntimeMeta?.currentRuntimeSkills).toBeUndefined();
+        await expect(
+          repo.findActiveById({ id: corruptedRuntimeId, includeRuntimeSkills: true })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
-        // 权威窄读（沙盒存活围栏、更新前头像窄快照）不受无关脏字段阻断
+        // 权威只读 ID 归属查询（应用权限快照核验）与窄读视图不受无关脏字段（如 name 异常）阻断
+        expect(
+          await repo.findActiveIdsByIds({
+            ids: [corruptedNameId, corruptedRuntimeId, legacyMinimalId],
+            teamId,
+            allowSystem: true
+          })
+        ).toEqual(expect.arrayContaining([corruptedNameId, corruptedRuntimeId, legacyMinimalId]));
         expect(await repo.findActiveTeamScopeById({ id: corruptedNameId })).toEqual({
           _id: corruptedNameId,
           teamId,
@@ -886,7 +998,13 @@ describe('AgentSkillRepository live contract (Phase 1A MongoDB)', () => {
             },
             tx: nonTxSession
           });
-          expect(await repo.findActiveById({ id: created._id, tx: nonTxSession })).toEqual(created);
+          expect(
+            await repo.findActiveById({
+              id: created._id,
+              includeRuntimeSkills: true,
+              tx: nonTxSession
+            })
+          ).toEqual(created);
         } finally {
           await plainSession.endSession();
         }
@@ -1074,7 +1192,13 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat, exp
 
       // 2. 双向兼容：旧写新读 + 新写旧读
       const repo = injectRepo(AgentSkillRepoToken);
-      const readByNew = await repo.findActiveById({ id: legacyId, teamId });
+      const readByNewDefault = await repo.findActiveById({ id: legacyId, teamId });
+      expect(readByNewDefault?.currentRuntimeSkills).toBeUndefined();
+      const readByNew = await repo.findActiveById({
+        id: legacyId,
+        teamId,
+        includeRuntimeSkills: true
+      });
       expect(readByNew).toEqual({
         _id: legacyId,
         parentId: null,
@@ -1164,6 +1288,19 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat, exp
       expect(byIdPlan.explain.hasCollscan).toBe(false);
       expect(byIdPlan.explain.usesIndex('_id_')).toBe(true);
 
+      const activeIdsPlan = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () =>
+          repo.findActiveIdsByIds({
+            ids: [createdByNew._id, legacyId],
+            teamId,
+            allowSystem: true
+          })
+      });
+      expect(activeIdsPlan.explain.hasCollscan).toBe(false);
+      expect(activeIdsPlan.explain.usesIndex('_id_')).toBe(true);
+
       const childrenPlan = await captureAndExplainMongoQuery({
         model,
         method: 'find',
@@ -1224,7 +1361,13 @@ describe('AgentSkillRepository MongoDB legacy upgrade, bidirectional compat, exp
             }),
           { repos: [AgentSkillRepoToken] }
         );
-        expect(await repo.findActiveById({ id: created._id, teamId })).toEqual(created);
+        expect(
+          await repo.findActiveById({
+            id: created._id,
+            teamId,
+            includeRuntimeSkills: true
+          })
+        ).toEqual(created);
 
         await assertRejectsOceanBaseTx((obTx) =>
           repo.findActiveById({ id: created._id, teamId, tx: obTx })

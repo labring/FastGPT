@@ -1,6 +1,6 @@
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { describe, expect, it, beforeAll, afterAll, beforeEach, vi } from 'vitest';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
 import * as imageController from '@fastgpt/service/common/file/image/controller';
 import { getS3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
@@ -19,9 +19,7 @@ import {
   createSkill,
   createSkillFolder,
   updateSkill,
-  deleteSkill,
-  getSkillById,
-  canModifySkill,
+  markSkillSubtreeDeleted,
   importSkill
 } from '@fastgpt/service/core/ai/skill/manage';
 import { completePendingSkillCreation } from '@fastgpt/service/core/ai/skill/manage/creation';
@@ -153,48 +151,6 @@ describe('AgentSkill Controller', () => {
     expect(await countAgentSkillDocs({ parentId })).toBe(0);
   });
 
-  // ==================== Get Skill ====================
-  describe('getSkillById', () => {
-    it('should return skill by ID', async () => {
-      const skillData = {
-        name: 'Get Test Skill',
-        description: 'A test skill',
-        category: [AgentSkillCategoryEnum.tool],
-        teamId: testTeamId,
-        tmbId: testTmbId
-      };
-
-      const skillId = await createSkill(skillData);
-      const skill = await getSkillById(skillId);
-
-      expect(skill).toBeDefined();
-      expect(skill?.name).toBe(skillData.name);
-      expect(skill?.description).toBe(skillData.description);
-    });
-
-    it('should return null for non-existent skill', async () => {
-      const skill = await getSkillById('507f1f77bcf86cd799439011'); // Valid but non-existent ObjectId
-
-      expect(skill).toBeNull();
-    });
-
-    it('should return null for deleted skill', async () => {
-      const skillData = {
-        name: 'Deleted Skill',
-        description: 'A test skill',
-        category: [],
-        teamId: testTeamId,
-        tmbId: testTmbId
-      };
-
-      const skillId = await createSkill(skillData);
-      await deleteSkill(skillId);
-
-      const skill = await getSkillById(skillId);
-      expect(skill).toBeNull();
-    });
-  });
-
   // ==================== Update Skill ====================
   describe('updateSkill', () => {
     it('should update skill name', async () => {
@@ -263,7 +219,7 @@ describe('AgentSkill Controller', () => {
   });
 
   // ==================== Delete Skill ====================
-  describe('deleteSkill', () => {
+  describe('markSkillSubtreeDeleted', () => {
     it('should soft delete personal skill', async () => {
       const skillData = {
         name: 'Delete Test',
@@ -280,7 +236,7 @@ describe('AgentSkill Controller', () => {
       expect(skill?.deleteTime).toBeNull();
 
       // Delete skill
-      await deleteSkill(skillId);
+      await markSkillSubtreeDeleted({ skillId });
 
       // Verify soft delete
       skill = await findAgentSkillById(skillId);
@@ -313,7 +269,7 @@ describe('AgentSkill Controller', () => {
         }
       });
 
-      await deleteSkill(folder._id.toString());
+      await markSkillSubtreeDeleted({ skillId: folder._id.toString() });
 
       const [deletedFolder, deletedChild, childVersionsPage] = await Promise.all([
         findAgentSkillById(folder._id),
@@ -327,8 +283,57 @@ describe('AgentSkill Controller', () => {
       expect(childVersionsPage.total).toBe(1);
     });
 
+    it('should soft delete root skill and folder with corrupted non-node fields', async () => {
+      const rootSkillId = await createSkill({
+        name: 'Corrupted Root Skill',
+        description: 'Corrupted runtime cache',
+        category: [],
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      const folder = await createSkillFolder({
+        name: 'Corrupted Root Folder',
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+      const childSkillId = await createSkill({
+        parentId: folder._id,
+        name: 'Healthy Child Skill',
+        description: '',
+        category: [],
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+
+      // 直接写入损坏的非节点历史字段，验证根节点与子树删除均走窄节点读而不被阻断
+      await connectionMongo.connection.db!.collection('agent_skills').updateMany(
+        { _id: { $in: [new Types.ObjectId(rootSkillId), new Types.ObjectId(folder._id)] } },
+        {
+          $set: {
+            currentRuntimeSkills: [{ name: 999, path: null }],
+            category: ['legacy_unknown_category'],
+            creationStatus: 'corrupted_status'
+          }
+        }
+      );
+
+      await markSkillSubtreeDeleted({ skillId: rootSkillId });
+      await markSkillSubtreeDeleted({ skillId: folder._id });
+
+      const [deletedRootSkill, deletedFolder, deletedChild] = await Promise.all([
+        findAgentSkillById(rootSkillId),
+        findAgentSkillById(folder._id),
+        findAgentSkillById(childSkillId)
+      ]);
+      expect(deletedRootSkill?.deleteTime).toBeInstanceOf(Date);
+      expect(deletedFolder?.deleteTime).toBeInstanceOf(Date);
+      expect(deletedChild?.deleteTime).toBeInstanceOf(Date);
+    });
+
     it('should throw error when deleting non-existent skill', async () => {
-      await expect(deleteSkill('507f1f77bcf86cd799439011')).rejects.toThrow('Skill not found');
+      await expect(
+        markSkillSubtreeDeleted({ skillId: '507f1f77bcf86cd799439011' })
+      ).rejects.toThrow('Skill not found');
     });
 
     it('should throw error when deleting system skill', async () => {
@@ -343,60 +348,9 @@ describe('AgentSkill Controller', () => {
         deleteTime: null
       });
 
-      await expect(deleteSkill(systemSkill._id.toString())).rejects.toThrow(
-        'Cannot delete system skill'
-      );
-
-      // Cleanup
-      await deleteOneAgentSkillDoc({ _id: systemSkill._id });
-    });
-  });
-
-  // ==================== Permission Checks ====================
-  describe('canModifySkill', () => {
-    it('should return true for skill owner', async () => {
-      const skillData = {
-        name: 'Permission Test',
-        description: 'A test skill',
-        category: [],
-        teamId: testTeamId,
-        tmbId: testTmbId
-      };
-
-      const skillId = await createSkill(skillData);
-      const canModify = await canModifySkill(skillId, testTmbId);
-
-      expect(canModify).toBe(true);
-    });
-
-    it('should return false for non-owner', async () => {
-      const skillData = {
-        name: 'Permission Test 2',
-        description: 'A test skill',
-        category: [],
-        teamId: testTeamId,
-        tmbId: testTmbId
-      };
-
-      const skillId = await createSkill(skillData);
-      const canModify = await canModifySkill(skillId, 'different-tmb-id');
-
-      expect(canModify).toBe(false);
-    });
-
-    it('should return false for system skill', async () => {
-      const systemSkill = await insertAgentSkillDoc({
-        source: AgentSkillSourceEnum.system,
-        name: 'System Permission Test',
-        description: 'A system skill',
-        category: [],
-        createTime: new Date(),
-        updateTime: new Date(),
-        deleteTime: null
-      });
-
-      const canModify = await canModifySkill(systemSkill._id.toString(), testTmbId);
-      expect(canModify).toBe(false);
+      await expect(
+        markSkillSubtreeDeleted({ skillId: systemSkill._id.toString() })
+      ).rejects.toThrow('Cannot delete system skill');
 
       // Cleanup
       await deleteOneAgentSkillDoc({ _id: systemSkill._id });
@@ -604,7 +558,7 @@ describe('AgentSkill Controller', () => {
       const removeAvatarSpy = vi.spyOn(imageController, 'removeImageByPath');
 
       try {
-        await deleteSkill(skillId);
+        await markSkillSubtreeDeleted({ skillId });
         await agentSkillDeleteProcessor({
           data: { teamId: testTeamId, skillId }
         } as Parameters<typeof agentSkillDeleteProcessor>[0]);

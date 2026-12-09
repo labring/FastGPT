@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import handler from '@/pages/api/core/ai/skill/update';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import {
   findAgentSkillById,
@@ -210,5 +211,36 @@ describe('skill update avatar lifecycle', () => {
     });
     expect(systemRes.code).toBe(200);
     expect((await findAgentSkillById(systemSkill._id))?.name).toBe('Updated System Skill');
+  });
+
+  it('allows renaming a personal skill whose legacy currentRuntimeSkills cache is corrupted', async () => {
+    const { owner } = await getFakeUsers(1);
+    const skill = await insertAgentSkillDoc({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      name: 'Corrupted Runtime Skill',
+      type: AgentSkillTypeEnum.skill,
+      source: AgentSkillSourceEnum.personal
+    });
+
+    await connectionMongo.connection.db!.collection('agent_skills').updateOne(
+      { _id: new Types.ObjectId(String(skill._id)) },
+      {
+        $set: {
+          currentRuntimeSkills: [{ name: 999, path: null }]
+        }
+      }
+    );
+
+    const res = await Call(handler, {
+      auth: owner,
+      body: {
+        skillId: String(skill._id),
+        name: 'Renamed Despite Corrupted Cache'
+      }
+    });
+
+    expect(res.code).toBe(200);
+    expect((await findAgentSkillById(skill._id))?.name).toBe('Renamed Despite Corrupted Cache');
   });
 });

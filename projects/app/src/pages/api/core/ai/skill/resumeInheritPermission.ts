@@ -1,6 +1,6 @@
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
-import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
+import { authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import {
   ManagePermissionVal,
   PerResourceTypeEnum
@@ -9,7 +9,8 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { resumeInheritPermission } from '@fastgpt/service/support/permission/inheritPermission';
 import { agentSkillTreePermissionAdapter } from '@fastgpt/service/core/ai/skill/manage/permissionAdapter';
-import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import {
   ResumeSkillInheritPermissionQuerySchema,
   ResumeSkillInheritPermissionResponseSchema,
@@ -32,7 +33,7 @@ async function handler(
     req,
     querySchema: ResumeSkillInheritPermissionQuerySchema
   }).query;
-  const { teamId, tmbId, skill } = await authSkill({
+  const { teamId, tmbId, skill } = await authSkillNode({
     skillId,
     req,
     authToken: true,
@@ -40,29 +41,43 @@ async function handler(
   });
 
   const agentSkillRepo = injectRepo(AgentSkillRepoToken);
-  // 统一以资源自身归属团队作为读写作用域，确保 isRoot 跨团队恢复继承权限时父节点补查与写条件一致。
-  const targetTeamId = skill.teamId ?? teamId;
-  const parentSkill = skill.parentId
-    ? await agentSkillRepo.findNodeById({
-        id: skill.parentId,
-        teamId: targetTeamId,
-        includeDeleted: true
-      })
-    : undefined;
-  const parentResourceName = parentSkill?.name;
+  let parentResourceName: string | undefined;
+
   if (skill.parentId) {
+    if (!skill.teamId) {
+      return Promise.reject(SkillErrEnum.unExist);
+    }
+    const parentSkill = await agentSkillRepo.findNodeById({
+      id: skill.parentId,
+      teamId: skill.teamId,
+      includeDeleted: true
+    });
+    parentResourceName = parentSkill?.name;
     await resumeInheritPermission({
-      resource: { ...skill, teamId: targetTeamId },
+      resource: { ...skill, teamId: skill.teamId },
       folderTypeList: [AgentSkillTypeEnum.folder],
       resourceType: PerResourceTypeEnum.agentSkill,
       resourceTreeAdapter: agentSkillTreePermissionAdapter
     });
   } else {
-    await agentSkillRepo.setInheritPermission({
-      id: skillId,
-      teamId: targetTeamId,
-      inheritPermission: true
-    });
+    // 个人技能按资源自身 teamId 精准命中；无 teamId 的全局系统技能显式走 allowGlobalSystem，避免回退管理员团队导致 0 命中。
+    const updated = skill.teamId
+      ? await agentSkillRepo.setInheritPermission({
+          id: skillId,
+          teamId: skill.teamId,
+          inheritPermission: true
+        })
+      : skill.source === AgentSkillSourceEnum.system
+        ? await agentSkillRepo.setInheritPermission({
+            id: skillId,
+            allowGlobalSystem: true,
+            inheritPermission: true
+          })
+        : false;
+
+    if (!updated) {
+      return Promise.reject(SkillErrEnum.unExist);
+    }
   }
 
   addAuditLog({

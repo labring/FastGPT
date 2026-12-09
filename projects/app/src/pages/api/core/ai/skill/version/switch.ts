@@ -3,7 +3,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
-import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
+import { authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
@@ -24,7 +24,7 @@ async function handler(
     req,
     bodySchema: SwitchSkillVersionBodySchema
   }).body;
-  const { skill } = await authSkill({
+  const { skill } = await authSkillNode({
     skillId,
     req,
     per: WritePermissionVal,

@@ -1,7 +1,7 @@
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { OwnerPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
+import { authSkillNode } from '@fastgpt/service/support/permission/skill/auth';
 import { markSkillSubtreeDeleted } from '@fastgpt/service/core/ai/skill/manage';
 import { findSkillAndAllChildren } from '@fastgpt/service/core/ai/skill/manage/folder';
 import { AgentSkillRepoToken } from '@fastgpt/dal/db/repos/agentSkill/repo';
@@ -22,7 +22,7 @@ export const deleteSkill = async ({
   req: ApiRequestProps;
   skillId: string;
 }): Promise<string[]> => {
-  const { teamId, tmbId, skill } = await authSkill({
+  const { teamId, tmbId, skill } = await authSkillNode({
     req,
     skillId,
     per: OwnerPermissionVal,
