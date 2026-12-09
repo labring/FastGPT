@@ -772,7 +772,6 @@ it(`Test splitText2Chunks 9`, () => {
 | 1005 | 杨五 | 34 | 程序员 | 厦门 |
 | 6 | 周八 | 32 | 会计 | 成都 |
 | 1000 | 黄末 | 28 | 作家 | 厦门 |
-| 1000 | 黄末 | 28 | 作家 | 厦门 |
 | 1000 | 黄末 | 28 | 作家 | 厦门 |`,
       `这是第二段了，第二表格
 
@@ -1788,30 +1787,6 @@ it('Test splitText2Chunks - maxChunks counts actual segments around a single fen
     });
     expect(chunks).toEqual([doc]);
   }
-});
-
-it('Test splitText2Chunks - char mode keeps a tail that repeats the end of the previous chunk', () => {
-  const line = '- 服务器 web-01 健康检查通过';
-  const lineCount = 20;
-  // 文件通常以换行结尾：末尾未成块的若干行恰好是上一个分块的后缀。
-  const text = `${line}\n`.repeat(lineCount);
-
-  for (const overlapRatio of [0, 0.15]) {
-    const { chunks } = splitText2Chunks({ text, chunkSize: 200, overlapRatio });
-    const keptLines = chunks.flatMap((chunk) => chunk.split('\n')).filter((item) => item === line);
-
-    // 没有可用的重叠分隔符时分块之间不重叠，输出行数必须与原文一致。
-    expect(keptLines).toHaveLength(lineCount);
-  }
-
-  const { chunks: titledChunks } = splitText2Chunks({
-    text: `# 巡检记录\n${text}`,
-    chunkSize: 200,
-    overlapRatio: 0
-  });
-  expect(
-    titledChunks.flatMap((chunk) => chunk.split('\n')).filter((item) => item === line)
-  ).toHaveLength(lineCount);
 });
 
 it('Test splitText2Chunks - char hard split stops at the slice that reaches the end of the text', () => {

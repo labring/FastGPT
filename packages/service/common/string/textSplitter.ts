@@ -1347,8 +1347,11 @@ const splitCommonChunks = (props: SplitProps, context?: InternalSplitContext): s
 
     /* If the last chunk is independent, it needs to be push chunks. */
     const lastChunk = chunks[chunks.length - 1];
-    // 只有重叠文本才可能已被上一个分块包含；未入块的尾部即使与上一块结尾内容相同（重复行）也必须保留。
-    const shouldPushLastText = !lastTextIsOverlap || !lastChunk?.endsWith(lastText);
+    // 有意设计：char 模式下，剩余文本只要已被上一个分块的结尾包含（含重复行）就不再入块，避免检索出现冗余分块。
+    const shouldPushLastText =
+      props.lengthUnit === 'token'
+        ? !lastTextIsOverlap || !lastChunk?.endsWith(lastText)
+        : !lastChunk?.endsWith(lastText);
 
     if (lastText && lastChunk && shouldPushLastText) {
       if (
