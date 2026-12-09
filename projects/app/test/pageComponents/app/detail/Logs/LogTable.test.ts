@@ -2,6 +2,7 @@ import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChatLogItemSchema } from '@fastgpt/global/openapi/core/app/log/api';
 import { downloadFetch } from '@/web/common/system/utils';
 import { getLogKeys, searchAppChatLogs, updateLogKeys } from '@/web/core/app/api/log';
 
@@ -9,7 +10,12 @@ const getLogRows = vi.hoisted(() => vi.fn());
 const translate = vi.hoisted(() => vi.fn());
 
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
-vi.mock('next/dynamic', () => ({ default: () => () => null }));
+vi.mock('next/dynamic', () => ({
+  default:
+    () =>
+    ({ onClose }: { onClose: () => void }) =>
+      React.createElement('button', { onClick: onClose }, 'common:Close')
+}));
 vi.mock('ahooks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('ahooks')>()),
   useDebounce: <T>(value: T) => value
@@ -407,6 +413,51 @@ describe('LogTable identity columns UI', () => {
     expect(vi.mocked(searchAppChatLogs).mock.calls[1][0].cursor).toBeUndefined();
     expect(container.textContent).not.toContain('common:request_end');
     expect(container.textContent).toContain('app:logs_empty');
+  });
+  it('keeps the loaded page and scroll position when closing log details', async () => {
+    const firstLog = ChatLogItemSchema.parse({
+      ...getLogRows()[0],
+      _id: '68ad85a7463006c963799a05',
+      updateTime: new Date('2026-01-02T00:00:00Z')
+    });
+    const nextLog = {
+      ...firstLog,
+      _id: '68ad85a7463006c963799a04',
+      chatId: 'next-chat',
+      title: 'Question on the next page'
+    };
+    const cursor = { timestamp: firstLog.updateTime.getTime(), id: firstLog._id };
+    vi.mocked(searchAppChatLogs)
+      .mockResolvedValueOnce({ list: [firstLog], nextCursor: cursor })
+      .mockResolvedValueOnce({ list: [nextLog] });
+    await render();
+
+    const scrollContainer = container.querySelector('table')!.parentElement!;
+    Object.defineProperties(scrollContainer, {
+      clientHeight: { value: 50 },
+      scrollHeight: { value: 57 }
+    });
+    scrollContainer.scrollTop = 7;
+    await act(async () => scrollContainer.dispatchEvent(new Event('scroll')));
+    expect(searchAppChatLogs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor }),
+      expect.any(AbortController)
+    );
+
+    await click(
+      [...container.querySelectorAll('tbody tr')].find((row) =>
+        row.textContent?.includes(nextLog.title)
+      )
+    );
+    const closeButton = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'common:Close'
+    );
+    await click(closeButton);
+
+    expect(closeButton?.isConnected).toBe(false);
+    expect(container.querySelector('tbody')?.textContent).toContain(nextLog.title);
+    expect(searchAppChatLogs).toHaveBeenCalledTimes(2);
+    expect(scrollContainer.scrollTop).toBe(7);
   });
   it('uses the export confirmation without total in search mode', async () => {
     await render();

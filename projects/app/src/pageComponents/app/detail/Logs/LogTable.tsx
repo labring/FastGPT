@@ -410,7 +410,6 @@ const LogTable = ({
     setSelectedItems([]);
   }, [params, setSelectedItems]);
   const chatIds = useMemoEnhance(() => selectedItems.map((item) => item.chatId), [selectedItems]);
-  const refreshCurrentList = useCallback(() => loadSearchPage({ reset: true }), [loadSearchPage]);
 
   const { openConfirm: openConfirmDelete, ConfirmModal: ConfirmDeleteModal } = useConfirm({
     type: 'delete'
@@ -419,7 +418,7 @@ const LogTable = ({
   const { runAsync: handleDelete } = useRequest(
     async (chatIds: string[]) => {
       await batchDeleteChatHistories({ appId, chatIds });
-      await refreshCurrentList();
+      await loadSearchPage({ reset: true });
     },
     {
       successToast: t('common:delete_success')
@@ -846,10 +845,7 @@ const LogTable = ({
           appId={appId}
           chatId={detailLogData.chatId}
           feedbackUserName={detailLogData.feedbackUserName}
-          onClose={() => {
-            setDetailLogData(undefined);
-            refreshCurrentList();
-          }}
+          onClose={() => setDetailLogData(undefined)}
         />
       )}
 
