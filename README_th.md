@@ -10,7 +10,8 @@
   <a href="./README_id.md">Bahasa Indonesia</a> |
   <a href="./README_th.md">ไทย</a> |
   <a href="./README_vi.md">Tiếng Việt</a> |
-  <a href="./README_ja.md">日本語</a>
+  <a href="./README_ja.md">日本語</a> |
+  <a href="./README_ar.md">العربية</a>
 </p>
 
 FastGPT เป็นแพลตฟอร์มสำหรับสร้าง AI Agent ที่มีความสามารถพร้อมใช้งานสำหรับการประมวลผลข้อมูลและการเรียกใช้โมเดล นอกจากนี้ยังสามารถจัดระเบียบ workflow ผ่านการแสดงภาพ Flow เพื่อให้บรรลุสถานการณ์การใช้งานที่ซับซ้อนได้!
