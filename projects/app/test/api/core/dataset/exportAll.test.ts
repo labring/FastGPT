@@ -15,7 +15,7 @@ import {
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import * as multipart from '@fastgpt/service/common/file/multerCore';
 import * as fileParseResource from '@fastgpt/service/worker/fileParseResource';
 import { readRawContentFromSource } from '@fastgpt/service/worker/function';
@@ -110,7 +110,7 @@ const createFileCollection = async ({
     datasetId
   });
   // 启用态下每个 collection 都有 owner 行，保持与线上物化结果一致。
-  await MongoResourcePermission.create({
+  await insertResourcePermissionDoc({
     resourceType: PerResourceTypeEnum.collection,
     teamId: owner.teamId,
     resourceId: String(collection._id),
@@ -137,7 +137,7 @@ const grantDataset = async ({
   user: TestUser;
   permission: number;
 }) =>
-  MongoResourcePermission.create({
+  insertResourcePermissionDoc({
     resourceType: PerResourceTypeEnum.dataset,
     teamId: user.teamId,
     resourceId: datasetId,
@@ -154,7 +154,7 @@ const grantCollection = async ({
   user: TestUser;
   permission?: number;
 }) =>
-  MongoResourcePermission.create({
+  insertResourcePermissionDoc({
     resourceType: PerResourceTypeEnum.collection,
     teamId: user.teamId,
     resourceId: collectionId,

@@ -5,7 +5,10 @@ import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permi
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  findResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import { updateCollectionCollaboratorsWithAuth } from '@fastgpt/service/support/permission/collection/collaborator';
 
 /** 建一个托管 dataset 及其 collection，并写入一条现有 ACL 用于观察是否被改写。 */
@@ -31,7 +34,7 @@ const createManagedCollection = async ({ permissionSync }: { permissionSync: boo
     type: DatasetCollectionTypeEnum.file,
     inheritPermission: false
   });
-  await MongoResourcePermission.create({
+  await insertResourcePermissionDoc({
     teamId,
     resourceType: PerResourceTypeEnum.collection,
     resourceId: String(collection._id),
@@ -65,11 +68,11 @@ describe('updateCollectionCollaboratorsWithAuth permission sync guard', () => {
     ).rejects.toBe(DatasetErrEnum.permissionSyncManaged);
 
     expect(authorize).not.toHaveBeenCalled();
-    const rows = await MongoResourcePermission.find({
+    const rows = await findResourcePermissionDocs({
       teamId,
       resourceType: PerResourceTypeEnum.collection,
       resourceId: String(collection._id)
-    }).lean();
+    });
     expect(rows).toHaveLength(1);
     expect(rows[0].permission).toBe(OwnerRoleVal);
   });

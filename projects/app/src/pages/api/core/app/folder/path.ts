@@ -19,7 +19,7 @@ import { getAppFolderListScope, hasReadableAppFolderChild } from '@/service/core
 import { getFolderParentPathItems } from '@fastgpt/service/common/parentFolder/ancestorIds';
 import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
-import { findResourceKeysByCollaboratorsPermission } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
 
 async function handler(req: NextApiRequest): Promise<ParentTreePathItemType[]> {
   const { sourceId: appId, type = 'current' } = parseApiInput({
@@ -97,17 +97,18 @@ async function handler(req: NextApiRequest): Promise<ParentTreePathItemType[]> {
     ]);
     const groupIds = groups.map(({ _id }) => String(_id));
     const orgIds = Array.from(orgSet).map(String);
-    const readableResourceIds = await findResourceKeysByCollaboratorsPermission({
-      resourceType: PerResourceTypeEnum.app,
-      teamId,
-      tmbId,
-      groupIds,
-      orgIds,
-      permission: ReadPermissionVal,
-      matchLogic: 'or',
-      personalPermissionPriority: true,
-      rolePerMap: AppRolePerMap
-    });
+    const readableResourceIds =
+      await resourcePermissionService.findResourceKeysByCollaboratorsPermission({
+        resourceType: PerResourceTypeEnum.app,
+        teamId,
+        tmbId,
+        groupIds,
+        orgIds,
+        permission: ReadPermissionVal,
+        matchLogic: 'or',
+        personalPermissionPriority: true,
+        rolePerMap: AppRolePerMap
+      });
     hasFolderReadPermission = readableResourceIds.some((id) => String(id) === appId);
     if (
       !hasFolderReadPermission &&

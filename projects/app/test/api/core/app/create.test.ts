@@ -28,7 +28,11 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { migrateAppTemplateWorkflowToCurrent } from '@fastgpt/service/core/app/templates/utils';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  findResourcePermissionDocs,
+  insertResourcePermissionDocs,
+  updateOneResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import * as appController from '@fastgpt/service/core/app/controller';
@@ -43,18 +47,18 @@ type EmptyRequestParams = Record<string, never>;
 describe('create api', () => {
   it('should return 200 when create app success', async () => {
     const users = await getFakeUsers(2);
-    await MongoResourcePermission.findOneAndUpdate(
-      {
+    await updateOneResourcePermissionDoc({
+      filter: {
         resourceType: 'team',
         teamId: users.members[0].teamId,
         resourceId: null,
         tmbId: users.members[0].tmbId
       },
-      {
+      update: {
         permission: TeamAppCreatePermissionVal
       },
-      { upsert: true }
-    );
+      upsert: true
+    });
 
     const res = await Call<CreateAppBodyType, EmptyRequestParams, string>(createapi.default, {
       auth: users.members[0],
@@ -93,18 +97,18 @@ describe('create api', () => {
     expect(res3.error).toBe(AppErrEnum.unAuthApp);
     expect(res3.code).toBe(500);
 
-    await MongoResourcePermission.findOneAndUpdate(
-      {
+    await updateOneResourcePermissionDoc({
+      filter: {
         resourceType: 'app',
         teamId: users.members[1].teamId,
         resourceId: String(folderId),
         tmbId: users.members[1].tmbId
       },
-      {
+      update: {
         permission: WritePermissionVal
       },
-      { upsert: true }
-    );
+      upsert: true
+    });
 
     const res4 = await Call<CreateAppBodyType, EmptyRequestParams, string>(createapi.default, {
       auth: users.members[1],
@@ -204,18 +208,18 @@ describe('create api', () => {
 
   it('keeps the snapshot of a removed Loop output despite a stale stored output', async () => {
     const [user] = (await getFakeUsers(1)).members;
-    await MongoResourcePermission.findOneAndUpdate(
-      {
+    await updateOneResourcePermissionDoc({
+      filter: {
         resourceType: 'team',
         teamId: user.teamId,
         resourceId: null,
         tmbId: user.tmbId
       },
-      {
+      update: {
         permission: TeamAppCreatePermissionVal
       },
-      { upsert: true }
-    );
+      upsert: true
+    });
 
     const referenceSnapshots: NonNullable<AppVersionSchemaType['referenceSnapshots']> = [
       {
@@ -269,18 +273,18 @@ describe('create api', () => {
 
   it('keeps community template avatar from plugin detail when database has stale avatar', async () => {
     const users = await getFakeUsers(1);
-    await MongoResourcePermission.findOneAndUpdate(
-      {
+    await updateOneResourcePermissionDoc({
+      filter: {
         resourceType: 'team',
         teamId: users.members[0].teamId,
         resourceId: null,
         tmbId: users.members[0].tmbId
       },
-      {
+      update: {
         permission: TeamAppCreatePermissionVal
       },
-      { upsert: true }
-    );
+      upsert: true
+    });
 
     const templateId = `${AppToolSourceEnum.community}-githubIssue`;
     await injectRepo(AppTemplateRepoToken).create({
@@ -482,18 +486,23 @@ describe('app creation inheritPermission', () => {
     const users = await getFakeUsers(2);
     const [owner, collaborator] = users.members;
     const teamId = users.owner.teamId;
-    await MongoResourcePermission.findOneAndUpdate(
-      { resourceType: 'team', teamId, resourceId: null, tmbId: owner.tmbId },
-      { permission: TeamAppCreatePermissionVal },
-      { upsert: true }
-    );
+    await updateOneResourcePermissionDoc({
+      filter: {
+        resourceType: 'team',
+        teamId,
+        resourceId: null,
+        tmbId: owner.tmbId
+      },
+      update: { permission: TeamAppCreatePermissionVal },
+      upsert: true
+    });
     const parent = await MongoApp.create({
       name: 'permission-parent-folder',
       type: AppTypeEnum.folder,
       teamId,
       tmbId: owner.tmbId
     });
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.app,
         teamId,
@@ -513,10 +522,11 @@ describe('app creation inheritPermission', () => {
   };
 
   const appPermissions = async ({ teamId, appId }: { teamId: string; appId: string }) => {
-    const rows = await MongoResourcePermission.find(
-      { resourceType: PerResourceTypeEnum.app, teamId, resourceId: appId },
-      'tmbId permission'
-    ).lean();
+    const rows = await findResourcePermissionDocs({
+      resourceType: PerResourceTypeEnum.app,
+      teamId,
+      resourceId: appId
+    });
     return rows.map((row) => `${String(row.tmbId)}:${row.permission}`).sort();
   };
 

@@ -16,7 +16,7 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
@@ -102,7 +102,7 @@ describe('Transition workflow', () => {
       tmbId: user.tmbId
     });
     const skillId = String(skill._id);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: user.teamId,
       resourceId: null,

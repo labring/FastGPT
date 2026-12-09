@@ -13,7 +13,11 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  deleteOneResourcePermissionDoc,
+  insertResourcePermissionDoc,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import * as resourceLookup from '@fastgpt/service/core/app/resourceLookup';
 import { getFakeUsers, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -137,7 +141,7 @@ describe('POST /api/core/dataset/listV2 - datasetIds', () => {
         tmbId: index === 3 ? outsider.tmbId : owner.tmbId
       }))
     );
-    await MongoResourcePermission.create(
+    await insertResourcePermissionDocs(
       [readable, notRequested, foreign].map((dataset) => ({
         resourceType: PerResourceTypeEnum.dataset,
         teamId: dataset.teamId,
@@ -162,7 +166,7 @@ describe('POST /api/core/dataset/listV2 - datasetIds', () => {
     ]);
     expect(response.data.list[0].permission).toMatchObject({ hasReadPer: true, isOwner: false });
 
-    await MongoResourcePermission.deleteOne({
+    await deleteOneResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,
       resourceId: readable._id,
       tmbId: member.tmbId
@@ -276,7 +280,7 @@ describe('POST /api/core/dataset/listV2 - datasetIds', () => {
       parentId: String(chainIds[chainIds.length - 1]),
       inheritPermission: false
     });
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,
       teamId,
       resourceId: String(deepDataset._id),
@@ -341,7 +345,7 @@ describe('POST /api/core/dataset/listV2 - team owner under DISABLE_APIDATASET_SU
       String(ordinaryDataset._id)
     ]);
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,
       teamId: owner.teamId,
       resourceId: apiDataset._id,

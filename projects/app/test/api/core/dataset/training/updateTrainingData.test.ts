@@ -13,7 +13,7 @@ import {
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { countTeamAuditDocs, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getFakeUsers, getUser } from '@test/datas/users';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
@@ -288,7 +288,7 @@ describe('updateTrainingData', () => {
         }
       }))
     );
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.dataset,
         teamId: owner.teamId,

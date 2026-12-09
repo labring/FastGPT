@@ -41,7 +41,10 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  countResourcePermissionDocs,
+  findResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import {
   PerResourceTypeEnum,
   OwnerRoleVal,
@@ -623,7 +626,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
           expect(shared.code, shared.message).toBe(200);
           expect((await read({ family, id: inherited, actor: reader })).code).toBe(200);
           expect(
-            await MongoResourcePermission.countDocuments({
+            await countResourcePermissionDocs({
               resourceType: family.resourceType,
               resourceId: leaf,
               tmbId: reader.tmbId,
@@ -631,7 +634,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
             })
           ).toBe(1);
           expect(
-            await MongoResourcePermission.countDocuments({
+            await countResourcePermissionDocs({
               resourceType: family.resourceType,
               resourceId: independentLeaf,
               tmbId: reader.tmbId
@@ -654,17 +657,18 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
           const leaf = idOf(await create({ family, parentId: child }));
           const independent = idOf(await create({ family, folder: true, parentId: child }));
           await family.model.updateOne({ _id: independent }, { inheritPermission: false });
-          const ownAclBefore = await MongoResourcePermission.find({
-            resourceType: family.resourceType,
-            resourceId: independent
-          })
-            .sort({ _id: 1 })
-            .lean();
+          const ownAclBefore = await findResourcePermissionDocs(
+            {
+              resourceType: family.resourceType,
+              resourceId: independent
+            },
+            { sort: { _id: 1 } }
+          );
           expect((await share({ family, id: source })).code).toBe(200);
           // Collection 的全局知识库读门槛已在前一个 ACL 用例授予；目标子树显式撤销 reader 快照。
           expect((await share({ family, id: target, includeReader: false })).code).toBe(200);
           expect(
-            await MongoResourcePermission.countDocuments({
+            await countResourcePermissionDocs({
               resourceType: family.resourceType,
               resourceId: leaf,
               tmbId: reader.tmbId
@@ -672,7 +676,7 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
           ).toBe(1);
           expect((await move({ family, id: child, parentId: target })).code).toBe(200);
           expect(
-            await MongoResourcePermission.countDocuments({
+            await countResourcePermissionDocs({
               resourceType: family.resourceType,
               resourceId: leaf,
               tmbId: reader.tmbId
@@ -689,12 +693,13 @@ describe.skipIf(!process.env.FASTGPT_RESOURCE_ENV_FILE)(
           expect((await move({ family, id: child, parentId: source })).code).toBe(200);
           expect((await read({ family, id: child, actor: reader })).code).toBe(200);
           expect(
-            await MongoResourcePermission.find({
-              resourceType: family.resourceType,
-              resourceId: independent
-            })
-              .sort({ _id: 1 })
-              .lean()
+            await findResourcePermissionDocs(
+              {
+                resourceType: family.resourceType,
+                resourceId: independent
+              },
+              { sort: { _id: 1 } }
+            )
           ).toEqual(ownAclBefore);
         });
 

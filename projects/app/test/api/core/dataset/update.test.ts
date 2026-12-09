@@ -32,8 +32,8 @@ import {
   createResourceDefaultCollaborators,
   getResourceOwnedClbs
 } from '@fastgpt/service/support/permission/controller';
-import { updateResourceCollaborators } from '@fastgpt/service/support/permission/resourcePermissionService';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getFakeUsers, getRootUser, getUser } from '@test/datas/users';
 import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
@@ -120,7 +120,7 @@ const setDatasetCollaborators = async ({
   collaborators: { tmbId: string; permission: number }[];
 }) => {
   await mongoSessionRun(async (session) => {
-    await updateResourceCollaborators({
+    await resourcePermissionService.updateResourceCollaborators({
       resource: { _id: datasetId, type, teamId },
       resourceModel: MongoDataset,
       resourceType: PerResourceTypeEnum.dataset,
@@ -292,7 +292,7 @@ describe('update dataset', () => {
 
   it('should return 200 when update dataset with token auth', async () => {
     const users = await getFakeUsers(1);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: users.members[0].teamId,
       resourceId: null,
@@ -848,7 +848,7 @@ describe('update dataset', () => {
     const member = members[0];
     const teamId = String(owner.teamId);
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.team,
       teamId,
       resourceId: null,

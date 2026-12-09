@@ -18,7 +18,7 @@ import { removeSkillPackageTTL, uploadSkillPackageStream } from '../package/stor
 import { MongoAgentSkills } from '../model/schema';
 import { updateCurrentVersion } from './update';
 import type { Readable } from 'node:stream';
-import { createResourcePermissions } from '../../../../support/permission/resourcePermissionService';
+import { resourcePermissionService } from '../../../../support/permission/resourcePermissionService';
 
 type ImportSkillParams = {
   skill: SkillPackageType['skill'];
@@ -84,7 +84,7 @@ export async function importSkill({
     });
     await newSkill.save({ session });
 
-    await createResourcePermissions({
+    await resourcePermissionService.createResourcePermissions({
       resource: {
         _id: newSkillId,
         type: AgentSkillTypeEnum.skill,

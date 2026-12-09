@@ -12,7 +12,7 @@ import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OrgLookupRepoToken } from '@fastgpt/dal/db/repos/org/repo';
 import { TeamMemberLookupRepoToken } from '@fastgpt/dal/db/repos/teamMember/repo';
 import { UserLookupRepoToken } from '@fastgpt/dal/db/repos/user/repo';
-import { resourcePermissionRepo } from '../../../../support/permission/repository/resourcePermissionRepo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { pickCollaboratorIdFields } from '../../../../support/permission/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { Types } from '../../../../common/mongo';
@@ -249,8 +249,8 @@ export const syncCollectionPermissions = async ({
   });
 
   assertPermissionSyncActive({ deadlineAt, lease });
-  const currentRows = await resourcePermissionRepo.findByResourceIds({
-    teamId,
+  const currentRows = await injectRepo(ResourcePermissionRepoToken).findByResourceIds({
+    teamId: String(teamId),
     resourceType: PerResourceTypeEnum.collection,
     resourceIds: collections.map((collection) => String(collection._id))
   });

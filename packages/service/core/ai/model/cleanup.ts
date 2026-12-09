@@ -1,7 +1,8 @@
 import type { ClientSession } from '../../../common/mongo';
 import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { resourcePermissionRepo } from '../../../support/permission/repository/resourcePermissionRepo';
 import { modelStatusProbeRecordService } from '../modelStatus/recordService';
 import { MongoAIModel } from './schema';
 
@@ -11,14 +12,15 @@ import { MongoAIModel } from './schema';
  */
 export const deleteModelRecords = async (modelIds: string[], session: ClientSession) => {
   if (modelIds.length === 0) return;
+  const tx = bridgeClientSessionToDbSession(session, 'main');
   await MongoAIModel.deleteMany({ _id: { $in: modelIds } }, { session });
-  await resourcePermissionRepo.deleteByResourceIdsAcrossTeams({
+  await injectRepo(ResourcePermissionRepoToken).deleteByResourceIdsAcrossTeams({
     resourceType: PerResourceTypeEnum.model,
-    resourceIds: modelIds,
-    session
+    resourceIds: modelIds.map(String),
+    tx
   });
   await modelStatusProbeRecordService.deleteByModelIds({
     modelIds,
-    tx: bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 };

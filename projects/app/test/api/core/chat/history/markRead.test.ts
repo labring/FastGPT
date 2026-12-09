@@ -8,7 +8,10 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  insertResourcePermissionDoc,
+  updateOneResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import {
   PerResourceTypeEnum,
   ReadPermissionVal,
@@ -51,7 +54,7 @@ describe('markRead api test', () => {
     });
     appId = String(app._id);
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.app,
       teamId: owner.teamId,
       resourceId: appId,
@@ -104,7 +107,7 @@ describe('markRead skill permissions', () => {
     });
     skillId = String(skill._id);
 
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.agentSkill,
       teamId: owner.teamId,
       resourceId: skillId,
@@ -145,10 +148,14 @@ describe('markRead skill permissions', () => {
   );
 
   it('preserves a skill writer access to another member chat', async () => {
-    await MongoResourcePermission.updateOne(
-      { resourceType: PerResourceTypeEnum.agentSkill, resourceId: skillId, tmbId: member.tmbId },
-      { $set: { permission: WriteRoleVal } }
-    );
+    await updateOneResourcePermissionDoc({
+      filter: {
+        resourceType: PerResourceTypeEnum.agentSkill,
+        resourceId: skillId,
+        tmbId: member.tmbId
+      },
+      update: { $set: { permission: WriteRoleVal } }
+    });
 
     const res = await Call<MarkChatReadBodyType>(handler, {
       auth: member,

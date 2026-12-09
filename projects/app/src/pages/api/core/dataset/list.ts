@@ -31,7 +31,8 @@ import {
   isDisableSuperAdmin,
   isSuperAdminBypassDisabled
 } from '@fastgpt/service/support/permission/dataset/disableSuperAdmin';
-import { getResourcePermissionsByTeam } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 
 async function handler(req: ApiRequestProps): Promise<GetDatasetListResponse> {
   const { parentId, type, searchKey, sort, tmbIds } = parseApiInput({
@@ -62,7 +63,10 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetListResponse> {
   const teamOwnerFullAccess = teamPer.isOwner && !isSuperAdminBypassDisabled();
 
   const [roleList, myGroupMap, myOrgSet] = await Promise.all([
-    getResourcePermissionsByTeam({ resourceType: PerResourceTypeEnum.dataset, teamId }),
+    injectRepo(ResourcePermissionRepoToken).findByTeam({
+      resourceType: PerResourceTypeEnum.dataset,
+      teamId: String(teamId)
+    }),
     getGroupsByTmbId({ tmbId, teamId }).then((item) => {
       const map = new Map<string, 1>();
       item.forEach((item) => {

@@ -9,7 +9,12 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  deleteResourcePermissionDocs,
+  insertResourcePermissionDoc,
+  insertResourcePermissionDocs,
+  updateOneResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import {
   ManageRoleVal,
   ReadRoleVal,
@@ -44,7 +49,7 @@ beforeEach(async () => {
     tmbId: owner.tmbId
   });
   appId = String(app._id);
-  await MongoResourcePermission.create(
+  await insertResourcePermissionDocs(
     admins.map((member) => ({
       resourceType: 'app',
       teamId: member.teamId,
@@ -69,7 +74,7 @@ describe('application administrators share key management', () => {
         appId: appId.toUpperCase(),
         ...(type ? { type } : {})
       });
-      await MongoResourcePermission.deleteMany({ resourceId: appId, tmbId: member.tmbId });
+      await deleteResourcePermissionDocs({ resourceId: appId, tmbId: member.tmbId });
       const id = String(key._id);
       await backfillOpenApiKeyTypeRecord(id);
       const ownList = await Call(listKeys, { auth: member });
@@ -146,7 +151,7 @@ describe('application administrators share key management', () => {
 
   it('rejects every management operation after the creator loses application management permission', async () => {
     const admin = admins[0];
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: admin.teamId,
       resourceId: null,
@@ -165,10 +170,10 @@ describe('application administrators share key management', () => {
     const id = key._id;
     // 使用、编辑、日志查看和无权限都不等于管理；团队创建权限和创建人身份不能替代应用权限。
     for (const permission of [0, ReadRoleVal, WriteRoleVal, AppReadChatLogRoleVal]) {
-      await MongoResourcePermission.updateOne(
-        { resourceType: 'app', resourceId: appId, tmbId: admin.tmbId },
-        { $set: { permission } }
-      );
+      await updateOneResourcePermissionDoc({
+        filter: { resourceType: 'app', resourceId: appId, tmbId: admin.tmbId },
+        update: { $set: { permission } }
+      });
       const calls = [
         () => Call(createKey, { auth: admin, body: { type: 'app', appId, name: 'forbidden' } }),
         () => Call(listKeys, { auth: admin, query: { type: 'app', appId } }),

@@ -6,7 +6,10 @@ import {
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  findResourcePermissions,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import { clearTeamAuditCollection, findOneTeamAuditDoc } from '@test/utils/teamAuditFixture';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
@@ -86,7 +89,7 @@ describe('resume dataset inherit permission api', () => {
       parentId: parent._id,
       inheritPermission: false
     });
-    await MongoResourcePermission.create([
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.dataset,
         teamId: users.owner.teamId,
@@ -120,11 +123,11 @@ describe('resume dataset inherit permission api', () => {
       inheritPermission: true
     });
     await expect(
-      MongoResourcePermission.find({
+      findResourcePermissions({
         resourceType: PerResourceTypeEnum.dataset,
         teamId: users.owner.teamId,
         resourceId: String(child._id)
-      }).lean()
+      })
     ).resolves.toEqual(
       expect.arrayContaining([
         expect.objectContaining({ tmbId: users.owner.tmbId, permission: OwnerRoleVal }),

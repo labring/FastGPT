@@ -16,7 +16,7 @@ import {
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDocs } from '@test/utils/resourcePermissionFixture';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getFakeGroups, getFakeOrgs, getFakeUsers } from '@test/datas/users';
@@ -62,7 +62,7 @@ describe('test getClbsWithInfo', () => {
 
     expect(app.data).toBeDefined();
 
-    await MongoResourcePermission.create(
+    await insertResourcePermissionDocs(
       users.members.map((member) => ({
         resourceId: app.data,
         permission: 4,
@@ -87,7 +87,7 @@ describe('test getClbsWithInfo', () => {
       }
     );
 
-    await MongoResourcePermission.create(
+    await insertResourcePermissionDocs(
       groups.map((group) => ({
         resourceId: app.data,
         permission: 4,
@@ -97,7 +97,7 @@ describe('test getClbsWithInfo', () => {
       }))
     );
 
-    await MongoResourcePermission.create(
+    await insertResourcePermissionDocs(
       orgs.map((org) => ({
         resourceId: app.data,
         permission: 4,
@@ -274,7 +274,7 @@ describe('getTmbPermissionMap', () => {
     const groupId = String(new Types.ObjectId());
     const orgId = String(new Types.ObjectId());
     const ids = Array.from({ length: 3 }, () => String(new Types.ObjectId()));
-    await MongoResourcePermission.insertMany([
+    await insertResourcePermissionDocs([
       {
         teamId,
         resourceType: PerResourceTypeEnum.collection,

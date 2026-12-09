@@ -17,7 +17,8 @@ import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGrou
 import { getOrgIdSetWithParentByTmbId } from '@fastgpt/service/support/permission/org/controllers';
 import { addSourceMember } from '@fastgpt/service/support/user/utils';
 import { isPrivateResourceByCollaborators, sumPer } from '@fastgpt/global/support/permission/utils';
-import { getResourcePermissionsByTeam } from '@fastgpt/service/support/permission/resourcePermissionService';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   ListAppBodySchema,
@@ -68,9 +69,9 @@ async function handler(req: ApiRequestProps<ListAppBodyType>): Promise<ListAppRe
   }
 
   const [roleList, myGroupMap, myOrgSet] = await Promise.all([
-    getResourcePermissionsByTeam({
+    injectRepo(ResourcePermissionRepoToken).findByTeam({
       resourceType: PerResourceTypeEnum.app,
-      teamId
+      teamId: String(teamId)
     }),
     getGroupsByTmbId({ tmbId, teamId }).then((item) => {
       const map = new Map<string, 1>();
@@ -114,16 +115,13 @@ async function handler(req: ApiRequestProps<ListAppBodyType>): Promise<ListAppRe
     })();
     const creatorMatch = tmbIds ? { tmbId: { $in: tmbIds } } : {};
     if (searchKey) {
-      const data = {
+      return {
         ...appPerQuery,
         teamId,
         ...searchMatch,
         type: _type,
         ...creatorMatch
       };
-      // @ts-ignore
-      delete data.parentId;
-      return data;
     }
     return {
       ...appPerQuery,

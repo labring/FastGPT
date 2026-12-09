@@ -33,7 +33,13 @@ import { MemberGroupRepoToken } from '@fastgpt/dal/db/repos/memberGroup/repo';
 import { OpenApiRepoToken } from '@fastgpt/dal/db/repos/openApi/repo';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  countResourcePermissionDocs,
+  findOneResourcePermissionDoc,
+  findResourcePermissionDocs,
+  insertResourcePermissionDocs,
+  type ResourcePermissionRawDocInput
+} from '@test/utils/resourcePermissionFixture';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
@@ -45,11 +51,11 @@ const ownerOf = async (model: { findById: (id: unknown) => any }, id: unknown) =
   String((await model.findById(id).lean())?.tmbId);
 
 const permOf = async (query: Record<string, unknown>) =>
-  (await MongoResourcePermission.findOne(query).lean())?.permission ?? null;
+  (await findOneResourcePermissionDoc(query))?.permission ?? null;
 
 const createTeamHelpers = (teamId: string) => ({
-  perms: (rows: Record<string, unknown>[]) =>
-    MongoResourcePermission.create(rows.map((row) => ({ teamId, ...row }))),
+  perms: (rows: Omit<ResourcePermissionRawDocInput, 'teamId'>[]) =>
+    insertResourcePermissionDocs(rows.map((row) => ({ teamId, ...row }))),
   app: (tmbId: string, name: string, extra: Record<string, unknown> = {}) =>
     MongoApp.create({ teamId, tmbId, name, type: AppTypeEnum.simple, ...extra }),
   col: (
@@ -335,7 +341,7 @@ describe('transferTeamMemberResources', () => {
     expect((await openApiRepo.findById({ id: otherAppKey._id }))?.tmbId).toBe(owner.tmbId);
 
     // 离职者仅保留外部托管集合 ACL；接收人 ACL 按规则合并或跳过。
-    const remaining = await MongoResourcePermission.find({ teamId, tmbId: leaving.tmbId }).lean();
+    const remaining = await findResourcePermissionDocs({ teamId, tmbId: leaving.tmbId });
     expect(remaining).toHaveLength(1);
     expect(String(remaining[0].resourceId)).toBe(String(managedCol._id));
     expect(remaining[0].permission).toBe(WritePermissionVal);
@@ -411,7 +417,7 @@ describe('transferTeamMemberResources', () => {
         resourceId: otherApp._id
       })
     ).toBeNull();
-    expect(await MongoResourcePermission.countDocuments({ teamId, tmbId: leaving.tmbId })).toBe(0);
+    expect(await countResourcePermissionDocs({ teamId, tmbId: leaving.tmbId })).toBe(0);
     const openApiRepo = injectRepo(OpenApiRepoToken);
     expect((await openApiRepo.findById({ id: personalKey._id }))?.disabled).toBe(true);
     expect((await openApiRepo.findById({ id: otherAppKey._id }))?.tmbId).toBe(other.tmbId);

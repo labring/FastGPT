@@ -8,7 +8,7 @@ import { removeImageByPath } from '../../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
-import { resourcePermissionRepo } from '../../../../support/permission/repository/resourcePermissionRepo';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import {
   bridgeClientSessionToDbSession,
   mongoSessionRun
@@ -123,11 +123,11 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
         tx
       });
 
-      await resourcePermissionRepo.deleteByResources({
-        teamId,
+      await injectRepo(ResourcePermissionRepoToken).deleteByResources({
+        teamId: String(teamId),
         resourceType: PerResourceTypeEnum.agentSkill,
-        resourceIds: skillIds,
-        session
+        resourceIds: skillIds.map(String),
+        tx
       });
 
       await MongoAgentSkills.deleteMany(

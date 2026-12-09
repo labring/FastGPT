@@ -7,7 +7,7 @@ import { resolveReadableCollectionIds } from '@fastgpt/service/support/permissio
 import { createCollectionPermission } from '@fastgpt/service/support/permission/collection/controller';
 import { enableDatasetCollectionPermissions } from '@fastgpt/service/support/permission/collection/enable';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { describe, expect, it } from 'vitest';
@@ -89,7 +89,7 @@ const grantCollectionRead = ({
   collectionId: string;
   tmbId: string;
 }) =>
-  MongoResourcePermission.create({
+  insertResourcePermissionDoc({
     teamId,
     resourceType: PerResourceTypeEnum.collection,
     resourceId: collectionId,

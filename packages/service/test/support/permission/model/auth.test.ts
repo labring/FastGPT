@@ -26,7 +26,11 @@ import {
   clearMemberModelsCache
 } from '@fastgpt/service/support/permission/model/cache';
 import { MongoOrgMemberModel } from '@fastgpt/service/support/permission/org/orgMemberSchema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import {
+  clearResourcePermissionCollection,
+  insertResourcePermissionDoc,
+  insertResourcePermissionDocs
+} from '@test/utils/resourcePermissionFixture';
 import {
   clearTmpDataCollection,
   getTmpDataCollection,
@@ -73,7 +77,7 @@ const draft = {
   config: { maxContext: 16000, maxResponse: 8000, quoteMaxToken: 12000 }
 };
 const grant = (modelId: string, memberId: string) =>
-  MongoResourcePermission.create({
+  insertResourcePermissionDoc({
     resourceType: PerResourceTypeEnum.model,
     resourceId: modelId,
     teamId,
@@ -87,7 +91,7 @@ beforeEach(async () => {
   await Promise.all([
     MongoAIModel.deleteMany({}),
     MongoAIModelCatalog.deleteMany({}),
-    MongoResourcePermission.deleteMany({}),
+    clearResourcePermissionCollection(),
     clearTmpDataCollection(),
     connectionMongo.connection.collection('team_group_members').deleteMany({}),
     connectionMongo.connection.collection('team_member_groups').deleteMany({}),
@@ -206,7 +210,7 @@ describe('authModels', () => {
       tmbId: otherTmbId,
       modelData: { ...draft, model: 'second' }
     });
-    await MongoResourcePermission.insertMany([
+    await insertResourcePermissionDocs([
       {
         resourceType: PerResourceTypeEnum.model,
         resourceId: first.modelId,

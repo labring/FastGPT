@@ -6,7 +6,7 @@ import type { EditApiKeyProps } from '@/global/support/openapi/api';
 import * as createapi from '@/pages/api/support/openapi/create';
 import { TeamApikeyCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { insertResourcePermissionDoc } from '@test/utils/resourcePermissionFixture';
 import { getFakeUsers } from '@test/datas/users';
 import {
   countOpenApiDocs,
@@ -38,7 +38,7 @@ describe('support/openapi/create', () => {
 
   it('creates personal and app keys with explicit immutable types', async () => {
     const users = await getFakeUsers(2);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: users.members[0].teamId,
       resourceId: null,
@@ -157,7 +157,7 @@ describe('support/openapi/create', () => {
   it('rechecks membership inside the team lease after a completed handover', async () => {
     const users = await getFakeUsers(1);
     const member = users.members[0];
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: member.teamId,
       resourceId: null,
@@ -185,7 +185,7 @@ describe('support/openapi/create', () => {
   it('rechecks membership inside the team lease when creating a personal API key after a completed handover', async () => {
     const users = await getFakeUsers(1);
     const member = users.members[0];
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: member.teamId,
       resourceId: null,
@@ -231,7 +231,7 @@ describe('support/openapi/create', () => {
 
   it('non-owner cannot enable authProxy when creating global APIKey', async () => {
     const users = await getFakeUsers(1);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: users.members[0].teamId,
       resourceId: null,
@@ -288,7 +288,7 @@ describe('support/openapi/create', () => {
   it('uses auth.openApiKeyMaxCount from instance config as create limit', async () => {
     global.systemInstanceConfig!.auth.openApiKeyMaxCount = 1;
     const users = await getFakeUsers(1);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: users.members[0].teamId,
       resourceId: null,
@@ -371,7 +371,7 @@ describe('support/openapi/create', () => {
   it('creates APIKey with tags that belong to current member', async () => {
     const users = await getFakeUsers(1);
     const [member] = users.members;
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: member.teamId,
       resourceId: null,
@@ -409,7 +409,7 @@ describe('support/openapi/create', () => {
   it('rejects creating APIKey with tags from another member', async () => {
     const users = await getFakeUsers(1);
     const [member] = users.members;
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: member.teamId,
       resourceId: null,
@@ -445,7 +445,7 @@ describe('support/openapi/create', () => {
   it('excludes disabled personal APIKeys from the per-member active key limit', async () => {
     const users = await getFakeUsers(1);
     const [member] = users.members;
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: member.teamId,
       resourceId: null,

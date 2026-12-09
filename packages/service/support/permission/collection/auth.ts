@@ -11,9 +11,10 @@ import { getTmbInfoByTmbId } from '../../user/team/controller';
 import { MongoDataset } from '../../../core/dataset/schema';
 import { MongoDatasetCollection } from '../../../core/dataset/collection/schema';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ResourcePermissionRepoToken } from '@fastgpt/dal/db/repos/resourcePermission/repo';
 import { getGroupsByTmbId } from '../memberGroup/controllers';
 import { getOrgIdSetWithParentByTmbId } from '../org/controllers';
-import { resourcePermissionRepo } from '../repository/resourcePermissionRepo';
 import { getTmbPermission } from '../controller';
 import type { DatasetCollectionSchemaType } from '@fastgpt/global/core/dataset/type';
 import type { TeamTmbItemType } from '@fastgpt/global/support/user/team/type';
@@ -77,13 +78,17 @@ export async function getCollectionPermissionMap({
 }): Promise<Map<string, PermissionValueType>> {
   if (collections.length === 0) return new Map();
 
-  const permissionRows = await resourcePermissionRepo.findByResourceIdsWithAnyPermissionBits({
-    teamId,
+  const normalizedTeamId = String(teamId);
+  const normalizedTmbId = String(tmbId);
+  const permissionRows = await injectRepo(
+    ResourcePermissionRepoToken
+  ).findByResourceIdsWithAnyPermissionBits({
+    teamId: normalizedTeamId,
     resourceType: PerResourceTypeEnum.collection,
     resourceIds: collections.map((item) => String(item._id)),
-    tmbId,
-    groupIds,
-    orgIds,
+    tmbId: normalizedTmbId,
+    groupIds: groupIds.map(String),
+    orgIds: orgIds.map(String),
     permissionMask: COLLECTION_READABLE_ROLE_MASK
   });
 
@@ -91,7 +96,7 @@ export async function getCollectionPermissionMap({
   const inheritedPermissions = new Map<string, PermissionValueType[]>();
   for (const row of permissionRows) {
     const resourceId = String(row.resourceId);
-    if (String(row.tmbId ?? '') === tmbId) {
+    if (String(row.tmbId ?? '') === normalizedTmbId) {
       personalPermissions.set(resourceId, row.permission);
       continue;
     }
@@ -159,13 +164,13 @@ export async function getReadableCollectionIds({
   }
 
   const readableResourceIds = new Set(
-    await resourcePermissionRepo.findDistinctResourceIdsWithAnyPermissionBits({
-      teamId,
+    await injectRepo(ResourcePermissionRepoToken).findDistinctResourceIdsWithAnyPermissionBits({
+      teamId: String(teamId),
       resourceType: PerResourceTypeEnum.collection,
       resourceIds: collections.map((item) => String(item._id)),
-      tmbId,
-      groupIds,
-      orgIds,
+      tmbId: String(tmbId),
+      groupIds: groupIds.map(String),
+      orgIds: orgIds.map(String),
       permissionMask: COLLECTION_READABLE_ROLE_MASK
     })
   );

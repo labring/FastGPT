@@ -34,8 +34,11 @@ import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { serviceEnv } from '@fastgpt/service/env';
 import { getResourceOwnedClbs } from '@fastgpt/service/support/permission/controller';
-import { updateResourceCollaborators } from '@fastgpt/service/support/permission/resourcePermissionService';
-import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { resourcePermissionService } from '@fastgpt/service/support/permission/resourcePermissionService';
+import {
+  countResourcePermissionDocs,
+  insertResourcePermissionDoc
+} from '@test/utils/resourcePermissionFixture';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
@@ -49,7 +52,7 @@ import { describe, expect, it, vi } from 'vitest';
 describe('Copy', () => {
   it('should return success', async () => {
     const users = await getFakeUsers(2);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: 'team',
       teamId: users.members[0].teamId,
       resourceId: null,
@@ -116,7 +119,7 @@ describe('Copy', () => {
         agentModel: 'gpt-4o-mini'
       }
     ]);
-    await MongoResourcePermission.create({
+    await insertResourcePermissionDoc({
       resourceType: PerResourceTypeEnum.dataset,
       teamId: users.members[0].teamId,
       resourceId: String(readableDataset._id),
@@ -229,7 +232,7 @@ describe('Copy', () => {
         session
       });
 
-      await updateResourceCollaborators({
+      await resourcePermissionService.updateResourceCollaborators({
         resource: folder,
         resourceModel: MongoApp,
         resourceType: PerResourceTypeEnum.app,
@@ -334,7 +337,7 @@ describe('Copy', () => {
         Promise.all([
           MongoApp.countDocuments({ teamId: owner.teamId }),
           MongoAppVersion.countDocuments(),
-          MongoResourcePermission.countDocuments()
+          countResourcePermissionDocs()
         ]);
       const before = await countResources();
       const denied = await copy();
