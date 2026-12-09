@@ -18,7 +18,7 @@ import {
   Tr
 } from '@chakra-ui/react';
 import { useQuery } from '@tanstack/react-query';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import dayjs from 'dayjs';
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -37,11 +37,7 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { formatTimeToChatTime } from '@fastgpt/global/common/string/time';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import type {
-  McpOutLinkAppType,
-  OutLinkEditType,
-  OutLinkSchemaType
-} from '@fastgpt/global/support/outLink/type';
+import type { McpOutLinkAppType, OutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
 import {
   createShareChat,
   delShareChatById,
@@ -58,7 +54,7 @@ type McpOutLinkFormValues = {
   name: string;
   showCite: boolean;
   limit: {
-    expiredTime?: Date;
+    expiredTime?: Date | null;
     QPM: number;
     maxUsagePoints: number;
   };
@@ -227,7 +223,7 @@ const MCP = ({
                         name={'more'}
                         variant={'whitePrimary'}
                         size={'sm'}
-                        aria-label={''}
+                        aria-label={t('common:More')}
                       />
                     }
                     menuList={[
@@ -317,12 +313,18 @@ function EditMcpModal({
 }) {
   const { feConfigs } = useSystemStore();
   const { t } = useSafeTranslation();
-  const { register, setValue, watch, handleSubmit } = useForm<McpOutLinkFormValues>({
+  const {
+    register,
+    setValue,
+    control,
+    handleSubmit,
+    formState: { dirtyFields, isDirty }
+  } = useForm<McpOutLinkFormValues>({
     defaultValues: defaultData
   });
 
-  const showCite = watch('showCite');
-  const isEdit = useMemo(() => !!defaultData._id, [defaultData._id]);
+  const showCite = useWatch({ control, name: 'showCite' });
+  const outLinkId = defaultData._id;
 
   const { runAsync: onclickCreate, loading: creating } = useRequest(
     async (data: McpOutLinkFormValues) =>
@@ -348,23 +350,31 @@ function EditMcpModal({
   );
 
   const { runAsync: onclickUpdate, loading: updating } = useRequest(
-    async (data: McpOutLinkFormValues & { _id: string }) => {
-      const payload: OutLinkEditType<McpOutLinkAppType> & { _id: string } = {
+    async (data: McpOutLinkFormValues & { _id: string }) =>
+      putShareChat({
         _id: data._id,
-        name: data.name.trim(),
-        showCite: data.showCite,
-        limit: {
-          QPM: data.limit.QPM,
-          maxUsagePoints: data.limit.maxUsagePoints,
-          ...(data.limit.expiredTime ? { expiredTime: data.limit.expiredTime } : {})
-        },
-        app: {
-          toolName: data.app.toolName.trim(),
-          description: data.app.description.trim()
-        }
-      };
-      return putShareChat(payload);
-    },
+        ...(dirtyFields.name ? { name: data.name.trim() } : {}),
+        ...(dirtyFields.showCite ? { showCite: data.showCite } : {}),
+        ...(dirtyFields.limit
+          ? {
+              limit: {
+                ...(dirtyFields.limit.QPM ? { QPM: data.limit.QPM } : {}),
+                ...(dirtyFields.limit.maxUsagePoints
+                  ? { maxUsagePoints: data.limit.maxUsagePoints }
+                  : {}),
+                ...(dirtyFields.limit.expiredTime ? { expiredTime: data.limit.expiredTime } : {})
+              }
+            }
+          : {}),
+        ...(dirtyFields.app
+          ? {
+              app: {
+                ...(dirtyFields.app.toolName ? { toolName: data.app.toolName.trim() } : {}),
+                ...(dirtyFields.app.description ? { description: data.app.description.trim() } : {})
+              }
+            }
+          : {})
+      }),
     {
       errorToast: t('common:update_failed'),
       onSuccess: onEdit
@@ -375,7 +385,7 @@ function EditMcpModal({
     <MyModal
       isOpen={true}
       iconSrc="mcp"
-      title={isEdit ? t('publish:edit_mcp_publish') : t('publish:create_mcp_publish')}
+      title={outLinkId ? t('publish:edit_mcp_publish') : t('publish:create_mcp_publish')}
       maxW={['90vw', '740px']}
       w={'100%'}
       h={['90vh', 'auto']}
@@ -420,7 +430,8 @@ function EditMcpModal({
                   onChange={(e) => {
                     setValue(
                       'limit.expiredTime',
-                      e.target.value ? new Date(e.target.value) : undefined
+                      e.target.value ? new Date(e.target.value) : null,
+                      { shouldDirty: true }
                     );
                   }}
                 />
@@ -504,8 +515,9 @@ function EditMcpModal({
         </Button>
         <Button
           isLoading={creating || updating}
+          isDisabled={!!outLinkId && !isDirty}
           onClick={handleSubmit((data) =>
-            isEdit && data._id ? onclickUpdate({ ...data, _id: data._id }) : onclickCreate(data)
+            outLinkId ? onclickUpdate({ ...data, _id: outLinkId }) : onclickCreate(data)
           )}
         >
           {t('common:Confirm')}

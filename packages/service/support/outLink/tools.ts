@@ -196,7 +196,7 @@ export const addOutLinkUsage = async ({
       tx
     });
   } catch (err) {
-    logger.error('Failed to update outlink usage', { shareId, error: err });
+    logger.error('Failed to update outlink usage', { error: err });
     if (tx !== undefined || isDbTransactionOutcomeUnknownError(err)) {
       throw err;
     }

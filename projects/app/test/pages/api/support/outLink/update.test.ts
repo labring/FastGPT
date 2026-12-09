@@ -1,8 +1,12 @@
 import type * as DalContainerModule from '@fastgpt/dal/db/container';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import type { OutLinkDTO, OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { createNextHttpContext } from '@test/utils/httpFixture';
@@ -11,6 +15,7 @@ import { handler } from '@/pages/api/support/outLink/update';
 const mocks = vi.hoisted(() => ({
   authOutLinkCrud: vi.fn(),
   updateById: vi.fn<OutLinkRepository['updateById']>(),
+  updateMcpById: vi.fn<OutLinkRepository['updateMcpById']>(),
   outLinkRepoOverrides: {} as Partial<OutLinkRepository>
 }));
 
@@ -88,7 +93,7 @@ const mockCrudResult = (type: PublishChannelEnum, outLinkOverrides: Partial<OutL
     tmbId,
     teamId,
     outLink: createOutLink(type, outLinkOverrides),
-    app: { name: 'app', type: 'workflow' }
+    app: { _id: appId, name: 'app', type: AppTypeEnum.workflow, permission: { isOwner: false } }
   });
 };
 
@@ -97,7 +102,9 @@ describe('update outlink anonymous access', () => {
     vi.clearAllMocks();
     resetDalRepoOverrides(mocks.outLinkRepoOverrides);
     mocks.outLinkRepoOverrides.updateById = mocks.updateById;
+    mocks.outLinkRepoOverrides.updateMcpById = mocks.updateMcpById;
     mocks.updateById.mockResolvedValue({ shareId: 'share-id' });
+    mocks.updateMcpById.mockResolvedValue({ shareId: 'share-id' });
   });
 
   it('preserves historical brand absence during ordinary edits', async () => {
@@ -216,35 +223,75 @@ describe('update outlink anonymous access', () => {
     expect(mocks.updateById).not.toHaveBeenCalled();
   });
 
-  it('strips hookUrl and validates tool config when updating MCP channels', async () => {
+  it('validates MCP tool config and ignores unsupported options', async () => {
     mockCrudResult(PublishChannelEnum.mcp);
-
     await request({
       _id: id,
       name: 'Support MCP',
+      showCite: true,
       limit: { QPM: 30, maxUsagePoints: 100, hookUrl: 'https://ignored.example.com' },
       app: { toolName: ' support_ask ', description: ' Updated desc ' }
     });
 
-    const update = mocks.updateById.mock.calls[0]?.[0].data;
-    expect(update).toMatchObject({
-      name: 'Support MCP',
-      limit: { QPM: 30, maxUsagePoints: 100 },
-      app: { toolName: 'support_ask', description: 'Updated desc' }
+    expect(mocks.updateMcpById).toHaveBeenCalledWith({
+      id,
+      teamId,
+      data: {
+        name: 'Support MCP',
+        limit: { QPM: 30, maxUsagePoints: 100 },
+        app: { toolName: 'support_ask', description: 'Updated desc' }
+      }
     });
-    expect(update?.limit).not.toHaveProperty('hookUrl');
+    expect(mocks.updateById).not.toHaveBeenCalled();
+  });
+
+  it('merges MCP channel patches and clears expiry on explicit null', async () => {
+    mockCrudResult(PublishChannelEnum.mcp);
+    delete mocks.outLinkRepoOverrides.updateMcpById;
+    const repo = injectRepo(OutLinkRepoToken);
+    await repo.create({
+      data: {
+        _id: id,
+        shareId: 'share-id',
+        teamId,
+        tmbId,
+        appId,
+        name: 'Support',
+        type: PublishChannelEnum.mcp,
+        limit: { QPM: 15, maxUsagePoints: 75 },
+        app: { toolName: 'support_ask', description: 'Ask support' }
+      }
+    });
+
+    const expiredTime = new Date('2099-01-01T00:00:00Z');
+    await Promise.all([
+      request({ _id: id, limit: { expiredTime } }),
+      request({ _id: id, limit: { QPM: 20 }, app: { description: 'Updated description' } })
+    ]);
+    const updated = await repo.findByIdInTeam({ id, teamId });
+    expect(updated?.limit).toMatchObject({ QPM: 20, maxUsagePoints: 75, expiredTime });
+    expect(updated?.app).toEqual({
+      toolName: 'support_ask',
+      description: 'Updated description'
+    });
+
+    await request({
+      _id: id,
+      limit: { expiredTime: null, maxUsagePoints: 0 }
+    });
+    const cleared = await repo.findByIdInTeam({ id, teamId });
+    expect(cleared?.limit).toEqual({ QPM: 20, maxUsagePoints: 0 });
+    expect(cleared?.app).toEqual({
+      toolName: 'support_ask',
+      description: 'Updated description'
+    });
   });
 
   it('rejects invalid MCP tool config on update', async () => {
     mockCrudResult(PublishChannelEnum.mcp);
-
-    await expect(
-      request({
-        _id: id,
-        name: 'Support MCP',
-        app: { toolName: '', description: '' }
-      })
-    ).rejects.toBeDefined();
-    expect(mocks.updateById).not.toHaveBeenCalled();
+    await expect(request({ _id: id, app: { toolName: '', description: '' } })).rejects.toBe(
+      CommonErrEnum.invalidParams
+    );
+    expect(mocks.updateMcpById).not.toHaveBeenCalled();
   });
 });

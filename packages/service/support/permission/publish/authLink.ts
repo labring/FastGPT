@@ -147,7 +147,7 @@ export async function loadOutlinkProviderConfig<T extends OutlinkAppType>({
   const appResult = appSchema.safeParse(outLinkConfig.app);
   if (!appResult.success) {
     logger.warn('Invalid outlink provider config', {
-      shareId,
+      outLinkId: String(outLinkConfig._id),
       channel,
       issues: appResult.error.issues.map(({ code, path }) => ({ code, path }))
     });

@@ -9,7 +9,6 @@ import {
   WechatAppSchema,
   WechatConnectionErrorReadSchema
 } from '../../../support/outLink/type';
-import { McpServerToolCallResponseSchema, McpServerToolListResponseSchema } from '../mcpServer/api';
 import { OutLinkBrandConfigSchema } from '../../../support/outLink/branding';
 import { ObjectIdSchema } from '../../../common/type/mongo';
 
@@ -30,6 +29,21 @@ const OutLinkLimitSchema = z
     hookUrl: z.string().optional().meta({ description: '校验消息回调地址' })
   })
   .meta({ description: '发布渠道限制配置' });
+
+// 更新时省略字段表示保留，显式 null 用于清除过期时间。
+const OutLinkLimitUpdateSchema = OutLinkLimitSchema.extend({
+  expiredTime: OptionalDateSchema.nullable().meta({
+    description: '过期时间，null 表示清除'
+  }),
+  QPM: OutLinkLimitSchema.shape.QPM.removeDefault().meta({
+    example: 60,
+    description: '每分钟问题数限制'
+  }),
+  maxUsagePoints: OutLinkLimitSchema.shape.maxUsagePoints.removeDefault().meta({
+    example: -1,
+    description: '最大积分用量限制'
+  })
+});
 
 // 各发布渠道（公众号/企微/飞书/钉钉…）配置结构不同，且 type 字段是 app 的同级字段，
 // 无法在 app 上做 discriminatedUnion，这里声明为开放对象。
@@ -247,7 +261,7 @@ export const OutLinkCreateBodySchema = z.discriminatedUnion('type', [
     appId: ObjectIdSchema.meta({ description: '应用 ID' }),
     type: z.literal(PublishChannelEnum.share).meta({ description: '分享链接' })
   }),
-  OutLinkEditSchema.omit({ _id: true, app: true, limit: true }).extend({
+  OutLinkEditSchema.pick({ name: true, showCite: true }).extend({
     appId: ObjectIdSchema.meta({ description: '应用 ID' }),
     type: z.literal(PublishChannelEnum.mcp).meta({ description: '应用内单应用 MCP 发布' }),
     limit: OutLinkLimitSchema.omit({ hookUrl: true }).optional().meta({
@@ -286,6 +300,7 @@ export const OutLinkUpdateBodySchema = OutLinkEditSchema.extend({
     description: '发布渠道名称；省略时保留原名称',
     example: '公开访问链接'
   }),
+  limit: OutLinkLimitUpdateSchema.optional().meta({ description: '要更新的发布渠道限制' }),
   allowAnonymous: z
     .boolean()
     .optional()
@@ -330,15 +345,15 @@ export type OutLinkDeleteResponseType = z.infer<typeof OutLinkDeleteResponseSche
  * ============================================================================ */
 
 export const OutLinkMcpToolListQuerySchema = z.object({
-  shareId: z.string().trim().min(1).meta({
-    example: 'abcDEF123...',
-    description: '单应用 MCP 发布渠道 shareId'
-  })
+  shareId: z
+    .string()
+    .regex(/^[a-z][A-Za-z0-9]{23}$/)
+    .meta({
+      example: 'abcDEF123abcDEF123abcDEF',
+      description: '单应用 MCP 发布渠道 shareId'
+    })
 });
 export type OutLinkMcpToolListQueryType = z.infer<typeof OutLinkMcpToolListQuerySchema>;
-
-export const OutLinkMcpToolListResponseSchema = McpServerToolListResponseSchema;
-export type OutLinkMcpToolListResponseType = z.infer<typeof OutLinkMcpToolListResponseSchema>;
 
 /* ============================================================================
  * API: 调用单应用 MCP 发布工具
@@ -348,21 +363,48 @@ export type OutLinkMcpToolListResponseType = z.infer<typeof OutLinkMcpToolListRe
  * Tags: ['发布渠道']
  * ============================================================================ */
 
-export const OutLinkMcpToolCallBodySchema = z.object({
-  shareId: z.string().trim().min(1).meta({
-    example: 'abcDEF123...',
-    description: '单应用 MCP 发布渠道 shareId'
-  }),
+export const OutLinkMcpToolCallBodySchema = OutLinkMcpToolListQuerySchema.extend({
   toolName: z.string().trim().min(1).meta({
     example: 'customer_support',
     description: '需要调用的 MCP 工具名称'
   }),
-  inputs: z.record(z.string(), z.any()).meta({
-    example: { question: 'FastGPT 如何创建知识库？' },
+  inputs: z.record(z.string(), z.unknown()).meta({
+    example: { question: '如何创建知识库？' },
     description: '传递给工具的输入参数，需符合工具 inputSchema'
   })
 });
 export type OutLinkMcpToolCallBodyType = z.infer<typeof OutLinkMcpToolCallBodySchema>;
 
-export const OutLinkMcpToolCallResponseSchema = McpServerToolCallResponseSchema;
-export type OutLinkMcpToolCallResponseType = z.infer<typeof OutLinkMcpToolCallResponseSchema>;
+/* ============================================================================
+ * API: 使用 Streamable HTTP 接入应用内 MCP 发布
+ * Route: POST /api/mcp/outLink/{shareId}/mcp
+ * Method: POST
+ * Description: 通过 MCP SDK 处理 JSON-RPC 消息
+ * Tags: ['发布渠道']
+ * ============================================================================ */
+
+// SDK 负责校验具体的 JSON-RPC 消息，入口只约束请求载体。
+const McpJsonRpcMessageSchema = z.record(z.string(), z.unknown()).meta({
+  ...OpenObjectOpenApiMeta,
+  description: 'MCP JSON-RPC 消息'
+});
+
+export const OutLinkMcpStreamableBodySchema = z
+  .union([McpJsonRpcMessageSchema, z.array(McpJsonRpcMessageSchema)])
+  .meta({
+    description: 'MCP JSON-RPC 消息或消息批次',
+    example: { jsonrpc: '2.0', id: 1, method: 'tools/list' }
+  });
+export type OutLinkMcpStreamableBodyType = z.infer<typeof OutLinkMcpStreamableBodySchema>;
+
+export const OutLinkMcpStreamableErrorSchema = z.object({
+  jsonrpc: z.literal('2.0').meta({ description: 'JSON-RPC 版本' }),
+  id: z.union([z.string(), z.number(), z.null()]).meta({ description: '请求 ID' }),
+  error: z
+    .object({
+      code: z.int().meta({ description: 'JSON-RPC 错误码', example: -32000 }),
+      message: z.string().meta({ description: '可公开的错误描述', example: 'Invalid link' })
+    })
+    .meta({ description: 'JSON-RPC 错误信息' })
+});
+export type OutLinkMcpStreamableErrorType = z.infer<typeof OutLinkMcpStreamableErrorSchema>;

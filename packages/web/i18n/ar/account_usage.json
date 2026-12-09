@@ -47,6 +47,7 @@
   "input_token_length": "رموز الإدخال",
   "llm_paragraph": "تقسيم نموذج اللغة",
   "mcp": "استدعاء MCP",
+  "mcp_publish": "نشر MCP",
   "member": "العضو",
   "module_name": "اسم العقدة",
   "no_usage_records": "لا توجد سجلات استخدام بعد",

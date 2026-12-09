@@ -1,4 +1,4 @@
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { OutLinkLimitError } from '@fastgpt/global/support/outLink/error';
 import { defineRateLimitInterface } from '../core';
 import { RateLimitSceneEnum } from '../type';
 
@@ -15,7 +15,7 @@ const outLinkRateLimit = defineRateLimitInterface<OutLinkRateLimitParams>({
   getKeySegments: ({ outLinkId, uid }) => ['out-link', outLinkId, 'uid', uid],
   getLimit: ({ limit }) => limit,
   getWindowSeconds: () => 60,
-  createError: ({ limit }) => new UserError(`每分钟仅能请求 ${limit} 次~`)
+  createError: ({ limit }) => new OutLinkLimitError(`每分钟仅能请求 ${limit} 次~`)
 });
 
 /** 按外链 ID 和访问者 UID 的组合限制每分钟访问次数。 */

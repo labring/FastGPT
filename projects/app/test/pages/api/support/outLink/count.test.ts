@@ -135,6 +135,7 @@ describe('OutLink Count API', () => {
     expect(liveRes.code).toBe(200);
     expect(liveRes.data).toEqual({
       share: 1,
+      mcp: 0,
       feishu: 0,
       dingtalk: 0,
       wecom: 0,
@@ -156,6 +157,7 @@ describe('OutLink Count API', () => {
       expect(consumerRes.code).toBe(200);
       expect(consumerRes.data).toEqual({
         share: 2,
+        mcp: 0,
         feishu: 0,
         dingtalk: 0,
         wecom: 0,
@@ -226,6 +228,7 @@ describe('OutLink Count API', () => {
       expect(rootRes.code).toBe(200);
       expect(rootRes.data).toEqual({
         share: 0,
+        mcp: 0,
         feishu: 1,
         dingtalk: 0,
         wecom: 0,
@@ -240,6 +243,7 @@ describe('OutLink Count API', () => {
       expect(ownerRes.code).toBe(200);
       expect(ownerRes.data).toEqual({
         share: 1,
+        mcp: 0,
         feishu: 0,
         dingtalk: 0,
         wecom: 0,

@@ -1,4 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createServer, type Server as HttpServer, type RequestListener } from 'node:http';
+import { createRequire } from 'node:module';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { NextApiRequest, NextApiResponse } from '@fastgpt/next/type';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -6,13 +12,18 @@ import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
+import { OutLinkLimitError } from '@fastgpt/global/support/outLink/error';
+
+// SDK 协议测试使用真实的 NextAPI 包装器和 HTTP 响应出口。
+vi.unmock('@fastgpt/service/common/http/entry');
+vi.unmock('@fastgpt/service/common/response');
+vi.unmock('@fastgpt/service/common/logger');
 
 const mocks = vi.hoisted(() => ({
   loadOutlinkProviderConfig: vi.fn(),
-  teamExists: vi.fn(),
-  teamMemberFindOne: vi.fn(),
+  findCredentialPublisherUserId: vi.fn(),
   assertCancellation: vi.fn(),
-  appFindOne: vi.fn(),
+  findActiveTeamApp: vi.fn(),
   getAppLatestVersion: vi.fn(),
   isProVersion: vi.fn(),
   authOutLinkLimit: vi.fn(),
@@ -25,32 +36,28 @@ const mocks = vi.hoisted(() => ({
   dispatchWorkFlow: vi.fn(),
   finalizeChatRound: vi.fn(),
   failChatRound: vi.fn(),
-  addOutLinkUsage: vi.fn()
+  addOutLinkUsage: vi.fn(),
+  backend: { origin: '' }
 }));
 
 vi.mock('@fastgpt/service/support/permission/publish/authLink', () => ({
   loadOutlinkProviderConfig: mocks.loadOutlinkProviderConfig
 }));
-vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
-  MongoTeam: { exists: mocks.teamExists }
-}));
-vi.mock('@fastgpt/service/support/user/team/teamMemberSchema', () => ({
-  MongoTeamMember: {
-    findOne: mocks.teamMemberFindOne
-  }
+vi.mock('@fastgpt/service/support/user/team/controller', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/support/user/team/controller')>()),
+  findCredentialPublisherUserId: mocks.findCredentialPublisherUserId
 }));
 vi.mock('@fastgpt/service/support/user/account/cancellation/guard', () => ({
   assertCancellation: mocks.assertCancellation
 }));
-vi.mock('@fastgpt/service/core/app/schema', () => ({
-  MongoApp: {
-    findOne: mocks.appFindOne
-  }
+vi.mock('@fastgpt/service/core/app/entity', () => ({
+  findActiveTeamApp: mocks.findActiveTeamApp
 }));
 vi.mock('@fastgpt/service/core/app/version/controller', () => ({
   getAppLatestVersion: mocks.getAppLatestVersion
 }));
-vi.mock('@fastgpt/service/common/system/constants', () => ({
+vi.mock('@fastgpt/service/common/system/constants', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/common/system/constants')>()),
   isProVersion: mocks.isProVersion
 }));
 vi.mock('@fastgpt/service/support/outLink/runtime/auth', () => ({
@@ -85,12 +92,35 @@ vi.mock('@fastgpt/service/core/chat/saveChat', () => ({
 vi.mock('@fastgpt/service/support/outLink/tools', () => ({
   addOutLinkUsage: mocks.addOutLinkUsage
 }));
+vi.mock('../../../../../../mcp_server/src/env', () => ({
+  mcpServerEnv: {
+    get FASTGPT_ENDPOINT() {
+      return mocks.backend.origin;
+    }
+  }
+}));
 
 import { callOutLinkMcpTool, getOutLinkMcpTools } from '@/service/support/outLink/mcp/runtime';
+import streamableMcp from '@/pages/api/mcp/outLink/[shareId]/mcp';
+import toolList from '@/pages/api/support/outLink/mcp/toolList';
+import toolCall from '@/pages/api/support/outLink/mcp/toolCall';
+import { outLinkMcpRouter } from '../../../../../../mcp_server/src/outLink';
+
+const listen = async (server: HttpServer) => {
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a TCP test server');
+  return `http://127.0.0.1:${address.port}`;
+};
+
+const closeServer = (server: HttpServer) => {
+  server.closeAllConnections();
+  return new Promise<void>((resolve) => server.close(() => resolve()));
+};
 
 const mockOutLink = {
   _id: '68ad85a7463006c963799a10',
-  shareId: 'share-mcp-123',
+  shareId: 'abcdef0123456789abcdefgh',
   teamId: '68ad85a7463006c963799a01',
   tmbId: '68ad85a7463006c963799a02',
   appId: '68ad85a7463006c963799a03',
@@ -120,14 +150,9 @@ describe('OutLink single-app MCP runtime', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.loadOutlinkProviderConfig.mockResolvedValue(mockOutLink);
-    mocks.teamExists.mockResolvedValue({ _id: mockOutLink.teamId });
-    mocks.teamMemberFindOne.mockReturnValue({
-      lean: vi.fn().mockResolvedValue({ userId: 'user-1' })
-    });
+    mocks.findCredentialPublisherUserId.mockResolvedValue('user-1');
     mocks.assertCancellation.mockResolvedValue(undefined);
-    mocks.appFindOne.mockReturnValue({
-      lean: vi.fn().mockResolvedValue(mockApp)
-    });
+    mocks.findActiveTeamApp.mockResolvedValue(mockApp);
     mocks.getAppLatestVersion.mockResolvedValue({
       versionId: 'v1',
       nodes: [
@@ -139,7 +164,7 @@ describe('OutLink single-app MCP runtime', () => {
     });
     mocks.isProVersion.mockReturnValue(true);
     mocks.authOutLinkLimit.mockResolvedValue({ uid: mockOutLink.shareId });
-    mocks.authAppByTmbId.mockResolvedValue({});
+    mocks.authAppByTmbId.mockResolvedValue({ app: mockApp });
     mocks.assertTeamFrequencyLimit.mockResolvedValue(undefined);
     mocks.prepareWorkflowFileQuery.mockImplementation(async ({ query }) => ({
       query,
@@ -168,11 +193,12 @@ describe('OutLink single-app MCP runtime', () => {
       workflowRuntimeSummary: {}
     });
     mocks.finalizeChatRound.mockResolvedValue(undefined);
+    mocks.failChatRound.mockResolvedValue(undefined);
     mocks.addOutLinkUsage.mockResolvedValue(undefined);
   });
 
   it('returns single tool schema for the bound app', async () => {
-    const tools = await getOutLinkMcpTools('share-mcp-123');
+    const tools = await getOutLinkMcpTools('abcdef0123456789abcdefgh');
     expect(tools).toHaveLength(1);
     expect(tools[0]).toMatchObject({
       name: 'support_ask',
@@ -185,16 +211,16 @@ describe('OutLink single-app MCP runtime', () => {
   });
 
   it('rejects when bound app is deleted or unsupported type', async () => {
-    mocks.appFindOne.mockReturnValue({
-      lean: vi.fn().mockResolvedValue(null)
-    });
+    mocks.findActiveTeamApp.mockResolvedValueOnce(null);
 
-    await expect(getOutLinkMcpTools('share-mcp-123')).rejects.toBe(OutLinkErrEnum.linkUnInvalid);
+    await expect(getOutLinkMcpTools('abcdef0123456789abcdefgh')).rejects.toBe(
+      OutLinkErrEnum.linkUnInvalid
+    );
   });
 
   it('calls tool with mcpPublish sources, strips hookUrl during limit check, and records outLink usage', async () => {
     const result = await callOutLinkMcpTool({
-      shareId: 'share-mcp-123',
+      shareId: 'abcdef0123456789abcdefgh',
       toolName: 'support_ask',
       inputs: { question: 'hello' }
     });
@@ -208,15 +234,16 @@ describe('OutLink single-app MCP runtime', () => {
             maxUsagePoints: 1000
           }
         }),
-        outLinkUid: 'share-mcp-123',
-        question: 'hello'
+        outLinkUid: mockOutLink._id,
+        question: ''
       })
     );
     expect(mocks.preChatRound).toHaveBeenCalledWith(
       expect.objectContaining({
         source: ChatSourceEnum.mcpPublish,
         publishSource: { type: ChatSourceEnum.mcpPublish, id: mockOutLink._id },
-        sourceName: 'Support MCP'
+        sourceName: 'Support MCP',
+        resolveInteractiveCheckpoint: false
       })
     );
     expect(mocks.dispatchWorkFlow).toHaveBeenCalledWith(
@@ -226,7 +253,7 @@ describe('OutLink single-app MCP runtime', () => {
       })
     );
     expect(mocks.addOutLinkUsage).toHaveBeenCalledWith({
-      shareId: 'share-mcp-123',
+      shareId: 'abcdef0123456789abcdefgh',
       totalPoints: 20
     });
   });
@@ -234,11 +261,173 @@ describe('OutLink single-app MCP runtime', () => {
   it('rejects mismatched toolName before executing workflow', async () => {
     await expect(
       callOutLinkMcpTool({
-        shareId: 'share-mcp-123',
+        shareId: 'abcdef0123456789abcdefgh',
         toolName: 'wrong_tool',
         inputs: { question: 'hello' }
       })
     ).rejects.toBe(CommonErrEnum.missingParams);
     expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { question: 42 },
+    { question: 'hello', fileUrlList: ['https://example.com/report'] },
+    {}
+  ])(
+    'rejects arguments outside the published schema before consuming quota: %j',
+    async (inputs) => {
+      await expect(
+        callOutLinkMcpTool({
+          shareId: mockOutLink.shareId,
+          toolName: mockOutLink.app.toolName,
+          inputs
+        })
+      ).rejects.toBe(CommonErrEnum.invalidParams);
+      expect(mocks.authOutLinkLimit).not.toHaveBeenCalled();
+      expect(mocks.preChatRound).not.toHaveBeenCalled();
+      expect(mocks.addOutLinkUsage).not.toHaveBeenCalled();
+    }
+  );
+
+  describe('published MCP over real HTTP transports', () => {
+    let appServer: HttpServer;
+    let sseServer: HttpServer;
+    let sseOrigin: string;
+
+    beforeAll(async () => {
+      // 将实际 API handler 装到本地 HTTP 测试服务器，保留 SDK 读取和写入的 Node 流。
+      appServer = createServer(async (req, res) => {
+        const url = new URL(req.url ?? '/', 'http://localhost');
+        const handlers = new Map([
+          [`/api/mcp/outLink/${mockOutLink.shareId}/mcp`, streamableMcp],
+          ['/api/support/outLink/mcp/toolList', toolList],
+          ['/api/support/outLink/mcp/toolCall', toolCall]
+        ]);
+        const handler = handlers.get(url.pathname);
+        if (!handler) {
+          res.writeHead(404).end();
+          return;
+        }
+
+        const chunks = req.method === 'POST' ? await req.setEncoding('utf8').toArray() : [];
+        const body: unknown = chunks.length ? JSON.parse(chunks.join('')) : undefined;
+        const request: NextApiRequest = Object.assign(req, {
+          body,
+          cookies: {},
+          env: {},
+          query:
+            handler === streamableMcp
+              ? { shareId: mockOutLink.shareId }
+              : Object.fromEntries(url.searchParams)
+        });
+        const response: NextApiResponse = Object.assign(res, {
+          json(data: unknown) {
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify(data));
+          },
+          status(code: number) {
+            res.statusCode = code;
+            return response;
+          },
+          send: (data: string) => {
+            res.end(data);
+          },
+          redirect: () => response,
+          setDraftMode: () => response,
+          setPreviewData: () => response,
+          clearPreviewData: () => response,
+          revalidate: async () => undefined
+        });
+        await handler(request, response);
+      });
+      mocks.backend.origin = await listen(appServer);
+
+      // Express 由独立 MCP workspace 持有，测试使用同一版本挂载正式路由。
+      const requireFromMcp = createRequire(
+        new URL('../../../../../../mcp_server/package.json', import.meta.url)
+      );
+      const express: () => RequestListener & { use: (router: typeof outLinkMcpRouter) => void } =
+        requireFromMcp('express');
+      const app = express();
+      app.use(outLinkMcpRouter);
+      sseServer = createServer(app);
+      sseOrigin = await listen(sseServer);
+    });
+
+    afterAll(async () => {
+      await Promise.all([closeServer(appServer), closeServer(sseServer)]);
+    });
+
+    it.each(['streamable', 'sse'])(
+      'lists and calls tools with safe errors over %s',
+      async (protocol) => {
+        const requestOptions = { timeout: 3000 };
+        const client = new Client({ name: 'outlink-test', version: '1' });
+        const transport =
+          protocol === 'sse'
+            ? new SSEClientTransport(new URL(`/outLink/${mockOutLink.shareId}/sse`, sseOrigin))
+            : new StreamableHTTPClientTransport(
+                new URL(`/api/mcp/outLink/${mockOutLink.shareId}/mcp`, mocks.backend.origin)
+              );
+
+        try {
+          await expect(client.connect(transport, requestOptions)).resolves.toBeUndefined();
+          await expect(client.listTools(undefined, requestOptions)).resolves.toMatchObject({
+            tools: [{ name: mockOutLink.app.toolName, inputSchema: { required: ['question'] } }]
+          });
+          await expect(
+            client.callTool(
+              { name: mockOutLink.app.toolName, arguments: { question: 42 } },
+              undefined,
+              requestOptions
+            )
+          ).resolves.toMatchObject({ isError: true });
+          expect(mocks.preChatRound).not.toHaveBeenCalled();
+
+          mocks.authOutLinkLimit.mockRejectedValueOnce(new OutLinkLimitError('测试渠道已达上限'));
+          const call = { name: mockOutLink.app.toolName, arguments: { question: 'hello' } };
+          await expect(client.callTool(call, undefined, requestOptions)).resolves.toMatchObject({
+            isError: true,
+            content: [{ type: 'text', text: '测试渠道已达上限' }]
+          });
+          expect(mocks.preChatRound).not.toHaveBeenCalled();
+
+          await expect(client.callTool(call, undefined, requestOptions)).resolves.toMatchObject({
+            isError: false,
+            content: [{ type: 'text', text: 'Answer' }]
+          });
+
+          mocks.dispatchWorkFlow.mockRejectedValueOnce(new Error('Internal diagnostic'));
+          await expect(client.callTool(call, undefined, requestOptions)).resolves.toMatchObject({
+            isError: true,
+            content: [{ type: 'text', text: 'Internal server error' }]
+          });
+        } finally {
+          await client.close();
+        }
+      }
+    );
+
+    it('rejects a client configured to send SSE messages to a different publishing link', async () => {
+      const client = new Client({ name: 'outlink-test', version: '1' });
+      const transport = new SSEClientTransport(
+        new URL(`/outLink/${mockOutLink.shareId}/sse`, sseOrigin),
+        {
+          fetch: (input, init) => {
+            if (init?.method !== 'POST') return fetch(input, init);
+            const url = new URL(String(input));
+            url.pathname = '/outLink/xyzdef0123456789abcdefgh/messages';
+            return fetch(url, init);
+          }
+        }
+      );
+
+      try {
+        await expect(client.connect(transport)).rejects.toThrow('404');
+        expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+      } finally {
+        await client.close();
+      }
+    });
   });
 });

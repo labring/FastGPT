@@ -8,6 +8,7 @@ import { axios } from '../../../common/api/axios';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import type { OutLinkSchemaType } from '@fastgpt/global/support/outLink/type';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { OutLinkLimitError } from '@fastgpt/global/support/outLink/error';
 import { S3_KEY_PATH_INVALID_CHARS } from '../../../common/s3/config/constants';
 
 export type TokenAuthResponseType = {
@@ -71,12 +72,12 @@ export async function authOutLinkLimit({
 
   //   expiredTime already to string
   if (outLink.limit.expiredTime && new Date(outLink.limit.expiredTime).getTime() < Date.now()) {
-    return Promise.reject(new UserError('分享链接已过期'));
+    return Promise.reject(new OutLinkLimitError('分享链接已过期'));
   }
 
   const maxUsagePoints = outLink.limit.maxUsagePoints ?? -1;
   if (maxUsagePoints > -1 && outLink.usagePoints >= maxUsagePoints) {
-    return Promise.reject(new UserError('链接超出使用限制'));
+    return Promise.reject(new OutLinkLimitError('链接超出使用限制'));
   }
 
   await assertOutLinkQpmLimit(outLink, outLinkUid);

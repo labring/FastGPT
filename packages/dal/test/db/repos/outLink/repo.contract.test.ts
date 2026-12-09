@@ -97,6 +97,7 @@ const buildAllMethodInvocations = ({
       tx
     }),
   () => repo.updateById({ id: 'bad-id', teamId: id, data: { name: 'Updated' }, tx }),
+  () => repo.updateMcpById({ id: 'bad-id', teamId: id, data: { name: 'Updated' }, tx }),
   () =>
     repo.upsertPlaygroundConfig({
       data: {
@@ -1945,7 +1946,7 @@ describe('OutLinkRepository MongoDB legacy upgrade indexes, query plans & OceanB
         expect(await repo.findByIdInTeam({ id: createdInTx._id, teamId })).not.toBeNull();
         expect(getOceanBaseTxCalls()).toBe(0);
 
-        // 2. 混合模式下默认主方言事务走 oceanbase：传入所有 28 个方法（含早退分支）均须 fail-closed
+        // 2. 混合模式下默认主方言事务走 oceanbase：传入所有方法（含早退分支）均须 fail-closed
         const methodCount = buildAllMethodInvocations({ repo, id: teamId }).length;
         for (let idx = 0; idx < methodCount; idx++) {
           await assertRejectsOceanBaseTx((obTx) => {
@@ -1954,7 +1955,7 @@ describe('OutLinkRepository MongoDB legacy upgrade indexes, query plans & OceanB
           });
         }
 
-        // 3. datasource: 'log' 的 DbSession 传入 main 仓储所有 28 个方法同样 fail-closed
+        // 3. datasource: 'log' 的 DbSession 传入 main 仓储所有方法同样 fail-closed
         for (let idx = 0; idx < methodCount; idx++) {
           await expect(
             runInTransaction(

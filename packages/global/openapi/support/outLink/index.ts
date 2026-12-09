@@ -1,4 +1,5 @@
 import type { OpenAPIPath } from '../../type';
+import z from 'zod';
 import { DevApiTagsMap } from '../../tag';
 import {
   OutLinkCreateBodySchema,
@@ -10,19 +11,20 @@ import {
   OutLinkListQuerySchema,
   OutLinkListResponseSchema,
   OutLinkMcpToolCallBodySchema,
-  OutLinkMcpToolCallResponseSchema,
+  OutLinkMcpStreamableBodySchema,
+  OutLinkMcpStreamableErrorSchema,
   OutLinkMcpToolListQuerySchema,
-  OutLinkMcpToolListResponseSchema,
   OutLinkUpdateBodySchema,
   OutLinkUpdateResponseSchema
 } from './api';
 import { WechatOutLinkPath } from './provider/wechat';
+import { McpServerToolCallResponseSchema, McpServerToolListResponseSchema } from '../mcpServer/api';
 
 export const OutLinkPath: OpenAPIPath = {
   '/support/outLink/count': {
     get: {
       summary: '获取应用的发布渠道连接数量',
-      description: '查询侧栏展示的六种发布渠道连接数量',
+      description: '查询侧栏展示的发布渠道连接数量',
       tags: [DevApiTagsMap.publishChannel],
       requestParams: {
         query: OutLinkCountQuerySchema
@@ -140,7 +142,7 @@ export const OutLinkPath: OpenAPIPath = {
           description: '成功返回工具列表',
           content: {
             'application/json': {
-              schema: OutLinkMcpToolListResponseSchema
+              schema: McpServerToolListResponseSchema
             }
           }
         }
@@ -164,9 +166,40 @@ export const OutLinkPath: OpenAPIPath = {
           description: '成功返回工具执行文本结果',
           content: {
             'application/json': {
-              schema: OutLinkMcpToolCallResponseSchema
+              schema: McpServerToolCallResponseSchema
             }
           }
+        }
+      }
+    }
+  },
+  '/mcp/outLink/{shareId}/mcp': {
+    post: {
+      summary: '接入应用内 MCP 发布',
+      description: '使用发布链接的 shareId 通过 Streamable HTTP 发送 MCP JSON-RPC 消息',
+      tags: [DevApiTagsMap.publishChannel],
+      requestParams: {
+        path: OutLinkMcpToolListQuerySchema
+      },
+      requestBody: {
+        content: {
+          'application/json': { schema: OutLinkMcpStreamableBodySchema }
+        }
+      },
+      responses: {
+        200: {
+          description: '返回 MCP 事件流或链接业务错误',
+          content: {
+            'text/event-stream': {
+              schema: z.string().meta({ description: 'MCP JSON-RPC 事件流' })
+            },
+            'application/json': { schema: OutLinkMcpStreamableErrorSchema }
+          }
+        },
+        202: { description: '已接收无需返回结果的 MCP 消息' },
+        500: {
+          description: 'MCP 服务内部错误',
+          content: { 'application/json': { schema: OutLinkMcpStreamableErrorSchema } }
         }
       }
     }

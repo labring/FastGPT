@@ -5,6 +5,7 @@ import { handler } from '@/pages/api/support/outLink/create';
 import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { createNextHttpContext } from '@test/utils/httpFixture';
 
@@ -238,7 +239,7 @@ describe('create outlink branding', () => {
         description: 'Answer support questions'
       }
     });
-    expect(stored?.limit).not.toHaveProperty('hookUrl');
+    expect(stored).not.toHaveProperty('limit.hookUrl');
   });
 
   it('rejects creating MCP channel for unsupported chatAgent app', async () => {
@@ -258,7 +259,7 @@ describe('create outlink branding', () => {
           description: 'Agent desc'
         }
       })
-    ).rejects.toBeDefined();
+    ).rejects.toBe(CommonErrEnum.invalidResource);
     expect(mocks.createOutLink).not.toHaveBeenCalled();
   });
 });
