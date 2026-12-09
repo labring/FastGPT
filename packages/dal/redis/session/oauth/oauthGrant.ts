@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { OAUTH_DEVICE_EXPIRED_RETENTION_SECONDS } from '@fastgpt/global/support/user/oauth/constants';
 import { asRedisLogicalKey, redisCacheAdapter, type RedisCacheAdapter } from '../../adapter';
 import { RedisInvalidResponseError } from '../../runtime/errors';
 import { DigestSchema } from '../account/schema';
@@ -26,9 +27,17 @@ import {
  */
 export class OAuthGrantCache {
   private readonly redis: RedisCacheAdapter;
+  private readonly deviceExpiredRetentionSeconds: number;
 
-  constructor({ redis = redisCacheAdapter }: { redis?: RedisCacheAdapter } = {}) {
+  constructor({
+    redis = redisCacheAdapter,
+    deviceExpiredRetentionSeconds = OAUTH_DEVICE_EXPIRED_RETENTION_SECONDS
+  }: {
+    redis?: RedisCacheAdapter;
+    deviceExpiredRetentionSeconds?: number;
+  } = {}) {
     this.redis = redis;
+    this.deviceExpiredRetentionSeconds = z.int().nonnegative().parse(deviceExpiredRetentionSeconds);
   }
 
   private getAuthCodeKey = (codeHash: string) =>
@@ -94,6 +103,8 @@ export class OAuthGrantCache {
   }): Promise<boolean> {
     const parsed = OAuthDeviceGrantDataSchema.parse(data);
     const parsedTtlSeconds = z.int().positive().parse(ttlSeconds);
+    // 物理 TTL 在逻辑有效期基础上叠加过期缓冲窗口，确保设备码自然跨越 expiresAt 后仍可区分 expired_token 与 invalid_grant。
+    const physicalTtlSeconds = parsedTtlSeconds + this.deviceExpiredRetentionSeconds;
     const validDeviceHash = DigestSchema.parse(deviceCodeHash);
     const deviceKey = this.getDeviceKey(validDeviceHash);
     const userCodeKey = this.getUserCodeKey(userCodeHash);
@@ -101,7 +112,7 @@ export class OAuthGrantCache {
     const created = await this.redis.setIfAbsent({
       key: deviceKey,
       value: JSON.stringify(parsed),
-      ttlSeconds: parsedTtlSeconds
+      ttlSeconds: physicalTtlSeconds
     });
     if (!created) return false;
 
@@ -109,7 +120,7 @@ export class OAuthGrantCache {
       const indexed = await this.redis.setIfAbsent({
         key: userCodeKey,
         value: validDeviceHash,
-        ttlSeconds: parsedTtlSeconds
+        ttlSeconds: physicalTtlSeconds
       });
       if (!indexed) {
         await this.redis.deleteMany([deviceKey]).catch(() => {});
@@ -173,7 +184,11 @@ export class OAuthGrantCache {
     const result = await this.redis.evalScript({
       script: APPROVE_OAUTH_DEVICE_SCRIPT,
       keys: [this.getDeviceKey(parsedHash.data)],
-      args: [z.int().nonnegative().parse(now), JSON.stringify(approval)]
+      args: [
+        z.int().nonnegative().parse(now),
+        JSON.stringify(approval),
+        this.deviceExpiredRetentionSeconds * 1000
+      ]
     });
     if (typeof result !== 'string') {
       throw new RedisInvalidResponseError({
@@ -210,7 +225,8 @@ export class OAuthGrantCache {
         z.int().nonnegative().parse(now),
         z.int().positive().parse(slowDownIncrementSeconds),
         z.int().positive().parse(maxIntervalSeconds),
-        z.string().min(1).parse(clientId)
+        z.string().min(1).parse(clientId),
+        this.deviceExpiredRetentionSeconds * 1000
       ]
     });
     if (typeof result !== 'string') {

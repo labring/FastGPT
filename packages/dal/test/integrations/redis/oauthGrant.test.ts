@@ -129,4 +129,129 @@ describeWithRedis('OAuthGrantCache real Redis Lua integration', () => {
     expect(pollResults.filter((r) => r.status === 'approved')).toHaveLength(1);
     expect(pollResults.filter((r) => r.status === 'invalid')).toHaveLength(5);
   });
+
+  it('preserves expired status after natural TTL elapses (even after pending poll or approval) and physically evicts after retention grace', async () => {
+    const shortRetentionCache = new OAuthGrantCache({
+      redis: new RedisCacheAdapter({ getCommandClient: () => client }),
+      deviceExpiredRetentionSeconds: 2
+    });
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    const now = Date.now();
+    const pendingDeviceHash = sha256(`fgdc_exp_${randomBytes(16).toString('hex')}`);
+    const pendingUserHash = sha256(`UC_EXP_${randomBytes(6).toString('hex')}`);
+    const approvedDeviceHash = sha256(`fgdc_app_exp_${randomBytes(16).toString('hex')}`);
+    const approvedUserHash = sha256(`UC_APP_${randomBytes(6).toString('hex')}`);
+
+    expect(
+      await shortRetentionCache.createDeviceGrant({
+        deviceCodeHash: pendingDeviceHash,
+        userCodeHash: pendingUserHash,
+        ttlSeconds: 1,
+        data: {
+          status: 'pending',
+          clientId: 'fastgpt-cli',
+          source: 'cli',
+          scopes: ['account:full'],
+          userCodeHash: pendingUserHash,
+          interval: 5,
+          lastPolledAt: 0,
+          createdAt: now,
+          expiresAt: now + 1_000
+        }
+      })
+    ).toBe(true);
+
+    expect(
+      await shortRetentionCache.createDeviceGrant({
+        deviceCodeHash: approvedDeviceHash,
+        userCodeHash: approvedUserHash,
+        ttlSeconds: 1,
+        data: {
+          status: 'pending',
+          clientId: 'fastgpt-cli',
+          source: 'cli',
+          scopes: ['account:full'],
+          userCodeHash: approvedUserHash,
+          interval: 5,
+          lastPolledAt: 0,
+          createdAt: now,
+          expiresAt: now + 1_000
+        }
+      })
+    ).toBe(true);
+
+    // 1. 到期前先执行一次 pending 轮询与一次批准，验证两段 Lua SET PX 均不会把物理 TTL 截断回逻辑剩余有效期。
+    expect(
+      await shortRetentionCache.pollDeviceGrant({
+        deviceCodeHash: pendingDeviceHash,
+        clientId: 'fastgpt-cli',
+        now: Date.now(),
+        slowDownIncrementSeconds: 5,
+        maxIntervalSeconds: 30
+      })
+    ).toEqual({ status: 'pending' });
+    expect(
+      await shortRetentionCache.approveDeviceGrantByUserCode({
+        userCodeHash: approvedUserHash,
+        now: Date.now(),
+        approval: { userId: 'u1', teamId: 't1', tmbId: 'm1', isRoot: false }
+      })
+    ).toEqual({ status: 'approved' });
+
+    // 2. 自然等待跨越 1 秒逻辑 TTL。
+    await sleep(1_200);
+
+    // 到期后浏览器批准必须被拒绝（不放宽授权截止时间），且不得删除主记录以免影响 CLI 收到 expired。
+    expect(
+      await shortRetentionCache.approveDeviceGrantByUserCode({
+        userCodeHash: pendingUserHash,
+        now: Date.now(),
+        approval: { userId: 'u1', teamId: 't1', tmbId: 'm1', isRoot: false }
+      })
+    ).toEqual({ status: 'expired' });
+
+    // 错误 clientId 仍返回 invalid，合法 clientId 在自然到期后返回 expired（而非 invalid）。
+    expect(
+      await shortRetentionCache.pollDeviceGrant({
+        deviceCodeHash: pendingDeviceHash,
+        clientId: 'other-client',
+        now: Date.now(),
+        slowDownIncrementSeconds: 5,
+        maxIntervalSeconds: 30
+      })
+    ).toEqual({ status: 'invalid' });
+    expect(
+      await shortRetentionCache.pollDeviceGrant({
+        deviceCodeHash: pendingDeviceHash,
+        clientId: 'fastgpt-cli',
+        now: Date.now(),
+        slowDownIncrementSeconds: 5,
+        maxIntervalSeconds: 30
+      })
+    ).toEqual({ status: 'expired' });
+
+    // 曾批准但到期前未被换票的设备码，到期后绝不得再返回 approved，应返回 expired。
+    expect(
+      await shortRetentionCache.pollDeviceGrant({
+        deviceCodeHash: approvedDeviceHash,
+        clientId: 'fastgpt-cli',
+        now: Date.now(),
+        slowDownIncrementSeconds: 5,
+        maxIntervalSeconds: 30
+      })
+    ).toEqual({ status: 'expired' });
+
+    // 3. 自然等待跨越 2 秒物理保留窗口后，Redis 自动回收主记录，后续轮询返回 invalid。
+    await sleep(2_200);
+    expect(
+      await shortRetentionCache.pollDeviceGrant({
+        deviceCodeHash: pendingDeviceHash,
+        clientId: 'fastgpt-cli',
+        now: Date.now(),
+        slowDownIncrementSeconds: 5,
+        maxIntervalSeconds: 30
+      })
+    ).toEqual({ status: 'invalid' });
+  });
 });

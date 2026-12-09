@@ -17,6 +17,8 @@ export const OAUTH_SUPPORTED_SCOPES = [OAUTH_DEFAULT_SCOPE] as const;
 
 export const OAUTH_CODE_TTL_SECONDS = 60;
 export const OAUTH_DEVICE_TTL_SECONDS = 600;
+/** 设备码逻辑过期后在 Redis 中的额外保留时长（须大于最大轮询间隔 30s），确保客户端自然跨越到期后轮询仍返回 RFC 8628 §3.5 expired_token。 */
+export const OAUTH_DEVICE_EXPIRED_RETENTION_SECONDS = 60;
 export const OAUTH_DEVICE_POLL_INTERVAL_SECONDS = 5;
 export const OAUTH_DEVICE_SLOW_DOWN_INCREMENT_SECONDS = 5;
 export const OAUTH_DEVICE_MAX_POLL_INTERVAL_SECONDS = 30;

@@ -1,7 +1,10 @@
 import { IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
 import { createHash } from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { RedisCacheAdapter } from '@fastgpt/dal/redis/adapter';
+import { RedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { OAuthGrantCache } from '@fastgpt/dal/redis/session/oauth/oauthGrant';
 import { OAuthErrEnum } from '@fastgpt/global/common/error/code/oauth';
 import { SessionErrEnum } from '@fastgpt/global/common/error/code/session';
 import {
@@ -74,7 +77,6 @@ function createInMemoryOAuthGrantCache(): OAuthGrantStore {
       const data = devices.get(deviceCodeHash);
       if (!data) return { status: 'invalid' };
       if (now >= data.expiresAt) {
-        devices.delete(deviceCodeHash);
         userCodes.delete(userCodeHash);
         return { status: 'expired' };
       }
@@ -98,7 +100,6 @@ function createInMemoryOAuthGrantCache(): OAuthGrantStore {
       const data = devices.get(deviceCodeHash);
       if (!data || data.clientId !== clientId) return { status: 'invalid' };
       if (now >= data.expiresAt) {
-        devices.delete(deviceCodeHash);
         return { status: 'expired' };
       }
       if (data.status === 'approved') {
@@ -823,5 +824,111 @@ describe('OAuthService Loopback PKCE and Device Code flows', () => {
       code_challenge_methods_supported: [OAUTH_CODE_CHALLENGE_METHOD_S256],
       scopes_supported: [OAUTH_DEFAULT_SCOPE]
     });
+  });
+});
+
+const redisIntegrationUrl = process.env.REDIS_INTEGRATION_URL;
+const describeWithRealRedis = redisIntegrationUrl ? describe : describe.skip;
+
+describeWithRealRedis('OAuthService real Redis natural device code expiry', () => {
+  let redisRuntime: RedisRuntime;
+  let grantCache: OAuthGrantCache;
+
+  beforeAll(async () => {
+    redisRuntime = new RedisRuntime({ redisUrl: redisIntegrationUrl! });
+    grantCache = new OAuthGrantCache({
+      redis: new RedisCacheAdapter({ getCommandClient: () => redisRuntime.getCommandConnection() })
+    });
+  });
+
+  afterAll(async () => {
+    if (!redisRuntime) return;
+    await redisRuntime.close();
+  });
+
+  it('returns expired_token after natural 1s device TTL elapses while preserving deadline and single-use consumption', async () => {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const service = new OAuthService({
+      grantCache,
+      clientRegistry: new BuiltInOAuthClientRegistry(),
+      verifyAccount: async () => ({ username: 'zhangyan', avatar: '/avatar.png' }),
+      createSession: async ({ userId }) => {
+        const now = Date.now();
+        return {
+          token: `at.${userId}:sess1.1.1.${'t'.repeat(43)}`,
+          refreshToken: `rt.${userId}:sess1.1.1.${'r'.repeat(43)}`,
+          session: {
+            sessionId: `${userId}:sess1`,
+            serverTime: now,
+            createdAt: now,
+            accessExpiresAt: now + 900_000,
+            refreshExpiresAt: now + 604_800_000,
+            absoluteExpiresAt: now + 2_592_000_000,
+            generation: 1,
+            contextVersion: 1
+          }
+        };
+      },
+      withUserLock: async (_userId, fn) => fn({ assertValid: () => {} }),
+      policy: { deviceTtlSeconds: 1 }
+    });
+
+    // 1. 合法设备码先轮询一次（pending），再自然等待跨越 1s 有效期，最终必须映射为 HTTP 400 expired_token。
+    const expiring = await service.createDeviceCode({
+      clientId: OAUTH_CLI_CLIENT_ID,
+      publicBaseUrl: 'https://cloud.fastgpt.cn'
+    });
+    await expect(
+      service.exchangeDeviceCode({
+        clientId: OAUTH_CLI_CLIENT_ID,
+        deviceCode: expiring.device_code
+      })
+    ).rejects.toThrow(OAuthErrEnum.authorizationPending);
+
+    await sleep(1_200);
+
+    await expect(
+      service.approveDeviceCode({
+        userCode: expiring.user_code,
+        identity: { userId: 'u1', teamId: 't1', tmbId: 'm1', isRoot: false }
+      })
+    ).rejects.toThrow(OAuthErrEnum.expiredToken);
+
+    let expiredError: unknown;
+    try {
+      await service.exchangeDeviceCode({
+        clientId: OAUTH_CLI_CLIENT_ID,
+        deviceCode: expiring.device_code
+      });
+    } catch (error) {
+      expiredError = error;
+    }
+    expect(expiredError).toBeInstanceOf(Error);
+    expect((expiredError as Error).message).toBe(OAuthErrEnum.expiredToken);
+    expect(mapOAuthProtocolError(expiredError)).toEqual({
+      status: 400,
+      body: { error: 'expired_token', error_description: 'OAuth device code has expired' }
+    });
+
+    // 2. 已批准且未过期的设备码单次消费后立即删除，重放返回 invalid_grant。
+    const valid = await service.createDeviceCode({
+      clientId: OAUTH_CLI_CLIENT_ID,
+      publicBaseUrl: 'https://cloud.fastgpt.cn'
+    });
+    await service.approveDeviceCode({
+      userCode: valid.user_code,
+      identity: { userId: 'u1', teamId: 't1', tmbId: 'm1', isRoot: false }
+    });
+    const tokenRes = await service.exchangeDeviceCode({
+      clientId: OAUTH_CLI_CLIENT_ID,
+      deviceCode: valid.device_code
+    });
+    expect(tokenRes.access_token).toMatch(/^at\./);
+    await expect(
+      service.exchangeDeviceCode({
+        clientId: OAUTH_CLI_CLIENT_ID,
+        deviceCode: valid.device_code
+      })
+    ).rejects.toThrow(OAuthErrEnum.invalidGrant);
   });
 });
