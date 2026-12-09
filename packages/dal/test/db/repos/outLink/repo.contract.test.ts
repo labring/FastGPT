@@ -1,6 +1,7 @@
 import { mongo, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { WechatConnectionErrorSchema } from '@fastgpt/global/support/outLink/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -9,9 +10,11 @@ import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db
 import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import {
+  CreateOutLinkWriteSchema,
   OUT_LINK_DEFAULT_MAX_USAGE_POINTS,
   OUT_LINK_DEFAULT_QPM,
   OUT_LINK_WECOM_BOT_ID_UNIQUE_CONSTRAINT,
+  OutLinkTypeCountReadSchema,
   type OutLinkRepository
 } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -295,6 +298,39 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
               appId: appId1,
               type: PublishChannelEnum.share,
               name: 'Bad Team'
+            }
+          })
+        ).rejects.toThrow();
+        // 创建写契约通过 strictEnum 拒绝非法及 'unknown' 渠道类型
+        expect(
+          CreateOutLinkWriteSchema.safeParse({
+            shareId: 'invalid-channel',
+            teamId: teamId1,
+            tmbId: tmbId1,
+            appId: appId1,
+            type: 'legacy_custom_channel',
+            name: 'Invalid Channel'
+          }).success
+        ).toBe(false);
+        expect(
+          CreateOutLinkWriteSchema.safeParse({
+            shareId: 'unknown-channel',
+            teamId: teamId1,
+            tmbId: tmbId1,
+            appId: appId1,
+            type: UNKNOWN_ENUM_VALUE,
+            name: 'Unknown Channel'
+          }).success
+        ).toBe(false);
+        await expect(
+          repo.create({
+            data: {
+              shareId: 'invalid-channel-repo',
+              teamId: teamId1,
+              tmbId: tmbId1,
+              appId: appId1,
+              type: 'legacy_custom_channel' as PublishChannelEnum,
+              name: 'Invalid Channel Repo'
             }
           })
         ).rejects.toThrow();
@@ -1000,6 +1036,41 @@ describe('OutLinkRepository live contract (Phase 1A MongoDB)', () => {
             type: undefined
           }
         ]);
+
+        // 完整记录读、名称窄读与分组计数读契约对未知历史渠道类型回退为 'unknown' 而非炸读，且已知类型聚合不受未知历史记录污染
+        expect(await repo.findByIdInTeam({ id: unknownTypeId, teamId })).toMatchObject({
+          _id: unknownTypeId,
+          shareId: 'legacy-unknown-type',
+          teamId,
+          appId,
+          name: 'Unknown Channel',
+          type: UNKNOWN_ENUM_VALUE
+        });
+        expect(
+          await repo.findNamesByTeamAppAndIds({
+            teamId,
+            appId,
+            ids: [unknownTypeId, legacyId]
+          })
+        ).toEqual(
+          expect.arrayContaining([
+            { _id: unknownTypeId, name: 'Unknown Channel', type: UNKNOWN_ENUM_VALUE },
+            { _id: legacyId, name: '', type: PublishChannelEnum.share }
+          ])
+        );
+        expect(
+          OutLinkTypeCountReadSchema.parse({ type: 'legacy_custom_channel', count: 3 })
+        ).toEqual({
+          type: UNKNOWN_ENUM_VALUE,
+          count: 3
+        });
+        expect(
+          await repo.countByTeamAppAndTypes({
+            teamId,
+            appId,
+            types: [PublishChannelEnum.share]
+          })
+        ).toEqual([{ type: PublishChannelEnum.share, count: 3 }]);
 
         await ctx.insertRawRow({
           table: OutLinkCollectionName,

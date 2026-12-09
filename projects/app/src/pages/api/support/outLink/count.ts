@@ -1,5 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import type { OutLinkTypeCountDTO } from '@fastgpt/dal/db/repos/outLink/repo.type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
@@ -23,6 +25,10 @@ const countTypes = [
 ] as const;
 
 type OutLinkCountType = (typeof countTypes)[number];
+
+const countTypeSet: ReadonlySet<string> = new Set(countTypes);
+const isOutLinkCountType = (type: OutLinkTypeCountDTO['type']): type is OutLinkCountType =>
+  type !== UNKNOWN_ENUM_VALUE && countTypeSet.has(type);
 
 /** 获取侧栏展示的发布渠道连接数，缺失渠道补零。 */
 async function handler(
@@ -54,8 +60,8 @@ async function handler(
   };
 
   groupedCounts.forEach(({ type, count }) => {
-    if (type in counts) {
-      counts[type as OutLinkCountType] = count;
+    if (isOutLinkCountType(type)) {
+      counts[type] = count;
     }
   });
 

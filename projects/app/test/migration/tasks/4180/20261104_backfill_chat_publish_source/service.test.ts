@@ -258,6 +258,14 @@ describe('backfillPublishSourceBatch', () => {
     expect((await run()).get(String(record._id))).toMatchObject({
       message: expect.stringContaining('type does not match')
     });
+    // 未知历史渠道类型经 optionalFallbackEnum 降级为 undefined，必须显式报类型不匹配而非静默丢行
+    await getOutLinkCollection().updateOne(
+      { _id: new Types.ObjectId(channel._id) },
+      { $set: { type: 'legacy_custom_channel' } }
+    );
+    expect((await run()).get(String(record._id))).toMatchObject({
+      message: expect.stringContaining('type does not match')
+    });
     await getOutLinkCollection().updateOne(
       { _id: new Types.ObjectId(channel._id) },
       { $set: { type: 'share' } }

@@ -338,7 +338,7 @@ export class MongoOutLinkRepository
       return [];
     }
 
-    const rows = await this.model.aggregate<{ type: PublishChannelEnum; count: number }>(
+    const rows = await this.model.aggregate<{ type: unknown; count: number }>(
       [
         {
           $match: {

@@ -2,6 +2,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
 import type { OutLinkDTO } from '@fastgpt/dal/db/repos/outLink/repo.type';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { type AppWithPermissionType } from '@fastgpt/global/core/app/type';
 import {
   type OutlinkAppType,
@@ -32,7 +33,7 @@ export async function authOutLinkCrud({
 }): Promise<
   AuthResponseType & {
     app: AppWithPermissionType;
-    outLink: OutLinkDTO;
+    outLink: Omit<OutLinkDTO, 'type'> & { type: PublishChannelEnum };
   }
 > {
   const result = await parseHeaderCert(props);
@@ -51,6 +52,11 @@ export async function authOutLinkCrud({
       return Promise.reject(OutLinkErrEnum.unAuthLink);
     }
 
+    // 鉴权边界对未知历史渠道类型 fail-closed，收窄为已注册 PublishChannelEnum 后再交给上层业务处理。
+    if (outLink.type === UNKNOWN_ENUM_VALUE) {
+      return Promise.reject(OutLinkErrEnum.linkUnInvalid);
+    }
+
     const { app } = await authAppByTmbId({
       tmbId,
       appId: outLink.appId,
@@ -60,7 +66,10 @@ export async function authOutLinkCrud({
     });
 
     return {
-      outLink,
+      outLink: {
+        ...outLink,
+        type: outLink.type
+      },
       app
     };
   })();
@@ -86,7 +95,7 @@ export async function authOutLinkValid({ shareId }: { shareId?: string }): Promi
     type: PublishChannelEnum.share
   });
 
-  if (!storedOutLinkConfig) {
+  if (!storedOutLinkConfig || storedOutLinkConfig.type !== PublishChannelEnum.share) {
     return Promise.reject(OutLinkErrEnum.linkUnInvalid);
   }
   const normalizedOutLink = normalizeShareOutLinkAllowAnonymous(storedOutLinkConfig);
@@ -127,7 +136,13 @@ export async function loadOutlinkProviderConfig<T extends OutlinkAppType>({
     shareId,
     type: channel
   });
-  if (!outLinkConfig) return Promise.reject(OutLinkErrEnum.linkUnInvalid);
+  if (
+    !outLinkConfig ||
+    outLinkConfig.type === UNKNOWN_ENUM_VALUE ||
+    outLinkConfig.type !== channel
+  ) {
+    return Promise.reject(OutLinkErrEnum.linkUnInvalid);
+  }
 
   const appResult = appSchema.safeParse(outLinkConfig.app);
   if (!appResult.success) {
@@ -141,6 +156,7 @@ export async function loadOutlinkProviderConfig<T extends OutlinkAppType>({
 
   return {
     ...outLinkConfig,
+    type: outLinkConfig.type,
     app: appResult.data
   };
 }

@@ -1,20 +1,45 @@
+import type * as DalContainerModule from '@fastgpt/dal/db/container';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OutLinkRepoToken } from '@fastgpt/dal/db/repos/outLink/repo';
+import type { OutLinkRepository } from '@fastgpt/dal/db/repos/outLink/repo.type';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import type { OutLinkCountResponseType } from '@fastgpt/global/openapi/support/outLink/api';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { getRootUser, getUser } from '@test/datas/users';
+import { getOutLinkCollection } from '@test/utils/outLinkFixture';
 import { Call } from '@test/utils/request';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as countApi from '@/pages/api/support/outLink/count';
+
+const outLinkRepoOverrides = vi.hoisted(() => ({}) as Partial<OutLinkRepository>);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof DalContainerModule>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'OutLinkRepository',
+    overrides: outLinkRepoOverrides
+  });
+});
 
 describe('OutLink Count API', () => {
   let rootUser: Awaited<ReturnType<typeof getRootUser>>;
-  let testApp: Awaited<ReturnType<typeof MongoApp.create>>;
-  let otherApp: Awaited<ReturnType<typeof MongoApp.create>>;
-  let emptyApp: Awaited<ReturnType<typeof MongoApp.create>>;
+  let testApp: { _id: string };
+  let otherApp: { _id: string };
+  let emptyApp: { _id: string };
+
+  afterEach(() => {
+    resetDalRepoOverrides(outLinkRepoOverrides);
+  });
 
   beforeEach(async () => {
+    resetDalRepoOverrides(outLinkRepoOverrides);
     rootUser = await getRootUser();
     const appData = {
       type: 'simple' as const,
@@ -86,6 +111,57 @@ describe('OutLink Count API', () => {
       wechat: 0,
       official_account: 0
     });
+  });
+
+  it('ignores unknown historical channel types in storage and in grouped count output', async () => {
+    await createOutLink(testApp._id, PublishChannelEnum.share);
+    await getOutLinkCollection().insertOne({
+      _id: new Types.ObjectId(),
+      shareId: `legacy-unknown-${Math.random()}`,
+      teamId: new Types.ObjectId(String(rootUser.teamId)),
+      tmbId: new Types.ObjectId(String(rootUser.tmbId)),
+      appId: new Types.ObjectId(String(testApp._id)),
+      name: 'Legacy Unknown Channel',
+      type: 'legacy_custom_channel'
+    });
+
+    const liveRes = await Call<OutLinkCountResponseType>(countApi.default, {
+      auth: rootUser,
+      query: { appId: testApp._id }
+    });
+    expect(liveRes.code).toBe(200);
+    expect(liveRes.data).toEqual({
+      share: 1,
+      feishu: 0,
+      dingtalk: 0,
+      wecom: 0,
+      wechat: 0,
+      official_account: 0
+    });
+
+    outLinkRepoOverrides.countByTeamAppAndTypes = vi.fn().mockResolvedValue([
+      { type: UNKNOWN_ENUM_VALUE, count: 5 },
+      { type: PublishChannelEnum.playground, count: 3 },
+      { type: PublishChannelEnum.share, count: 2 },
+      { type: PublishChannelEnum.wechat, count: 1 }
+    ]);
+    try {
+      const consumerRes = await Call<OutLinkCountResponseType>(countApi.default, {
+        auth: rootUser,
+        query: { appId: testApp._id }
+      });
+      expect(consumerRes.code).toBe(200);
+      expect(consumerRes.data).toEqual({
+        share: 2,
+        feishu: 0,
+        dingtalk: 0,
+        wecom: 0,
+        wechat: 1,
+        official_account: 0
+      });
+    } finally {
+      resetDalRepoOverrides(outLinkRepoOverrides);
+    }
   });
 
   it('rejects a missing appId', async () => {

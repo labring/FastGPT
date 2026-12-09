@@ -1,4 +1,5 @@
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
+import { UNKNOWN_ENUM_VALUE } from '@fastgpt/global/common/zod/enum';
 import { getChatSourceByPublishChannel } from '@fastgpt/global/core/chat/utils';
 import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
 import { Types } from '../../../common/mongo';
@@ -45,8 +46,11 @@ export const getChatPublishSourceNames = async ({
   return new Map<string, string>([
     ...apiKeys.map((item) => [`${ChatSourceEnum.api}:${item._id}`, item.name] as const),
     ...mcpKeys.map((item) => [`${ChatSourceEnum.mcp}:${item._id}`, item.name] as const),
-    ...outLinks.map(
-      (item) => [`${getChatSourceByPublishChannel(item.type)}:${item._id}`, item.name] as const
+    ...outLinks.flatMap((item) =>
+      // 未知历史渠道不映射为 online 等有效来源，交由调用方回退历史 sourceName。
+      item.type === UNKNOWN_ENUM_VALUE
+        ? []
+        : ([[`${getChatSourceByPublishChannel(item.type)}:${item._id}`, item.name]] as const)
     )
   ]);
 };

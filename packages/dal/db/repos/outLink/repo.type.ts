@@ -1,6 +1,7 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { fallbackEnum, optionalFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import type { WechatConnectionErrorType } from '@fastgpt/global/support/outLink/type';
 import { PersistedDateSchema, nullishToDefault } from '../../parse';
@@ -35,7 +36,8 @@ export const OutLinkReadSchema = z.object({
   teamId: EntityIdSchema,
   tmbId: EntityIdSchema,
   appId: EntityIdSchema,
-  type: z.enum(PublishChannelEnum),
+  // 兼容存量或滚动升级期间出现的未知历史渠道类型，读边界回退为 'unknown' 交由上层显式收窄处理。
+  type: fallbackEnum(PublishChannelEnum),
   name: nullishToDefault(z.string(), ''),
   usagePoints: nullishToDefault(z.number(), 0),
   lastTime: optionalNullToUndefined(PersistedDateSchema),
@@ -102,7 +104,7 @@ export const OutLinkPublishSourceRefReadSchema = OutLinkReadSchema.pick({
   appId: true
 }).extend({
   // 未知历史渠道类型降级为 undefined，由迁移层显式报类型不匹配而非静默跳行。
-  type: z.enum(PublishChannelEnum).optional().catch(undefined)
+  type: optionalFallbackEnum(PublishChannelEnum)
 });
 export type OutLinkPublishSourceRefDTO = z.infer<typeof OutLinkPublishSourceRefReadSchema>;
 
@@ -117,7 +119,7 @@ export type OutLinkOwnerTransferCandidateDTO = z.infer<
 
 /** 应用侧栏发布渠道按类型聚合计数读契约。 */
 export const OutLinkTypeCountReadSchema = z.object({
-  type: z.enum(PublishChannelEnum),
+  type: fallbackEnum(PublishChannelEnum),
   count: z.number().int().nonnegative()
 });
 export type OutLinkTypeCountDTO = z.infer<typeof OutLinkTypeCountReadSchema>;
@@ -179,7 +181,10 @@ export const CreateOutLinkWriteSchema = z.object({
   teamId: EntityIdStringSchema,
   tmbId: EntityIdStringSchema,
   appId: EntityIdStringSchema,
-  type: z.enum(PublishChannelEnum),
+  // 创建发布渠道属于写入边界，必须拒绝非法或未注册的渠道类型，避免写入脏枚举。
+  type: strictEnum(PublishChannelEnum, {
+    reason: '创建发布渠道写路径强校验，拒绝写入非法或未注册的渠道类型'
+  }),
   name: z.string().min(1),
   usagePoints: z.number().default(0),
   lastTime: PersistedDateSchema.optional(),
