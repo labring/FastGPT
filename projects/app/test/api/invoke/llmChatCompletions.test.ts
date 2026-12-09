@@ -12,6 +12,8 @@ import {
 import { openAPIDocument } from '@fastgpt/global/openapi/provider/devapi';
 import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { generatedLoaders } from '@fastgpt/web/i18n/resourceLoaders.generated';
+import { createApiI18n } from '@fastgpt/service/common/i18n/request';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import {
   classifyModelUpstreamError,
@@ -2295,12 +2297,16 @@ describe('POST /api/invoke/llm/chat/completions', () => {
           messages: [{ role: 'user', content: 'blocked prompt' }]
         }
       });
-      await completionsRoute(ctx.req as any, ctx.res as any);
+      const withI18n = createApiI18n(generatedLoaders);
+      await withI18n({ req: ctx.req as any, res: ctx.res as any }, () =>
+        completionsRoute(ctx.req as any, ctx.res as any)
+      );
 
       expect(ctx.res.statusCode).toBe(400);
       expect(ctx.getJsonPayload()).toEqual({
         error: {
-          message: 'common:code_error.model_error.content_blocked',
+          message:
+            'Input content was blocked by the model safety policy. Please modify the content and try again.',
           type: 'invalid_request_error',
           code: 'upstream_bad_request'
         }

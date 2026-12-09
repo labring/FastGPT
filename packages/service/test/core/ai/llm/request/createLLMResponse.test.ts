@@ -10,7 +10,10 @@ import {
   ModelTypeEnum
 } from '@fastgpt/global/core/ai/constants';
 import { getErrText, UserConfigError } from '@fastgpt/global/common/error/utils';
-import { MODERATION_BLOCKED_ERROR_MESSAGE } from '@fastgpt/global/core/plugin/moderation/constants';
+import {
+  MODERATION_BLOCKED_ERROR_MESSAGE,
+  ModerationActionEnum
+} from '@fastgpt/global/core/plugin/moderation/constants';
 import type { LLMModelConfigType, LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 
 // Mock dependencies
@@ -2573,6 +2576,8 @@ describe('createLLMResponse', () => {
       );
       mockCheckOutputTextModeration.mockResolvedValueOnce({
         isPass: false,
+        action: ModerationActionEnum.block,
+        text: 'blocked answer',
         blockErrorMessage: '内容安全审核未通过'
       });
 

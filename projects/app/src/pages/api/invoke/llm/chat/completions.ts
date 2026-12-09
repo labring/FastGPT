@@ -33,6 +33,7 @@ import {
   type InvokeOpenAIErrorResponseType
 } from '@fastgpt/global/openapi/plugin/invoke';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { translateApiMessage } from '@fastgpt/service/common/i18n/request';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { countGptMessagesTokens } from '@fastgpt/service/common/string/tiktoken';
@@ -295,7 +296,7 @@ export const settleInvokeModelUsage = async (
 const sendOpenAIError = (res: NextApiResponse, payload: OpenAIErrorPayload) => {
   const body: InvokeOpenAIErrorResponseType = {
     error: {
-      message: payload.message,
+      message: translateApiMessage(payload.message, res),
       type: payload.type,
       code: payload.code
     }
@@ -1119,7 +1120,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         logger.error('Invoke chat completion stream interrupted', { error: streamError });
         const errPayload: InvokeOpenAIErrorResponseType = {
           error: {
-            message: getErrText(streamError, 'Upstream stream interrupted'),
+            message: translateApiMessage(
+              getErrText(streamError, 'Upstream stream interrupted'),
+              res
+            ),
             type: 'upstream_error',
             code: 'stream_error'
           }
