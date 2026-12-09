@@ -4,6 +4,7 @@ import type { DatasetConfigAuditValueSource } from '../../../core/dataset/audit/
 
 export enum AdminAuditEventEnum {
   ADMIN_LOGIN = 'ADMIN_LOGIN',
+  ADMIN_EXPORT_AUDIT_LOGS = 'ADMIN_EXPORT_AUDIT_LOGS',
 
   ADMIN_ADD_USER = 'ADMIN_ADD_USER',
   ADMIN_UPDATE_USER = 'ADMIN_UPDATE_USER',
@@ -451,10 +452,29 @@ export type AuditEventParamsType = {
 };
 
 export type AdminAuditEventParamsType = {
-  [AdminAuditEventEnum.ADMIN_LOGIN]: { name?: string };
-  [AdminAuditEventEnum.ADMIN_ADD_USER]: { name?: string; userName: string };
+  [AdminAuditEventEnum.ADMIN_LOGIN]: { name?: string; ip?: string; region?: string };
+  [AdminAuditEventEnum.ADMIN_EXPORT_AUDIT_LOGS]: {
+    name?: string;
+    dateStart: string;
+    dateEnd: string;
+    tmbIds: string;
+    events: string;
+    total: string;
+  };
+  [AdminAuditEventEnum.ADMIN_ADD_USER]: {
+    name?: string;
+    userId?: string;
+    userName: string;
+    memberName?: string;
+  };
   [AdminAuditEventEnum.ADMIN_UPDATE_USER]: {
+    userId?: string;
     userName?: string;
+    oldUserName?: string;
+    newUserName?: string;
+    oldStatus?: string;
+    newStatus?: string;
+    passwordReset?: string;
   };
   [AdminAuditEventEnum.ADMIN_DELETE_USER]: {
     userId?: string;
@@ -475,33 +495,90 @@ export type AdminAuditEventParamsType = {
   [AdminAuditEventEnum.ADMIN_SWITCH_TEAM]: {
     name?: string;
     sourceTeamId: string;
+    sourceTeamName?: string;
     targetTeamId: string;
     targetTeamName: string;
     ip?: string | null;
+    region?: string;
   };
-  [AdminAuditEventEnum.ADMIN_ADD_PLAN]: { name?: string; teamId: string };
-  [AdminAuditEventEnum.ADMIN_UPDATE_PLAN]: { name?: string; teamId: string };
-  [AdminAuditEventEnum.ADMIN_FINISH_INVOICE]: { name?: string; teamName: string };
-  [AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG]: { name?: string };
-  [AdminAuditEventEnum.ADMIN_CREATE_APP_TEMPLATE]: { name?: string; templateName: string };
-  [AdminAuditEventEnum.ADMIN_UPDATE_APP_TEMPLATE]: { name?: string; templateName: string };
-  [AdminAuditEventEnum.ADMIN_DELETE_APP_TEMPLATE]: { name?: string; templateName: string };
-  [AdminAuditEventEnum.ADMIN_SAVE_TEMPLATE_TYPE]: { name?: string; typeName: string };
-  [AdminAuditEventEnum.ADMIN_DELETE_TEMPLATE_TYPE]: { name?: string; typeName: string };
+  [AdminAuditEventEnum.ADMIN_ADD_PLAN]: {
+    name?: string;
+    teamId: string;
+    teamName?: string;
+    planType?: string;
+    planLevel?: string;
+    startTime?: string;
+    expiredTime?: string;
+  };
+  [AdminAuditEventEnum.ADMIN_UPDATE_PLAN]: {
+    name?: string;
+    teamId: string;
+    teamName?: string;
+    planType?: string;
+    planLevel?: string;
+    startTime?: string;
+    expiredTime?: string;
+  };
+  [AdminAuditEventEnum.ADMIN_FINISH_INVOICE]: {
+    name?: string;
+    teamName?: string;
+    companyName?: string;
+    amount?: number | string;
+  };
+  [AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG]: {
+    name?: string;
+    domains?: string[];
+  };
+  [AdminAuditEventEnum.ADMIN_CREATE_APP_TEMPLATE]: {
+    name?: string;
+    templateId?: string;
+    templateName: string;
+  };
+  [AdminAuditEventEnum.ADMIN_UPDATE_APP_TEMPLATE]: {
+    name?: string;
+    templateId?: string;
+    templateName: string;
+  };
+  [AdminAuditEventEnum.ADMIN_DELETE_APP_TEMPLATE]: {
+    name?: string;
+    templateId?: string;
+    templateName: string;
+  };
+  [AdminAuditEventEnum.ADMIN_SAVE_TEMPLATE_TYPE]: {
+    name?: string;
+    typeId?: string;
+    typeName: string;
+  };
+  [AdminAuditEventEnum.ADMIN_DELETE_TEMPLATE_TYPE]: {
+    name?: string;
+    typeId?: string;
+    typeName: string;
+  };
   [AdminAuditEventEnum.ADMIN_CREATE_PLUGIN]: { name?: string; pluginName: string };
   [AdminAuditEventEnum.ADMIN_UPDATE_PLUGIN]: { name?: string; pluginName: string };
   [AdminAuditEventEnum.ADMIN_DELETE_PLUGIN]: { name?: string; pluginName: string };
   [AdminAuditEventEnum.ADMIN_CREATE_PLUGIN_GROUP]: { name?: string; groupName: string };
   [AdminAuditEventEnum.ADMIN_UPDATE_PLUGIN_GROUP]: { name?: string; groupName: string };
   [AdminAuditEventEnum.ADMIN_DELETE_PLUGIN_GROUP]: { name?: string; groupName: string };
-  [AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_MODAL]: { name?: string };
+  [AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_MODAL]: {
+    name?: string;
+    action?: 'update' | 'clear';
+  };
   [AdminAuditEventEnum.ADMIN_SEND_SYSTEM_INFORM]: {
     name?: string;
     informTitle?: string;
     level?: string;
   };
-  [AdminAuditEventEnum.ADMIN_UPDATE_ACTIVITY_AD]: Record<string, unknown>;
-  [AdminAuditEventEnum.ADMIN_UPDATE_OPERATIONAL_AD]: Record<string, unknown>;
+  [AdminAuditEventEnum.ADMIN_UPDATE_ACTIVITY_AD]: {
+    name?: string;
+    action?: 'update' | 'clear';
+    link?: string;
+  };
+  [AdminAuditEventEnum.ADMIN_UPDATE_OPERATIONAL_AD]: {
+    name?: string;
+    action?: 'update' | 'clear';
+    link?: string;
+  };
   [AdminAuditEventEnum.ADMIN_ENABLE_MODERATION_PLUGIN]: { name?: string; pluginName: string };
   [AdminAuditEventEnum.ADMIN_DISABLE_MODERATION_PLUGIN]: { name?: string; pluginName: string };
   [AdminAuditEventEnum.ADMIN_INSTALL_MODERATION_PLUGIN]: { name?: string; pluginName: string };
@@ -512,6 +589,25 @@ export type AdminAuditEventParamsType = {
   };
   [AdminAuditEventEnum.ADMIN_UPDATE_MODERATION_POLICY]: { name?: string };
 };
+
+/** 仅用于历史日志展示兼容的已退场管理员事件，不再展示在类型筛选下拉框中。 */
+export const LegacyAdminAuditEventList = [
+  AdminAuditEventEnum.ADMIN_LOGIN,
+  AdminAuditEventEnum.ADMIN_UPDATE_TEAM,
+  AdminAuditEventEnum.ADMIN_CREATE_PLUGIN,
+  AdminAuditEventEnum.ADMIN_UPDATE_PLUGIN,
+  AdminAuditEventEnum.ADMIN_DELETE_PLUGIN,
+  AdminAuditEventEnum.ADMIN_CREATE_PLUGIN_GROUP,
+  AdminAuditEventEnum.ADMIN_UPDATE_PLUGIN_GROUP,
+  AdminAuditEventEnum.ADMIN_DELETE_PLUGIN_GROUP
+] as const;
+
+const LegacyAdminAuditEventSet = new Set<AdminAuditEventEnum>(LegacyAdminAuditEventList);
+
+/** 当前仍在写入的活跃管理员审计事件列表，供管理端筛选下拉框使用。 */
+export const ActiveAdminAuditEventList: readonly AdminAuditEventEnum[] = Object.values(
+  AdminAuditEventEnum
+).filter((event) => !LegacyAdminAuditEventSet.has(event));
 
 /** 允许以 system 作用域写入的知识库审计事件（无操作人成员 ID）。 */
 export type DatasetAuditEvent = `${DatasetAuditEventEnum}`;

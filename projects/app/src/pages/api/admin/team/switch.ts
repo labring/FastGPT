@@ -9,12 +9,17 @@ import {
   type AdminSwitchTeamResponseType
 } from '@fastgpt/global/openapi/admin/team/api';
 import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import {
+  AuditResourceTypeEnum,
+  buildEntityAuditResource
+} from '@fastgpt/global/support/user/audit/type';
 import { getClientIpFromRequest } from '@fastgpt/service/common/security/clientIp';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { setCookie } from '@fastgpt/service/support/permission/auth/common';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { rekeyUserSession } from '@fastgpt/service/support/user/session';
 import { withUserLock } from '@fastgpt/service/support/user/lock';
 import { getPublicSessionCredentials } from '@fastgpt/service/support/user/session/http';
@@ -59,19 +64,33 @@ async function handler(
   });
   setCookie({ res, credentials, req });
 
-  // 4. 异步记录跨团队切换审计日志。
-  void addAuditLog({
-    tmbId: targetTmbId,
-    teamId: targetTeamId,
-    event: AdminAuditEventEnum.ADMIN_SWITCH_TEAM,
-    params: {
-      name: 'root',
-      sourceTeamId,
-      targetTeamId,
-      targetTeamName: team.name,
-      ip
-    }
+  // 4. 异步记录跨团队切换审计日志（附源团队名称与目标团队资源快照，补充查询失败不阻塞主流程）。
+  const targetTeamResource = buildEntityAuditResource({
+    type: AuditResourceTypeEnum.team,
+    id: targetTeamId,
+    name: team.name,
+    avatar: team.avatar
   });
+  void MongoTeam.findById(sourceTeamId, 'name')
+    .lean()
+    .catch(() => null)
+    .then((sourceTeam) =>
+      addAuditLog({
+        tmbId: targetTmbId,
+        teamId: targetTeamId,
+        event: AdminAuditEventEnum.ADMIN_SWITCH_TEAM,
+        ...(targetTeamResource ? { resources: [targetTeamResource] } : {}),
+        params: {
+          name: 'root',
+          sourceTeamId,
+          ...(sourceTeam?.name ? { sourceTeamName: sourceTeam.name } : {}),
+          targetTeamId,
+          targetTeamName: team.name,
+          ip
+        }
+      })
+    )
+    .catch(() => {});
 
   return AdminSwitchTeamResponseSchema.parse({
     ...getPublicSessionCredentials(credentials, req),

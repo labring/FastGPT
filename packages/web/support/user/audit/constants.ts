@@ -13,6 +13,11 @@ export const adminAuditLogMap = {
     typeLabel: i18nT('account_team:admin_login'),
     params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_LOGIN]
   },
+  [AdminAuditEventEnum.ADMIN_EXPORT_AUDIT_LOGS]: {
+    content: i18nT('account_team:log_export_audit_logs'),
+    typeLabel: i18nT('account_team:export_audit_logs'),
+    params: {} as AdminAuditEventParamsType[AdminAuditEventEnum.ADMIN_EXPORT_AUDIT_LOGS]
+  },
   [AdminAuditEventEnum.ADMIN_ADD_USER]: {
     content: i18nT('account_team:log_admin_add_user'),
     typeLabel: i18nT('account_team:admin_add_user'),

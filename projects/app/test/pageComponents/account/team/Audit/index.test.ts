@@ -17,7 +17,11 @@ vi.mock('@fastgpt/web/hooks/useSystem', () => ({ useSystem: () => ({ isPc: false
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock('next-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
-  useSafeTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } })
+  useSafeTranslation: () => ({
+    t: (key: string, params?: Record<string, unknown>) =>
+      params ? `${key}:${JSON.stringify(params)}` : key,
+    i18n: { language: 'en' }
+  })
 }));
 vi.mock('@/web/support/user/team/operantionLog/api', () => ({ getOperationLogs: mocks.getLogs }));
 vi.mock('@/web/common/system/utils', () => ({ downloadFetch: mocks.download }));
@@ -55,6 +59,39 @@ vi.mock('@fastgpt/web/components/common/EmptyTip', () => ({
 }));
 vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
   default: ({ children }: React.PropsWithChildren) => children
+}));
+vi.mock('@fastgpt/web/components/common/MyPopover/PopoverConfirm', () => ({
+  default: ({
+    Trigger,
+    content,
+    onConfirm
+  }: {
+    Trigger: React.ReactElement<{ onClick?: () => void }>;
+    content: string;
+    onConfirm: () => Promise<unknown> | unknown;
+  }) => {
+    const [open, setOpen] = React.useState(false);
+    return React.createElement(
+      React.Fragment,
+      null,
+      React.cloneElement(Trigger, { onClick: () => setOpen(true) }),
+      open
+        ? React.createElement(
+            'div',
+            { 'data-testid': 'export-confirm-popover' },
+            React.createElement('span', { 'data-testid': 'export-confirm-content' }, content),
+            React.createElement(
+              'button',
+              {
+                'data-testid': 'export-confirm-submit',
+                onClick: () => void Promise.resolve(onConfirm()).then(() => setOpen(false))
+              },
+              'common:Confirm'
+            )
+          )
+        : null
+    );
+  }
 }));
 vi.mock('@fastgpt/web/components/common/MyBox', () => ({
   default: ({ children }: React.PropsWithChildren) => React.createElement('div', null, children)
@@ -115,6 +152,8 @@ const exportButton = () =>
   Array.from(host.querySelectorAll('button')).find(
     (button) => button.textContent === 'common:Export'
   )!;
+const exportConfirmButton = () =>
+  host.querySelector<HTMLButtonElement>('[data-testid="export-confirm-submit"]')!;
 
 describe('audit filters and export interactions', () => {
   beforeEach(() => {
@@ -164,6 +203,11 @@ describe('audit filters and export interactions', () => {
       expect.objectContaining({ pageNum: 1, pageSize: 50, tmbIds: ['member-a'], events: ['LOGIN'] })
     );
     await act(async () => exportButton().click());
+    expect(mocks.download).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="export-confirm-content"]')?.textContent).toBe(
+      'account_team:audit_export_confirm_tip:{"total":326}'
+    );
+    await act(async () => exportConfirmButton().click());
     expect(mocks.download.mock.calls[0][0].filename).toBe(
       'account_team:audit_export_filename_2020-01-01_2020-01-02_2026-01-03_12-30-45.xlsx'
     );
@@ -216,13 +260,15 @@ describe('audit filters and export interactions', () => {
         })
     );
     await render();
+    await act(async () => exportButton().click());
     await act(async () => {
-      exportButton().click();
-      exportButton().click();
+      exportConfirmButton().click();
+      exportConfirmButton().click();
     });
     expect(mocks.download).toHaveBeenCalledTimes(1);
     await act(async () => finish());
     await act(async () => exportButton().click());
+    await act(async () => exportConfirmButton().click());
     expect(mocks.download).toHaveBeenCalledTimes(2);
     await act(async () => finish());
   });

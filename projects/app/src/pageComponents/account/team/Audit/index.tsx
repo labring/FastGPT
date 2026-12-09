@@ -29,12 +29,11 @@ import DateRangePicker, {
   type DateRangeType
 } from '@fastgpt/web/components/common/DateRangePicker';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
-import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { downloadFetch } from '@/web/common/system/utils';
-import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { parseLocale } from '@fastgpt/global/common/i18n/utils';
 import dayjs from 'dayjs';
-import AuditResourceLink from './AuditResourceLink';
+import AuditExportButton from '@/components/support/user/audit/AuditExportButton';
+import AuditResourceLink from '@/components/support/user/audit/AuditResourceLink';
 
 function AuditLog({ Tabs }: { Tabs: React.ReactNode }) {
   /** 最近七个本地自然日含今天，按日历日期计算并补齐首尾边界。 */
@@ -48,7 +47,6 @@ function AuditLog({ Tabs }: { Tabs: React.ReactNode }) {
   const labels = useCommonFilterLabels();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [dateRange, setDateRange] = useState(getDefaultAuditDateRange);
-  const exportInProgress = useRef(false);
   const [memberFilter, setMemberFilter] = useState(createMultiSelectFilter());
   const [eventFilter, setEventFilter] =
     useState<MultiSelectFilterValue<TeamAuditEvent>>(createMultiSelectFilter());
@@ -88,19 +86,13 @@ function AuditLog({ Tabs }: { Tabs: React.ReactNode }) {
     scrollContainerRef
   });
 
-  const { run: exportLogs, loading: exporting } = useRequest(async () => {
-    if (exportInProgress.current) return;
-    exportInProgress.current = true;
-    try {
-      await downloadFetch({
-        url: '/api/proApi/support/user/team/audit/export',
-        filename: `${t('account_team:audit_export_filename')}_${dayjs(dateRange.from).format('YYYY-MM-DD')}_${dayjs(dateRange.to).format('YYYY-MM-DD')}_${dayjs().format('YYYY-MM-DD_HH-mm-ss')}.xlsx`,
-        body: { ...searchParams, locale: parseLocale(i18n.language) ?? 'en' }
-      });
-    } finally {
-      exportInProgress.current = false;
-    }
-  });
+  const exportLogs = async () => {
+    await downloadFetch({
+      url: '/api/proApi/support/user/team/audit/export',
+      filename: `${t('account_team:audit_export_filename')}_${dayjs(dateRange.from).format('YYYY-MM-DD')}_${dayjs(dateRange.to).format('YYYY-MM-DD')}_${dayjs().format('YYYY-MM-DD_HH-mm-ss')}.xlsx`,
+      body: { ...searchParams, locale: parseLocale(i18n.language) ?? 'en' }
+    });
+  };
   const isLoading = loadingLogs;
 
   return (
@@ -144,18 +136,7 @@ function AuditLog({ Tabs }: { Tabs: React.ReactNode }) {
             labels={labels}
             showSearch
           />
-          <MyTooltip label={total === 0 ? t('account_team:audit_empty') : ''}>
-            <Box>
-              <Button
-                variant={'whitePrimary'}
-                isLoading={exporting}
-                isDisabled={isLoading || total === 0}
-                onClick={exportLogs}
-              >
-                {t('common:Export')}
-              </Button>
-            </Box>
-          </MyTooltip>
+          <AuditExportButton total={total} isLoading={isLoading} onExport={exportLogs} />
         </Flex>
       </Flex>
 
