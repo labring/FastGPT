@@ -160,9 +160,34 @@ const DAL_TESTING_SYNTAX_REDLINES = [
   }
 ];
 
+const MARKETPLACE_IGNORE = 'projects/marketplace/**';
+const marketplaceTsParser = nextTs.find(
+  (entry) => typeof entry?.languageOptions?.parser?.parseForESLint === 'function'
+)?.languageOptions?.parser;
+
+/**
+ * 为既有全局/仓库规则块排除 `projects/marketplace/**`，使市场源码仅进入 `fastgpt/no-raw-zod-enum` 门禁，
+ * 避免同时激活无关的旧规则。
+ *
+ * @param {import('eslint').Linter.Config[]} configs
+ * @returns {import('eslint').Linter.Config[]}
+ */
+const excludeMarketplace = (configs) =>
+  configs.map((entry) => {
+    const nonIgnoreKeys = Object.keys(entry).filter((key) => key !== 'name' && key !== 'ignores');
+    // Flat Config 中仅含 ignores 的对象是全局忽略，不可向其追加 scoped ignore。
+    if (nonIgnoreKeys.length === 0) {
+      return entry;
+    }
+    return {
+      ...entry,
+      ignores: [...(entry.ignores ?? []), MARKETPLACE_IGNORE]
+    };
+  });
+
 export default defineConfig([
-  ...nextVitals,
-  ...nextTs,
+  ...excludeMarketplace(nextVitals),
+  ...excludeMarketplace(nextTs),
   {
     name: 'fastgpt/linter-options',
     linterOptions: {
@@ -180,6 +205,7 @@ export default defineConfig([
   {
     name: 'fastgpt/rules',
     files: ['**/*.{ts,tsx,mts,cts}'],
+    ignores: [MARKETPLACE_IGNORE],
     plugins: {
       fastgpt: fastgptEslintPlugin
     },
@@ -249,6 +275,23 @@ export default defineConfig([
     }
   },
   {
+    // 插件市场未接入仓库全量旧规则，仅挂载 TS/JSX 解析器与枚举门禁，避免误开启无关旧规则。
+    name: 'fastgpt/zod-enum-fallback-marketplace-parser',
+    files: ['projects/marketplace/**/*.{ts,tsx,mts,cts}'],
+    languageOptions: {
+      ...(marketplaceTsParser ? { parser: marketplaceTsParser } : {}),
+      parserOptions: {
+        ecmaFeatures: { jsx: true }
+      }
+    },
+    linterOptions: {
+      reportUnusedDisableDirectives: 'off'
+    },
+    plugins: {
+      fastgpt: fastgptEslintPlugin
+    }
+  },
+  {
     name: 'fastgpt/zod-enum-fallback',
     files: [
       'packages/**/*.{ts,tsx,mts,cts}',
@@ -298,6 +341,7 @@ export default defineConfig([
     name: 'fastgpt/chat-source-semantics',
     files: ['packages/**/*.{ts,tsx}', 'projects/**/*.{ts,tsx}', 'pro/**/*.{ts,tsx}'],
     ignores: [
+      MARKETPLACE_IGNORE,
       'packages/global/common/chat/source.ts',
       '**/test/**',
       '**/tests/**',
@@ -398,6 +442,7 @@ export default defineConfig([
       'pro/admin/src/**/*Schema*.ts'
     ],
     ignores: [
+      MARKETPLACE_IGNORE,
       'packages/service/common/mongo/schemaIndexes.ts',
       'packages/service/test/common/mongo/schemaIndexes.test.ts',
       'pro/admin/src/dal/**'
@@ -456,6 +501,7 @@ export default defineConfig([
       'sdk/**/*.{ts,tsx,mts,cts}',
       'test/**/*.{ts,tsx,mts,cts}'
     ],
+    ignores: [MARKETPLACE_IGNORE],
     rules: {
       'fastgpt/no-private-dal-repo-imports': 'error'
     }
@@ -614,7 +660,7 @@ export default defineConfig([
       '**/scripts/',
       'deploy/',
       'document/',
-      'projects/marketplace/',
+      'projects/marketplace/**/*.{js,jsx,mjs,cjs}',
 
       'lint-staged.config.mjs'
     ],

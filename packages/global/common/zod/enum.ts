@@ -5,8 +5,9 @@ import type { ZodOpenApiMetadata } from 'zod-openapi';
 export const UNKNOWN_ENUM_VALUE = 'unknown' as const;
 export type UnknownEnumValue = typeof UNKNOWN_ENUM_VALUE;
 
-type TupleToEnumRecord<T extends readonly string[]> = {
-  readonly [K in T[number]]: K;
+/** 按枚举值构造的只读映射类型，保证公开 `.unwrap().enum` 键集合与运行时值集合一致。 */
+type ValueEnumRecord<V extends string> = {
+  readonly [K in V]: K;
 };
 
 type StringEnumRecord = Record<string, string>;
@@ -18,14 +19,25 @@ export type StrictEnumOptions = {
   reason: string;
 };
 
-const isStringTuple = (
-  values: readonly string[] | AnyEnumRecord
+const isTupleValues = (
+  values: readonly [string, ...string[]] | AnyEnumRecord
 ): values is readonly [string, ...string[]] => Array.isArray(values);
+
+/** 收口 Zod v4 元组与枚举对象两套重载，输入已在公开重载处约束为非空元组或枚举对象。 */
+function createBaseEnum(
+  values: readonly [string, ...string[]] | StringEnumRecord
+): z.ZodEnum<StringEnumRecord>;
+function createBaseEnum(
+  values: readonly [string, ...string[]] | AnyEnumRecord
+): z.ZodEnum<AnyEnumRecord>;
+function createBaseEnum(values: readonly [string, ...string[]] | AnyEnumRecord) {
+  return isTupleValues(values) ? z.enum(values) : z.enum(values);
+}
 
 const extractStringValues = (
   values: readonly [string, ...string[]] | StringEnumRecord
 ): string[] => {
-  const raw = isStringTuple(values) ? [...values] : Object.values(values);
+  const raw = isTupleValues(values) ? [...values] : Object.values(values);
   return Array.from(new Set(raw));
 };
 
@@ -46,41 +58,34 @@ const createFallbackStringEnum = (
   fallback?: string
 ) => {
   if (fallback !== undefined) {
-    return (isStringTuple(values) ? z.enum(values) : z.enum(values)).catch(fallback);
+    return createBaseEnum(values).catch(fallback);
   }
 
-  if (isStringTuple(values)) {
-    const extended = buildExtendedStringValues(values, UNKNOWN_ENUM_VALUE);
-    return z.enum(extended).catch(UNKNOWN_ENUM_VALUE);
-  }
-
-  // 源枚举已包含 'unknown' 值时直接复用，否则仅在 Schema 层扩展 unknown 成员。
-  const hasUnknownValue = Object.values(values).includes(UNKNOWN_ENUM_VALUE);
-  const extendedEntries = hasUnknownValue
-    ? values
-    : { ...values, [UNKNOWN_ENUM_VALUE]: UNKNOWN_ENUM_VALUE };
-  return z.enum(extendedEntries).catch(UNKNOWN_ENUM_VALUE);
+  // 按源枚举的值集合扩展 'unknown'，避免源成员名为 unknown（但值非 'unknown'）时覆盖合法值，
+  // 同时保证大小写不同的 Unknown = 'unknown' 在运行时键名与公开类型完全一致。
+  const extended = buildExtendedStringValues(values, UNKNOWN_ENUM_VALUE);
+  return z.enum(extended).catch(UNKNOWN_ENUM_VALUE);
 };
 
 /**
  * 必有值回退字符串枚举（读路径 / 持久化 / 响应 / 配置首选）。
  *
- * - 保持源 TS `enum` 纯净，不污染核心业务类型；不传 `fallback` 时在 Zod 输出层扩展为 `E | 'unknown'`，
- *   由 TypeScript 编译器强制消费入口显式处理 `'unknown'` 后再收窄传入核心引擎。
+ * - 保持源 TS `enum` 纯净，不污染核心业务类型；不传 `fallback` 时在 Zod 输出层按值集合扩展 `'unknown'`，
+ *   输出 `E | 'unknown'`，由 TypeScript 编译器强制消费入口显式处理 `'unknown'` 后再收窄传入核心引擎。
  * - 仅在无副作用的安全默认值场景（如 `'auto'`、`'offline'`、`'desc'`）才显式传入 `fallback`。
  * - 若字段本身允许缺失，应在外层显式调用 `.optional()` 或改用 `optionalFallbackEnum`，
  *   避免缺失字段被 `.catch()` 虚构为 `'unknown'`。
  */
 export function fallbackEnum<const T extends readonly [string, ...string[]]>(
   values: T
-): z.ZodCatch<z.ZodEnum<TupleToEnumRecord<[...T, UnknownEnumValue]>>>;
+): z.ZodCatch<z.ZodEnum<ValueEnumRecord<T[number] | UnknownEnumValue>>>;
 export function fallbackEnum<
   const T extends readonly [string, ...string[]],
   const F extends T[number]
->(values: T, fallback: F): z.ZodCatch<z.ZodEnum<TupleToEnumRecord<T>>>;
+>(values: T, fallback: F): z.ZodCatch<z.ZodEnum<ValueEnumRecord<T[number]>>>;
 export function fallbackEnum<const T extends StringEnumRecord>(
   entries: T
-): z.ZodCatch<z.ZodEnum<T & { readonly unknown: UnknownEnumValue }>>;
+): z.ZodCatch<z.ZodEnum<ValueEnumRecord<T[keyof T] | UnknownEnumValue>>>;
 export function fallbackEnum<const T extends StringEnumRecord, const F extends T[keyof T]>(
   entries: T,
   fallback: F
@@ -114,12 +119,12 @@ export function fallbackNumericEnum<const T extends AnyEnumRecord>(
  */
 export function optionalFallbackEnum<const T extends readonly [string, ...string[]]>(
   values: T
-): z.ZodCatch<z.ZodOptional<z.ZodEnum<TupleToEnumRecord<T>>>>;
+): z.ZodCatch<z.ZodOptional<z.ZodEnum<ValueEnumRecord<T[number]>>>>;
 export function optionalFallbackEnum<const T extends AnyEnumRecord>(
   entries: T
 ): z.ZodCatch<z.ZodOptional<z.ZodEnum<T>>>;
 export function optionalFallbackEnum(values: readonly [string, ...string[]] | AnyEnumRecord) {
-  return (isStringTuple(values) ? z.enum(values) : z.enum(values)).optional().catch(undefined);
+  return createBaseEnum(values).optional().catch(undefined);
 }
 
 /**
@@ -131,14 +136,17 @@ export function optionalFallbackEnum(values: readonly [string, ...string[]] | An
  */
 export function requiredFallbackEnum<const T extends readonly [string, ...string[]]>(
   values: T
-): z.ZodPipe<z.ZodString, z.ZodCatch<z.ZodEnum<TupleToEnumRecord<[...T, UnknownEnumValue]>>>>;
+): z.ZodPipe<z.ZodString, z.ZodCatch<z.ZodEnum<ValueEnumRecord<T[number] | UnknownEnumValue>>>>;
 export function requiredFallbackEnum<
   const T extends readonly [string, ...string[]],
   const F extends T[number]
->(values: T, fallback: F): z.ZodPipe<z.ZodString, z.ZodCatch<z.ZodEnum<TupleToEnumRecord<T>>>>;
+>(
+  values: T,
+  fallback: F
+): z.ZodPipe<z.ZodString, z.ZodCatch<z.ZodEnum<ValueEnumRecord<T[number]>>>>;
 export function requiredFallbackEnum<const T extends StringEnumRecord>(
   entries: T
-): z.ZodPipe<z.ZodString, z.ZodCatch<z.ZodEnum<T & { readonly unknown: UnknownEnumValue }>>>;
+): z.ZodPipe<z.ZodString, z.ZodCatch<z.ZodEnum<ValueEnumRecord<T[keyof T] | UnknownEnumValue>>>>;
 export function requiredFallbackEnum<const T extends StringEnumRecord, const F extends T[keyof T]>(
   entries: T,
   fallback: F
@@ -170,7 +178,7 @@ export function requiredFallbackEnum(
 }
 
 /**
- * 显式严格枚举：仅用于不可静默降级的架构或安全边界，调用方必须提供 `reason`。
+ * 显式严格枚举：仅用于不可静默降级的架构或安全边界，调用方必须在调用处内联提供非空 `reason`。
  *
  * - 适用场景：写路径变更/权限/计费入参（配合 `parseApiInput` 返回 400）、
  *   `z.discriminatedUnion` 判别键、底层协议强校验、启动期 ENV 强校验。
@@ -179,7 +187,7 @@ export function requiredFallbackEnum(
 export function strictEnum<const T extends readonly [string, ...string[]]>(
   values: T,
   options: StrictEnumOptions
-): z.ZodEnum<TupleToEnumRecord<T>>;
+): z.ZodEnum<ValueEnumRecord<T[number]>>;
 export function strictEnum<const T extends AnyEnumRecord>(
   entries: T,
   options: StrictEnumOptions
@@ -188,5 +196,5 @@ export function strictEnum(
   values: readonly [string, ...string[]] | AnyEnumRecord,
   _options: StrictEnumOptions
 ) {
-  return isStringTuple(values) ? z.enum(values) : z.enum(values);
+  return createBaseEnum(values);
 }

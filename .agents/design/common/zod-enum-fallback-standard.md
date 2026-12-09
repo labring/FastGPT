@@ -1,7 +1,7 @@
 # Zod 枚举兜底规范与底层抽象优化设计
 
 > 初始全仓复杂度扫描基线：commit `741026b0a1`（扫描 5,807 个 TS/TSX 文件 / 3,977 个非测试源码；不含未初始化的 `pro/` 子模块）。
-> P0 落地基线已对齐 `upstream/main`（commit `1469e5fe5c`），ESLint 实测开源主仓存量裸 `z.enum`/`z.nativeEnum` 基线已增至 **197 个文件 / 508 处**（记录于 `scripts/eslint/zodEnumBaseline.mjs`）。
+> P0 落地基线已对齐 `upstream/main`（commit `1469e5fe5c`），ESLint 实测开源主仓（含 `projects/marketplace`）存量裸 `z.enum`/`z.nativeEnum` 基线为 **201 个文件 / 515 处**（记录于 `scripts/eslint/zodEnumBaseline.mjs`）。
 
 ---
 
@@ -204,7 +204,7 @@ export const strictEnum = <
 - [x] **P0：底层基建与规范落地**
   - [x] 新增 `packages/global/common/zod/enum.ts`（`fallbackEnum`、`fallbackNumericEnum`、`optionalFallbackEnum`、`requiredFallbackEnum`、`strictEnum`）及完整单测（`packages/global/test/common/zod/enum.test.ts`，含 `zod-openapi` 与名义类型收窄验证）
   - [x] 升级 `.agents/code/syntax.md` 的 Zod 枚举规范章节
-  - [x] 在 `scripts/eslint/fastgptPlugin.mjs` 与 `eslint.config.mjs` 接入 `fastgpt/no-raw-zod-enum` 门禁（`scripts/eslint/noRawZodEnum.mjs` + 197 文件存量基线 `scripts/eslint/zodEnumBaseline.mjs`，主仓新增文件强制 `error`、存量基线与 `pro/` 暂按 `warn`，附门禁单测 `test/eslint/noRawZodEnum.test.ts`）
+  - [x] 在 `scripts/eslint/fastgptPlugin.mjs` 与 `eslint.config.mjs` 接入 `fastgpt/no-raw-zod-enum` 门禁（`scripts/eslint/noRawZodEnum.mjs` + 含 `projects/marketplace` 在内的 201 文件存量基线 `scripts/eslint/zodEnumBaseline.mjs`，主仓与市场新增文件强制 `error`、存量基线与 `pro/` 暂按 `warn`，附门禁单测 `test/eslint/noRawZodEnum.test.ts`）
   - [ ] 同步在含 `pro/` 子模块的环境补扫商业版存量基线，并将 `pro/` 升级为 `error` 门禁
 - [ ] **P1：高爆雷读路径快速止血（优先改 37 处 `.default()` 无 `.catch()` + 持久化配置/缓存 + 5 个部分合规枚举收口 + 18 处 `z.nativeEnum` 清理）**
   - [ ] 系统持久化配置（`packages/global/common/system/config/schemas/*` 10 处）与前端本地缓存/筛选（`inputDraft`、`filters/utils.ts` 6 处）全部补 `.catch()`

@@ -203,5 +203,9 @@ export const legacyZodEnumFiles = [
   'projects/app/src/pages/api/core/ai/sandbox/verifyTicket.ts',
   'projects/app/src/web/common/api/fetch.ts',
   'projects/app/src/web/core/chat/inputDraft/storage.ts',
-  'projects/app/src/web/support/user/team/useInvitationResultToast.ts'
+  'projects/app/src/web/support/user/team/useInvitationResultToast.ts',
+  'projects/marketplace/src/env.ts',
+  'projects/marketplace/src/global/admin/type.ts',
+  'projects/marketplace/src/service/mongo/models/download.ts',
+  'projects/marketplace/src/service/mongo/models/tool.ts'
 ];

@@ -253,7 +253,7 @@ export const UpdateConfigSchema = z.object({
 - **读宽写严与迁移窗口保护**：写入 Schema 的约束（整数、必填、长度、新增枚举值等）不得直接复用为列表、详情或历史数据的读取 Schema；读取侧单独派生宽松 Schema，容忍历史 `null`、缺省或旧字段（在读取归一化边界兜底，避免单条旧记录阻断整页列表），新写入保持严格校验。回填迁移完成前，常规表单编辑与导入导出不得静默覆盖待回填字段。
 - **跨包与 `pro` / `sdk` 消费方同步**：修改 `packages/*` 公开签名、错误信封、工作流运行时字段或 OpenAPI Schema 时，必须同步检索主仓、`pro/` 与 `sdk/` 全部消费方；引用 workspace 包子路径时，目标包声明了 `package.json` `exports`（如 `@fastgpt/dal`、`@fastgpt/workflow-core`）则只能使用其中声明的公开入口，未声明 `exports` 的包按现有模块边界与类型检查验证。
 
-### Zod 枚举兜底与历史兼容
+### Zod 枚举变更与历史兼容
 
 - **禁止裸写 `z.enum()` 和已废弃的 `z.nativeEnum()`，统一使用 `@fastgpt/global/common/zod/enum` 的语义化原语**（由 ESLint 规则 `fastgpt/no-raw-zod-enum` 门禁校验）：
   - **`fallbackEnum(Enum, fallback?)`**：读路径 / 持久化 / 响应 / 配置的必有值字符串枚举首选。不传 `fallback` 时默认在 Schema 输出层扩展 `'unknown'` 并 `.catch('unknown')`；仅在无副作用的安全默认值（如 `'auto'`、`'offline'`、`'desc'`）才显式传 `fallback`。禁止用 `.default()` 替代 `.catch()`（`.default()` 仅处理 `undefined`，无法兜底历史非法值）。

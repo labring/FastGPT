@@ -14,36 +14,48 @@ const lintText = async (code: string, relativePath: string) => {
 };
 
 describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
-  it('blocks raw z.enum(), zod.enum(), z.nativeEnum(), and blank strictEnum reason in new files', async () => {
+  it('blocks raw z.enum(), zod.enum(), z.nativeEnum(), and non-inline/blank strictEnum reasons', async () => {
     const messages = await lintText(
       [
         "import z from 'zod';",
         "import zod from 'zod';",
         "import { strictEnum } from '@fastgpt/global/common/zod/enum';",
+        "const emptyOpts = { reason: '' };",
+        "const validOpts = { reason: '写路径校验' };",
+        "const dynamicReason = '写路径校验';",
+        'const ns = { strictEnum };',
         "export const a = z.enum(['x', 'y']);",
         "export const b = zod.enum(['x', 'y']);",
         "export const c = z.nativeEnum({ x: 'x' });",
         "export const d = strictEnum(['x', 'y'], { reason: '   ' });",
-        "export const e = strictEnum(['x', 'y']);"
+        "export const e = strictEnum(['x', 'y'], { reason: ` ` });",
+        "export const f = strictEnum(['x', 'y']);",
+        "export const g = strictEnum(['x', 'y'], emptyOpts);",
+        "export const h = strictEnum(['x', 'y'], { ...validOpts });",
+        "export const i = strictEnum(['x', 'y'], { reason: '写路径校验', ...validOpts });",
+        "export const j = strictEnum(['x', 'y'], { reason: dynamicReason });",
+        "export const k = ns.strictEnum(['x', 'y'], emptyOpts);"
       ].join('\n'),
       'packages/global/core/demo/newEnum.ts'
     );
 
     const ruleHits = messages.filter((m) => m.ruleId === 'fastgpt/no-raw-zod-enum');
-    expect(ruleHits).toHaveLength(5);
+    expect(ruleHits).toHaveLength(11);
     expect(ruleHits.every((m) => m.severity === 2)).toBe(true);
   });
 
-  it('allows enum primitives with explicit fallback or non-empty strictEnum reason', async () => {
+  it('allows enum primitives with explicit fallback or inline non-empty static strictEnum reason', async () => {
     const messages = await lintText(
       [
         "import { fallbackEnum, fallbackNumericEnum, optionalFallbackEnum, requiredFallbackEnum, strictEnum } from '@fastgpt/global/common/zod/enum';",
         'enum DemoNum { zero = 0, one = 1 }',
+        'const extra = {};',
         "export const a = fallbackEnum(['x', 'y']);",
         'export const b = fallbackNumericEnum(DemoNum, DemoNum.zero);',
         "export const c = optionalFallbackEnum(['x', 'y']);",
         "export const d = requiredFallbackEnum(['x', 'y']);",
-        "export const e = strictEnum(['x', 'y'], { reason: '写路径变更强校验' });"
+        "export const e = strictEnum(['x', 'y'], { reason: '写路径变更强校验' });",
+        "export const f = strictEnum(['x', 'y'], { ...extra, reason: `判别联合键` });"
       ].join('\n'),
       'packages/global/core/demo/validEnum.ts'
     );
@@ -68,6 +80,41 @@ describe('fastgpt/no-raw-zod-enum ESLint gate', () => {
       )
     ).filter((m) => m.ruleId === 'fastgpt/no-raw-zod-enum');
     expect(implHits).toHaveLength(0);
+  });
+
+  it('enforces gate on new projects/marketplace sources without enabling unrelated legacy rules', async () => {
+    const newApiMessages = await lintText(
+      [
+        "import z from 'zod';",
+        'export interface LegacyMarketplaceShape { a: number }',
+        'export var legacyVar = 1;',
+        "export const s = z.enum(['a', 'b']);"
+      ].join('\n'),
+      'projects/marketplace/src/pages/api/demo/newRoute.ts'
+    );
+
+    // 仅命中 fastgpt/no-raw-zod-enum（error），不误触发 prefer-type-over-interface / no-var 等仓库旧规则。
+    expect(newApiMessages).toHaveLength(1);
+    expect(newApiMessages[0].ruleId).toBe('fastgpt/no-raw-zod-enum');
+    expect(newApiMessages[0].severity).toBe(2);
+
+    const baselineMarketplace = legacyZodEnumFiles.find((file) =>
+      file.startsWith('projects/marketplace/')
+    );
+    expect(baselineMarketplace).toBeTruthy();
+    const baselineMessages = await lintText(
+      "import z from 'zod';\nexport const s = z.enum(['tool', 'moderation']);\n",
+      baselineMarketplace!
+    );
+    expect(baselineMessages).toHaveLength(1);
+    expect(baselineMessages[0].ruleId).toBe('fastgpt/no-raw-zod-enum');
+    expect(baselineMessages[0].severity).toBe(1);
+
+    const testMessages = await lintText(
+      "import z from 'zod';\nexport const s = z.enum(['a', 'b']);\n",
+      'projects/marketplace/test/demo.test.ts'
+    );
+    expect(testMessages).toHaveLength(0);
   });
 
   it('downgrades legacy baseline and pro files to warn while preserving chat-source-semantics error', async () => {

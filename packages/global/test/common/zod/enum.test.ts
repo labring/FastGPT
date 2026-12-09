@@ -22,6 +22,16 @@ enum SampleWithUnknownEnum {
   unknown = 'unknown'
 }
 
+enum CollisionUnknownKeyEnum {
+  unknown = 'unset',
+  ready = 'ready'
+}
+
+enum PascalUnknownEnum {
+  Unknown = 'unknown',
+  Ready = 'ready'
+}
+
 enum SampleNumEnum {
   waiting = 0,
   running = 1,
@@ -93,6 +103,45 @@ describe('fallbackEnum', () => {
     expect(schema.parse({ kind: null })).toEqual({ kind: 'unknown' });
     expect(schema.parse({ kind: SampleStrEnum.beta })).toEqual({ kind: SampleStrEnum.beta });
   });
+
+  it('preserves member named unknown with non-unknown value and keeps runtime enum keys aligned with type', () => {
+    const collisionSchema = fallbackEnum(CollisionUnknownKeyEnum);
+    expect(collisionSchema.parse('unset')).toBe(CollisionUnknownKeyEnum.unknown);
+    expect(collisionSchema.parse(CollisionUnknownKeyEnum.ready)).toBe(
+      CollisionUnknownKeyEnum.ready
+    );
+    expect(collisionSchema.parse('legacy')).toBe(UNKNOWN_ENUM_VALUE);
+    expect(collisionSchema.unwrap().enum).toEqual({
+      unset: 'unset',
+      ready: 'ready',
+      unknown: 'unknown'
+    });
+    expectTypeOf<z.infer<typeof collisionSchema>>().toEqualTypeOf<
+      CollisionUnknownKeyEnum | 'unknown'
+    >();
+    const acceptCollision = (value: CollisionUnknownKeyEnum) => value;
+    const parsedCollision = collisionSchema.parse('unset');
+    if (parsedCollision !== UNKNOWN_ENUM_VALUE) {
+      expect(acceptCollision(parsedCollision)).toBe(CollisionUnknownKeyEnum.unknown);
+    }
+
+    const pascalSchema = fallbackEnum(PascalUnknownEnum);
+    expect(pascalSchema.parse('unknown')).toBe(PascalUnknownEnum.Unknown);
+    expect(pascalSchema.parse('ready')).toBe(PascalUnknownEnum.Ready);
+    expect(pascalSchema.parse('legacy')).toBe(UNKNOWN_ENUM_VALUE);
+    // 公开类型与运行时 `.unwrap().enum` 均以枚举值为键，避免 `Unknown = 'unknown'` 访问 `.unknown` 得 undefined。
+    expect(pascalSchema.unwrap().enum.unknown).toBe('unknown');
+    expect(pascalSchema.unwrap().enum).toEqual({
+      unknown: 'unknown',
+      ready: 'ready'
+    });
+    expectTypeOf<z.infer<typeof pascalSchema>>().toEqualTypeOf<PascalUnknownEnum | 'unknown'>();
+
+    // 显式指定源枚举的 Unknown 成员作 fallback 时，返回纯净名义枚举类型。
+    const pascalExplicit = fallbackEnum(PascalUnknownEnum, PascalUnknownEnum.Unknown);
+    expect(pascalExplicit.parse('legacy')).toBe(PascalUnknownEnum.Unknown);
+    expectTypeOf<z.infer<typeof pascalExplicit>>().toEqualTypeOf<PascalUnknownEnum>();
+  });
 });
 
 describe('fallbackNumericEnum', () => {
@@ -150,6 +199,26 @@ describe('requiredFallbackEnum', () => {
     expect(withDefault.parse('legacy_order')).toBe('desc');
     expect(withDefault.safeParse(undefined).success).toBe(false);
     expectTypeOf<z.infer<typeof withDefault>>().toEqualTypeOf<'asc' | 'desc'>();
+
+    const collisionRequired = requiredFallbackEnum(CollisionUnknownKeyEnum);
+    expect(collisionRequired.parse('unset')).toBe(CollisionUnknownKeyEnum.unknown);
+    expect(collisionRequired.parse('legacy')).toBe(UNKNOWN_ENUM_VALUE);
+    expect(collisionRequired.safeParse(undefined).success).toBe(false);
+    expectTypeOf<z.infer<typeof collisionRequired>>().toEqualTypeOf<
+      CollisionUnknownKeyEnum | 'unknown'
+    >();
+    expect(createSchema(collisionRequired, { io: 'input' }).schema).toMatchObject({
+      type: 'string',
+      enum: ['unset', 'ready']
+    });
+    expect(createSchema(collisionRequired, { io: 'output' }).schema).toMatchObject({
+      type: 'string',
+      enum: ['unset', 'ready', 'unknown']
+    });
+
+    const pascalRequired = requiredFallbackEnum(PascalUnknownEnum);
+    expect(pascalRequired.parse('unknown')).toBe(PascalUnknownEnum.Unknown);
+    expect(pascalRequired.out.unwrap().enum.unknown).toBe('unknown');
   });
 
   it('keeps OpenAPI required flag, exact enum values, and chained .meta() descriptions', () => {
